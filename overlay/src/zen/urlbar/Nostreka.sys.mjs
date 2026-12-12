@@ -5,6 +5,7 @@ import { WebChannel } from "resource://gre/modules/WebChannel.sys.mjs";
 import { SessionStore } from "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs";
 import {
   allHosts,
+  connect,
   defaultHost,
   dispatch,
   host,
@@ -18,6 +19,7 @@ import { sync } from "./NostrekaSync.sys.mjs";
 
 const icon = "chrome://branding/content/icon32.png";
 const sessionKey = "nostreka-view";
+const placeholder = "about:blank#nostreka-conversation";
 const windows = new Set();
 const views = new WeakMap();
 const mirrored = new Map();
@@ -66,6 +68,7 @@ function remember(tab, view) {
     JSON.stringify({ environmentId, threadId, projectId, sourceId, hostName: view.hostName })
   );
   mark(tab);
+  if (view.threadId) sync.changed();
 }
 
 function setBrowserHistory(tab, enabled) {
@@ -82,9 +85,100 @@ function forget(tab) {
   mirrored.delete(tab.id);
   SessionStore.deleteCustomTabValue(tab, sessionKey);
   setBrowserHistory(tab, true);
+  notice(tab, null, false);
   tab.removeAttribute("nostreka-view");
   tab.removeAttribute("nostreka-status");
   tab.removeAttribute("aria-description");
+}
+
+// Connect carries an identity. Only this profile can resolve it to a host,
+// and only a live shell can confirm that this person has the thread.
+export function sharedDestination(ref) {
+  const owner = ownerOf(ref);
+  return owner?.ready && threadFor(ref)
+    ? owner.origin + route(owner, ref.threadId) + "?nostreka=1"
+    : placeholder;
+}
+
+export function sharedReference(tab) {
+  const view = viewFor(tab);
+  if (!view) return undefined;
+  if (!view.threadId) return null;
+  return { environmentId: view.environmentId, threadId: view.threadId };
+}
+
+export function adoptThread(id, ref) {
+  for (const win of windows) {
+    const current = win.document.getElementById(id);
+    if (current) continue;
+    // The host can report a running thread on both computers before either
+    // has received the other's tab. Keep the existing document and draft.
+    const existing = tabs(win).find((tab) => {
+      const view = viewFor(tab);
+      return view?.environmentId === ref.environmentId && view.threadId === ref.threadId;
+    });
+    if (existing) {
+      const view = viewFor(existing);
+      mirrored.delete(existing.id);
+      existing.id = id;
+      remember(existing, view);
+    }
+  }
+}
+
+export function bindThread(id, ref) {
+  for (const win of windows) {
+    const tab = win.document.getElementById(id);
+    if (!win.gBrowser.isTab(tab)) continue;
+    if (!viewFor(tab)) remember(tab, { ...ref });
+    restore(tab);
+  }
+}
+
+function notice(tab, owner, offline) {
+  if (!tab.linkedPanel || tab.closing) return;
+  const browser = tab.linkedBrowser;
+  const stack = browser.parentNode;
+  const old = stack?.querySelector(".nostreka-offline");
+  if (!offline) {
+    if (old) {
+      browser.removeAttribute("inert");
+      old.remove();
+    }
+    return;
+  }
+  if (!stack || !tab.selected) return;
+  const document = tab.ownerDocument;
+  const win = document.defaultView;
+  const element = (tag) => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const reconnect = owner && !owner.denied && !owner.ready;
+  const heading = reconnect
+    ? owner.name + " is offline"
+    : owner?.denied
+      ? "Pair with " + owner.name + " again"
+      : "Conversation unavailable";
+  if (old?.querySelector("h2").textContent === heading) return;
+  const panel = element("section");
+  panel.className = "nostreka-offline";
+  panel.setAttribute("role", "status");
+  const title = element("h2");
+  title.textContent = heading;
+  const text = element("p");
+  text.textContent = reconnect
+    ? "This tab will reconnect automatically. Your draft stays on this computer."
+    : owner?.ready
+      ? "The host hasn’t made this conversation available to your account."
+      : "Connect to the computer that owns this conversation to open it here.";
+  const button = element("button");
+  button.textContent = reconnect ? "Reconnect now" : "Connected computers";
+  button.addEventListener("click", () => {
+    if (reconnect) connect(owner);
+    else openConnect(win, true);
+  });
+  panel.append(title, text, button);
+  browser.setAttribute("inert", "true");
+  if (old) old.replaceWith(panel);
+  else stack.append(panel);
 }
 
 function threadFor(view) {
@@ -125,6 +219,7 @@ function mark(tab) {
       : view.threadId
         ? status(thread)
         : "";
+  notice(tab, owner, state === "offline");
   const descriptions = {
     running: "Working. Stop the agent before closing this tab.",
     waiting: "Waiting for your answer",
@@ -205,6 +300,7 @@ export function hostLabel(browser, uri) {
   const page = context?.currentWindowGlobal;
   const tab = browser.ownerDocument.defaultView.gBrowser?.getTabForBrowser(browser);
   const owner = tab && ownerOf(viewFor(tab));
+  if (tab && viewFor(tab) && uri?.spec === placeholder) return "Conversation";
   if (page && uri?.equals(page.documentURI) && authorized(context, page.documentPrincipal, owner)) {
     return owner.name;
   }
@@ -429,10 +525,11 @@ function restore(tab, reconnect) {
     closeSettled(owner, thread);
     return;
   }
-  if (reconnect && tab.linkedPanel && !tab.hasAttribute("pending")) {
+  const pending = tab.linkedBrowser?.currentURI?.spec === placeholder;
+  if ((reconnect || (pending && thread)) && tab.linkedPanel && !tab.hasAttribute("pending")) {
     const browser = tab.linkedBrowser;
     const url = browser.currentURI;
-    if (view.threadId && url.prePath !== owner.origin) {
+    if (view.threadId && thread && url.prePath !== owner.origin) {
       browser.loadURI(
         Services.io.newURI(owner.origin + route(owner, view.threadId) + "?nostreka=1"),
         {
@@ -633,7 +730,7 @@ export function initWindow(win) {
           updateAddress(win);
         }
         sync.changed();
-        if (uri.spec === "about:blank") {
+        if (uri.spec === "about:blank" || uri.spec === placeholder) {
           return;
         }
         const tab = win.gBrowser.getTabForBrowser(browser);
@@ -677,7 +774,11 @@ export function initWindow(win) {
       restore(tab);
     }
     startHost({ connected, disconnected, changed, authorized });
-    win.addEventListener("TabSelect", () => updateAddress(win));
+    win.addEventListener("TabSelect", () => {
+      updateAddress(win);
+      const tab = win.gBrowser.selectedTab;
+      if (viewFor(tab)) restore(tab);
+    });
     addSelectionAction(win);
     addDraftShortcuts(win);
   });

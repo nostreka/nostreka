@@ -9,6 +9,7 @@ import {
   ZenSpacesSyncModel,
   canonicalJSON,
 } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
+import { allHosts } from "./NostrekaHost.sys.mjs";
 import { ZenSpacesSyncApplier } from "resource:///modules/zen/ZenSpacesSyncApplier.sys.mjs";
 
 export const preferences = [
@@ -23,6 +24,18 @@ const ids = (list) => (Array.isArray(list) ? [...new Set(list.filter(valid))] : 
 const text = (value) => (typeof value === "string" ? value.slice(0, 512) : "");
 const same = (left, right) => left === right || canonicalJSON(left) === canonicalJSON(right);
 
+function reference(value) {
+  if (
+    !value ||
+    typeof value.environmentId !== "string" ||
+    typeof value.threadId !== "string" ||
+    !/^[a-z0-9_-]{1,128}$/i.test(value.environmentId) ||
+    !/^[a-z0-9_:%-]{1,512}$/i.test(value.threadId)
+  )
+    return null;
+  return { environmentId: value.environmentId, threadId: value.threadId };
+}
+
 function destination(value) {
   try {
     const url = new URL(value);
@@ -30,6 +43,7 @@ function destination(value) {
       !["http:", "https:"].includes(url.protocol) ||
       url.username ||
       url.password ||
+      url.searchParams.get("nostreka") === "1" ||
       /^(?:127\.|localhost$|\[::1\]$)/i.test(url.hostname)
     )
       return null;
@@ -104,8 +118,9 @@ function clean(id, record) {
     };
   }
   if (kind === "tab" && (d.essential || workspaceUuid)) {
-    const url = destination(d.url);
-    if (!url) return null;
+    const thread = reference(d.thread);
+    const url = thread ? null : destination(d.url);
+    if (!thread && !url) return null;
     return {
       kind,
       data: {
@@ -114,9 +129,9 @@ function clean(id, record) {
         folderId,
         pinned: !!d.pinned,
         essential: !!d.essential,
-        url,
-        title: text(d.title),
-        staticLabel: text(d.staticLabel) || null,
+        ...(thread
+          ? { thread }
+          : { url, title: text(d.title), staticLabel: text(d.staticLabel) || null }),
       },
     };
   }
@@ -125,6 +140,14 @@ function clean(id, record) {
 
 function reconcile(items) {
   const present = (id) => !!items[id];
+  const threads = new Set();
+  for (const [id, record] of Object.entries(items)) {
+    const ref = record?.data.thread;
+    if (!ref) continue;
+    const key = ref.environmentId + "/" + ref.threadId;
+    if (threads.has(key)) items[id] = null;
+    threads.add(key);
+  }
   for (const [id, record] of Object.entries(items)) {
     if (record?.kind !== "split") continue;
     record.data.tabs = record.data.tabs.filter((tab) => items[tab]?.kind === "tab");
@@ -161,7 +184,20 @@ export async function collect() {
   await SessionSaver.run();
   const source = ZenSessionStore.getSidebarData();
   if (!source?.spaces?.length) throw new Error("Sidebar not ready");
-  const tabs = source.tabs.filter((tab) => !tab.extData?.["nostreka-view"] && !tab.userContextId);
+  const references = new Map();
+  const tabs = source.tabs.filter((tab) => {
+    if (tab.userContextId) return false;
+    const live = win.document.getElementById(tab.zenSyncId);
+    const ref = live && win.Nostreka.sharedReference(live);
+    if (ref) references.set(tab.zenSyncId, ref);
+    if (live && ref !== undefined) return Boolean(ref);
+    if (tab.extData?.["nostreka-view"]) {
+      const saved = reference(JSON.parse(tab.extData["nostreka-view"]));
+      if (saved) references.set(tab.zenSyncId, saved);
+      return Boolean(saved);
+    }
+    return true;
+  });
   const folders = (source.folders || []).filter((folder) => !folder.isLiveFolder);
   const model = ZenSpacesSyncModel.projectSidebar({ ...source, tabs, folders });
   const result = {};
@@ -171,8 +207,13 @@ export async function collect() {
       d.essentialTabs = d.essentials.default;
       for (const pref of preferences) d[pref] = Services.prefs.getBoolPref(pref, false);
     }
+    if (references.has(id)) record.data.thread = references.get(id);
     const value = clean(id, record);
-    if (value) result[id] = value;
+    if (
+      value &&
+      !(value.data.url && allHosts().some((host) => host.origin === new URL(value.data.url).origin))
+    )
+      result[id] = value;
   }
   if (!result.layout?.data.spaces.length) throw new Error("Missing Spaces");
   return reconcile(result);
@@ -250,15 +291,27 @@ export async function apply(items, local, firstJoin = false) {
   const spaces = win.gZenWorkspaces;
   const oldSpace = firstJoin && isEmpty(local) ? spaces.activeWorkspace : null;
   const records = [];
+  const bind = new Map();
   for (const [id, record] of Object.entries(items)) {
     if (!record) {
-      if (!local[id]) continue;
+      // Only a settlement acknowledged by the owning host closes a thread.
+      if (!local[id] || local[id].data.thread) continue;
       // A synced close must not discard an edit on this device. The page
       // remains local until closed here. Its old id stays closed in Connect.
       if (local[id].kind === "tab" && (await hasLocalEdit(id))) continue;
       records.push({ id, deleted: true });
     } else if (!same(local[id], record)) {
+      // A shared record cannot repurpose a draft, a container tab or another
+      // local-only document, even if it supplies that document's tab id.
+      if (!local[id] && win.gBrowser.isTab(win.document.getElementById(id))) continue;
       const data = { ...record.data };
+      if (data.thread) {
+        if (local[id] && !same(local[id].data.thread, data.thread)) continue;
+        win.Nostreka.adoptThread(id, data.thread);
+        data.url = win.Nostreka.sharedDestination(data.thread);
+        data.title = "Conversation";
+        bind.set(id, data.thread);
+      } else if (local[id]?.data.thread) continue;
       if (record.kind === "layout") {
         data.essentials = { default: data.essentialTabs };
         for (const pref of preferences) {
@@ -275,6 +328,7 @@ export async function apply(items, local, firstJoin = false) {
   }
   if (!records.length) return local;
   const failed = await ZenSpacesSyncApplier.applyBatch(records, { connect: true });
+  for (const [id, ref] of bind) win.Nostreka.bindThread(id, ref);
   if (failed.length) throw new Error("Could not restore the entire sidebar");
   if (oldSpace && !items[oldSpace] && items.layout.data.spaces.length) {
     await spaces.changeWorkspaceWithID(items.layout.data.spaces[0]);

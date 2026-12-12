@@ -33,11 +33,12 @@ if [[ "${1-}" == --prepare ]]; then
   exit 0
 fi
 
-mkdir -p build/home
+mkdir -p "build/home/.mozbuild-$revision"
 docker build -t nostreka-build:local - < Dockerfile
 browser_revision=$(git rev-parse --verify HEAD)
 docker run --rm --init --user "$(id -u):$(id -g)" \
   -e NOSTREKA_REVISION="$browser_revision" \
+  -e MOZBUILD_STATE_PATH="/home/dev/.mozbuild-$revision" \
   -v "$zen:/src" -v "$PWD/build/home:/home/dev" \
   -v "$PWD/build-linux.sh:/build-linux.sh:ro" \
   nostreka-build:local bash /build-linux.sh

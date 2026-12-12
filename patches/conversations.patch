@@ -170,15 +170,18 @@ index 97e77a1..427f425 100644
  
    /**
 diff --git a/src/zen/urlbar/moz.build b/src/zen/urlbar/moz.build
-index 6b9f3ee..654fffe 100644
+index 6b9f3ee..95387a4 100644
 --- a/src/zen/urlbar/moz.build
 +++ b/src/zen/urlbar/moz.build
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,11 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
  EXTRA_JS_MODULES += [
 +  "Nostreka.sys.mjs",
 +  "NostrekaHost.sys.mjs",
++  "NostrekaConnect.sys.mjs",
++  "NostrekaSidebar.sys.mjs",
++  "NostrekaSync.sys.mjs",
    "ZenSiteDataPanel.sys.mjs",
    "ZenUBActionsProvider.sys.mjs",
    "ZenUBGlobalActions.sys.mjs",

@@ -5,6 +5,8 @@ import { WebChannel } from "resource://gre/modules/WebChannel.sys.mjs";
 import { SessionStore } from "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs";
 import { dispatch, host, readFiles, startHost } from "./NostrekaHost.sys.mjs";
 
+import { sync } from "./NostrekaSync.sys.mjs";
+
 const icon = "chrome://branding/content/icon32.png";
 const sessionKey = "nostreka-view";
 const windows = new Set();
@@ -534,7 +536,7 @@ function openImport(win) {
 }
 
 function suggestImport() {
-  return !Services.prefs.getBoolPref("nostreka.import.completed", false);
+  return !sync.connected && !Services.prefs.getBoolPref("nostreka.import.completed", false);
 }
 
 const importAction = {
@@ -544,12 +546,30 @@ const importAction = {
   extraPayload: { prettyName: "Choose what to bring over" },
 };
 
-function addImportMenu(win) {
+function openConnect(win) {
+  if (win.gURLBar.hasAttribute("zen-newtab")) {
+    closeBar(win);
+  }
+  win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", { browser: win });
+}
+
+const connectAction = {
+  label: "Connect another computer",
+  icon: "chrome://browser/skin/device-desktop.svg",
+  command: openConnect,
+  extraPayload: { prettyName: "Share tabs and Spaces" },
+};
+
+function addSetupMenu(win) {
   const item = win.document.createXULElement("menuitem");
   item.id = "nostreka-import-zen";
   item.setAttribute("label", "Import from Zen…");
   item.addEventListener("command", () => openImport(win));
-  win.document.getElementById("menu_openDownloads")?.after(item);
+  const computers = win.document.createXULElement("menuitem");
+  computers.id = "nostreka-computers";
+  computers.setAttribute("label", "Connected computers…");
+  computers.addEventListener("command", () => openConnect(win));
+  win.document.getElementById("menu_openDownloads")?.after(item, computers);
 }
 
 export function initWindow(win) {
@@ -560,7 +580,8 @@ export function initWindow(win) {
     if (win.closed) {
       return;
     }
-    addImportMenu(win);
+    addSetupMenu(win);
+    sync.init(win);
     if (!host.enabled) {
       return;
     }
@@ -573,6 +594,7 @@ export function initWindow(win) {
         if (browser === win.gBrowser.selectedBrowser) {
           updateAddress(win);
         }
+        sync.changed();
         if (uri.spec === "about:blank" || !host.origin) {
           return;
         }
@@ -821,9 +843,9 @@ export function conversationActions(query, win) {
   if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
     return [];
   }
-  const imports = !query.trim() && suggestImport() ? [importAction] : [];
+  const setup = !query.trim() && suggestImport() ? [importAction, connectAction] : [];
   if (!host.ready || !windows.has(win)) {
-    return imports;
+    return setup;
   }
   const matches = localMatches(query, win);
   if (query.startsWith(threadsFilter)) {
@@ -851,5 +873,5 @@ export function conversationActions(query, win) {
       extraPayload: { prettyName: "Active, Settled & Archived" },
     });
   }
-  return actions.concat(imports, matches).slice(0, 6);
+  return actions.concat(setup, matches).slice(0, 6);
 }

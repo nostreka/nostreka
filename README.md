@@ -6,6 +6,7 @@
 <p align="center">
   <a href="BUILDING.md">Build from source</a> ·
   <a href="HOST.md">Local conversations</a> ·
+  <a href="connect/README.md">Sync computers</a> ·
   <a href="LICENSE">MPL 2.0</a>
 </p>
 

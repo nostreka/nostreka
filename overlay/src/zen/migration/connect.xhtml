@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<?csp default-src chrome:; style-src chrome: 'unsafe-inline'; ?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        title="Connected computers" style="width: 34em">
+  <dialog id="connect" buttons="cancel" buttonlabelcancel="Close">
+    <linkset>
+      <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
+      <html:link rel="stylesheet" href="chrome://browser/content/nostreka/connect.css"/>
+    </linkset>
+    <script src="chrome://browser/content/nostreka/connect.js"/>
+    <html:main>
+      <html:h1>Connected computers</html:h1>
+      <html:section id="setup">
+        <html:p>Share your Spaces, tabs and Essentials. Browsing history, passwords and signed-in sessions stay on this computer.</html:p>
+        <html:label for="name">This computer</html:label>
+        <html:input type="text" id="name" maxlength="60" autocomplete="off"/>
+        <html:label for="server">Connect server</html:label>
+        <html:input type="url" id="server" placeholder="https://connect.example.org" autocomplete="off" spellcheck="false"/>
+        <html:label id="first">
+          <html:input type="checkbox" id="create"/>
+          This is the first computer
+        </html:label>
+        <html:section id="bootstrap" hidden="hidden">
+          <html:label for="key">Setup key</html:label>
+          <html:input id="key" type="password" autocomplete="off"/>
+          <html:p>Use the key from the server’s setup-key file.</html:p>
+        </html:section>
+        <html:button class="primary" id="next" type="button">Get pairing code</html:button>
+      </html:section>
+      <html:section id="pending" hidden="hidden">
+        <html:p>On a connected computer, open <html:b>Tools → Connected computers</html:b> and enter this code within five minutes.</html:p>
+        <html:output id="code"/>
+        <html:p>Keep this window open until the other computer approves the connection.</html:p>
+      </html:section>
+      <html:section id="linked" hidden="hidden">
+        <html:p id="address"/>
+        <html:ul id="devices"/>
+        <html:section id="add">
+          <html:label for="pair">Add another computer</html:label>
+          <html:p>Only enter a code shown on a computer you own. It will receive the entire shared sidebar.</html:p>
+          <html:div class="row">
+            <html:input type="text" id="pair" placeholder="Pairing code" spellcheck="false" autocomplete="off" maxlength="36"/>
+            <html:button id="approve" type="button" class="primary">Approve</html:button>
+          </html:div>
+        </html:section>
+        <html:button type="button" id="disconnect">Disconnect this computer</html:button>
+      </html:section>
+      <html:p id="status" role="status" aria-live="polite"/>
+    </html:main>
+  </dialog>
+</window>

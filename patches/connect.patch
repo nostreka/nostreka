@@ -1,0 +1,171 @@
+diff --git a/src/zen/sync/ZenSpacesSyncApplier.sys.mjs b/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
+index e35f351..e7a89d7 100644
+--- a/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
++++ b/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
+@@ -68,7 +68,7 @@ class nsZenSpacesSyncApplier {
+    * @param {Array} records - decrypted incoming records.
+    * @returns {Array<string>} ids of records that failed to apply.
+    */
+-  async applyBatch(records) {
++  async applyBatch(records, { connect = false } = {}) {
+     const incoming = {
+       containers: [],
+       spaces: [],
+@@ -95,7 +95,7 @@ class nsZenSpacesSyncApplier {
+       if (!data) {
+         continue;
+       }
+-      if (data.pinned === false && !lazy.syncNormalTabs) {
++      if (!connect && data.pinned === false && !lazy.syncNormalTabs) {
+         // Normal-tab syncing is off here: leave the record untouched and
+         // unacknowledged, like an unknown kind.
+         continue;
+@@ -140,7 +140,7 @@ class nsZenSpacesSyncApplier {
+       console.error(`ZenSpacesSync: failed to apply ${record.id}:`, e);
+     };
+ 
+-    const deletions = this.#applyContainers(incoming, fail);
++    const deletions = connect ? incoming.deleted : this.#applyContainers(incoming, fail);
+ 
+     const win = lazy.ZenWindowSync.firstSyncedWindow;
+     if (!win) {
+@@ -167,12 +167,12 @@ class nsZenSpacesSyncApplier {
+         const removals = this.#routeTombstones(win, deletions);
+         this.#deleteTabs(win, removals.tabs, fail);
+         this.#deleteSplits(win, removals.splits, fail);
+-        await this.#applySpaces(win, incoming.spaces, fail);
++        await this.#applySpaces(win, incoming.spaces, fail, connect);
+         await this.#applyFolders(win, incoming.folders, fail);
+         this.#applyTabs(win, incoming.tabs, fail);
+         this.#applySplits(win, incoming.splits, fail);
+-        await this.#deleteFolders(win, removals.folders, fail);
+-        await this.#deleteSpaces(win, removals.spaces, fail);
++        await this.#deleteFolders(win, removals.folders, fail, connect);
++        await this.#deleteSpaces(win, removals.spaces, fail, connect);
+         this.#applyOrdering(win, incoming, fail);
+       } finally {
+         delete win.gZenFolders._sessionRestoring;
+@@ -184,6 +184,9 @@ class nsZenSpacesSyncApplier {
+     }
+ 
+     ZenSpacesSyncModel.invalidate();
++    if (connect) {
++      return [...failed];
++    }
+     for (const record of records) {
+       if (!handled.has(record) || failed.has(record.id)) {
+         continue;
+@@ -308,7 +311,7 @@ class nsZenSpacesSyncApplier {
+ 
+   /* Mark: spaces */
+ 
+-  async #applySpaces(win, spaces, fail) {
++  async #applySpaces(win, spaces, fail, connect) {
+     if (!spaces.length) {
+       return;
+     }
+@@ -331,6 +334,9 @@ class nsZenSpacesSyncApplier {
+         // only propagate (and especially repaint) when its own fields did.
+         const index = list.findIndex(s => s.uuid === data.uuid);
+         const current = index === -1 ? null : list[index];
++        if (connect && current) {
++          fields.containerTabId = current.containerTabId ?? 0;
++        }
+         const visualChanged =
+           !current ||
+           (current.name ?? "") !== fields.name ||
+@@ -372,7 +378,7 @@ class nsZenSpacesSyncApplier {
+     }
+   }
+ 
+-  async #deleteSpaces(win, removals, fail) {
++  async #deleteSpaces(win, removals, fail, connect) {
+     for (const { key: uuid, record } of removals) {
+       try {
+         const spaces = win.gZenWorkspaces.getWorkspaces();
+@@ -383,7 +389,10 @@ class nsZenSpacesSyncApplier {
+           // Never delete the last space; the local copy revives it remotely.
+           continue;
+         }
+-        if (!(await this.#confirmRemoteSpaceDelete(win, uuid))) {
++        if (connect ? win.gZenWorkspaces.allStoredTabs.some(
++          tab => !tab.hasAttribute("zen-empty-tab") && !tab.closing &&
++            tab.getAttribute("zen-workspace-id") === uuid
++        ) : !(await this.#confirmRemoteSpaceDelete(win, uuid))) {
+           continue;
+         }
+         await win.gZenWorkspaces.removeWorkspace(uuid);
+@@ -519,13 +528,19 @@ class nsZenSpacesSyncApplier {
+     }
+   }
+ 
+-  async #deleteFolders(win, removals, fail) {
++  async #deleteFolders(win, removals, fail, connect) {
+     for (const { key: folderId, record } of removals) {
+       try {
+         const folder = this.#itemIn(win, folderId);
+         if (!folder?.isZenFolder) {
+           continue;
+         }
++        if (connect && folder.allItemsRecursive.some(
++          item => win.gBrowser.isTab(item) && !item.hasAttribute("zen-empty-tab") && !item.closing
++        )) {
++          // A local edit or an excluded session can outlive a shared folder.
++          continue;
++        }
+         await folder.delete();
+       } catch (e) {
+         fail(record, e);
+diff --git a/src/zen/sync/ZenSpacesSyncModel.sys.mjs b/src/zen/sync/ZenSpacesSyncModel.sys.mjs
+index bb8aee0..4c0025c 100644
+--- a/src/zen/sync/ZenSpacesSyncModel.sys.mjs
++++ b/src/zen/sync/ZenSpacesSyncModel.sys.mjs
+@@ -364,6 +364,7 @@ class nsZenSpacesSyncModel {
+   #isSyncableTab(tabData) {
+     return (
+       this.#isTabRecordMaterial(tabData) &&
++      !tabData.extData?.["nostreka-view"] &&
+       (!!tabData.pinned || !!tabData.zenEssential || lazy.syncNormalTabs)
+     );
+   }
+@@ -501,9 +502,9 @@ class nsZenSpacesSyncModel {
+    *
+    * @param {object} sidebar
+    */
+-  #projectionContext(sidebar) {
++  #projectionContext(sidebar, all = false) {
+     const allTabs = sidebar.tabs || [];
+-    const tabs = allTabs.filter(t => this.#isSyncableTab(t));
++    const tabs = allTabs.filter(t => all ? this.#isTabRecordMaterial(t) : this.#isSyncableTab(t));
+     const folders = (sidebar.folders || []).filter(
+       f => f?.id && !f.splitViewGroup
+     );
+@@ -604,14 +605,25 @@ class nsZenSpacesSyncModel {
+ 
+     this.#collectHeldIds(ctx, sidebar, pending);
+     this.#projectContainers(map);
++    this.#projectSidebar(map, ctx, spaces, pending);
++    this.#cache = { stamp, map, pending };
++    return map;
++  }
++
++  // Connect includes ordinary tabs without changing the Firefox Sync preference
++  // or its projection cache. It supplies a sidebar with local sessions removed.
++  projectSidebar(sidebar) {
++    const map = new Map();
++    this.#projectSidebar(map, this.#projectionContext(sidebar, true), sidebar.spaces, new Set());
++    return map;
++  }
++
++  #projectSidebar(map, ctx, spaces, pending) {
+     this.#projectSpaces(map, ctx, spaces);
+     this.#projectFolders(map, ctx, pending);
+     this.#projectTabs(map, ctx);
+     this.#projectSplits(map, ctx);
+     this.#projectLayout(map, ctx, spaces);
+-
+-    this.#cache = { stamp, map, pending };
+-    return map;
+   }
+ 
+   /**

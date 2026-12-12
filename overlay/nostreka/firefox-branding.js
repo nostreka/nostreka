@@ -7,3 +7,10 @@ pref("startup.homepage_welcome_url", "");
 pref("startup.homepage_welcome_url.additional", "");
 pref("app.update.url.manual", "https://github.com/i-kacba/nostreka");
 pref("app.update.url.details", "https://github.com/i-kacba/nostreka/releases");
+
+// The address bar also accepts private drafts. Suggestions stay local until Enter.
+pref("browser.search.suggest.enabled", false);
+pref("browser.urlbar.suggest.searches", false);
+pref("browser.urlbar.suggest.trending", false);
+pref("browser.urlbar.quicksuggest.enabled", false);
+pref("browser.urlbar.speculativeConnect.enabled", false);

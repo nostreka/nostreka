@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+.tabbrowser-tab[nostreka-view] .tab-icon-stack {
+  position: relative;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 16px;
+    height: 16px;
+    background: url("chrome://branding/content/icon16.png") center / contain no-repeat;
+    pointer-events: none;
+  }
+
+  & > .tab-icon-image,
+  & > .tab-icon-pending {
+    visibility: hidden;
+  }
+}
+
+.tabbrowser-tab[nostreka-status] {
+  & .tab-close-button {
+    visibility: hidden;
+  }
+
+  & .tab-icon-stack::after {
+    background-image: none;
+    -moz-context-properties: fill;
+    fill: currentColor;
+  }
+
+  &[nostreka-status="running"] .tab-icon-stack::after {
+    box-sizing: border-box;
+    border: 2px solid light-dark(#225ebf, #83b9ff);
+    border-inline-start-color: transparent;
+    border-radius: 50%;
+
+    @media (prefers-reduced-motion: no-preference) {
+      animation: nostreka-working 1.15s linear infinite;
+    }
+  }
+
+  &[nostreka-status="waiting"] .tab-icon-stack::after {
+    background-image: url("chrome://global/skin/icons/help.svg");
+    color: light-dark(#9e4400, #ffc879);
+  }
+
+  &[nostreka-status="offline"] .tab-icon-stack::after {
+    background-image: url("chrome://global/skin/icons/warning.svg");
+  }
+}
+
+@keyframes nostreka-working {
+  to {
+    transform: rotate(1turn);
+  }
+}

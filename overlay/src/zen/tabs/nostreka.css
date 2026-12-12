@@ -56,3 +56,22 @@
     transform: rotate(1turn);
   }
 }
+
+#urlbar:not([focused], [zen-newtab], [breakout-extend]) [nostreka-address] {
+  position: relative;
+
+  & > #urlbar-input {
+    opacity: 0;
+  }
+
+  &::before {
+    content: attr(nostreka-address);
+    pointer-events: none;
+    position: absolute;
+    inset-inline: 0;
+    align-self: center;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}

@@ -34,6 +34,27 @@ index 27e41ec..66cc2cf 100644
       if (
         aTab.hidden ||
  -      aTab.pinned ||
+diff --git a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
+index 4d00f21..5041cb3 100644
+--- a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
++++ b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
+@@ -365,6 +365,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
+     const active =
+       Services.prefs.getBoolPref(ENABLED_PREF, false) &&
+       !Services.prefs.getBoolPref(POLICY_DISABLED_PREF, false) &&
++      !this.window.gBrowser.getTabForBrowser(browser)?.hasAttribute("nostreka-view") &&
+       isDeveloperModeAllowed(uri);
+     if (
+       active &&
+@@ -590,7 +591,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
+         exposable &&
+           /^https?$/.test(exposable.scheme) &&
+           !Services.prefs.getBoolPref("zen.browser-toolbar.full-url", false)
+-          ? exposable.displayHost.replace(/^www\./, "")
++          ? this.window.Nostreka?.hostLabel(browser, uri) || exposable.displayHost.replace(/^www\./, "")
+           : spec.replace(/\/$/, "")
+       );
+     toolbar
 diff --git a/src/zen/common/modules/ZenUIManager.mjs b/src/zen/common/modules/ZenUIManager.mjs
 index e2d5213..0971f76 100644
 --- a/src/zen/common/modules/ZenUIManager.mjs

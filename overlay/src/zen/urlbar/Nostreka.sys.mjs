@@ -30,6 +30,10 @@ function viewFor(tab) {
 function remember(tab, view) {
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
+  if (tab.hasAttribute("zen-developer-mode")) {
+    tab.removeAttribute("zen-developer-mode");
+    tab.ownerDocument.defaultView.gZenBrowserToolbar?.toggle(tab.linkedBrowser, "developer", false);
+  }
   setBrowserHistory(tab, false);
   if (tab.id) {
     mirrored.set(tab.id, view);
@@ -166,6 +170,28 @@ function authorized(context, principal) {
   );
 }
 
+// Leave the actual location alone. Only an authenticated conversation gets a
+// host label while the address field is idle. Focusing it exposes the full URL.
+export function hostLabel(browser, uri) {
+  const context = browser.browsingContext;
+  const page = context?.currentWindowGlobal;
+  if (page && uri?.equals(page.documentURI) && authorized(context, page.documentPrincipal)) {
+    return "This computer";
+  }
+  return null;
+}
+
+function updateAddress(win) {
+  const browser = win.gBrowser.selectedBrowser;
+  const box = win.gURLBar.inputField.parentElement;
+  const label = hostLabel(browser, browser.currentURI);
+  if (label) {
+    box.setAttribute("nostreka-address", label);
+  } else {
+    box.removeAttribute("nostreka-address");
+  }
+}
+
 function receive(_, message, context) {
   if (!authorized(context.browsingContext, context.principal)) {
     return;
@@ -175,6 +201,7 @@ function receive(_, message, context) {
   const view = viewFor(tab);
   switch (message?.type) {
     case "ready":
+      updateAddress(browser.ownerDocument.defaultView);
       if (!view.threadId && view.projectId) {
         bridge.send({ type: "draft", projectId: view.projectId, text: "", ...view.draft }, context);
         delete view.draft;
@@ -246,6 +273,7 @@ function disconnected() {
   bridge = null;
   for (const win of windows) {
     tabs(win).forEach(mark);
+    updateAddress(win);
   }
 }
 
@@ -539,7 +567,13 @@ export function initWindow(win) {
     windows.add(win);
     const progress = {
       onLocationChange(browser, webProgress, request, uri) {
-        if (!webProgress.isTopLevel || uri.spec === "about:blank" || !host.origin) {
+        if (!webProgress.isTopLevel) {
+          return;
+        }
+        if (browser === win.gBrowser.selectedBrowser) {
+          updateAddress(win);
+        }
+        if (uri.spec === "about:blank" || !host.origin) {
           return;
         }
         const tab = win.gBrowser.getTabForBrowser(browser);
@@ -581,6 +615,7 @@ export function initWindow(win) {
       restore(tab, host.ready);
     }
     startHost({ connected, disconnected, changed, authorized });
+    win.addEventListener("TabSelect", () => updateAddress(win));
     addSelectionAction(win);
     addDraftShortcuts(win);
   });

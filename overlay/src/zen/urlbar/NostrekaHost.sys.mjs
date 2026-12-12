@@ -4,10 +4,23 @@ import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
-const binary = env.get("NOSTREKA_T3");
-const helper = env.get("NOSTREKA_SESSION");
-const home = env.get("NOSTREKA_HOME");
-const project = env.get("NOSTREKA_PROJECT");
+// A development launcher provides all four paths. A packaged browser finds
+// its own host in the application resources, including inside the macOS bundle.
+const resources = Services.dirsvc.get("GreD", Ci.nsIFile);
+resources.append("seszat");
+const bundled = !env.get("NOSTREKA_SESSION") && resources.exists() && resources.isDirectory();
+const binary = bundled ? PathUtils.join(resources.path, "t3") : env.get("NOSTREKA_T3");
+const helper = bundled
+  ? PathUtils.join(resources.path, "local-session.py")
+  : env.get("NOSTREKA_SESSION");
+const data = env.get("XDG_DATA_HOME").startsWith("/")
+  ? env.get("XDG_DATA_HOME")
+  : PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".local", "share");
+const home = env.get("NOSTREKA_HOME") || PathUtils.join(data, "nostreka", "seszat");
+const useDefaultProject = bundled && !env.get("NOSTREKA_PROJECT");
+const project = useDefaultProject
+  ? PathUtils.join(data, "nostreka", "Conversations")
+  : env.get("NOSTREKA_PROJECT");
 
 // One connection for the tab strip, independent of the number of open views.
 // The monitor owns the grant. It closes its pipe as soon as the host exits.
@@ -92,6 +105,9 @@ class Session {
   }
 
   async run() {
+    if (useDefaultProject) {
+      await IOUtils.makeDirectory(project, { permissions: 0o700 });
+    }
     this.#monitor = await Subprocess.call({
       command: "/usr/bin/python3",
       arguments: ["-I", helper, home, binary, project],

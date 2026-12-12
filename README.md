@@ -5,26 +5,31 @@
 <p align="center">An open-source desktop browser for working with coding agents.</p>
 <p align="center">
   <a href="BUILDING.md">Build from source</a> ·
-  <a href="https://github.com/zen-browser/desktop">Zen Browser</a> ·
+  <a href="HOST.md">Local conversations</a> ·
   <a href="LICENSE">MPL 2.0</a>
 </p>
 
-Nostreka is a fork of [Zen Browser](https://github.com/zen-browser/desktop). Its goal is to bring web pages and agent conversations into the same vertical tab bar, with a single shortcut to open either.
+Nostreka puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and uses a separate local process for agent work.
 
-## Project status
+## Using Nostreka
 
-**Pre-alpha · Linux x86-64 · Source only**
+- Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
+- Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and send it to Codex in Supervised mode.
+- Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.
+- Open an interactive HTML result beside the source in Split View. Search by title for the latest version or open an earlier one from the message that produced it.
 
-The repository currently contains the build scripts, patches and branding for a standalone browser based on [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0. Nostreka uses a separate browser profile. Automatic security updates are disabled in development builds.
+## Development status
 
-## Planned workflow
+**Pre-alpha · Linux x86-64 and Apple silicon · Source only**
 
-- Press <kbd>Ctrl</kbd> + <kbd>T</kbd> to open a URL, find an existing conversation or start a task with a local coding agent.
-- Pin a conversation, move it between Spaces or open it beside a web page in Split View.
-- Close the tab while the agent works. A notification takes you back to the conversation when the agent needs input.
+The browser uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. **Automatic security updates are disabled.** Use a separate test profile and rebuild for security fixes.
+
+Browsing requires no AI account. Local conversations use [Seszat](HOST.md), built from pinned T3 sources, and an existing Codex CLI sign-in. [Build instructions](BUILDING.md) cover the standalone browser, host and combined development package.
 
 ## Credits and license
 
-Created by [Kacper Bąk](https://github.com/i-kacba). Built on the work of the [Zen](https://github.com/zen-browser/desktop) and [Firefox](https://www.mozilla.org/firefox/) contributors. Nostreka is independent of both projects.
+Created by [Kacper Bąk](https://github.com/i-kacba). Built on the work of [Zen](https://github.com/zen-browser/desktop) and [Firefox](https://www.mozilla.org/firefox/) contributors. Nostreka is independent of both projects.
 
-Nostreka’s code and icons are licensed under [MPL 2.0](LICENSE). Third-party components retain their original licenses. See the [trademark policy](TRADEMARK.md) for use of the name and logo.
+Seszat is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code), distributed under its [MIT license](seszat/T3-LICENSE). Nostreka and Seszat are independent of T3 Tools, Inc., which neither endorses nor maintains them.
+
+Nostreka’s original code and icons are licensed under [MPL 2.0](LICENSE). Third-party components retain their original licenses. See the [trademark policy](TRADEMARK.md) for use of the name and logo.

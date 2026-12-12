@@ -1,5 +1,5 @@
 diff --git a/apps/web/index.html b/apps/web/index.html
-index 7f8be6fa..44971cc9 100644
+index 7f8be6fa..754e8866 100644
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -7,9 +7,7 @@
@@ -24,7 +24,7 @@ index 7f8be6fa..44971cc9 100644
        #boot-shell-logo {
          width: 64px;
          height: 64px;
-@@ -688,15 +690,20 @@
+@@ -688,15 +690,19 @@
        // parses keeps Electron from reporting the web build's channel to the window first.
        const desktopDisplayName = window.desktopBridge?.getAppBranding?.()?.displayName;
        if (desktopDisplayName) document.title = desktopDisplayName;
@@ -34,7 +34,7 @@ index 7f8be6fa..44971cc9 100644
 +        document.querySelector('link[rel="icon"]').href = "data:,";
 +      }
      </script>
-     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <!-- vite.config.ts stamps the web build's channel into this title. -->
 -    <title>T3 Code</title>
 +    <title>Nostreka</title>
    </head>
@@ -142,20 +142,45 @@ index bb68a57a..12ad8d69 100644
 +      })
 +  : showMessage("Open this conversation from Nostreka’s tab bar.");
 diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
-index bf5b76f0..1545abe7 100644
+index bf5b76f0..8fb01b62 100644
 --- a/apps/web/src/branding.ts
 +++ b/apps/web/src/branding.ts
-@@ -19,7 +19,7 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
+@@ -1,9 +1,5 @@
+ import type { DesktopAppBranding } from "@t3tools/contracts";
+-import {
+-  formatAppDisplayName,
+-  resolveHostedAppChannelLabel,
+-  resolveWebAppStageLabel,
+-} from "./branding.logic";
++import { resolveHostedAppChannelLabel } from "./branding.logic";
+ 
+ function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
+   if (typeof window === "undefined") {
+@@ -19,17 +15,9 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
  export const HOSTED_APP_CHANNEL =
    hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
  export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
 -export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
+-export const APP_STAGE_LABEL =
+-  injectedDesktopAppBranding?.stageLabel ??
+-  resolveWebAppStageLabel({
+-    hostedAppChannel: HOSTED_APP_CHANNEL,
+-    development: import.meta.env.DEV,
+-  });
+-export const APP_DISPLAY_NAME =
+-  injectedDesktopAppBranding?.displayName ??
+-  formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
 +export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "Nostreka";
- export const APP_STAGE_LABEL =
-   injectedDesktopAppBranding?.stageLabel ??
-   resolveWebAppStageLabel({
++export const APP_STAGE_LABEL = "Pre-alpha";
++export const APP_DISPLAY_NAME = APP_BASE_NAME;
+ export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
+-export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
+-// Redirects to the App Store or Google Play to match the phone that opens it.
+-export const MOBILE_APP_URL = "https://t3.codes/mobile";
++export const DESKTOP_DOWNLOAD_URL = "https://github.com/i-kacba/nostreka";
++export const MOBILE_APP_URL = DESKTOP_DOWNLOAD_URL;
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 43b91ff6..8a5bceeb 100644
+index 43b91ff6..16d1331d 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -1,4 +1,5 @@
@@ -332,7 +357,22 @@ index 43b91ff6..8a5bceeb 100644
                                    serverConfig?.environment.capabilities
                                      .requiredWorktreeBootstrap === true
                                  }
-@@ -4594,7 +4615,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4411,6 +4432,14 @@ export default function ChatView(props: ChatViewProps) {
+                                 defaultRuntimeMode={defaultRuntimeMode}
+                                 lockedProvider={modelPickerLockedProvider}
+                                 providerStatuses={providerStatuses as ServerProvider[]}
++                                draftCodex={
++                                  isNostreka && isLocalDraftThread
++                                    ? workspaceProviders.find(
++                                        (provider) =>
++                                          provider.driver === "codex" && provider.enabled,
++                                      )
++                                    : undefined
++                                }
+                                 providerCatalogKnown={serverConfig !== null}
+                                 activeProjectDefaultModelSelection={
+                                   activeProjectDefaultModelSelection
+@@ -4594,7 +4623,7 @@ export default function ChatView(props: ChatViewProps) {
                />
              ) : null}
  
@@ -341,7 +381,7 @@ index 43b91ff6..8a5bceeb 100644
                <>
                  <BranchRestoreConfirmHost
                    threadKey={activeThreadKey}
-@@ -4790,7 +4811,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4790,7 +4819,7 @@ export default function ChatView(props: ChatViewProps) {
          onConfirm={onConfirmRevertStable}
        />
        {embedded ? null : <LinkPullRequestDialogHost />}
@@ -446,18 +486,20 @@ index 1f629dfe..bd168be4 100644
    );
  }
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 40a4e252..06cf266b 100644
+index 40a4e252..0bad0b21 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -274,6 +274,7 @@ import {
+@@ -274,6 +274,9 @@ import {
    type ExpandedImagePreview,
  } from "./ExpandedImagePreview";
  import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
 +import { draftSource, isNostreka } from "../../nostreka";
++import { serverEnvironment } from "../../state/server";
++import { useAtomCommand } from "../../state/use-atom-command";
  import {
    getComposerPromptLengthValidationMessage,
    getComposerSubmissionValidationMessage,
-@@ -445,6 +446,7 @@ export interface ChatComposerHandle {
+@@ -445,6 +448,7 @@ export interface ChatComposerHandle {
      selectedModelSelection: ModelSelection;
      multipleModelSelections: ReadonlyArray<ModelSelection> | null;
      providerAvailable: boolean;
@@ -465,7 +507,90 @@ index 40a4e252..06cf266b 100644
      selectedProvider: ProviderDriverKind;
      selectedModel: string;
      selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
-@@ -1176,6 +1178,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -514,6 +518,7 @@ export interface ChatComposerProps {
+ 
+   lockedProvider: ProviderDriverKind | null;
+   providerStatuses: ServerProvider[];
++  draftCodex?: ServerProvider | undefined;
+   providerCatalogKnown: boolean;
+   activeProjectDefaultModelSelection: ModelSelection | null | undefined;
+   activeThreadModelSelection: ModelSelection | null | undefined;
+@@ -682,6 +687,74 @@ function createComposerCitationVoiceDraft(input: {
+   };
+ }
+ 
++function CodexSetup({
++  provider,
++  environmentId,
++}: {
++  provider: ServerProvider | undefined;
++  environmentId: EnvironmentId;
++}) {
++  const refresh = useAtomCommand(serverEnvironment.refreshProviders, {
++    reportFailure: false,
++    reportDefect: false,
++  });
++  const [check, setCheck] = useState<"idle" | "checking" | "checked" | "failed">("idle");
++  if (!provider) {
++    return (
++      <span>
++        <T>Codex is disabled on this host</T>
++      </span>
++    );
++  }
++  const instanceId = provider.instanceId;
++  async function checkAgain() {
++    setCheck("checking");
++    const result = await refresh({ environmentId, input: { instanceId, fresh: true } });
++    setCheck(result._tag === "Success" ? "checked" : "failed");
++  }
++  return (
++    <details className="text-sm">
++      <summary className="cursor-pointer font-medium text-foreground">
++        <T>Set up Codex</T>
++      </summary>
++      <div className="mt-2 space-y-2 leading-relaxed">
++        {provider.auth.status === "authenticated" && provider.installed ? (
++          <p>
++            <T>Codex is signed in but unavailable for supervised work on this host.</T>
++          </p>
++        ) : (
++          <p>
++            {!provider.installed && (
++              <>
++                <T>Install the Codex CLI on this computer.</T>{" "}
++              </>
++            )}
++            <T>
++              Run <code className="select-all rounded bg-muted px-1 py-0.5">codex login</code> in a
++              terminal, then check again. Your draft stays here.
++            </T>
++          </p>
++        )}
++        <div className="flex flex-wrap items-center gap-3">
++          <Button
++            type="button"
++            size="sm"
++            variant="outline"
++            onClick={checkAgain}
++            disabled={check === "checking"}
++          >
++            {check === "checking" ? <T>Checking…</T> : <T>Check again</T>}
++          </Button>
++          <span role="status">
++            {check === "failed" && <T>Could not reach this host.</T>}
++            {check === "checked" && <T>Codex is still unavailable.</T>}
++          </span>
++        </div>
++      </div>
++    </details>
++  );
++}
++
+ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
+   const gt = useGT();
+   const m = useMessages();
+@@ -1176,6 +1249,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    });
    const noProviderAvailable =
      selectedProviderEntry === undefined && multipleModelSelections === null;
@@ -475,7 +600,16 @@ index 40a4e252..06cf266b 100644
    const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
    const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
    const providerSetupInstanceId = noProviderAvailable
-@@ -3150,7 +3155,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2852,7 +2928,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   useLayoutEffect(() => {
+     submitComposerRef.current = (mode, intent, options) =>
+       submitComposerStable(undefined, mode, intent, options);
+-  }, [submitComposerStable]);
++  }, [submitComposerRef, submitComposerStable]);
+   useDictationSubmissionShortcut({
+     enabled: voiceInputActive && !speechInput.preparing,
+     formRef: composerFormRef,
+@@ -3150,7 +3226,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      : composerControlsCollapsed
        ? 0
        : expandedControlsIconOnlyBlockCount;
@@ -484,7 +618,7 @@ index 40a4e252..06cf266b 100644
      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
        <ComposerControlsBar
          environmentId={environmentId}
-@@ -4255,6 +4260,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4255,6 +4331,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
          });
        },
        getSendContext: () => ({
@@ -492,7 +626,7 @@ index 40a4e252..06cf266b 100644
          answeringPendingUserInput: activePendingProgress !== null,
          shownPendingApprovalIds: pendingApprovals
            .map((approval) => approval.requestId)
-@@ -4318,6 +4324,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4318,6 +4395,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        addComposerAttachments,
        stageComposerAttachments,
        fileStagingLimit,
@@ -501,7 +635,7 @@ index 40a4e252..06cf266b 100644
        gt,
        addComposerFoldersStable,
        canInsertComposerText,
-@@ -4760,6 +4768,33 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4760,6 +4839,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                  {/* The draft keeps its place and height under the level row; only its text hides.
                      Opacity, not visibility: a hidden editor hands a thread switch's focus to Attach. */}
                  <div className={cn(dictationCoversDraft && "opacity-0")}>
@@ -516,6 +650,9 @@ index 40a4e252..06cf266b 100644
 +                          <T>Supervised</T>
 +                        </span>
 +                      </div>
++                      {showProviderUnavailable && (
++                        <CodexSetup provider={props.draftCodex} environmentId={environmentId} />
++                      )}
 +                      {source && (
 +                        <label className="flex cursor-pointer items-center gap-2 text-xs">
 +                          <input
@@ -535,7 +672,7 @@ index 40a4e252..06cf266b 100644
                    <ComposerContextActionsContext value={composerContextActions}>
                      <ComposerPromptEditor
                        draftKey={composerDraftTargetKey}
-@@ -4812,9 +4847,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4812,9 +4921,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                  : gt`Type your own answer, or leave this blank to use the selected option`
                              : projectSelectionRequired
                                ? gt`Choose a project above to start a thread`
@@ -1216,18 +1353,54 @@ index 5a8cdc93..1a633e85 100644
    };
  }
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 4ebff834..d85aaeff 100644
+index 4ebff834..29cfbffa 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -381,7 +381,7 @@ function bootstrapTitlePlugin(): Plugin {
-         hostedAppChannel: configuredHostedAppChannel,
-         development,
-       });
--      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
-+      const title = formatAppDisplayName({ baseName: "Nostreka", stageLabel });
-       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
-     },
+@@ -21,7 +21,6 @@ import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses
+ import { desktopFrontendPlugin } from "./vite/desktopFrontend";
+ import { tailwindPlugins } from "./vite/tailwind";
+ import { warmBundledDevPlugin } from "./vite/warmBundledDev";
+-import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
+ 
+ const repoEnv = loadRepoEnv();
+ Object.assign(process.env, repoEnv);
+@@ -365,28 +364,6 @@ function bundledDevStableNamesPlugin(): Plugin {
    };
+ }
+ 
+-// Stamps index.html's title with the name branding.ts resolves once the app
+-// loads, so a tab opens on the right channel instead of flashing another's.
+-// Desktop swaps in its injected branding from an inline script in index.html.
+-function bootstrapTitlePlugin(): Plugin {
+-  let development = false;
+-  return {
+-    name: "t3code:bootstrap-title",
+-    configResolved(config) {
+-      // The same flag Vite exposes to the app as import.meta.env.DEV.
+-      development = !config.isProduction;
+-    },
+-    transformIndexHtml(html) {
+-      const stageLabel = resolveWebAppStageLabel({
+-        hostedAppChannel: configuredHostedAppChannel,
+-        development,
+-      });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
+-      return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+-    },
+-  };
+-}
+-
+ // Allow Tailnet hosts for sharing; Tailscale-controlled DNS prevents attacker rebinding.
+ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
+   .split(",")
+@@ -408,7 +385,6 @@ export default defineConfig(({ command, mode }) => {
+     },
+     assetsInclude: ["**/*.wasm"],
+     plugins: [
+-      bootstrapTitlePlugin(),
+       devCompressionPlugin(),
+       desktopFrontendPlugin(),
+       chunkCycleGuardPlugin(),
 diff --git a/apps/web/src/components/chat/nostrekaSend.ts b/apps/web/src/components/chat/nostrekaSend.ts
 new file mode 100644
 index 00000000..72d17bf5

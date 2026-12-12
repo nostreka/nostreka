@@ -237,6 +237,13 @@ def main():
     for key in list(os.environ):
         if key.startswith("T3CODE_") or key == "VITE_DEV_SERVER_URL":
             del os.environ[key]
+    # Finder and desktop launchers often omit the Codex installer and Homebrew paths.
+    # Keep an explicit PATH first and allow a first-time install while the host is up.
+    search = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    for path in (str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"):
+        if path not in search:
+            search.append(path)
+    os.environ["PATH"] = os.pathsep.join(search)
     os.environ["T3CODE_TELEMETRY_ENABLED"] = "false"
     os.environ["T3CODE_HOME"] = str(home)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

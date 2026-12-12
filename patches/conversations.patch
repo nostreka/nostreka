@@ -170,7 +170,7 @@ index 97e77a1..427f425 100644
  
    /**
 diff --git a/src/zen/urlbar/moz.build b/src/zen/urlbar/moz.build
-index 6b9f3ee..95387a4 100644
+index 6b9f3ee..1c2a7d6 100644
 --- a/src/zen/urlbar/moz.build
 +++ b/src/zen/urlbar/moz.build
 @@ -3,6 +3,11 @@
@@ -178,8 +178,8 @@ index 6b9f3ee..95387a4 100644
  
  EXTRA_JS_MODULES += [
 +  "Nostreka.sys.mjs",
-+  "NostrekaHost.sys.mjs",
 +  "NostrekaConnect.sys.mjs",
++  "NostrekaHost.sys.mjs",
 +  "NostrekaSidebar.sys.mjs",
 +  "NostrekaSync.sys.mjs",
    "ZenSiteDataPanel.sys.mjs",

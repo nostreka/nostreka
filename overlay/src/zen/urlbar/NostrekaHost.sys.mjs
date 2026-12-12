@@ -167,6 +167,36 @@ async function verifyRemote(owner, access) {
   }
 }
 
+// An invitation carries a one-time host code in its own encrypted envelope.
+// A separate direct TLS exchange creates the receiving computer's session.
+async function pairingCommand(environmentId, revoke) {
+  if (!host.ready || host.environmentId !== environmentId)
+    throw new Error("Local host unavailable");
+  const child = await Subprocess.call({
+    command: "/usr/bin/python3",
+    arguments: ["-I", helper, "--pairing", home, binary, project],
+  });
+  await child.stdin.write(JSON.stringify({ environmentId, revoke }));
+  await child.stdin.close();
+  const response = await child.stdout.readString();
+  const { exitCode } = await child.wait();
+  if (exitCode !== 0 || !response) throw new Error("Local host declined pairing");
+  return JSON.parse(response);
+}
+
+export async function offerHost(address, name) {
+  const origin = httpsOrigin(address);
+  if (!host.ready) throw new Error("Local host unavailable");
+  const environmentId = await identify(origin, host.environmentId);
+  const { credential, tag } = await pairingCommand(environmentId);
+  return { origin, name, environmentId, credential, tag };
+}
+
+export async function withdrawHost(tag) {
+  if (!/^[a-f0-9]{32}$/.test(tag)) throw new Error("Unknown host session");
+  await pairingCommand(host.environmentId, tag);
+}
+
 function remote({ name, origin, environmentId, access }) {
   const owner = {
     name,

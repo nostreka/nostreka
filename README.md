@@ -5,7 +5,7 @@
 <p align="center">An open-source desktop browser for working with coding agents.</p>
 <p align="center">
   <a href="BUILDING.md">Build from source</a> ·
-  <a href="HOST.md">Local conversations</a> ·
+  <a href="HOST.md">Conversation hosts</a> ·
   <a href="connect/README.md">Sync computers</a> ·
   <a href="LICENSE">MPL 2.0</a>
 </p>

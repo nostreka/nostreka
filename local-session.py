@@ -174,16 +174,48 @@ class LocalHost:
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
         ))
 
-    def revoke(self, session_id):
+    def revoke(self, session_id, *, pairing=False):
         # The T3 revoke CLI trusts the recorded port. Use the same verified TCP
         # connection for the request instead. The browser never sees this authority.
         with closing(self.connect()) as connection:
             verify(connection, self.secret)
             admin = self.issue("--scope", "access:write", "--ttl", "10s")
-            request(connection, "/api/auth/clients/revoke",
-                    body=json.dumps({"sessionId": session_id}),
+            path, field = ("pairing-links", "id") if pairing else ("clients", "sessionId")
+            request(connection, f"/api/auth/{path}/revoke",
+                    body=json.dumps({field: session_id}),
                     headers={"Content-Type": "application/json",
                              "Authorization": "Bearer " + admin["token"]})
+
+    def pairing(self, host, command):
+        """One short-lived pairing key per approval. Only a public label is retained."""
+        if command.get("environmentId") != host["environmentId"]:
+            raise RuntimeError("The local host changed")
+
+        def auth(*args):
+            return json.loads(subprocess.check_output(
+                [self.binary, "auth", *args, "--base-dir", self.home, "--json"],
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+            ))
+
+        tag = command.get("revoke")
+        if tag is None:
+            tag = secrets.token_hex(16)
+            link = auth("pairing", "create", "--ttl", "5m", "--label", "Nostreka " + tag,
+                        "--scope", SCOPES[0], "--scope", SCOPES[1])
+            if set(link["scopes"]) != set(SCOPES):
+                raise RuntimeError("Unexpected pairing scopes")
+            return {"credential": link["credential"], "tag": tag}
+
+        if not isinstance(tag, str) or len(tag) != 32 or not all(c in "0123456789abcdef" for c in tag):
+            raise RuntimeError("Unknown device")
+        label = "Nostreka " + tag
+        for link in auth("pairing", "list"):
+            if link.get("label") == label:
+                self.revoke(link["id"], pairing=True)
+        for client in auth("session", "list"):
+            if client["client"].get("label") == label:
+                self.revoke(client["sessionId"])
+        return {"revoked": True}
 
     def reap_clients(self):
         # A dead monitor (or a dead server during revoke) leaves only a session ID.
@@ -227,10 +259,11 @@ class LocalHost:
 
 def main():
     headless = sys.argv[1:2] == ["--headless"]
+    pairing = sys.argv[1:2] == ["--pairing"]
     if not headless and not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1)):
         raise RuntimeError("This helper requires private browser pipes")
     os.umask(0o077)
-    args = sys.argv[2:] if headless else sys.argv[1:]
+    args = sys.argv[2:] if headless or pairing else sys.argv[1:]
     home, binary, project = (Path(arg).resolve() for arg in args)
     if not project.is_dir():
         raise RuntimeError("Expected a project directory")
@@ -260,6 +293,10 @@ def main():
                 "sidebarAutoSettleOnMerge": False,
             }))
         host = service.ensure()
+        if pairing:
+            command = json.loads(sys.stdin.buffer.read(2048))
+            json.dump(service.pairing(host, command), sys.stdout)
+            return
         service.reap_clients()
         if not headless:
             with process_exit(service.pid) as pidfd:

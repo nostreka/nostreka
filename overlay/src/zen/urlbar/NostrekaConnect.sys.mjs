@@ -176,15 +176,16 @@ export class Connect {
         await new Promise((resolve) => setTimeout(resolve, 1800));
         continue;
       }
-      const secret = await open(wrap, "invite/" + origin, response.box);
-      return Connect.#create(origin, access, secret);
+      const invite = await open(wrap, "invite/" + origin, response.box);
+      const client = await Connect.#create(origin, access, invite.secret);
+      return { client, offer: invite.offer };
     }
     throw new Error("Pairing expired.");
   }
 
-  async invite(code) {
+  async invite(code, offer) {
     const { ticket, wrap } = await invitation(this.origin, code);
-    const box = await seal(wrap, "invite/" + this.origin, this.#secret);
+    const box = await seal(wrap, "invite/" + this.origin, { secret: this.#secret, offer });
     await request(this.origin, "invite", this.#access, { ticket: await digest(ticket), box });
   }
 
@@ -229,6 +230,7 @@ export class Connect {
   async remove(device) {
     const { state, revision } = await this.read(0);
     delete state.devices[device];
+    if (state.approvals) delete state.approvals[device];
     const box = await seal(this.#key, "sidebar/" + (revision + 1), state);
     await request(this.origin, "remove", this.#access, { device, revision, box });
   }

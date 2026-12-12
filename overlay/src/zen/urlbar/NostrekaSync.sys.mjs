@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { addHost, offerHost, withdrawHost } from "./NostrekaHost.sys.mjs";
 import { Connect } from "./NostrekaConnect.sys.mjs";
 import {
   apply,
@@ -36,6 +37,7 @@ class SidebarSync {
   #stopping = false;
 
   status = "off";
+  pairingError = false;
 
   get connected() {
     return !!this.#client;
@@ -52,7 +54,12 @@ class SidebarSync {
   get devices() {
     return Object.entries(this.#latest?.state.devices || {})
       .filter(([id, name]) => /^[\w-]{43}$/.test(id) && typeof name === "string")
-      .map(([id, name]) => ({ id, name, here: id === this.#client.id }));
+      .map(([id, name]) => ({
+        id,
+        name,
+        here: id === this.#client.id,
+        shared: !!this.#local.issued?.[id],
+      }));
   }
 
   #status(status) {
@@ -110,18 +117,35 @@ class SidebarSync {
     await this.#loading;
     if (this.status !== "off") throw new Error("Already connected");
     const name = deviceName(label);
-    const client = await Connect.join(server, code, signal);
+    const { client, offer } = await Connect.join(server, code, signal);
     const local = { name, items: {}, revision: 0 };
+    if (offer) local.approval = { by: offer.by, tag: offer.tag };
     await client.save(local);
     this.#activate(client, local);
+    if (offer) {
+      try {
+        await addHost(offer.origin, offer.name, offer.credential, offer.environmentId);
+      } catch {
+        this.pairingError = true;
+        this.#status(this.status);
+      }
+    }
   }
 
-  invite(code) {
-    return this.#client.invite(code);
+  async invite(code, address) {
+    const offer = address
+      ? { ...(await offerHost(address, this.name)), by: this.#client.id }
+      : undefined;
+    return this.#client.invite(code, offer);
   }
 
   async remove(id) {
     if (id === this.#client.id) throw new Error("Choose another device.");
+    const tag = this.#local.issued?.[id];
+    if (tag) {
+      await withdrawHost(tag);
+      delete this.#local.issued[id];
+    }
     await this.#client.remove(id);
     this.changed();
   }
@@ -132,6 +156,7 @@ class SidebarSync {
     clearTimeout(this.#timer);
     try {
       await this.#working?.catch(() => {});
+      for (const tag of Object.values(this.#local.issued || {})) await withdrawHost(tag);
       // The service won't revoke the only device that can recover this sidebar.
       if (this.status !== "denied") await this.#client.remove(this.#client.id);
       await Connect.forget();
@@ -141,6 +166,7 @@ class SidebarSync {
       throw error;
     }
     this.#client = this.#local = this.#latest = null;
+    this.pairingError = false;
     this.#stopping = false;
     this.#status("off");
   }
@@ -208,7 +234,20 @@ class SidebarSync {
     const fresh = this.#local.revision === 0 && isEmpty(current);
     const items = merge(this.#local.items, fresh ? {} : current, state.items);
     const devices = { ...state.devices, [this.#client.id]: this.name };
-    const next = { items, devices };
+    // The label links a paired device to the session its host issued. It
+    // cannot authenticate to that host. Never sync a code, session or route.
+    const approvals = { ...state.approvals };
+    if (this.#local.approval) approvals[this.#client.id] = this.#local.approval;
+    const issued = {};
+    for (const [id, approval] of Object.entries(approvals)) {
+      if (!devices[id]) delete approvals[id];
+      else if (approval.by === this.#client.id && /^[a-f0-9]{32}$/.test(approval.tag))
+        issued[id] = approval.tag;
+    }
+    for (const [id, tag] of Object.entries(this.#local.issued || {})) {
+      if (issued[id] !== tag) await withdrawHost(tag);
+    }
+    const next = { items, devices, ...(Object.keys(approvals).length && { approvals }) };
     if (!same(next, state)) {
       await this.#client.write(revision, next);
       this.#latest = { state: next, revision: revision + 1 };
@@ -225,7 +264,7 @@ class SidebarSync {
         return;
       }
       const baseline = await apply(items, current, fresh);
-      const local = { name: this.name, items: baseline, revision: this.#latest.revision };
+      const local = { ...this.#local, items: baseline, revision: this.#latest.revision, issued };
       if (!same(local, this.#local)) await this.#client.save(local);
       this.#local = local;
       this.#status("ready");

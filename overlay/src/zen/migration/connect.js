@@ -57,7 +57,10 @@ window.addEventListener(
           remove.addEventListener("click", () => {
             if (
               window.confirm(
-                "Remove " + device.name + " from sidebar sync? It keeps its local tabs."
+                "Remove " +
+                  device.name +
+                  " from sidebar sync? It keeps its local tabs." +
+                  (device.shared ? " This also revokes its access to agents on this host." : "")
               )
             ) {
               run(remove, () => sync.remove(device.id));
@@ -70,7 +73,12 @@ window.addEventListener(
       get("add").hidden = sync.status === "denied";
       get("disconnect").hidden = devices.length < 2 && sync.status !== "denied";
       get("next").disabled = sync.status === "locked";
-      show(messages[sync.status]);
+      show(
+        sync.pairingError
+          ? "Sidebar paired. The host didn’t connect. Check its address and add it under Conversation hosts with a new key."
+          : messages[sync.status],
+        sync.pairingError
+      );
     }
     async function run(button, action) {
       button.disabled = true;
@@ -121,7 +129,13 @@ window.addEventListener(
         const code = get("pair").value;
         if (code.replace(/[-\s]/g, "").length !== 24)
           return show("Enter all four groups of the code.", true);
-        await sync.invite(code);
+        const share = get("shareHost").checked;
+        const address = get("shareOrigin").value.trim();
+        if (share && !address) return show("Enter this host’s HTTPS address.", true);
+        show(share ? "Checking this host…" : "Approving…");
+        await sync.invite(code, share ? address : undefined);
+        get("shareHost").checked = false;
+        get("hostOffer").hidden = true;
         get("pair").value = "";
         show("Approved. Waiting for the new computer…");
       })
@@ -144,7 +158,12 @@ window.addEventListener(
       return item;
     }
 
+    get("shareHost").addEventListener("change", () => {
+      get("hostOffer").hidden = !get("shareHost").checked;
+    });
     function refreshHosts() {
+      get("includeHost").hidden = !Hosts.host.enabled;
+      get("shareHost").disabled = !Hosts.host.ready;
       const list = get("servers");
       list.replaceChildren();
       for (const owner of Hosts.allHosts()) {
@@ -248,6 +267,7 @@ window.addEventListener(
       }
     });
     Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
+    refreshHosts();
     showHosts(window.arguments?.[0]?.hosts === true);
     Services.obs.addObserver(update, statusTopic);
     window.addEventListener(

@@ -1,4 +1,4 @@
-# Local conversations
+# Conversation hosts
 
 The [combined package](BUILDING.md#combined-package) starts a separate Seszat process when the browser opens. Closing the browser disconnects that client. The host can keep working with no windows open. The next launch reconnects to the same host. Normal browsing works without a host or an AI account.
 
@@ -9,6 +9,17 @@ Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows 
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. Run `codex login` there if needed, then select **Check again** in the draft. Seszat uses the existing CLI sign-in. The host checks the launcher's PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. No message is sent until you choose Send.
 
 While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again. A result opens in a separate sandboxed page. Search by title for the latest saved version. The message that created a version always links to that version.
+
+## Connect to another host
+
+Open **Tools → Connected computers → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
+
+For remote access, use a dedicated HTTPS origin on a trusted network. Forward HTTP and WebSocket traffic to the loopback address printed by `./run.sh --headless /path/to/project`. Preserve the original Host header and WebSocket upgrade. Keep authorization headers, request bodies and query parameters out of proxy logs. Only connect to a trusted server because it supplies the conversation UI.
+
+- With [Connect](connect/README.md), the computer approving sidebar sync can include its own host in the same approval.
+- To pair a standalone host, choose **Add a host**. Enter the HTTPS origin and a one-time pairing key from that host. The host operator can create the key with `t3 auth pairing create --base-dir /path/to/host --ttl 5m --scope orchestration:read --scope orchestration:operate`. Keep the output private. Use the same Seszat build on both computers.
+
+The client checks the environment ID and protocol before exchanging the key and before reconnecting. It stores the remote session in `nostreka-hosts.json` using the browser profile’s secret decoder ring. A remote session lasts until expiry or revocation. To reconnect after expiry, add the same origin with a new pairing key. **Forget** clears the saved connection on this computer. Revoke a manually paired session on its host as well if the device may have been compromised.
 
 ## Storage and updates
 

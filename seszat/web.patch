@@ -1,8 +1,19 @@
 diff --git a/apps/web/index.html b/apps/web/index.html
-index 7f8be6fa..3dd96b05 100644
+index 7f8be6fa..44971cc9 100644
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
-@@ -439,6 +439,10 @@
+@@ -7,9 +7,7 @@
+       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+     />
+     <meta name="theme-color" content="#000000" />
+-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+-    <link rel="manifest" href="/manifest.webmanifest" />
++    <link rel="icon" href="/nostreka.svg" type="image/svg+xml" />
+     <script>
+       (() => {
+         const LIGHT_BACKGROUND = "#ffffff";
+@@ -439,6 +437,10 @@
          height: 96px;
        }
  
@@ -13,7 +24,7 @@ index 7f8be6fa..3dd96b05 100644
        #boot-shell-logo {
          width: 64px;
          height: 64px;
-@@ -688,6 +692,11 @@
+@@ -688,15 +690,20 @@
        // parses keeps Electron from reporting the web build's channel to the window first.
        const desktopDisplayName = window.desktopBridge?.getAppBranding?.()?.displayName;
        if (desktopDisplayName) document.title = desktopDisplayName;
@@ -24,7 +35,19 @@ index 7f8be6fa..3dd96b05 100644
 +      }
      </script>
      <!-- vite.config.ts stamps the web build's channel into this title. -->
-     <title>T3 Code</title>
+-    <title>T3 Code</title>
++    <title>Nostreka</title>
+   </head>
+   <body>
+     <div id="root">
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="Nostreka splash screen">
++          <img id="boot-shell-logo" src="/nostreka.svg" alt="Nostreka" />
+           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
+         </div>
+       </div>
 diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
 index a8c1dae0..ce5a0373 100644
 --- a/apps/web/src/appInit.tsx
@@ -82,8 +105,57 @@ index a8c1dae0..ce5a0373 100644
    startWorkspaceFocus(router);
    startBackgroundThreadAnnouncements(appAtomRegistry, router);
    startThreadVisitedMigration(appAtomRegistry);
+diff --git a/apps/web/src/bootstrap.ts b/apps/web/src/bootstrap.ts
+index bb68a57a..12ad8d69 100644
+--- a/apps/web/src/bootstrap.ts
++++ b/apps/web/src/bootstrap.ts
+@@ -1,4 +1,4 @@
+-import { showBootError } from "./lib/bootError";
++import { isNostreka } from "./nostreka";
+ import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
+ 
+ handleChunkLoadErrors();
+@@ -10,9 +10,19 @@ for (const name of ["dispose", "asyncDispose"] as const) {
+   }
+ }
+ 
+-// Shared dev chunks need the React refresh preamble first. Catch failures before React mounts.
+-export const boot = import("./main")
+-  .then(({ startup }) => startup)
+-  .catch((error: unknown) => {
+-    if (!chunkLoadState.reloadScheduled) showBootError(error);
+-  });
++function showMessage(text: string) {
++  delete document.documentElement.dataset.nostreka;
++  const message = document.getElementById("boot-shell-progress");
++  if (message) message.textContent = text;
++}
++
++// A loopback URL opened outside the browser is not a second application.
++export const boot = isNostreka
++  ? import("./main")
++      .then(({ startup }) => startup)
++      .catch(() => {
++        if (!chunkLoadState.reloadScheduled) {
++          showMessage("Could not load this conversation. Reload the tab to try again.");
++        }
++      })
++  : showMessage("Open this conversation from Nostreka’s tab bar.");
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index bf5b76f0..1545abe7 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -19,7 +19,7 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
+ export const HOSTED_APP_CHANNEL =
+   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
+ export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
+-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
++export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "Nostreka";
+ export const APP_STAGE_LABEL =
+   injectedDesktopAppBranding?.stageLabel ??
+   resolveWebAppStageLabel({
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 43b91ff6..2632401c 100644
+index 43b91ff6..8a5bceeb 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -1,4 +1,5 @@
@@ -208,6 +280,15 @@ index 43b91ff6..2632401c 100644
      settingsHydrated: clientSettingsHydrated,
      threadDetailLoading,
      runningTurnId: activeRunningTurnId,
+@@ -3391,7 +3410,7 @@ export default function ChatView(props: ChatViewProps) {
+         : serverConfig === null
+           ? gt`Side chats are not ready yet. Try again in a moment.`
+           : serverConfig.environment.capabilities.sideChats !== true
+-            ? gt`Update this environment's T3 Code server to use side chats.`
++            ? gt`Update this environment's Nostreka server to use side chats.`
+             : poppedOut
+               ? gt`Return to the main window to start a side chat.`
+               : sideChatsOffered && !isServerThread
 @@ -4004,13 +4023,14 @@ export default function ChatView(props: ChatViewProps) {
          data-chat-column
          style={
@@ -269,6 +350,24 @@ index 43b91ff6..2632401c 100644
          <ThreadHandoffFollower shell={activeThreadShell} />
        )}
        <ThreadVisitWatermark threadRef={routeThreadRef} />
+diff --git a/apps/web/src/components/T3Wordmark.tsx b/apps/web/src/components/T3Wordmark.tsx
+index d0882a5d..bbd34da4 100644
+--- a/apps/web/src/components/T3Wordmark.tsx
++++ b/apps/web/src/components/T3Wordmark.tsx
+@@ -2,11 +2,8 @@ import type { SVGProps } from "react";
+ 
+ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
+   return (
+-    <svg {...props} viewBox="15.5309 37 94.3941 56.96" xmlns="http://www.w3.org/2000/svg">
+-      <path
+-        d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"
+-        fill="currentColor"
+-      />
++    <svg {...props} viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
++      <image href="/nostreka.svg" width="100" height="100" />
+     </svg>
+   );
+ }
 diff --git a/apps/web/src/components/ThreadRouteView.tsx b/apps/web/src/components/ThreadRouteView.tsx
 index 1f629dfe..bd168be4 100644
 --- a/apps/web/src/components/ThreadRouteView.tsx
@@ -451,6 +550,67 @@ index 40a4e252..06cf266b 100644
                        }
                        placeholderSuffix={
                          offeredPromptSuggestion !== null ? (
+diff --git a/apps/web/src/components/chat/McpSignInAction.tsx b/apps/web/src/components/chat/McpSignInAction.tsx
+index 771f59cf..ae222026 100644
+--- a/apps/web/src/components/chat/McpSignInAction.tsx
++++ b/apps/web/src/components/chat/McpSignInAction.tsx
+@@ -96,7 +96,7 @@ export function McpSignInAction({
+           </InlineButton>
+           {canDismiss && settings != null && ownServer ? (
+             <InlineButton
+-              aria-label={gt`Turn off ${{ server }} for agents in T3 Code`}
++              aria-label={gt`Turn off ${{ server }} for agents in Nostreka`}
+               onClick={(event) => {
+                 event.stopPropagation();
+                 void writeAgentMcpServerOff(
+diff --git a/apps/web/src/components/chat/McpSignInCard.tsx b/apps/web/src/components/chat/McpSignInCard.tsx
+index efef2af4..32c82126 100644
+--- a/apps/web/src/components/chat/McpSignInCard.tsx
++++ b/apps/web/src/components/chat/McpSignInCard.tsx
+@@ -73,7 +73,7 @@ export function McpSignInCard({
+             <span className="truncate">
+               {signedIn
+                 ? gt`Signed in to ${{ server }}`
+-                : gt`${{ server }} needs a sign-in in T3 Code`}
++                : gt`${{ server }} needs a sign-in in Nostreka`}
+             </span>
+             {signedIn ? (
+               <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
+diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
+index 0ccaaa3e..46fcc4a4 100644
+--- a/apps/web/src/components/chat/QueuedRunsControl.tsx
++++ b/apps/web/src/components/chat/QueuedRunsControl.tsx
+@@ -633,7 +633,7 @@ function QueuedMessage(props: {
+     <>
+       {attribution === "t3code" ? (
+         <p className="me-1 text-2xs text-muted-foreground/70">
+-          <T>Sent by T3 Code</T>
++          <T>Sent by Nostreka</T>
+         </p>
+       ) : null}
+       {presentation?.guestName === undefined ? null : (
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index 1baff757..6e904d47 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -153,7 +153,7 @@ export function RightPanelSurfaceContent(props: {
+         return (
+           <PullRequestsUnavailableState
+             title={gt`Pull requests unavailable`}
+-            error={gt`Update this environment's T3 Code server to browse pull requests.`}
++            error={gt`Update this environment's Nostreka server to browse pull requests.`}
+           />
+         );
+       }
+@@ -215,7 +215,7 @@ export function RightPanelSurfaceContent(props: {
+         return (
+           <PullRequestsUnavailableState
+             title={gt`Issues unavailable`}
+-            error={gt`Update this environment's T3 Code server to browse issues.`}
++            error={gt`Update this environment's Nostreka server to browse issues.`}
+           />
+         );
+       }
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
 index 210c56e4..afe3a3e1 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
@@ -507,6 +667,19 @@ index 210c56e4..afe3a3e1 100644
    if (ctx.renderHtmlRender) {
      return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
    }
+diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+index 271e8467..02af4249 100644
+--- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
++++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+@@ -1037,7 +1037,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+           className="me-1 text-2xs text-muted-foreground/70"
+           data-user-message-attribution="t3code"
+         >
+-          <T>Sent by T3 Code</T>
++          <T>Sent by Nostreka</T>
+         </p>
+       ) : null}
+       {/* The row's heading already names the guest for screen readers. */}
 diff --git a/apps/web/src/components/chat/turnDetailAnnouncement.ts b/apps/web/src/components/chat/turnDetailAnnouncement.ts
 index 5887c740..52120a71 100644
 --- a/apps/web/src/components/chat/turnDetailAnnouncement.ts
@@ -1042,6 +1215,19 @@ index 5a8cdc93..1a633e85 100644
 +    return run(value, call);
    };
  }
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 4ebff834..d85aaeff 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -381,7 +381,7 @@ function bootstrapTitlePlugin(): Plugin {
+         hostedAppChannel: configuredHostedAppChannel,
+         development,
+       });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
++      const title = formatAppDisplayName({ baseName: "Nostreka", stageLabel });
+       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+     },
+   };
 diff --git a/apps/web/src/components/chat/nostrekaSend.ts b/apps/web/src/components/chat/nostrekaSend.ts
 new file mode 100644
 index 00000000..72d17bf5

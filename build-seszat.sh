@@ -4,18 +4,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 case "${1-}" in
-  ""|--prepare) ;;
-  *) echo "Usage: ./build-seszat.sh [--prepare]" >&2; exit 2 ;;
+  ""|--prepare|--package) ;;
+  *) echo "Usage: ./build-seszat.sh [--prepare|--package]" >&2; exit 2 ;;
 esac
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) node_package=node-linux-x64 ;;
-  Darwin-arm64) node_package=node-bin-darwin-arm64 ;;
+  Linux-x86_64) node_package=node-linux-x64; key=linux-x64; platform=linux ;;
+  Darwin-arm64) node_package=node-bin-darwin-arm64; key=darwin-arm64; platform=mac ;;
   *) echo "Unsupported build platform" >&2; exit 1 ;;
 esac
 
 revision=$(cat seszat/t3.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-src="$PWD/build/seszat"
+root=$PWD
+src="$root/build/seszat"
 if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"
 fi
@@ -38,7 +39,10 @@ tools="$PWD/build/node-tools"
 npm install --prefix "$tools" --no-fund --no-audit --ignore-scripts --no-save \
   "$node_package@26.14.0" pnpm@12.26.0
 node_dir="$tools/node_modules/$node_package/bin"
-export PATH="$node_dir:$tools/node_modules/.bin:$PATH"
+export PATH="$node_dir:$tools/node_modules/.bin:$src/node_modules/.bin:$PATH"
+# Build a local host, independent of any parent T3 development environment.
+unset "${!T3CODE_@}" "${!VITE_@}" APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+export APP_VERSION="0.1.16+nostreka.${revision:0:10}"
 export CI=1 VITE_PLUS_TELEMETRY_DISABLED=1 HUSKY=0
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 cd "$src"
@@ -48,7 +52,12 @@ if [[ "${1-}" == --prepare ]]; then
   exit 0
 fi
 pnpm --filter @t3tools/web run build
-(cd apps/server && node scripts/cli.ts build)
+(cd apps/server && node --run build:bundle)
+# Ship the conversation view with our own icon and no upstream app links or manifest.
+client=apps/server/dist/client
+mkdir -p "$client"
+cp -R apps/web/dist/{assets,index.html,epub-preview.html,third-party-licenses.json} "$client/"
+cp "$root/overlay/nostreka/nostreka.svg" "$client/"
 test -s apps/server/dist/bin.mjs
 test -s apps/server/dist/client/index.html
 {
@@ -57,3 +66,15 @@ test -s apps/server/dist/client/index.html
 } > t3
 chmod +x t3
 echo "Built $src/t3"
+
+if [[ "${1-}" == --package ]]; then
+  node apps/server/scripts/cli.ts build-exe
+  cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+  monitor="apps/server/dist/resource-monitor/$key"
+  mkdir -p "$monitor"
+  cp native/resource-monitor/target/release/t3-resource-monitor "$monitor/"
+  output="$root/build/archives"
+  node scripts/build-cli-archive.ts --platform "$platform" --arch "${key#*-}" \
+    --system-libatomic --version "$APP_VERSION" --output-dir "$output"
+  mv "$output/t3-$APP_VERSION-$key.tar.gz" "$output/seszat-$key.tar.gz"
+fi

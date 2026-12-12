@@ -448,7 +448,13 @@ function showWork(owner, thread) {
   const win = Array.from(windows).find((w) => !w.closed);
   if (win) {
     const url = owner.origin + route(owner, thread.id) + "?nostreka=1";
-    const tab = win.gBrowser.addTrustedTab(url, { createLazyBrowser: true, skipAnimation: true });
+    const tab = win.gBrowser.addTrustedTab(url, {
+      createLazyBrowser: true,
+      inBackground: true,
+      skipAnimation: true,
+    });
+    // Zen assigns a Space on TabBrowserInserted. A lazy job can sync before its first visit.
+    tab.setAttribute("zen-workspace-id", win.gZenWorkspaces.activeWorkspace);
     remember(tab, { environmentId: owner.environmentId, threadId: thread.id });
   }
 }

@@ -705,7 +705,7 @@ index 6fde79ab..8b5a479f 100644
 +  };
  }
 diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
-index eda74bc6..8eced961 100644
+index eda74bc6..aef64c17 100644
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
 @@ -1,3 +1,5 @@
@@ -714,7 +714,7 @@ index eda74bc6..8eced961 100644
  import {
    composerFileAttachmentMimeType,
    composerImageDedupKey,
-@@ -131,8 +133,39 @@ type ComposerPersistState =
+@@ -131,8 +133,50 @@ type ComposerPersistState =
    | { capturedState: ComposerDraftStoreState }
    | PersistedComposerDraftStoreState;
  
@@ -735,20 +735,31 @@ index eda74bc6..8eced961 100644
 +    : null;
 +}
 +
-+if (isNostreka) {
++// Reading a pasted localhost URL must never consume the draft of a real conversation.
++let connectedView = false;
++export async function restoreNostrekaDraft() {
++  if (connectedView) return;
++  connectedView = true;
 +  try {
 +    const prefix = closedDraftPrefix();
-+    if (prefix && !sessionStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)) {
-+      const key = Object.keys(localStorage)
-+        .filter((key) => key.startsWith(prefix))
-+        .sort()
-+        .at(-1);
-+      const saved = key && localStorage.getItem(key);
-+      if (key && saved) {
-+        sessionStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, saved);
-+        localStorage.removeItem(key);
-+      }
++    if (!prefix) return;
++    const keys = Object.keys(localStorage)
++      .filter((key) => key.startsWith(prefix))
++      .sort();
++    const current = sessionStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
++    if (current) {
++      // Undo Close Tab restores sessionStorage as well as the URL.
++      const duplicate = keys.find((key) => localStorage.getItem(key) === current);
++      if (duplicate) localStorage.removeItem(duplicate);
++      return;
 +    }
++    const key = keys.at(-1);
++    const saved = key && localStorage.getItem(key);
++    if (!key || !saved) return;
++    sessionStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, saved);
++    await composerDraftStore.persist.rehydrate();
++    composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.getState());
++    localStorage.removeItem(key);
 +  } catch {
 +    // The tab still has its own composer if persistent storage is unavailable.
 +  }
@@ -756,7 +767,7 @@ index eda74bc6..8eced961 100644
  
  interface ComposerDraftWrite {
    readonly text: string;
-@@ -269,6 +302,23 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
+@@ -269,6 +313,23 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
    window.addEventListener("beforeunload", () => {
      composerDebouncedStorage.flush();
    });
@@ -764,7 +775,7 @@ index eda74bc6..8eced961 100644
 +    window.addEventListener("pagehide", (event) => {
 +      composerDebouncedStorage.flush();
 +      const prefix = closedDraftPrefix();
-+      if (!prefix || event.persisted) return;
++      if (!connectedView || !prefix || event.persisted) return;
 +      try {
 +        const saved = sessionStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
 +        const drafts = readStoredComposerDraftState()?.draftsByThreadKey;
@@ -780,7 +791,7 @@ index eda74bc6..8eced961 100644
  }
  
  export const PersistedComposerImageAttachment = Schema.Struct({
-@@ -2693,6 +2743,12 @@ function readPersistedAttachmentIdsFromStorage(threadKey: string): string[] {
+@@ -2693,6 +2754,12 @@ function readPersistedAttachmentIdsFromStorage(threadKey: string): string[] {
      return [];
    }
    try {
@@ -815,19 +826,28 @@ index caff44fe..0202b2c0 100644
      defaultPreload: "intent",
    });
 diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
-index 7f809d5f..ceeddaec 100644
+index 7f809d5f..9d93e701 100644
 --- a/apps/web/src/routes/__root.tsx
 +++ b/apps/web/src/routes/__root.tsx
-@@ -15,6 +15,8 @@ import { CheckIcon, CopyIcon } from "lucide-react";
+@@ -15,6 +15,9 @@ import { CheckIcon, CopyIcon } from "lucide-react";
  import { useEffect, useEffectEvent, useRef, useState } from "react";
  
  import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 +import { isNostreka } from "../nostreka";
++import { restoreNostrekaDraft } from "../composerDraftStore";
 +import { SidebarProvider } from "../components/ui/sidebar";
  import { AppSidebarLayout } from "../components/AppSidebarLayout";
  import { CommandPalette } from "../components/CommandPalette";
  import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
-@@ -181,6 +183,22 @@ function RootRouteBranch() {
+@@ -107,6 +110,7 @@ export const Route = createRootRoute({
+ 
+     const authGateState = await resolveInitialServerAuthGateState();
+     if (authGateState.status === "authenticated") {
++      if (isNostreka) await restoreNostrekaDraft();
+       // Idempotent, so every navigation can ask for it.
+       void configureClientTracing();
+     }
+@@ -181,6 +185,22 @@ function RootRouteBranch() {
      authGateState.status === "hosted-static",
    );
  

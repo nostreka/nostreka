@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/htmlRender/HtmlRender.ts b/apps/server/src/htmlRender/HtmlRender.ts
-index e0264945..7e355aad 100644
+index e0264945..2b806731 100644
 --- a/apps/server/src/htmlRender/HtmlRender.ts
 +++ b/apps/server/src/htmlRender/HtmlRender.ts
 @@ -8,7 +8,6 @@ import {
@@ -32,7 +32,7 @@ index e0264945..7e355aad 100644
          readonly height: number;
          readonly localImages: boolean;
        },
-@@ -494,12 +497,32 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
+@@ -494,11 +497,32 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
  const MIN_PREVIEW_WIDTH = 240;
  const MAX_PREVIEW_WIDTH = 1_600;
  const MAX_CONCURRENT_BROWSERS = 2;
@@ -40,18 +40,19 @@ index e0264945..7e355aad 100644
  
 -const MEASURE_FRAGMENT = htmlRenderThemeFragment(
 -  htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS),
-+const decodeFiles = Schema.decodeUnknownEffect(
-+  Schema.fromJsonString(
-+    Schema.Array(
-+      Schema.Struct({
-+        threadId: Schema.String,
-+        title: Schema.String,
-+        versions: Schema.NonEmptyArray(Schema.String),
-+      }),
-+    ),
++const FileIndex = Schema.fromJsonString(
++  Schema.Array(
++    Schema.Struct({
++      threadId: Schema.String,
++      title: Schema.String,
++      versions: Schema.NonEmptyArray(Schema.String),
++    }),
 +  ),
  );
- 
++const isStoreError = Schema.is(HtmlRenderStoreError);
++const decodeFiles = Schema.decodeEffect(FileIndex);
++const encodeFiles = Schema.encodeEffect(FileIndex);
++
 +const escapeMarkup = (s: string) =>
 +  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 +
@@ -64,11 +65,10 @@ index e0264945..7e355aad 100644
 +<style>body{margin:0}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
 +<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${escapeMarkup(title)}" srcdoc="${escapeMarkup(html)}"></iframe>`;
 +}
-+
+ 
  const make = Effect.gen(function* () {
    const fileSystem = yield* FileSystem.FileSystem;
-   const path = yield* Path.Path;
-@@ -542,36 +565,51 @@ const make = Effect.gen(function* () {
+@@ -542,36 +566,52 @@ const make = Effect.gen(function* () {
        ),
      );
  
@@ -124,9 +124,10 @@ index e0264945..7e355aad 100644
 +        }
 +        entries[previous] = { threadId, title, versions: [...entry.versions, attachmentId] };
 +      }
++      const encoded = yield* encodeFiles(entries);
 +      const saved = path.join(files, `${attachmentId}.html`);
 +      yield* fileSystem.writeFileString(saved, isolatedPage(title, html), { flag: "wx" });
-+      yield* fileSystem.writeFileString(index + ".tmp", JSON.stringify(entries)).pipe(
++      yield* fileSystem.writeFileString(index + ".tmp", encoded).pipe(
 +        Effect.andThen(fileSystem.rename(index + ".tmp", index)),
 +        Effect.onError(() => fileSystem.remove(saved, { force: true }).pipe(Effect.ignore)),
        );
@@ -142,13 +143,13 @@ index e0264945..7e355aad 100644
 +        .withPermits(1)(effect)
 +        .pipe(
 +          Effect.mapError((cause) =>
-+            cause instanceof HtmlRenderStoreError ? cause : new HtmlRenderStoreError({ cause }),
++            isStoreError(cause) ? cause : new HtmlRenderStoreError({ cause }),
 +          ),
 +        ),
    );
  
    const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
-@@ -640,6 +678,7 @@ const make = Effect.gen(function* () {
+@@ -640,6 +680,7 @@ const make = Effect.gen(function* () {
      input: HtmlRenderSource & {
        readonly threadId: ThreadId;
        readonly title: string;
@@ -156,7 +157,15 @@ index e0264945..7e355aad 100644
        readonly height: number;
        readonly localImages: boolean;
      },
-@@ -665,13 +704,8 @@ const make = Effect.gen(function* () {
+@@ -658,20 +699,14 @@ const make = Effect.gen(function* () {
+     if (attachmentId === null || filePath === null) {
+       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
+     }
+-    const baseReference: HtmlRenderReference = {
++    const reference: HtmlRenderReference = {
+       attachmentId,
+       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
+       height: clampHtmlRenderHeight(input.height),
      };
      return yield* fileSystem.writeFileString(filePath, html).pipe(
        Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
@@ -168,11 +177,10 @@ index e0264945..7e355aad 100644
 -          ...(heights === undefined ? {} : { heights }),
 -        };
 +      Effect.andThen(() => {
-+        const reference = baseReference;
          return mcpSessions
            .recordHtmlRender(
              input.threadId,
-@@ -683,9 +717,13 @@ const make = Effect.gen(function* () {
+@@ -683,14 +718,18 @@ const make = Effect.gen(function* () {
              },
              reference,
            )
@@ -188,6 +196,12 @@ index e0264945..7e355aad 100644
        Effect.onError(() =>
          Effect.all(
            [
+             fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore),
+-            mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
++            mcpSessions.takeHtmlRender(input.threadId, input, reference).pipe(Effect.ignore),
+           ],
+           { discard: true },
+         ),
 diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
 index e1a10919..8e0c1821 100644
 --- a/apps/server/src/mcp/McpHttpServer.ts

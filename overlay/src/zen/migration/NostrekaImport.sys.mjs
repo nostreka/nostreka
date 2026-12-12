@@ -2,7 +2,7 @@
 
 import { PlacesUtils } from "resource://gre/modules/PlacesUtils.sys.mjs";
 import { Sqlite } from "resource://gre/modules/Sqlite.sys.mjs";
-import { ZenMigrationUtils } from "resource:///modules/zen/ZenMigrationUtils.sys.mjs";
+import { apply, collect, isEmpty, project } from "resource:///modules/NostrekaSidebar.sys.mjs";
 
 const { bookmarks, history } = PlacesUtils;
 
@@ -64,50 +64,71 @@ function webAddress(text) {
 }
 
 function readSidebar(session) {
-  // Only destinations and labels cross profiles. Never restore session-store objects.
-  const bySpace = new Map();
-  for (const space of session.spaces) {
-    if (typeof space.uuid !== "string") {
-      continue;
-    }
-    bySpace.set(space.uuid, {
-      title: (typeof space.name === "string" && space.name.trim()) || "Space",
-      icon: typeof space.icon === "string" && space.icon.length <= 16 ? space.icon : null,
-      items: [],
-      tabs: [],
-    });
+  // Retain relationships within this import only. A matching id in the destination
+  // profile must never turn an import into an update of one of its existing tabs.
+  const ids = new Map();
+  const newId = () => `${Date.now()}-${Services.uuid.generateUUID().toString().slice(1, -1)}`;
+  function fresh(id) {
+    if (!id) return null;
+    if (!ids.has(id)) ids.set(id, newId());
+    return ids.get(id);
   }
-  const spaces = [...bySpace.values()];
-  const favorites = [];
-  let pinned = 0,
-    ordinary = 0;
+  const spaces = session.spaces
+    .filter((space) => space.uuid)
+    .map(({ uuid, name, icon, theme }) => {
+      ids.set(uuid, Services.uuid.generateUUID().toString());
+      return { uuid: ids.get(uuid), name: name || "Space", icon, theme };
+    });
+  const workspaceIds = new Set(spaces.map((s) => s.uuid));
+  const folders = (session.folders || [])
+    .filter((folder) => !folder.isLiveFolder && folder.id)
+    .map((folder) => ({
+      id: fresh(folder.id),
+      parentId: fresh(folder.parentId),
+      workspaceId: fresh(folder.workspaceId),
+      name: folder.name,
+      userIcon: folder.userIcon,
+      splitViewGroup: !!folder.splitViewGroup,
+    }));
+  const splitViewData = (session.splitViewData || []).map((group) => ({
+    groupId: fresh(group.groupId),
+    gridType: group.gridType,
+    tabs: group.tabs.map(fresh),
+  }));
+  const tabs = [];
   for (const tab of session.tabs) {
-    if (tab.zenIsEmpty || tab.zenIsGlance || tab.isPrivate) {
-      continue;
-    }
+    if (tab.zenIsEmpty || tab.zenIsGlance || tab.isPrivate || tab.zenLiveFolderItemId) continue;
     const entry =
       (tab.pinned && tab._zenPinnedInitialState?.entry) || tab.entries?.[(tab.index || 1) - 1];
     const url = webAddress(entry?.url);
-    if (!url) {
-      continue;
-    }
-    const renamed = typeof tab.zenStaticLabel === "string" && !!tab.zenStaticLabel;
-    const title = renamed
-      ? tab.zenStaticLabel
-      : (typeof entry.title === "string" && entry.title) || url;
-    const item = { type: "tab", url, title, renamed };
-    const space = bySpace.get(tab.zenWorkspace) ?? spaces[0];
-    if (tab.zenEssential) {
-      favorites.push(item);
-    } else if (space && tab.pinned) {
-      space.items.push(item);
-      pinned++;
-    } else if (space) {
-      space.tabs.push(item);
-      ordinary++;
-    }
+    if (!url) continue;
+    const workspace = ids.get(tab.zenWorkspace);
+    tabs.push({
+      zenSyncId: fresh(tab.zenSyncId || tab.zenPinnedId) || newId(),
+      zenWorkspace: workspaceIds.has(workspace) ? workspace : spaces[0]?.uuid,
+      zenEssential: !!tab.zenEssential,
+      pinned: !!tab.pinned,
+      zenStaticLabel: tab.zenStaticLabel,
+      groupId: fresh(tab.groupId),
+      entries: [{ url, title: entry.title || url }],
+    });
   }
-  return { spaces, favorites, pinned, ordinary };
+  const items = project({ tabs, spaces, folders, splitViewData }, { importing: true });
+  const records = Object.values(items).filter(Boolean);
+  const count = (kind) => records.filter((item) => item.kind === kind).length;
+  const favorites = items.layout.data.essentialTabs.length;
+  const pinned = records.filter(
+    ({ kind, data }) => kind === "tab" && data.pinned && !data.essential
+  ).length;
+  return {
+    items,
+    spaces: spaces.length,
+    favorites,
+    pinned,
+    ordinary: count("tab") - pinned - favorites,
+    folders: count("folder"),
+    splits: count("split"),
+  };
 }
 
 async function readBookmarks(db) {
@@ -243,14 +264,16 @@ export async function inspectProfile(dir) {
   return result;
 }
 
-export async function importProfile(win, data, selected) {
+export async function importProfile(data, selected) {
   if (selected.sidebar && data.sidebar) {
-    const spaces = win.gZenWorkspaces;
-    const reuseActive =
-      spaces.getWorkspaces().length === 1 &&
-      spaces.getActiveWorkspaceFromCache()?.name === "Space" &&
-      !spaces.allStoredTabs.some((tab) => !tab.hasAttribute("zen-empty-tab"));
-    await ZenMigrationUtils.applyArcSidebar(data.sidebar, win, { reuseActive });
+    const local = await collect();
+    const items = data.sidebar.items;
+    if (!isEmpty(local)) {
+      const layout = items.layout.data;
+      layout.spaces = [...local.layout.data.spaces, ...layout.spaces];
+      layout.essentialTabs = [...local.layout.data.essentialTabs, ...layout.essentialTabs];
+    }
+    await apply(items, local, true);
   }
   if (selected.bookmarks && data.bookmarks) {
     for (const tree of data.bookmarks.trees) {

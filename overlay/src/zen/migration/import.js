@@ -54,18 +54,22 @@ window.addEventListener(
         const pages = plan.history?.length ?? 0;
         get("layout").textContent = sidebar
           ? [
-              sidebar.spaces.length === 1 ? "1 Space" : sidebar.spaces.length + " Spaces",
-              sidebar.favorites.length === 1
-                ? "1 Essential"
-                : sidebar.favorites.length + " Essentials",
+              sidebar.spaces === 1 ? "1 Space" : sidebar.spaces + " Spaces",
+              sidebar.favorites === 1 ? "1 Essential" : sidebar.favorites + " Essentials",
               sidebar.pinned + " pinned",
               sidebar.ordinary === 1 ? "1 tab" : sidebar.ordinary + " tabs",
+              ...(sidebar.folders
+                ? [sidebar.folders === 1 ? "1 folder" : sidebar.folders + " folders"]
+                : []),
+              ...(sidebar.splits
+                ? [sidebar.splits === 1 ? "1 split" : sidebar.splits + " splits"]
+                : []),
             ].join(" · ")
           : "No saved Zen sidebar";
         get("links").textContent = count.toLocaleString();
         get("pages").textContent = pages.toLocaleString();
         const available = {
-          sidebar: sidebar?.spaces.length || sidebar?.favorites.length,
+          sidebar: sidebar?.spaces || sidebar?.favorites,
           bookmarks: count,
           history: pages,
         };
@@ -111,7 +115,7 @@ window.addEventListener(
       accept.disabled = dialog.getButton("cancel").disabled = true;
       status("Importing…");
       try {
-        await importProfile(window.arguments[0].browser, plan, chosen);
+        await importProfile(plan, chosen);
         window.close();
       } catch {
         importing = false;

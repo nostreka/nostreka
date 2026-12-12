@@ -676,7 +676,7 @@ function openImport(win) {
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
-  win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml", { browser: win });
+  win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml");
 }
 
 function suggestImport() {

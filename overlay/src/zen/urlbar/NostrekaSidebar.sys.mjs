@@ -36,7 +36,7 @@ function reference(value) {
   return { environmentId: value.environmentId, threadId: value.threadId };
 }
 
-function destination(value) {
+function destination(value, allowLocal) {
   try {
     const url = new URL(value);
     if (
@@ -44,7 +44,7 @@ function destination(value) {
       url.username ||
       url.password ||
       url.searchParams.get("nostreka") === "1" ||
-      /^(?:127\.|localhost$|\[::1\]$)/i.test(url.hostname)
+      (!allowLocal && /^(?:127\.|localhost$|\[::1\]$)/i.test(url.hostname))
     )
       return null;
     return url.href;
@@ -64,7 +64,7 @@ function icon(value) {
 
 // Use the same small allowlist on both sides of the encrypted transport. Zen's
 // native applier runs with browser privileges and must never receive arbitrary URLs.
-function clean(id, record) {
+function clean(id, record, allowLocal = false) {
   const d = record?.data;
   if (!d) return null;
   const { kind } = record;
@@ -119,7 +119,7 @@ function clean(id, record) {
   }
   if (kind === "tab" && (d.essential || workspaceUuid)) {
     const thread = reference(d.thread);
-    const url = thread ? null : destination(d.url);
+    const url = thread ? null : destination(d.url, allowLocal);
     if (!thread && !url) return null;
     return {
       kind,
@@ -199,19 +199,28 @@ export async function collect() {
     return true;
   });
   const folders = (source.folders || []).filter((folder) => !folder.isLiveFolder);
-  const model = ZenSpacesSyncModel.projectSidebar({ ...source, tabs, folders });
+  return project({ ...source, tabs, folders }, { references });
+}
+
+// Zen import keeps local web addresses. Connect never publishes them or host origins.
+export function project(source, { references, importing = false }) {
+  const model = ZenSpacesSyncModel.projectSidebar(source);
   const result = {};
   for (const [id, record] of model) {
     if (id === "layout") {
       const d = record.data;
       d.essentialTabs = d.essentials.default;
-      for (const pref of preferences) d[pref] = Services.prefs.getBoolPref(pref, false);
+      if (!importing) {
+        for (const pref of preferences) d[pref] = Services.prefs.getBoolPref(pref, false);
+      }
     }
-    if (references.has(id)) record.data.thread = references.get(id);
-    const value = clean(id, record);
+    if (references?.has(id)) record.data.thread = references.get(id);
+    const value = clean(id, record, importing);
     if (
       value &&
-      !(value.data.url && allHosts().some((host) => host.origin === new URL(value.data.url).origin))
+      (importing ||
+        !value.data.url ||
+        !allHosts().some((host) => host.origin === new URL(value.data.url).origin))
     )
       result[id] = value;
   }

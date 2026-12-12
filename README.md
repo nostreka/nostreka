@@ -14,6 +14,8 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 
 ## Using Nostreka
 
+- Use **Tools → Import from Zen** to preview a profile and choose its sidebar, bookmarks or history. The sidebar includes Spaces, folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
+- Use **Tools → Connected computers** to pair another browser with your own [Connect server](connect/README.md) or add a [conversation host](HOST.md).
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
 - Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and send it to Codex in Supervised mode.
 - Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.

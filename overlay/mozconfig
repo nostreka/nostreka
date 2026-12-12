@@ -1,0 +1,8 @@
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --disable-optimize
+ac_add_options --disable-crashreporter
+ac_add_options --enable-linker=lld
+mk_add_options MOZ_MAKE_FLAGS="-j6"
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-nostreka
+ac_add_options --enable-bootstrap=-sccache

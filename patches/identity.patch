@@ -1,0 +1,141 @@
+diff --git a/configs/common/mozconfig b/configs/common/mozconfig
+index bf9a206..56ff757 100644
+--- a/configs/common/mozconfig
++++ b/configs/common/mozconfig
+@@ -4,24 +4,25 @@
+ 
+ # Browser branding
+ ac_add_options --with-app-name=${binName}
+-ac_add_options --with-app-basename=Zen
++ac_add_options --with-app-basename=Nostreka
+ 
+ # Localization (Must be an absolute path)
+ ac_add_options --with-l10n-base="${topsrcdir}/browser/locales"
+ 
+-export MOZ_APP_BASENAME=Zen
++export MOZ_APP_BASENAME=Nostreka
++ac_add_options --disable-updater
+ export MOZ_BRANDING_DIRECTORY=${brandingDir}
+ export MOZ_OFFICIAL_BRANDING_DIRECTORY=${brandingDir}
+ 
+-ac_add_options --with-distribution-id=app.zen-browser
++ac_add_options --with-distribution-id=org.nostreka.browser
+ 
+ # Uncomment if builds are too resource hungry
+ # mk_add_options MOZ_MAKE_FLAGS="-j4"
+ # ac_add_options --enable-linker=gold
+ 
+ # Misc
+-export MOZ_SOURCE_REPO=https://github.com/zen-browser/desktop
+-export MOZ_SOURCE_CHANGESET=${changeset}
++export MOZ_SOURCE_REPO=https://github.com/i-kacba/nostreka
++export MOZ_SOURCE_CHANGESET=$NOSTREKA_REVISION
+ export MOZ_INCLUDE_SOURCE_INFO=1
+ 
+ ac_add_options --enable-application=browser
+diff --git a/package-lock.json b/package-lock.json
+index 7d29c02..f1dbf01 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -16,6 +16,8 @@
+         "globals": "^16.3.0",
+         "husky": "^9.1.7",
+         "lint-staged": "^15.3.0",
++        "png-to-ico": "2.1.8",
++        "sharp": "0.32.6",
+         "typescript": "^5.9.3"
+       }
+     },
+diff --git a/package.json b/package.json
+index 87f1772..a1a362a 100644
+--- a/package.json
++++ b/package.json
+@@ -11,6 +11,8 @@
+     "build:ui": "surfer build --ui",
+     "start": "cd engine && python3 ./mach run --noprofile",
+     "start:bloat": "XPCOM_MEM_BLOAT_LOG=1 npm start",
++    "preimport": "node nostreka/branding.mjs && surfer set brand nostreka",
++    "postimport": "cp nostreka/firefox-branding.js engine/browser/branding/nostreka/pref/",
+     "import": "npm run ffprefs && npm run import:dumps && surfer import",
+     "import:dumps": "python3 scripts/update_service_dumps.py",
+     "export": "surfer export",
+@@ -58,6 +60,8 @@
+     "globals": "^16.3.0",
+     "husky": "^9.1.7",
+     "lint-staged": "^15.3.0",
++    "png-to-ico": "2.1.8",
++    "sharp": "0.32.6",
+     "typescript": "^5.9.3"
+   },
+   "notes(private)": "We don't want to publish to npm, so this is marked as private",
+diff --git a/src/toolkit/moz-configure.patch b/src/toolkit/moz-configure.patch
+index 653e473..50b0c08 100644
+--- a/src/toolkit/moz-configure.patch
++++ b/src/toolkit/moz-configure.patch
+@@ -14,7 +14,7 @@ index 75e99bbd2490b9014be6f4e956546d4507e751df..fbe16d282113175f067d739e1284b254
+  
+  project_flag(
+      "MOZ_APP_PROFILE",
+-+    default="zen",
+++    default="nostreka",
+      nargs=1,
+      help='Used for application.ini\'s "Profile" field, which controls profile location',
+  )
+@@ -29,7 +29,7 @@ index 75e99bbd2490b9014be6f4e956546d4507e751df..fbe16d282113175f067d739e1284b254
+      "--with-distribution-id",
+      nargs=1,
+ -    default="org.mozilla",
+-+    default="app.zen-browser",
+++    default="org.nostreka.browser",
+      help="Set distribution-specific id",
+  )
+  set_config("MOZ_DISTRIBUTION_ID", depends("--with-distribution-id")(lambda v: v[0]))
+@@ -47,7 +47,7 @@ index 75e99bbd2490b9014be6f4e956546d4507e751df..fbe16d282113175f067d739e1284b254
+          elif target.os == "Android":
+              return ".mozilla"
+ -        return "mozilla"
+-+        return "zen"
+++        return "nostreka"
+  
+      option(
+          "--with-user-appdir",
+diff --git a/surfer.json b/surfer.json
+index 62d8923..0240000 100644
+--- a/surfer.json
++++ b/surfer.json
+@@ -1,7 +1,7 @@
+ {
+-  "name": "Zen Browser",
+-  "vendor": "Zen OSS Team",
+-  "appId": "zen",
+-  "binaryName": "zen",
++  "name": "Nostreka",
++  "vendor": "Nostreka",
++  "appId": "nostreka",
++  "binaryName": "nostreka",
+   "version": {
+     "product": "firefox",
+@@ -46,4 +46,16 @@
+         }
+       }
++    },
++    "nostreka": {
++      "backgroundColor": "#171c24",
++      "brandShorterName": "Nostreka",
++      "brandShortName": "Nostreka",
++      "brandFullName": "Nostreka",
++      "release": {
++        "displayVersion": "0.1a1",
++        "github": {
++          "repo": "i-kacba/nostreka"
++        }
++      }
+     }
+   },
+@@ -54,4 +66,4 @@
+     "licenseType": "MPL-2.0"
+   },
+-  "updateHostname": "updates.zen-browser.app"
++  "updateHostname": "updates.invalid"
+ }
+\ No newline at end of file

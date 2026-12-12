@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+
+cd "$(dirname "$0")"
+case "${1-}" in
+  ""|--prepare) ;;
+  *) echo "Usage: ./build.sh [--prepare]" >&2; exit 2 ;;
+esac
+
+revision=$(cat zen.rev)
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+zen="$PWD/build/zen-$revision"
+if [[ ! -d "$zen/.git" ]]; then
+  git init -q "$zen"
+fi
+if ! git -C "$zen" rev-parse --verify --quiet HEAD >/dev/null; then
+  git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+  git -C "$zen" checkout --quiet --detach "$revision"
+fi
+[[ "$(git -C "$zen" rev-parse HEAD)" == "$revision" ]] || {
+  echo "Unexpected Zen revision in $zen" >&2
+  exit 1
+}
+for patch in "$PWD"/patches/*.patch; do
+  if ! git -C "$zen" apply --reverse --check "$patch" 2>/dev/null; then
+    git -C "$zen" apply "$patch"
+  fi
+done
+cp -R overlay/. "$zen/"
+echo "Prepared $zen"
+if [[ "${1-}" == --prepare ]]; then
+  exit 0
+fi
+
+mkdir -p build/home
+docker build -t nostreka-build:local - < Dockerfile
+browser_revision=$(git rev-parse --verify HEAD)
+docker run --rm --init --user "$(id -u):$(id -g)" \
+  -e NOSTREKA_REVISION="$browser_revision" \
+  -v "$zen:/src" -v "$PWD/build/home:/home/dev" \
+  -v "$PWD/build-linux.sh:/build-linux.sh:ro" \
+  nostreka-build:local bash /build-linux.sh
+
+echo "Run $zen/engine/obj-nostreka/dist/nostreka/nostreka"

@@ -1,3 +1,24 @@
+diff --git a/apps/server/src/cli/server.ts b/apps/server/src/cli/server.ts
+index 3cd73565..28c0994b 100644
+--- a/apps/server/src/cli/server.ts
++++ b/apps/server/src/cli/server.ts
+@@ -34,7 +34,15 @@ const runServerCommand = Effect.fnUntraced(function* (
+   const { runServer } = yield* Effect.promise(() => import("../server.ts"));
+   const logLevel = yield* GlobalFlag.LogLevel;
+   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
+-  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
++  let config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
++  if (config.mode === "web" && config.desktopReadinessSecret && config.staticDir) {
++    // A browser update can replace the app bundle while a job is still running.
++    // Keep serving this host's index and matching chunks until the host exits.
++    const fs = yield* FileSystem.FileSystem;
++    const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "nostreka-client-" });
++    yield* fs.copy(config.staticDir, staticDir);
++    config = { ...config, staticDir };
++  }
+   const run = Effect.raceFirst(
+     runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
 diff --git a/apps/server/src/htmlRender/HtmlRender.ts b/apps/server/src/htmlRender/HtmlRender.ts
 index e0264945..2b806731 100644
 --- a/apps/server/src/htmlRender/HtmlRender.ts
@@ -202,6 +223,37 @@ index e0264945..2b806731 100644
            ],
            { discard: true },
          ),
+diff --git a/apps/server/src/http.test.ts b/apps/server/src/http.test.ts
+index 653090ff..9d5996db 100644
+--- a/apps/server/src/http.test.ts
++++ b/apps/server/src/http.test.ts
+@@ -593,7 +593,7 @@ it.layer(
+         const response = yield* request(resource, { headers });
+         expect(response.status).toBe(200);
+         expect(yield* response.text).toBe(nextHtml);
+-        expect(response.headers["cache-control"]).toBe("no-cache");
++        expect(response.headers["cache-control"]).toBe("no-store");
+         expect(response.headers["content-security-policy"]).toBe("frame-ancestors 'none'");
+         expect(response.headers["x-frame-options"]).toBe("DENY");
+         expect(response.headers["etag"]).toBeUndefined();
+diff --git a/apps/server/src/http.ts b/apps/server/src/http.ts
+index c2ec4cbc..1fdd1421 100644
+--- a/apps/server/src/http.ts
++++ b/apps/server/src/http.ts
+@@ -997,7 +997,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
+       !isHtml &&
+       /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
+       immutableBuildAssets.has(relativePath);
+-    const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
++    // History restoration can reuse no-cache HTML, including its imports from an old host.
++    const cacheControl = isHtml
++      ? "no-store"
++      : immutable
++        ? "public, max-age=31536000, immutable"
++        : "no-cache";
+     const validators = (info: FileSystem.File.Info) => {
+       // Deployments can preserve HTML size and mtime while changing its bundle URLs.
+       const modifiedAt = isHtml ? undefined : Option.getOrUndefined(info.mtime);
 diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
 index e1a10919..8e0c1821 100644
 --- a/apps/server/src/mcp/McpHttpServer.ts

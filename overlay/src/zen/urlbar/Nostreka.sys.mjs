@@ -3,7 +3,16 @@
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { WebChannel } from "resource://gre/modules/WebChannel.sys.mjs";
 import { SessionStore } from "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs";
-import { dispatch, host, readFiles, startHost } from "./NostrekaHost.sys.mjs";
+import {
+  allHosts,
+  defaultHost,
+  dispatch,
+  host,
+  hostFor,
+  projectFor,
+  readFiles,
+  startHost,
+} from "./NostrekaHost.sys.mjs";
 
 import { sync } from "./NostrekaSync.sys.mjs";
 
@@ -15,10 +24,18 @@ const mirrored = new Map();
 const closing = new Set();
 const allowClose = new WeakSet();
 const previousDocuments = new WeakSet();
-let bridge;
+const bridges = new Map();
 
-function route(threadId) {
-  return "/" + encodeURIComponent(host.environmentId) + "/" + encodeURIComponent(threadId);
+function ownerOf(view) {
+  return view && hostFor(view.environmentId);
+}
+
+function hasHost() {
+  return allHosts().some((owner) => owner.ready);
+}
+
+function route(owner, threadId) {
+  return "/" + encodeURIComponent(owner.environmentId) + "/" + encodeURIComponent(threadId);
 }
 
 function tabs(win) {
@@ -42,10 +59,11 @@ function remember(tab, view) {
   }
   // Session restore needs an identity, never credentials, page text or the source URL.
   const { environmentId, threadId, projectId, sourceId } = view;
+  view.hostName = ownerOf(view)?.name || view.hostName;
   SessionStore.setCustomTabValue(
     tab,
     sessionKey,
-    JSON.stringify({ environmentId, threadId, projectId, sourceId })
+    JSON.stringify({ environmentId, threadId, projectId, sourceId, hostName: view.hostName })
   );
   mark(tab);
 }
@@ -70,7 +88,7 @@ function forget(tab) {
 }
 
 function threadFor(view) {
-  return view?.environmentId === host.environmentId && host.threads.get(view.threadId);
+  return ownerOf(view)?.threads.get(view.threadId);
 }
 
 function busy(thread) {
@@ -80,7 +98,7 @@ function busy(thread) {
 }
 
 function status(thread) {
-  if (!host.ready || !thread) {
+  if (!thread) {
     return "offline";
   }
   if (thread.pendingRuntimeRequest) {
@@ -99,7 +117,8 @@ function mark(tab) {
     return;
   }
   const thread = threadFor(view);
-  const state = !host.ready
+  const owner = ownerOf(view);
+  const state = !owner?.ready
     ? "offline"
     : view.sending
       ? "running"
@@ -109,7 +128,9 @@ function mark(tab) {
   const descriptions = {
     running: "Working. Stop the agent before closing this tab.",
     waiting: "Waiting for your answer",
-    offline: "Local host offline. Reconnecting…",
+    offline: owner
+      ? owner.name + (owner.denied ? " · Pair again to reconnect" : " · Offline. Reconnecting…")
+      : "Host unavailable. Open Connected computers to pair.",
   };
   if (state) {
     tab.setAttribute("nostreka-status", state);
@@ -118,8 +139,13 @@ function mark(tab) {
     tab.removeAttribute("nostreka-status");
     tab.removeAttribute("aria-description");
   }
-  if (thread?.title) {
-    const title = state === "offline" ? "Offline · " + thread.title : thread.title;
+  if (thread?.title || state === "offline") {
+    const title =
+      state === "offline"
+        ? (owner?.name || view.hostName || "Host") +
+          " offline" +
+          (thread?.title ? " · " + thread.title : "")
+        : thread.title;
     if (tab.label !== title && !tab.zenStaticLabel) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -129,12 +155,12 @@ function mark(tab) {
   }
 }
 
-function authorized(context, principal) {
+function authorized(context, principal, owner) {
   if (
-    !host.ready ||
+    !owner?.ready ||
     !context ||
     context !== context.top ||
-    principal?.originNoSuffix !== host.origin ||
+    principal?.originNoSuffix !== owner.origin ||
     principal.originAttributes.privateBrowsingId
   ) {
     return false;
@@ -151,16 +177,16 @@ function authorized(context, principal) {
   }
   const tab = win.gBrowser.getTabForBrowser(browser);
   const view = tab && viewFor(tab);
-  if (!view || view.environmentId !== host.environmentId || tab.closing) {
+  if (!view || ownerOf(view) !== owner || tab.closing) {
     return false;
   }
   const url = new URL(current.documentURI.spec);
-  if (url.origin !== host.origin || url.searchParams.get("nostreka") !== "1") {
+  if (url.origin !== owner.origin || url.searchParams.get("nostreka") !== "1") {
     return false;
   }
   if (view.threadId) {
     return (
-      url.pathname === route(view.threadId) ||
+      url.pathname === route(owner, view.threadId) ||
       (view.sending === view.threadId && url.pathname.startsWith("/draft/"))
     );
   }
@@ -168,7 +194,7 @@ function authorized(context, principal) {
   return (
     url.pathname === "/" ||
     url.pathname.startsWith("/draft/") ||
-    url.pathname.startsWith("/" + encodeURIComponent(host.environmentId) + "/")
+    url.pathname.startsWith("/" + encodeURIComponent(owner.environmentId) + "/")
   );
 }
 
@@ -177,8 +203,10 @@ function authorized(context, principal) {
 export function hostLabel(browser, uri) {
   const context = browser.browsingContext;
   const page = context?.currentWindowGlobal;
-  if (page && uri?.equals(page.documentURI) && authorized(context, page.documentPrincipal)) {
-    return "This computer";
+  const tab = browser.ownerDocument.defaultView.gBrowser?.getTabForBrowser(browser);
+  const owner = tab && ownerOf(viewFor(tab));
+  if (page && uri?.equals(page.documentURI) && authorized(context, page.documentPrincipal, owner)) {
+    return owner.name;
   }
   return null;
 }
@@ -194,8 +222,8 @@ function updateAddress(win) {
   }
 }
 
-function receive(_, message, context) {
-  if (!authorized(context.browsingContext, context.principal)) {
+function receive(owner, message, context) {
+  if (!authorized(context.browsingContext, context.principal, owner)) {
     return;
   }
   const browser = context.browsingContext.embedderElement;
@@ -205,13 +233,15 @@ function receive(_, message, context) {
     case "ready":
       updateAddress(browser.ownerDocument.defaultView);
       if (!view.threadId && view.projectId) {
-        bridge.send({ type: "draft", projectId: view.projectId, text: "", ...view.draft }, context);
+        bridges
+          .get(owner)
+          .send({ type: "draft", projectId: view.projectId, text: "", ...view.draft }, context);
         delete view.draft;
       }
       break;
     case "sending":
       if (
-        message.environmentId === host.environmentId &&
+        message.environmentId === owner.environmentId &&
         typeof message.threadId === "string" &&
         (!view.threadId || message.threadId === view.threadId)
       ) {
@@ -225,10 +255,10 @@ function receive(_, message, context) {
       break;
     case "thread":
       if (
-        message.environmentId === host.environmentId &&
+        message.environmentId === owner.environmentId &&
         typeof message.threadId === "string" &&
         (view.sending === message.threadId ||
-          browser.currentURI.filePath === route(message.threadId)) &&
+          browser.currentURI.filePath === route(owner, message.threadId)) &&
         (!view.threadId || view.threadId === message.threadId)
       ) {
         view.threadId = message.threadId;
@@ -245,11 +275,12 @@ function receive(_, message, context) {
   }
 }
 
-function connected() {
-  bridge?.stopListening();
-  bridge = new WebChannel("nostreka", Services.io.newURI(host.origin));
-  bridge.listen(receive);
-  readFiles();
+function connected(owner) {
+  bridges.get(owner)?.stopListening();
+  const bridge = new WebChannel("nostreka", Services.io.newURI(owner.origin));
+  bridges.set(owner, bridge);
+  bridge.listen((_, message, context) => receive(owner, message, context));
+  if (owner === host) readFiles();
   for (const win of windows) {
     if (
       win.gURLBar.hasAttribute("zen-newtab") &&
@@ -260,34 +291,36 @@ function connected() {
       win.gURLBar.search("");
     }
     for (const tab of tabs(win)) {
-      restore(tab, true);
+      restore(tab, owner);
     }
   }
-  for (const thread of host.threads.values()) {
+  for (const thread of owner.threads.values()) {
     if (busy(thread)) {
-      showWork(thread);
+      showWork(owner, thread);
     }
   }
 }
 
-function disconnected() {
-  bridge?.stopListening();
-  bridge = null;
+function disconnected(owner) {
+  bridges.get(owner)?.stopListening();
+  bridges.delete(owner);
   for (const win of windows) {
     tabs(win).forEach(mark);
     updateAddress(win);
   }
 }
 
-function changed(thread) {
+function changed(owner, thread) {
   if (busy(thread)) {
-    showWork(thread);
-  } else if (thread.latestRunId) {
+    showWork(owner, thread);
+  } else if (thread.settledAt || thread.archivedAt) {
+    closeSettled(owner, thread);
+  } else if (owner === host && thread.latestRunId) {
     readFiles();
   }
   for (const win of windows) {
     for (const tab of tabs(win)) {
-      if (viewFor(tab)?.threadId === thread.id) {
+      if (ownerOf(viewFor(tab)) === owner && viewFor(tab)?.threadId === thread.id) {
         mark(tab);
       }
     }
@@ -295,9 +328,9 @@ function changed(thread) {
 }
 
 // A host can keep working through a browser restart or navigation away from the thread.
-function showWork(thread) {
+function showWork(owner, thread) {
   if (
-    !host.ready ||
+    !owner?.ready ||
     thread.createdBy === "system" ||
     thread.lineage?.relationshipToParent === "subagent"
   ) {
@@ -308,7 +341,7 @@ function showWork(thread) {
       tabs(win).some((tab) => {
         const view = viewFor(tab);
         return (
-          view?.environmentId === host.environmentId &&
+          view?.environmentId === owner.environmentId &&
           (view.threadId === thread.id || view.sending === thread.id)
         );
       })
@@ -318,9 +351,9 @@ function showWork(thread) {
   }
   const win = Array.from(windows).find((w) => !w.closed);
   if (win) {
-    const url = host.origin + route(thread.id) + "?nostreka=1";
+    const url = owner.origin + route(owner, thread.id) + "?nostreka=1";
     const tab = win.gBrowser.addTrustedTab(url, { createLazyBrowser: true, skipAnimation: true });
-    remember(tab, { environmentId: host.environmentId, threadId: thread.id });
+    remember(tab, { environmentId: owner.environmentId, threadId: thread.id });
   }
 }
 
@@ -337,30 +370,34 @@ async function focusTab(win, tab) {
   tab.linkedBrowser.focus();
 }
 
-async function resume(thread) {
+async function resume(owner, thread) {
   if (thread.archivedAt) {
-    await dispatch({ type: "thread.unarchive", threadId: thread.id });
+    await dispatch(owner, { type: "thread.unarchive", threadId: thread.id });
   }
   if (thread.settledAt || thread.archivedAt) {
-    await dispatch({ type: "thread.unsettle", reason: "user", threadId: thread.id });
+    await dispatch(owner, { type: "thread.unsettle", reason: "user", threadId: thread.id });
   }
 }
 
-async function openThread(win, threadId) {
-  const thread = host.threads.get(threadId);
-  if (!host.ready || !windows.has(win) || !thread) {
+async function openThread(win, owner, threadId) {
+  const thread = owner.threads.get(threadId);
+  if (!owner.ready || !windows.has(win) || !thread) {
     return;
   }
-  await resume(thread);
-  const existing = tabs(win).find((tab) => threadFor(viewFor(tab))?.id === threadId);
+  await resume(owner, thread);
+  const existing = tabs(win).find(
+    (tab) => ownerOf(viewFor(tab)) === owner && viewFor(tab).threadId === threadId
+  );
   if (existing) {
     return focusTab(win, existing);
   }
-  const tab = win.gZenUIManager.openAndChangeToTab(host.origin + route(threadId) + "?nostreka=1");
-  remember(tab, { environmentId: host.environmentId, threadId });
+  const tab = win.gZenUIManager.openAndChangeToTab(
+    owner.origin + route(owner, threadId) + "?nostreka=1"
+  );
+  remember(tab, { environmentId: owner.environmentId, threadId });
 }
 
-function restore(tab, reconnect = false) {
+function restore(tab, reconnect) {
   if (!windows.has(tab.ownerDocument.defaultView)) {
     return;
   }
@@ -374,30 +411,35 @@ function restore(tab, reconnect = false) {
     remember(tab, view);
   }
   mark(tab);
-  if (!host.ready || view.environmentId !== host.environmentId) {
+  const owner = ownerOf(view);
+  if (!owner?.ready || (reconnect && owner !== reconnect)) {
     return;
   }
   // A browser quit can interrupt the first send between navigation and the acknowledgement.
   if (!view.threadId && view.projectId) {
     const uri = tab.linkedBrowser?.currentURI;
-    const thread = uri?.prePath === host.origin && host.threads.get(uri.filePath.split("/")[2]);
-    if (thread?.projectId === view.projectId && uri.filePath === route(thread.id)) {
+    const thread = uri?.prePath === owner.origin && owner.threads.get(uri.filePath.split("/")[2]);
+    if (thread?.projectId === view.projectId && uri.filePath === route(owner, thread.id)) {
       view.threadId = thread.id;
       remember(tab, view);
     }
   }
   const thread = threadFor(view);
   if (thread?.settledAt || thread?.archivedAt) {
-    resume(thread).catch(unavailable);
+    closeSettled(owner, thread);
+    return;
   }
   if (reconnect && tab.linkedPanel && !tab.hasAttribute("pending")) {
     const browser = tab.linkedBrowser;
     const url = browser.currentURI;
-    if (view.threadId && url.prePath !== host.origin) {
-      browser.loadURI(Services.io.newURI(host.origin + route(view.threadId) + "?nostreka=1"), {
-        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-      });
-    } else if (url.prePath === host.origin) {
+    if (view.threadId && url.prePath !== owner.origin) {
+      browser.loadURI(
+        Services.io.newURI(owner.origin + route(owner, view.threadId) + "?nostreka=1"),
+        {
+          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+        }
+      );
+    } else if (url.prePath === owner.origin) {
       // A replacement listener could have served this document while the host was away.
       const previous = browser.browsingContext?.currentWindowGlobal;
       if (previous) {
@@ -409,26 +451,24 @@ function restore(tab, reconnect = false) {
 }
 
 async function openDraft(win, text = "", selection = {}) {
-  if (!host.ready || !windows.has(win)) {
-    return;
-  }
+  if (!windows.has(win)) return;
+  const owner = defaultHost();
+  if (!owner?.ready) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
-  const project = Array.from(host.projects.values()).find(
-    (p) => p.workspaceRoot === host.project && !p.archivedAt
-  );
-  let projectId = project?.id;
+  let projectId = projectFor(owner)?.id;
+  if (!projectId && owner !== host) return openConnect(win, true);
   if (!projectId) {
     projectId = Services.uuid.generateUUID().toString().slice(1, -1);
-    await dispatch({
+    await dispatch(owner, {
       type: "project.create",
       projectId,
       title: PathUtils.filename(host.project),
       workspaceRoot: host.project,
     });
   }
-  const tab = win.gZenUIManager.openAndChangeToTab(host.origin + "/?nostreka=1");
+  const tab = win.gZenUIManager.openAndChangeToTab(owner.origin + "/?nostreka=1");
   remember(tab, {
-    environmentId: host.environmentId,
+    environmentId: owner.environmentId,
     projectId,
     sourceId: selection.quote ? source.id : undefined,
     draft: { text, ...selection },
@@ -436,6 +476,7 @@ async function openDraft(win, text = "", selection = {}) {
 }
 
 async function openResult(win, id, view) {
+  if (view && ownerOf(view) !== host) return unavailable();
   const files = await readFiles();
   const file = files.find(
     (item) => item.versions.includes(id) && (!view || view.threadId === item.threadId)
@@ -467,38 +508,37 @@ export function keepVisible(tab) {
   return Boolean((view?.sending || view?.threadId) && !allowClose.has(tab));
 }
 
+function closeSettled(owner, thread, original, options) {
+  if (!owner.ready || busy(thread)) return;
+  for (const win of windows) {
+    for (const other of tabs(win)) {
+      const view = viewFor(other);
+      if (ownerOf(view) === owner && view.threadId === thread.id && !view.sending) {
+        allowClose.add(other);
+        win.gBrowser.removeTab(other, other === original ? options : { animate: false });
+      }
+    }
+  }
+}
+
 export function holdClose(tab, options) {
-  if (!keepVisible(tab)) {
-    return false;
-  }
-  const thread = threadFor(viewFor(tab));
-  if (!host.ready || !thread || viewFor(tab).sending || busy(thread) || closing.has(thread.id)) {
-    return true;
-  }
-  closing.add(thread.id);
-  dispatch({
+  if (!keepVisible(tab)) return false;
+  const view = viewFor(tab);
+  const owner = ownerOf(view);
+  const thread = threadFor(view);
+  if (!owner?.ready || !thread || view.sending || busy(thread) || closing.has(view)) return true;
+  closing.add(view);
+  dispatch(owner, {
     type: "thread.settle",
     threadId: thread.id,
     ...(thread.latestRunId && { expectedLatestRunId: thread.latestRunId }),
   })
-    .then(() => {
-      if (!host.ready || viewFor(tab)?.sending || busy(threadFor(viewFor(tab)) || thread)) {
-        return;
-      }
-      for (const win of windows) {
-        for (const other of tabs(win)) {
-          if (threadFor(viewFor(other))?.id === thread.id) {
-            allowClose.add(other);
-            win.gBrowser.removeTab(other, other === tab ? options : { animate: false });
-          }
-        }
-      }
-    })
+    .then(() => closeSettled(owner, owner.threads.get(thread.id) || thread, tab, options))
     .catch(() => {
       // Host rechecks pending work inside the serialized settlement command.
       mark(tab);
     })
-    .finally(() => closing.delete(thread.id));
+    .finally(() => closing.delete(view));
   return true;
 }
 
@@ -511,7 +551,8 @@ function addSelectionAction(win) {
   menu.insertBefore(item, document.getElementById("context-searchselect"));
   menu.addEventListener("popupshowing", (event) => {
     if (event.target === menu) {
-      item.hidden = !host.ready || !win.gContextMenu?.isTextSelected || win.gContextMenu.onPassword;
+      item.hidden =
+        !defaultHost()?.ready || !win.gContextMenu?.isTextSelected || win.gContextMenu.onPassword;
     }
   });
   item.addEventListener("command", () => {
@@ -546,11 +587,11 @@ const importAction = {
   extraPayload: { prettyName: "Choose what to bring over" },
 };
 
-function openConnect(win) {
+function openConnect(win, hosts = false) {
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
-  win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", { browser: win });
+  win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", { browser: win, hosts });
 }
 
 const connectAction = {
@@ -582,9 +623,6 @@ export function initWindow(win) {
     }
     addSetupMenu(win);
     sync.init(win);
-    if (!host.enabled) {
-      return;
-    }
     windows.add(win);
     const progress = {
       onLocationChange(browser, webProgress, request, uri) {
@@ -595,7 +633,7 @@ export function initWindow(win) {
           updateAddress(win);
         }
         sync.changed();
-        if (uri.spec === "about:blank" || !host.origin) {
+        if (uri.spec === "about:blank") {
           return;
         }
         const tab = win.gBrowser.getTabForBrowser(browser);
@@ -603,16 +641,18 @@ export function initWindow(win) {
         if (!view) {
           return;
         }
+        const owner = ownerOf(view);
+        if (!owner?.origin) return;
         const url = new URL(uri.spec);
         if (
-          url.origin !== host.origin ||
+          url.origin !== owner.origin ||
           url.searchParams.get("nostreka") !== "1" ||
-          (view.threadId && url.pathname !== route(view.threadId))
+          (view.threadId && url.pathname !== route(owner, view.threadId))
         ) {
-          const thread = threadFor(view) || host.threads.get(view.sending);
+          const thread = threadFor(view) || owner.threads.get(view.sending);
           forget(tab);
           if (thread && busy(thread)) {
-            showWork(thread);
+            showWork(owner, thread);
           }
         } else if (!view.threadId && !url.pathname.startsWith("/draft/")) {
           restore(tab);
@@ -634,7 +674,7 @@ export function initWindow(win) {
       mirrored.delete(event.target.id);
     });
     for (const tab of tabs(win)) {
-      restore(tab, host.ready);
+      restore(tab);
     }
     startHost({ connected, disconnected, changed, authorized });
     win.addEventListener("TabSelect", () => updateAddress(win));
@@ -655,7 +695,7 @@ function closeBar(win) {
 function addDraftShortcuts(win) {
   const bar = win.gURLBar;
   const editing = (event) =>
-    (host.ready || bar.value.startsWith(threadsFilter)) &&
+    (hasHost() || bar.value.startsWith(threadsFilter)) &&
     bar.hasAttribute("zen-newtab") &&
     event.composedPath().includes(bar.inputField) &&
     !bar.searchMode;
@@ -675,7 +715,7 @@ function addDraftShortcuts(win) {
         return;
       }
       const text = bar.value.trim();
-      if (!host.ready) {
+      if (!hasHost()) {
         event.preventDefault();
         event.stopPropagation();
         return;
@@ -707,7 +747,7 @@ function addDraftShortcuts(win) {
   win.addEventListener(
     "paste",
     (event) => {
-      if (!host.ready || !editing(event)) {
+      if (!defaultHost()?.ready || !editing(event)) {
         return;
       }
       const text = event.clipboardData?.getData("text/plain");
@@ -755,25 +795,34 @@ function localMatches(query, win) {
       }
     }
   }
-  for (const thread of host.threads.values()) {
-    if (thread.title.toLowerCase().includes(text) && thread.createdBy !== "system") {
-      const current = !thread.settledAt && !thread.archivedAt;
-      matches.push({
-        label: thread.title,
-        icon,
-        current,
-        thread,
-        command: (window) => openThread(window, thread.id).catch(unavailable),
-        extraPayload: {
-          prettyName: thread.archivedAt
-            ? "Archived"
-            : thread.settledAt
-              ? "Settled"
-              : "Conversation",
-        },
-      });
+  for (const owner of allHosts())
+    for (const thread of owner.threads.values()) {
+      if (thread.title.toLowerCase().includes(text) && thread.createdBy !== "system") {
+        const current = !thread.settledAt && !thread.archivedAt;
+        matches.push({
+          label: thread.title,
+          icon,
+          current,
+          thread,
+          owner,
+          command: (window) =>
+            owner.ready
+              ? openThread(window, owner, thread.id).catch(unavailable)
+              : openConnect(window, true),
+          extraPayload: {
+            prettyName:
+              (!owner.ready
+                ? "Offline"
+                : thread.archivedAt
+                  ? "Archived"
+                  : thread.settledAt
+                    ? "Settled"
+                    : "Conversation") +
+              (owner === host && !allHosts().some((h) => h !== host) ? "" : " · " + owner.name),
+          },
+        });
+      }
     }
-  }
   if (!filter && text) {
     for (const file of host.files) {
       if (file.title.toLowerCase().includes(text)) {
@@ -790,9 +839,9 @@ function localMatches(query, win) {
   const byName = Map.groupBy(matches, (match) => match.label.toLowerCase());
   for (const group of byName.values()) {
     if (group.length > 1) {
-      for (const { thread, file, extraPayload } of group) {
+      for (const { thread, file, owner, extraPayload } of group) {
         if (thread) {
-          const project = host.projects.get(thread.projectId)?.title || "Local";
+          const project = owner.projects.get(thread.projectId)?.title || "No project";
           extraPayload.prettyName +=
             " · " + project + " · " + createdTime.format(new Date(thread.createdAt));
         } else if (file) {
@@ -816,7 +865,7 @@ function localMatches(query, win) {
 
 export function isConversationQuery(context, win) {
   return (
-    ((windows.has(win) && (host.ready || context.searchString.startsWith(threadsFilter))) ||
+    ((windows.has(win) && (hasHost() || context.searchString.startsWith(threadsFilter))) ||
       (!context.searchString && suggestImport())) &&
     win &&
     !context.isPrivate &&
@@ -839,12 +888,20 @@ export function conversationPriority(context, win) {
     : 0;
 }
 
+function newThreadLabel() {
+  const owner = defaultHost();
+  if (!owner) return "Choose a host";
+  if (!owner.ready) return owner.name + " · Offline";
+  if (owner === host) return PathUtils.filename(host.project);
+  return owner.name + " · " + (projectFor(owner)?.title || "Choose project");
+}
+
 export function conversationActions(query, win) {
   if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
     return [];
   }
   const setup = !query.trim() && suggestImport() ? [importAction, connectAction] : [];
-  if (!host.ready || !windows.has(win)) {
+  if (!hasHost() || !windows.has(win)) {
     return setup;
   }
   const matches = localMatches(query, win);
@@ -859,7 +916,7 @@ export function conversationActions(query, win) {
       label: "New conversation",
       icon,
       command: (window) => openDraft(window, query).catch(unavailable),
-      extraPayload: { prettyName: PathUtils.filename(host.project) },
+      extraPayload: { prettyName: newThreadLabel() },
     },
   ];
   if (!query.trim()) {

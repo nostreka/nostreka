@@ -28,7 +28,8 @@ label {
   gap: 0.45em;
   font-weight: normal;
 }
-main input:not([type="checkbox"]) {
+main input:not([type="checkbox"], [type="radio"]),
+main select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -61,7 +62,8 @@ main button {
 #disconnect {
   margin-top: 16px;
 }
-#devices {
+#devices,
+#servers {
   padding: 0;
   margin: 16px 0 0;
   list-style: none;
@@ -99,4 +101,50 @@ li span,
 }
 #status.error {
   color: var(--text-color-error, currentColor);
+}
+
+nav {
+  display: flex;
+  gap: 0.35em;
+  margin: 14px 0;
+  padding: 3px;
+  background: var(--background-color-box-info, color-mix(in srgb, currentColor 6%, transparent));
+  border-radius: 8px;
+}
+nav button {
+  flex: 1;
+  background-color: transparent;
+  font-size: 0.94em;
+  font-weight: 500;
+}
+nav button[aria-pressed="true"] {
+  background-color: var(--background-color-box, Canvas);
+  box-shadow: 0 1px 3px #0002;
+}
+#servers li > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#servers label {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#servers p,
+#servers select {
+  margin: 4px 0 0 24px;
+  width: auto;
+  max-width: calc(100% - 24px);
+}
+#servers input {
+  margin: 0;
+}
+#newHost {
+  margin-top: 16px;
+}
+#hostStatus:not(:empty) {
+  margin: 12px 0;
+  color: inherit;
 }

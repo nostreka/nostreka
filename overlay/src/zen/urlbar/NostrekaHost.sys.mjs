@@ -22,11 +22,13 @@ const project = useDefaultProject
   ? PathUtils.join(data, "nostreka", "Conversations")
   : env.get("NOSTREKA_PROJECT");
 
-// One connection for the tab strip, independent of the number of open views.
-// The monitor owns the grant. It closes its pipe as soon as the host exits.
+// Every window uses the same shell subscription for a given environment.
+// A remote host is a separate HTTPS authority. Only the local helper sees
+// the desktop readiness secret.
 export const host = {
   enabled: Boolean(helper && binary && home && project),
   ready: false,
+  name: "This computer",
   threads: new Map(),
   projects: new Map(),
   origin: "",
@@ -36,45 +38,262 @@ export const host = {
   filesPath: home && PathUtils.join(home, "files"),
 };
 
-let current;
+const remotes = new Map();
+const connections = new Map();
+const credentials = new WeakMap();
+const registry = PathUtils.join(PathUtils.profileDir, "nostreka-hosts.json");
+const defaultKey = "nostreka.defaultHost";
+const required = ["orchestration:read", "orchestration:operate"];
+export const hostsTopic = "nostreka-hosts-changed";
+let callbacks;
 let stopped = false;
-let started = false;
+let loaded;
 
-export function startHost(callbacks) {
-  if (started || !host.enabled) {
-    return;
-  }
-  started = true;
-  Services.obs.addObserver(() => {
-    stopped = true;
-    current?.disconnect();
-  }, "quit-application-granted");
-
-  async function connect() {
-    if (stopped) {
-      return;
-    }
-    const session = new Session(callbacks);
-    current = session;
-    try {
-      await session.run();
-    } catch {
-      console.warn("Nostreka: local conversation host unavailable");
-    } finally {
-      session.disconnect();
-      if (!stopped) {
-        setTimeout(connect, 5000);
-      }
-    }
-  }
-  connect();
+function notify() {
+  Services.obs.notifyObservers(null, hostsTopic);
 }
 
-export async function dispatch(command) {
-  if (!host.ready) {
-    throw new Error("Host disconnected");
+export function allHosts() {
+  return host.enabled ? [host, ...remotes.values()] : Array.from(remotes.values());
+}
+
+export function hostFor(environmentId) {
+  return environmentId && environmentId === host.environmentId ? host : remotes.get(environmentId);
+}
+
+export function defaultHost() {
+  const id = Services.prefs.getStringPref(defaultKey, "");
+  return id ? hostFor(id) : host.enabled ? host : undefined;
+}
+
+export function selectHost(owner, projectId) {
+  if (!owner || (owner !== host && remotes.get(owner.environmentId) !== owner))
+    throw new Error("Unknown host");
+  if (owner !== host && projectId) {
+    if (!owner.projects.has(projectId)) throw new Error("Unknown project");
+    Services.prefs.setStringPref("nostreka.project." + owner.environmentId, projectId);
   }
-  return current.call("dispatchCommand", {
+  Services.prefs.setStringPref(defaultKey, owner === host ? "" : owner.environmentId);
+  notify();
+}
+
+export function projectFor(owner) {
+  const projects = Array.from(owner.projects.values()).filter((p) => !p.archivedAt);
+  if (owner === host) return projects.find((p) => p.workspaceRoot === project);
+  const preferred = Services.prefs.getStringPref("nostreka.project." + owner.environmentId, "");
+  if (preferred) return projects.find((p) => p.id === preferred);
+  return projects.length === 1 ? projects[0] : undefined;
+}
+
+function vault() {
+  return Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+}
+
+async function saveRemotes(list) {
+  const rows = list.map((owner) => ({
+    origin: owner.origin,
+    environmentId: owner.environmentId,
+    name: owner.name,
+    access: credentials.get(owner),
+  }));
+  await IOUtils.writeJSON(
+    registry,
+    { hosts: vault().encryptString(JSON.stringify(rows)) },
+    { tmpPath: registry + ".tmp" }
+  );
+  await IOUtils.setPermissions(registry, 0o600);
+}
+
+function httpsOrigin(value) {
+  const url = new URL(value.trim());
+  if (
+    url.protocol !== "https:" ||
+    url.pathname !== "/" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("Enter an HTTPS origin without a path or credentials.");
+  }
+  return url.origin;
+}
+
+async function request(origin, path, init = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(origin + path, {
+      ...init,
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const error = new Error("Host returned " + response.status);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function identify(origin, expected) {
+  const info = await request(origin, "/.well-known/t3/environment");
+  if (
+    info.orchestrationProtocolVersion !== 2 ||
+    !/^[a-z0-9_-]{1,128}$/i.test(info.environmentId ?? "") ||
+    (expected && info.environmentId !== expected)
+  ) {
+    throw new Error("Different or incompatible host");
+  }
+  return info.environmentId;
+}
+
+async function verifyRemote(owner, access) {
+  await identify(owner.origin, owner.environmentId);
+  const session = await request(owner.origin, "/api/auth/session", {
+    headers: { Authorization: "Bearer " + access },
+  });
+  const granted = session.permissions ?? session.scopes;
+  if (!session.authenticated || !required.every((scope) => granted?.includes(scope))) {
+    const error = new Error("Pair again to reconnect");
+    error.status = 401;
+    throw error;
+  }
+}
+
+function remote({ name, origin, environmentId, access }) {
+  const owner = {
+    name,
+    origin: httpsOrigin(origin),
+    environmentId,
+    ready: false,
+    threads: new Map(),
+    projects: new Map(),
+  };
+  credentials.set(owner, access);
+  return owner;
+}
+
+export async function addHost(address, name, credential, expected) {
+  await loaded;
+  const origin = httpsOrigin(address);
+  const environmentId = await identify(origin, expected);
+  const existing = remotes.get(environmentId);
+  if (
+    host.environmentId === environmentId ||
+    (existing && existing.origin !== origin) ||
+    allHosts().some((owner) => owner.origin === origin && owner !== existing)
+  ) {
+    throw new Error("Host already in use");
+  }
+  const result = await request(origin, "/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
+      requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      subject_token: credential.trim(),
+      scope: required.join(" "),
+      client_label: "Nostreka",
+    }),
+  });
+  const granted = result.scope?.split(" ");
+  if (
+    result.token_type !== "Bearer" ||
+    !result.access_token ||
+    granted?.length !== required.length ||
+    !required.every((scope) => granted.includes(scope))
+  )
+    throw new Error("Unexpected host permissions");
+  const owner = remote({
+    name: name.trim().slice(0, 60) || new URL(origin).host,
+    origin,
+    environmentId,
+    access: result.access_token,
+  });
+  await verifyRemote(owner, result.access_token);
+  const others = Array.from(remotes.values()).filter((h) => h !== existing);
+  await saveRemotes([...others, owner]);
+  if (existing) forget(existing);
+  remotes.set(environmentId, owner);
+  if (!host.enabled && !defaultHost()) selectHost(owner);
+  connect(owner);
+  notify();
+  return owner;
+}
+
+function forget(owner) {
+  remotes.delete(owner.environmentId);
+  credentials.delete(owner);
+  connections.get(owner)?.disconnect();
+  owner.threads.clear();
+  owner.projects.clear();
+}
+
+export async function removeHost(owner) {
+  if (!owner || remotes.get(owner.environmentId) !== owner) throw new Error("Unknown host");
+  await saveRemotes(Array.from(remotes.values()).filter((h) => h !== owner));
+  if (owner === defaultHost()) Services.prefs.clearUserPref(defaultKey);
+  Services.prefs.clearUserPref("nostreka.project." + owner.environmentId);
+  forget(owner);
+  notify();
+}
+
+async function loadRemotes() {
+  if (!(await IOUtils.exists(registry))) return;
+  const saved = await IOUtils.readJSON(registry);
+  for (const row of JSON.parse(vault().decryptString(saved.hosts))) {
+    const owner = remote(row);
+    remotes.set(owner.environmentId, owner);
+    connect(owner);
+  }
+  notify();
+}
+
+export function startHost(listeners) {
+  if (callbacks) return;
+  callbacks = listeners;
+  Services.obs.addObserver(() => {
+    stopped = true;
+    for (const session of connections.values()) session.disconnect();
+  }, "quit-application-granted");
+  if (host.enabled) connect(host);
+  loaded = loadRemotes();
+  loaded.catch(() => console.warn("Nostreka: could not unlock the host list"));
+}
+
+export async function connect(owner) {
+  if (stopped || !owner || connections.has(owner) || (owner !== host && !credentials.has(owner)))
+    return;
+  const session = new Session(owner, callbacks);
+  connections.set(owner, session);
+  try {
+    owner.denied = false;
+    await session.run();
+  } catch (error) {
+    owner.denied = error.status === 401 || error.status === 403;
+    if (owner.denied) {
+      owner.threads.clear();
+      owner.projects.clear();
+    }
+  } finally {
+    session.disconnect();
+    connections.delete(owner);
+    if (!stopped && !owner.denied && (owner === host || credentials.has(owner))) {
+      setTimeout(() => connect(owner), 5000);
+    }
+  }
+}
+
+export async function dispatch(owner, command) {
+  if (!owner?.ready) throw new Error("Host disconnected");
+  return connections.get(owner).call("dispatchCommand", {
     ...command,
     commandId: Services.uuid.generateUUID().toString().slice(1, -1),
   });
@@ -91,7 +310,10 @@ export async function readFiles() {
 }
 
 class Session {
+  #host;
   #access;
+  #resolve;
+  #timeout;
   #socket;
   #monitor;
   #closed = false;
@@ -100,11 +322,22 @@ class Session {
   #callbacks;
   #listening = false;
 
-  constructor(callbacks) {
+  constructor(owner, callbacks) {
+    this.#host = owner;
     this.#callbacks = callbacks;
   }
 
   async run() {
+    if (this.#host !== host) {
+      const access = credentials.get(this.#host);
+      await verifyRemote(this.#host, access);
+      if (this.#closed) return;
+      this.#listen(access);
+      await new Promise((resolve) => {
+        this.#resolve = resolve;
+      });
+      return;
+    }
     if (useDefaultProject) {
       await IOUtils.makeDirectory(project, { permissions: 0o700 });
     }
@@ -127,16 +360,21 @@ class Session {
       ) {
         return;
       }
-      host.origin = origin;
-      host.environmentId = environmentId;
-      this.#access = access;
-      Services.obs.addObserver(this, "http-on-modify-request");
-      this.#listening = true;
-      this.#connectSocket();
+      this.#host.origin = origin;
+      this.#host.environmentId = environmentId;
+      this.#listen(access);
       await stdout.readString();
     } finally {
       this.disconnect();
     }
+  }
+
+  #listen(access) {
+    this.#access = access;
+    Services.obs.addObserver(this, "http-on-modify-request");
+    this.#listening = true;
+    this.#timeout = setTimeout(() => this.disconnect(), 20000);
+    this.#connectSocket();
   }
 
   disconnect() {
@@ -144,8 +382,10 @@ class Session {
       return;
     }
     this.#closed = true;
+    clearTimeout(this.#timeout);
     this.#access = null;
-    host.ready = false;
+    this.#resolve?.();
+    this.#host.ready = false;
     if (this.#listening) {
       Services.obs.removeObserver(this, "http-on-modify-request");
     }
@@ -162,7 +402,8 @@ class Session {
       reject(new Error("Host disconnected"));
     }
     this.#requests.clear();
-    this.#callbacks.disconnected();
+    this.#callbacks.disconnected(this.#host);
+    notify();
   }
 
   // Cookies are shared across localhost ports. Never put the grant in a
@@ -171,7 +412,7 @@ class Session {
     const channel = subject.QueryInterface(Ci.nsIHttpChannel);
     if (
       !this.#access ||
-      channel.URI.prePath !== host.origin ||
+      channel.URI.prePath !== this.#host.origin ||
       channel.loadInfo.redirectChain.length
     ) {
       return;
@@ -198,11 +439,11 @@ class Session {
       channel.loadInfo === this.#socket?.loadInfo;
     if (
       !system &&
-      (!host.ready ||
+      (!this.#host.ready ||
         !browsingContext ||
         browsingContext !== browsingContext.top ||
         innerWindowID !== browsingContext.currentWindowGlobal?.innerWindowId ||
-        !this.#callbacks.authorized(browsingContext, loadingPrincipal))
+        !this.#callbacks.authorized(browsingContext, loadingPrincipal, this.#host))
     ) {
       return;
     }
@@ -210,7 +451,8 @@ class Session {
   }
 
   #connectSocket() {
-    const socket = Cc["@mozilla.org/network/protocol;1?name=ws"]
+    const scheme = this.#host.origin.startsWith("https:") ? "wss" : "ws";
+    const socket = Cc["@mozilla.org/network/protocol;1?name=" + scheme]
       .getService(Ci.nsIWebSocketProtocolHandler)
       .newWebSocketChannel();
     socket.initLoadInfo(
@@ -223,9 +465,9 @@ class Session {
     socket.loadInfo.allowDeprecatedSystemRequests = true;
     this.#socket = socket;
     const uri = Services.io.newURI(
-      host.origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2"
+      this.#host.origin.replace(/^http/, "ws") + "/ws?orchestrationProtocol=2"
     );
-    socket.asyncOpen(uri, host.origin, {}, 0, this, null);
+    socket.asyncOpen(uri, this.#host.origin, {}, 0, this, null);
   }
 
   #send(id, method, payload) {
@@ -296,14 +538,14 @@ class Session {
         if (this.#closed) {
           return;
         }
-        for (const [id, thread] of host.threads) {
+        for (const [id, thread] of this.#host.threads) {
           if (thread.archivedAt) {
-            host.threads.delete(id);
+            this.#host.threads.delete(id);
           }
         }
         for (const thread of snapshot.threads) {
-          if (!host.threads.has(thread.id)) {
-            host.threads.set(thread.id, thread);
+          if (!this.#host.threads.has(thread.id)) {
+            this.#host.threads.set(thread.id, thread);
           }
         }
       })
@@ -311,7 +553,7 @@ class Session {
   }
 
   #update(item) {
-    const { threads, projects } = host;
+    const { threads, projects } = this.#host;
     switch (item.kind) {
       case "snapshot":
         // T3 also sends project enrichments in a snapshot with no thread rows.
@@ -327,12 +569,14 @@ class Session {
           threads.set(t.id, t);
         }
         this.#refreshArchive();
-        host.ready = true;
-        this.#callbacks.connected();
+        clearTimeout(this.#timeout);
+        this.#host.ready = true;
+        this.#callbacks.connected(this.#host);
+        notify();
         return;
       case "thread.updated":
         threads.set(item.thread.id, item.thread);
-        this.#callbacks.changed(item.thread);
+        this.#callbacks.changed(this.#host, item.thread);
         break;
       case "thread.patched": {
         const previous = threads.get(item.threadId);
@@ -342,7 +586,7 @@ class Session {
         }
         const thread = { ...previous, ...item.patch };
         threads.set(thread.id, thread);
-        this.#callbacks.changed(thread);
+        this.#callbacks.changed(this.#host, thread);
         break;
       }
       case "snapshot-required":
@@ -356,9 +600,11 @@ class Session {
         break;
       case "project.updated":
         projects.set(item.project.id, item.project);
+        notify();
         break;
       case "project.removed":
         projects.delete(item.projectId);
+        notify();
         break;
     }
   }

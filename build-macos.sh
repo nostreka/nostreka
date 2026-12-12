@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+
+cd "$(dirname "$0")"
+if [[ $(uname -sm) != "Darwin arm64" ]]; then
+  echo "Run this build on an Apple silicon Mac." >&2
+  exit 1
+fi
+
+./build.sh --prepare
+NOSTREKA_REVISION=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
+export NOSTREKA_REVISION
+export SURFER_PLATFORM=darwin SURFER_COMPAT=aarch64 MACH_TELEMETRY_DISABLE=1
+# Surfer records the unpacked Firefox sources in a local, generated repository.
+export GIT_AUTHOR_NAME=Builder GIT_AUTHOR_EMAIL=build@example.invalid
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+
+cd "build/zen-$(cat zen.rev)"
+rustup show active-toolchain
+npm ci --no-fund --no-audit
+npm run download
+npm run import
+npm run build -- --jobs 10
+cd engine
+./mach package
+
+browser="$PWD/obj-nostreka/dist/nostreka/Nostreka.app/Contents/MacOS/nostreka"
+lipo -verify_arch arm64 "$browser"
+echo "Run $browser"

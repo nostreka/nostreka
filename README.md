@@ -1,37 +1,30 @@
-<img src="overlay/nostreka/nostreka.svg" alt="" width="64">
+<p align="center">
+  <img src="overlay/nostreka/nostreka.svg" width="72" alt="">
+</p>
+<h1 align="center">Nostreka</h1>
+<p align="center">An open-source desktop browser for working with coding agents.</p>
+<p align="center">
+  <a href="BUILDING.md">Build from source</a> ·
+  <a href="https://github.com/zen-browser/desktop">Zen Browser</a> ·
+  <a href="LICENSE">MPL 2.0</a>
+</p>
 
-# Nostreka
+Nostreka is a fork of [Zen Browser](https://github.com/zen-browser/desktop). Its goal is to bring web pages and agent conversations into the same vertical tab bar, with a single shortcut to open either.
 
-An experimental desktop browser by [Kacper Bąk](https://github.com/i-kacba).
+## Project status
 
-I want to read documentation, ask a coding agent to try an idea and keep reading. When the agent needs me, I want to find the conversation right next to the page I started from. Both should behave like ordinary tabs.
+**Pre-alpha · Linux x86-64 · Source only**
 
-This first step builds a browser with its own Linux profile, name and icon. The local agent and conversation tabs are under development. The browser is based on [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0. Nostreka is an independent project with no affiliation with Zen or Mozilla.
+The repository currently contains the build scripts, patches and branding for a standalone browser based on [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0. Nostreka uses a separate browser profile. Automatic security updates are disabled in development builds.
 
-**Development builds have automatic browser updates disabled.** Use a fresh profile for experiments. Keep using a browser that receives security updates for everyday browsing.
+## Planned workflow
 
-## Build on Linux x86-64
+- Press <kbd>Ctrl</kbd> + <kbd>T</kbd> to open a URL, find an existing conversation or start a task with a local coding agent.
+- Pin a conversation, move it between Spaces or open it beside a web page in Split View.
+- Close the tab while the agent works. A notification takes you back to the conversation when the agent needs input.
 
-You need Git, Bash, Docker and enough disk space for a full Firefox build. Run the following in a checkout of this repository.
+## Credits and license
 
-```sh
-./build.sh
-```
+Created by [Kacper Bąk](https://github.com/i-kacba). Built on the work of the [Zen](https://github.com/zen-browser/desktop) and [Firefox](https://www.mozilla.org/firefox/) contributors. Nostreka is independent of both projects.
 
-The build downloads the pinned Zen sources, applies the patches and copies the files in `overlay/`. It uses Zen's Surfer tool to prepare Firefox and Mozilla's build tools to compile and package the browser. The script prints the path to the executable. Generated files and the build cache live under `build/`.
-
-To inspect the patched Zen sources without compiling Firefox, run `./build.sh --prepare`. This step only needs Git and Bash.
-
-## Updating Zen
-
-1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put its full commit ID in [zen.rev](zen.rev).
-2. Run `./build.sh --prepare`. Review any conflicts in [patches](patches) and check the files in [overlay](overlay) against the new source tree. Make changes here, outside the generated checkout.
-3. Build and launch alongside Zen. Check the profile path in `about:support`, then try a new tab, a pinned tab, a split and a restart.
-
-## Credits and licensing
-
-[Zen Browser](https://github.com/zen-browser/desktop) supplies the browser interface and build system. [Firefox](https://www.mozilla.org/firefox/) supplies the engine. Their authors retain their respective copyrights and notices.
-
-Nostreka source files and the two SVG icons in `overlay/nostreka/` are available under the [Mozilla Public License 2.0](LICENSE). Third-party code and assets retain their respective terms. See [the trademark policy](TRADEMARK.md) for use of the name and logo.
-
-When distributing an executable, tell recipients where to obtain the corresponding MPL-covered source, including the exact Firefox and Zen inputs and your modifications. Preserve required license and attribution notices.
+Nostreka’s code and icons are licensed under [MPL 2.0](LICENSE). Third-party components retain their original licenses. See the [trademark policy](TRADEMARK.md) for use of the name and logo.

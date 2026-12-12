@@ -1,0 +1,444 @@
+diff --git a/apps/server/src/htmlRender/HtmlRender.ts b/apps/server/src/htmlRender/HtmlRender.ts
+index e0264945..7e355aad 100644
+--- a/apps/server/src/htmlRender/HtmlRender.ts
++++ b/apps/server/src/htmlRender/HtmlRender.ts
+@@ -8,7 +8,6 @@ import {
+   HTML_RENDER_COLUMN_WIDTH,
+   HTML_RENDER_MAX_TITLE_LENGTH,
+   HTML_RENDER_MEASURE_FONTS,
+-  HTML_RENDER_MEASURE_WIDTHS,
+   htmlRenderTheme,
+   htmlRenderThemeFragment,
+   injectHtmlRenderBootstrap,
+@@ -185,9 +184,12 @@ const rejectViewportHeight = (html: string) => {
+ 
+ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreError>()(
+   "HtmlRenderStoreError",
+-  { cause: Schema.Defect() },
++  { cause: Schema.Defect(), conflict: Schema.optional(Schema.Boolean) },
+ ) {
+   override get message(): string {
++    if (this.conflict) {
++      return "This revision is missing or out of date. Review the latest version or save a separate file.";
++    }
+     return "The HTML render could not be saved.";
+   }
+ }
+@@ -222,6 +224,7 @@ export class HtmlRender extends Context.Service<
+       input: HtmlRenderSource & {
+         readonly threadId: ThreadId;
+         readonly title: string;
++        readonly revisionOf?: string | undefined;
+         readonly height: number;
+         readonly localImages: boolean;
+       },
+@@ -494,12 +497,32 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
+ const MIN_PREVIEW_WIDTH = 240;
+ const MAX_PREVIEW_WIDTH = 1_600;
+ const MAX_CONCURRENT_BROWSERS = 2;
+-const MEASURE_TIMEOUT = "6 seconds";
+ 
+-const MEASURE_FRAGMENT = htmlRenderThemeFragment(
+-  htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS),
++const decodeFiles = Schema.decodeUnknownEffect(
++  Schema.fromJsonString(
++    Schema.Array(
++      Schema.Struct({
++        threadId: Schema.String,
++        title: Schema.String,
++        versions: Schema.NonEmptyArray(Schema.String),
++      }),
++    ),
++  ),
+ );
+ 
++const escapeMarkup = (s: string) =>
++  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
++
++// This document can be opened from disk. Only the opaque sandbox may run the agent's code.
++function isolatedPage(title: string, html: string) {
++  return `<!doctype html>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">
++<title>${escapeMarkup(title)}</title>
++<style>body{margin:0}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
++<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${escapeMarkup(title)}" srcdoc="${escapeMarkup(html)}"></iframe>`;
++}
++
+ const make = Effect.gen(function* () {
+   const fileSystem = yield* FileSystem.FileSystem;
+   const path = yield* Path.Path;
+@@ -542,36 +565,51 @@ const make = Effect.gen(function* () {
+       ),
+     );
+ 
+-  const measure = Effect.fn("HtmlRender.measure")(
+-    function* (html: string) {
+-      const executable = yield* previewBrowser.installed;
+-      if (Option.isNone(executable)) return undefined;
+-      const heights = yield* launching(executable.value, (noSandbox) =>
+-        HeadlessChrome.measureHtmlHeights({
+-          executable: executable.value,
+-          noSandbox,
+-          html,
+-          widths: HTML_RENDER_MEASURE_WIDTHS,
+-          urlFragment: MEASURE_FRAGMENT,
+-        }).pipe(Effect.provideContext(services)),
+-      ).pipe(
+-        Effect.timeoutOrElse({
+-          duration: MEASURE_TIMEOUT,
+-          orElse: () =>
+-            Effect.fail(
+-              new HeadlessChrome.HtmlRenderBrowserError({
+-                reason: `measuring took longer than ${MEASURE_TIMEOUT}`,
+-              }),
+-            ),
+-        }),
++  // One writer per host. The first attachment identifies a file, and each message keeps its own version.
++  const writes = yield* Semaphore.make(1);
++  const files = path.join(config.baseDir, "files");
++  const index = path.join(files, "index.json");
++  const saveVersion = Effect.fn("HtmlRender.saveVersion")(
++    function* (
++      threadId: ThreadId,
++      { attachmentId, title }: HtmlRenderReference,
++      html: string,
++      revisionOf: string | undefined,
++    ) {
++      yield* fileSystem.makeDirectory(files, { recursive: true });
++      const entries = (yield* fileSystem.exists(index))
++        ? [...(yield* decodeFiles(yield* fileSystem.readFileString(index)))]
++        : [];
++      if (revisionOf === undefined) {
++        entries.push({ threadId, title, versions: [attachmentId] });
++      } else {
++        const previous = entries.findIndex(
++          (entry) => entry.threadId === threadId && entry.versions.at(-1) === revisionOf,
++        );
++        const entry = entries[previous];
++        if (!entry) {
++          return yield* new HtmlRenderStoreError({
++            cause: new Error("Missing or stale revision"),
++            conflict: true,
++          });
++        }
++        entries[previous] = { threadId, title, versions: [...entry.versions, attachmentId] };
++      }
++      const saved = path.join(files, `${attachmentId}.html`);
++      yield* fileSystem.writeFileString(saved, isolatedPage(title, html), { flag: "wx" });
++      yield* fileSystem.writeFileString(index + ".tmp", JSON.stringify(entries)).pipe(
++        Effect.andThen(fileSystem.rename(index + ".tmp", index)),
++        Effect.onError(() => fileSystem.remove(saved, { force: true }).pipe(Effect.ignore)),
+       );
+-      return heights.toSorted(([left], [right]) => left - right);
+     },
+-    Effect.catch((cause) =>
+-      Effect.logWarning("Could not measure an HTML render; publishing it without heights.", {
+-        cause,
+-      }).pipe(Effect.as(undefined)),
+-    ),
++    (effect) =>
++      writes
++        .withPermits(1)(effect)
++        .pipe(
++          Effect.mapError((cause) =>
++            cause instanceof HtmlRenderStoreError ? cause : new HtmlRenderStoreError({ cause }),
++          ),
++        ),
+   );
+ 
+   const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
+@@ -640,6 +678,7 @@ const make = Effect.gen(function* () {
+     input: HtmlRenderSource & {
+       readonly threadId: ThreadId;
+       readonly title: string;
++      readonly revisionOf?: string | undefined;
+       readonly height: number;
+       readonly localImages: boolean;
+     },
+@@ -665,13 +704,8 @@ const make = Effect.gen(function* () {
+     };
+     return yield* fileSystem.writeFileString(filePath, html).pipe(
+       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+-      Effect.uninterruptible,
+-      Effect.andThen(measure(html)),
+-      Effect.andThen((heights) => {
+-        const reference: HtmlRenderReference = {
+-          ...baseReference,
+-          ...(heights === undefined ? {} : { heights }),
+-        };
++      Effect.andThen(() => {
++        const reference = baseReference;
+         return mcpSessions
+           .recordHtmlRender(
+             input.threadId,
+@@ -683,9 +717,13 @@ const make = Effect.gen(function* () {
+             },
+             reference,
+           )
+-          .pipe(Effect.as(reference));
++          .pipe(
++            Effect.andThen(saveVersion(input.threadId, reference, html, input.revisionOf)),
++            Effect.as(reference),
++          );
+       }),
+-      // An interrupted publish must leave neither an attachment nor a recoverable reference.
++      Effect.uninterruptible,
++      // A failed publish must leave neither an attachment nor a recoverable reference.
+       Effect.onError(() =>
+         Effect.all(
+           [
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index e1a10919..8e0c1821 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -1547,9 +1547,14 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R,
+     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+   );
+ 
+-export const layerHtmlToolkit = Layer.mergeAll(
+-  toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
+-  imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
++export const layerHtmlToolkit = toolkitRegistration(
++  HtmlRenderToolkit,
++  HtmlHandlers.layerRender,
++).pipe(Layer.provide(HtmlRender.layer));
++
++export const layerHtmlPreviewToolkit = imageToolRegistration(
++  registerHtmlPreview(),
++  HtmlHandlers.layerPreview,
+ ).pipe(Layer.provide(HtmlRender.layer));
+ 
+ const layerPreviewStandardToolkitRegistration = toolkitRegistration(
+@@ -1582,7 +1587,7 @@ const layerWorktreeToolkitRegistration = toolkitRegistration(
+   WorktreeHandlers.layer,
+ ).pipe(Layer.provide(WorktreeMcpService.layer));
+ 
+-const layerPreviewControlsRegistration = toolkitRegistration(
++export const layerPreviewControlsRegistration = toolkitRegistration(
+   PreviewControlsToolkit,
+   PreviewControlsHandlers.layer,
+ );
+@@ -1667,7 +1672,6 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
+ 
+ /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
+ export const layerTools = Layer.mergeAll(
+-  layerPreviewToolkit,
+   layerOrchestratorToolkit,
+   layerThreadToolkit,
+   layerWorkflowToolkit,
+@@ -1676,7 +1680,6 @@ export const layerTools = Layer.mergeAll(
+   layerFeedbackToolkit,
+   layerEnvironmentToolkit,
+   layerThemeToolkit,
+-  layerPreviewControlsRegistration,
+   layerWorktreeToolkitRegistration,
+   layerPullRequestsToolkit,
+   layerIssuesToolkit,
+diff --git a/apps/server/src/mcp/toolkits/html/handlers.ts b/apps/server/src/mcp/toolkits/html/handlers.ts
+index 82f12eab..0fbdfa4f 100644
+--- a/apps/server/src/mcp/toolkits/html/handlers.ts
++++ b/apps/server/src/mcp/toolkits/html/handlers.ts
+@@ -87,12 +87,17 @@ const handlers = {
+       const htmlRender = yield* HtmlRender.HtmlRender;
+       const source = yield* pageSource(input);
+       const reference = yield* htmlRender
+-        .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
++        .publish({
++          ...source,
++          threadId: thread.threadId,
++          title: input.title,
++          height: input.height,
++          revisionOf: input.revisionOf,
++        })
+         .pipe(Effect.mapError(toFailure));
+       return {
+         htmlRender: reference,
+-        message:
+-          "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
++        message: `Saved. To revise this file use revisionOf: ${reference.attachmentId}`,
+       };
+     }),
+   ),
+diff --git a/apps/server/src/mcp/toolkits/html/tools.ts b/apps/server/src/mcp/toolkits/html/tools.ts
+index 05601737..2e8b26af 100644
+--- a/apps/server/src/mcp/toolkits/html/tools.ts
++++ b/apps/server/src/mcp/toolkits/html/tools.ts
+@@ -75,16 +75,22 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
+ 
+ // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
+ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
+-  description: `Show a finished HTML page (chart, diagram, mockup) inline in this thread, above your final reply. Do not announce or restate the page. Frame fits height to ${HTML_RENDER_MAX_FIT_HEIGHT}px. On mobile, content past the given height scrolls. ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
++  description: `Save a self-contained HTML page in Nostreka Files and show it in this conversation. Use inline HTML, CSS and JavaScript. External resources are blocked. Frame fits height to ${HTML_RENDER_MAX_FIT_HEIGHT}px. On mobile, content past the given height scrolls. ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
+   parameters: Schema.Struct({
+     path: Schema.optional(HtmlPath),
+     html: Schema.optional(Html),
++    revisionOf: Schema.optional(
++      Schema.String.annotate({
++        description:
++          "When updating a file, pass the previous html_render attachmentId. Omit for a new file.",
++      }),
++    ),
+     title: Schema.String.check(
+       Schema.isMinLength(1),
+       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
+     ),
+     height: Schema.Int.annotate({
+-      description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}. Use the contentHeight from html_preview.`,
++      description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}.`,
+     }),
+   }),
+   success: Schema.Struct({
+diff --git a/apps/server/src/mcp/toolkits/toolSearch/tools.ts b/apps/server/src/mcp/toolkits/toolSearch/tools.ts
+index e30d9cd0..0dad5c60 100644
+--- a/apps/server/src/mcp/toolkits/toolSearch/tools.ts
++++ b/apps/server/src/mcp/toolkits/toolSearch/tools.ts
+@@ -7,7 +7,7 @@ import * as McpToolExposure from "../../McpToolExposure.ts";
+ 
+ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
+   description:
+-    "Find T3 Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*), projects (t3_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
++    "Find T3 Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*), projects (t3_project_*), worktrees, device_*, html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
+   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
+   success: Schema.Struct({
+     tools: Schema.Array(
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 40e442a3..31d25f2f 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -5081,7 +5081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     if (command.type === "thread.settle") {
+       const projection = yield* loadProjectionForCommand(
+         command,
+-        ["runs", "runtimeRequests", "providerThreads", "turnItems"],
++        ["runs", "runtimeRequests", "providerThreads", "turnItems", "subagents"],
+         {
+           turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+           turnItemStatuses: ["pending", "running", "waiting"],
+@@ -5100,50 +5100,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           cause: "The thread received another run before settlement.",
+         });
+       }
+-      const queuedMessages = yield* projectionStore
+-        .getMessagesById(
+-          command.threadId,
+-          projection.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+-        )
+-        .pipe(mapDispatchError(command));
+-      const automaticMessageIds = new Set(
+-        [...queuedMessages.values()]
+-          .filter(
+-            (message) =>
+-              message.role === "user" &&
+-              (message.createdBy !== "user" ||
+-                message.scheduledTaskId !== undefined ||
+-                message.notification !== undefined ||
+-                message.delegatedCompletion !== undefined),
+-          )
+-          .map((message) => message.id),
+-      );
+-      const automaticQueuedRuns = projection.runs.filter(
+-        (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
+-      );
+       const runningRunExists = projection.runs.some((run) =>
+         ["preparing", "starting", "running", "waiting"].includes(run.status),
+       );
+-      const queuedMessageExists = projection.runs.some(
+-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
+-      );
+-      const pendingRequests = projection.runtimeRequests.filter(
++      const queuedMessageExists = projection.runs.some((run) => run.status === "queued");
++      const blockingRequestExists = projection.runtimeRequests.some(
+         (request) => request.status === "pending",
+       );
+-      const blockingRequestExists = pendingRequests.some(
+-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
++      // Closing a tab must never cancel an unanswered question or hide delegated work.
++      const childWorking = projection.subagents.some((task) =>
++        isOrchestrationV2WorkActive(task.status),
+       );
+-      // Settling detaches the provider session, which ends the work running inside it. Hold for
+-      // the work auto-settle waits on. Delegated tasks run in their own thread and survive.
+       const awaitedSessionWorkExists =
+         !runningRunExists &&
+         backgroundWorkHoldsCompletion(
+           derivePendingBackgroundWork({
+             latestRun: projection.runs.findLast((run) => run.status !== "queued"),
+             providerThreads: projection.providerThreads,
+-            turnItems: projection.turnItems.filter(
+-              (item) => item.type !== "subagent" || item.origin !== "app_owned",
+-            ),
++            turnItems: projection.turnItems,
+             activeProviderThreadId: projection.thread.activeProviderThreadId,
+             runs: projection.runs,
+           }),
+@@ -5154,8 +5128,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           ? "is still running. Stop it before settling."
+           : queuedMessageExists
+             ? "has a queued message. Send it or remove it from the queue before settling."
+-            : awaitedSessionWorkExists
+-              ? "is still running background agents or commands, and settling would end them. Wait for them to finish, or press Stop, then settle."
++            : childWorking || awaitedSessionWorkExists
++              ? "has unfinished background work. Wait for it to finish or stop it first."
+               : null;
+       if (blocker !== null) {
+         return yield* new OrchestratorDispatchError({
+@@ -5164,32 +5138,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           cause: `Thread ${command.threadId} ${blocker}`,
+         });
+       }
+-
+-      for (const request of pendingRequests) {
+-        yield* dispatchRuntimeRequestRespond(
+-          {
+-            type: "runtime-request.respond",
+-            commandId: command.commandId,
+-            threadId: command.threadId,
+-            requestId: request.id,
+-            decision: "cancel",
+-          },
+-          events,
+-          effects,
+-        );
+-      }
+-      for (const run of automaticQueuedRuns) {
+-        yield* dispatchQueuedRunCancel(
+-          {
+-            type: "queued-run.cancel",
+-            commandId: command.commandId,
+-            threadId: command.threadId,
+-            runId: run.id,
+-          },
+-          events,
+-          "cohort",
+-        );
+-      }
+     }
+ 
+     let workspaceChanged = false;
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index f8eecaaa..26818af6 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -32,10 +32,9 @@ Ordinary coding tasks need no T3 tools.
+ - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
+ - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
+ ${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,
+-  `### Visuals and preview
++  `### Nostreka files
+ 
+-- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
+-- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
++For an interactive result, call \`html_render\` with a self-contained HTML document in \`html\` and a descriptive title. The user can open it in a separate tab. Use inline CSS, scripts and data URLs. Network requests are blocked. To update that result, pass its last attachmentId as \`revisionOf\`. Omit it for a new file. Never infer identity from the title.`,
+ ];
+ 
+ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+@@ -70,7 +69,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
+ );
+ 
+ const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
+-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
++  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `device_*`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+ 
+ // ACP only: some ACP agents accept the injected MCP server but never expose
+ // its tools, so they need the terminal transport other harnesses never use.

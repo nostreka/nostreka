@@ -222,6 +222,14 @@ function connected() {
   bridge.listen(receive);
   readFiles();
   for (const win of windows) {
+    if (
+      win.gURLBar.hasAttribute("zen-newtab") &&
+      win.gURLBar.focused &&
+      !win.gURLBar.value &&
+      win.gURLBar.view.selectedRowIndex < 0
+    ) {
+      win.gURLBar.search("");
+    }
     for (const tab of tabs(win)) {
       restore(tab, true);
     }
@@ -490,12 +498,42 @@ function addSelectionAction(win) {
   });
 }
 
+function openImport(win) {
+  if (win.gURLBar.hasAttribute("zen-newtab")) {
+    closeBar(win);
+  }
+  win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml", { browser: win });
+}
+
+function suggestImport() {
+  return !Services.prefs.getBoolPref("nostreka.import.completed", false);
+}
+
+const importAction = {
+  label: "Import from Zen",
+  icon: "chrome://browser/skin/import.svg",
+  command: openImport,
+  extraPayload: { prettyName: "Choose what to bring over" },
+};
+
+function addImportMenu(win) {
+  const item = win.document.createXULElement("menuitem");
+  item.id = "nostreka-import-zen";
+  item.setAttribute("label", "Import from Zen…");
+  item.addEventListener("command", () => openImport(win));
+  win.document.getElementById("menu_openDownloads")?.after(item);
+}
+
 export function initWindow(win) {
-  if (!host.enabled || PrivateBrowsingUtils.isWindowPrivate(win)) {
+  if (PrivateBrowsingUtils.isWindowPrivate(win)) {
     return;
   }
   win.gZenWorkspaces.promiseInitialized.then(() => {
     if (win.closed) {
+      return;
+    }
+    addImportMenu(win);
+    if (!host.enabled) {
       return;
     }
     windows.add(win);
@@ -721,8 +759,9 @@ function localMatches(query, win) {
 
 export function isConversationQuery(context, win) {
   return (
-    (host.ready || context.searchString.startsWith(threadsFilter)) &&
-    windows.has(win) &&
+    ((windows.has(win) && (host.ready || context.searchString.startsWith(threadsFilter))) ||
+      (!context.searchString && suggestImport())) &&
+    win &&
     !context.isPrivate &&
     !context.searchMode &&
     win.gURLBar.hasAttribute("zen-newtab")
@@ -744,8 +783,12 @@ export function conversationPriority(context, win) {
 }
 
 export function conversationActions(query, win) {
-  if (!host.ready || !windows.has(win) || !win.gURLBar.hasAttribute("zen-newtab")) {
+  if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
     return [];
+  }
+  const imports = !query.trim() && suggestImport() ? [importAction] : [];
+  if (!host.ready || !windows.has(win)) {
+    return imports;
   }
   const matches = localMatches(query, win);
   if (query.startsWith(threadsFilter)) {
@@ -773,5 +816,5 @@ export function conversationActions(query, win) {
       extraPayload: { prettyName: "Active, Settled & Archived" },
     });
   }
-  return actions.concat(matches).slice(0, 6);
+  return actions.concat(imports, matches).slice(0, 6);
 }

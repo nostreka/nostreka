@@ -8,6 +8,11 @@ pref("startup.homepage_welcome_url.additional", "");
 pref("app.update.url.manual", "https://github.com/i-kacba/nostreka");
 pref("app.update.url.details", "https://github.com/i-kacba/nostreka/releases");
 
+// Nostreka opens its own new-tab field on first launch.
+pref("zen.welcome-screen.seen", true);
+pref("zen.updates.show-update-notification", false);
+pref("browser.aboutwelcome.enabled", false);
+
 // The address bar also accepts private drafts. Suggestions stay local until Enter.
 pref("browser.search.suggest.enabled", false);
 pref("browser.urlbar.suggest.searches", false);

@@ -486,20 +486,27 @@ index 1f629dfe..bd168be4 100644
    );
  }
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 40a4e252..0bad0b21 100644
+index 40a4e252..9865b7fc 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -274,6 +274,9 @@ import {
+@@ -274,6 +274,7 @@ import {
    type ExpandedImagePreview,
  } from "./ExpandedImagePreview";
  import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
 +import { draftSource, isNostreka } from "../../nostreka";
-+import { serverEnvironment } from "../../state/server";
-+import { useAtomCommand } from "../../state/use-atom-command";
  import {
    getComposerPromptLengthValidationMessage,
    getComposerSubmissionValidationMessage,
-@@ -445,6 +448,7 @@ export interface ChatComposerHandle {
+@@ -296,7 +297,7 @@ import { Button } from "../ui/button";
+ import { closeOpenPopups } from "../ui/open-popups";
+ import { Spinner } from "../ui/spinner";
+ import { useManagedPolicy } from "../../state/managedPolicy";
+-import { hasProviderSetup } from "./ProviderStatusBanner";
++import { CodexSetup, hasProviderSetup } from "./ProviderStatusBanner";
+ import { type AppModelOption, getAppModelOptionsForInstance } from "../../modelSelection";
+ import type { UnifiedSettings } from "@t3tools/contracts/settings";
+ import { isVideoAttachment, type SessionPhase, type Thread } from "../../types";
+@@ -445,6 +446,7 @@ export interface ChatComposerHandle {
      selectedModelSelection: ModelSelection;
      multipleModelSelections: ReadonlyArray<ModelSelection> | null;
      providerAvailable: boolean;
@@ -507,7 +514,7 @@ index 40a4e252..0bad0b21 100644
      selectedProvider: ProviderDriverKind;
      selectedModel: string;
      selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
-@@ -514,6 +518,7 @@ export interface ChatComposerProps {
+@@ -514,6 +516,7 @@ export interface ChatComposerProps {
  
    lockedProvider: ProviderDriverKind | null;
    providerStatuses: ServerProvider[];
@@ -515,82 +522,7 @@ index 40a4e252..0bad0b21 100644
    providerCatalogKnown: boolean;
    activeProjectDefaultModelSelection: ModelSelection | null | undefined;
    activeThreadModelSelection: ModelSelection | null | undefined;
-@@ -682,6 +687,74 @@ function createComposerCitationVoiceDraft(input: {
-   };
- }
- 
-+function CodexSetup({
-+  provider,
-+  environmentId,
-+}: {
-+  provider: ServerProvider | undefined;
-+  environmentId: EnvironmentId;
-+}) {
-+  const refresh = useAtomCommand(serverEnvironment.refreshProviders, {
-+    reportFailure: false,
-+    reportDefect: false,
-+  });
-+  const [check, setCheck] = useState<"idle" | "checking" | "checked" | "failed">("idle");
-+  if (!provider) {
-+    return (
-+      <span>
-+        <T>Codex is disabled on this host</T>
-+      </span>
-+    );
-+  }
-+  const instanceId = provider.instanceId;
-+  async function checkAgain() {
-+    setCheck("checking");
-+    const result = await refresh({ environmentId, input: { instanceId, fresh: true } });
-+    setCheck(result._tag === "Success" ? "checked" : "failed");
-+  }
-+  return (
-+    <details className="text-sm">
-+      <summary className="cursor-pointer font-medium text-foreground">
-+        <T>Set up Codex</T>
-+      </summary>
-+      <div className="mt-2 space-y-2 leading-relaxed">
-+        {provider.auth.status === "authenticated" && provider.installed ? (
-+          <p>
-+            <T>Codex is signed in but unavailable for supervised work on this host.</T>
-+          </p>
-+        ) : (
-+          <p>
-+            {!provider.installed && (
-+              <>
-+                <T>Install the Codex CLI on this computer.</T>{" "}
-+              </>
-+            )}
-+            <T>
-+              Run <code className="select-all rounded bg-muted px-1 py-0.5">codex login</code> in a
-+              terminal, then check again. Your draft stays here.
-+            </T>
-+          </p>
-+        )}
-+        <div className="flex flex-wrap items-center gap-3">
-+          <Button
-+            type="button"
-+            size="sm"
-+            variant="outline"
-+            onClick={checkAgain}
-+            disabled={check === "checking"}
-+          >
-+            {check === "checking" ? <T>Checking…</T> : <T>Check again</T>}
-+          </Button>
-+          <span role="status">
-+            {check === "failed" && <T>Could not reach this host.</T>}
-+            {check === "checked" && <T>Codex is still unavailable.</T>}
-+          </span>
-+        </div>
-+      </div>
-+    </details>
-+  );
-+}
-+
- export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
-   const gt = useGT();
-   const m = useMessages();
-@@ -1176,6 +1249,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -1176,6 +1179,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    });
    const noProviderAvailable =
      selectedProviderEntry === undefined && multipleModelSelections === null;
@@ -600,7 +532,7 @@ index 40a4e252..0bad0b21 100644
    const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
    const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
    const providerSetupInstanceId = noProviderAvailable
-@@ -2852,7 +2928,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2852,7 +2858,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    useLayoutEffect(() => {
      submitComposerRef.current = (mode, intent, options) =>
        submitComposerStable(undefined, mode, intent, options);
@@ -609,7 +541,7 @@ index 40a4e252..0bad0b21 100644
    useDictationSubmissionShortcut({
      enabled: voiceInputActive && !speechInput.preparing,
      formRef: composerFormRef,
-@@ -3150,7 +3226,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3150,7 +3156,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      : composerControlsCollapsed
        ? 0
        : expandedControlsIconOnlyBlockCount;
@@ -618,7 +550,7 @@ index 40a4e252..0bad0b21 100644
      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
        <ComposerControlsBar
          environmentId={environmentId}
-@@ -4255,6 +4331,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4255,6 +4261,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
          });
        },
        getSendContext: () => ({
@@ -626,7 +558,7 @@ index 40a4e252..0bad0b21 100644
          answeringPendingUserInput: activePendingProgress !== null,
          shownPendingApprovalIds: pendingApprovals
            .map((approval) => approval.requestId)
-@@ -4318,6 +4395,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4318,6 +4325,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        addComposerAttachments,
        stageComposerAttachments,
        fileStagingLimit,
@@ -635,7 +567,7 @@ index 40a4e252..0bad0b21 100644
        gt,
        addComposerFoldersStable,
        canInsertComposerText,
-@@ -4760,6 +4839,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4760,6 +4769,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                  {/* The draft keeps its place and height under the level row; only its text hides.
                      Opacity, not visibility: a hidden editor hands a thread switch's focus to Attach. */}
                  <div className={cn(dictationCoversDraft && "opacity-0")}>
@@ -672,7 +604,7 @@ index 40a4e252..0bad0b21 100644
                    <ComposerContextActionsContext value={composerContextActions}>
                      <ComposerPromptEditor
                        draftKey={composerDraftTargetKey}
-@@ -4812,9 +4921,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4812,9 +4851,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                  : gt`Type your own answer, or leave this blank to use the selected option`
                              : projectSelectionRequired
                                ? gt`Choose a project above to start a thread`
@@ -713,6 +645,122 @@ index efef2af4..32c82126 100644
              </span>
              {signedIn ? (
                <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
+diff --git a/apps/web/src/components/chat/ProviderStatusBanner.tsx b/apps/web/src/components/chat/ProviderStatusBanner.tsx
+index 664bcc56..99cf5d91 100644
+--- a/apps/web/src/components/chat/ProviderStatusBanner.tsx
++++ b/apps/web/src/components/chat/ProviderStatusBanner.tsx
+@@ -12,6 +12,7 @@ import { memo, useRef, useState, useSyncExternalStore } from "react";
+ import { InfoIcon, XIcon } from "lucide-react";
+ import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
+ import { Button, InlineButton } from "../ui/button";
++import { isNostreka } from "../../nostreka";
+ import { m, type MessageResolver } from "../../i18n/messages";
+ import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
+ import { formatProviderDriverKindLabel } from "../../providerModels";
+@@ -152,6 +153,74 @@ export function getProviderStatusMessage(
+       : resolve(msg`${{ provider: providerName }} provider has limited availability.`);
+ }
+ 
++export function CodexSetup({
++  provider,
++  environmentId,
++}: {
++  provider: ServerProvider | undefined;
++  environmentId: EnvironmentId;
++}) {
++  const refresh = useAtomCommand(serverEnvironment.refreshProviders, {
++    reportFailure: false,
++    reportDefect: false,
++  });
++  const [check, setCheck] = useState<"idle" | "checking" | "checked" | "failed">("idle");
++  if (!provider) {
++    return (
++      <span>
++        <T>Codex is disabled on this host</T>
++      </span>
++    );
++  }
++  const instanceId = provider.instanceId;
++  async function checkAgain() {
++    setCheck("checking");
++    const result = await refresh({ environmentId, input: { instanceId, fresh: true } });
++    setCheck(result._tag === "Success" ? "checked" : "failed");
++  }
++  return (
++    <details className="text-sm">
++      <summary className="cursor-pointer font-medium text-foreground">
++        <T>Set up Codex</T>
++      </summary>
++      <div className="mt-2 space-y-2 leading-relaxed">
++        {provider.auth.status === "authenticated" && provider.installed ? (
++          <p>
++            <T>Codex is signed in but unavailable for supervised work on this host.</T>
++          </p>
++        ) : (
++          <p>
++            {!provider.installed && (
++              <>
++                <T>Install the Codex CLI on the computer running this conversation.</T>{" "}
++              </>
++            )}
++            <T>
++              Run <code className="select-all rounded bg-muted px-1 py-0.5">codex login</code> in a
++              terminal, then check again. Your draft stays here.
++            </T>
++          </p>
++        )}
++        <div className="flex flex-wrap items-center gap-3">
++          <Button
++            type="button"
++            size="sm"
++            variant="outline"
++            onClick={checkAgain}
++            disabled={check === "checking"}
++          >
++            {check === "checking" ? <T>Checking…</T> : <T>Check again</T>}
++          </Button>
++          <span role="status">
++            {check === "failed" && <T>Could not reach this host.</T>}
++            {check === "checked" && <T>Codex is still unavailable.</T>}
++          </span>
++        </div>
++      </div>
++    </details>
++  );
++}
++
+ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
+   environmentId,
+   onDismiss,
+@@ -193,7 +262,18 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
+   }
+ 
+   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+-  const setup = canManageProviders ? welcomeSetupFor(status) : null;
++  if (
++    isNostreka &&
++    status.driver === "codex" &&
++    (!status.installed || status.auth.status === "unauthenticated")
++  ) {
++    return (
++      <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] rounded-lg border bg-background px-4 py-2 shadow-sm">
++        <CodexSetup provider={status} environmentId={environmentId} />
++      </div>
++    );
++  }
++  const setup = !isNostreka && canManageProviders ? welcomeSetupFor(status) : null;
+   // Welcome sets up only its first-class rows; another instance opens its own provider settings.
+   const openSetup = () => {
+     const policy = appAtomRegistry.get(
+@@ -285,7 +365,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
+               {message}
+             </SharedTooltipTrigger>
+             <div className="flex flex-wrap items-center justify-end gap-3">
+-              {onOpenProviderSetup && hasProviderSetup(status) ? (
++              {!isNostreka && onOpenProviderSetup && hasProviderSetup(status) ? (
+                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
+                   <T>Open provider setup</T>
+                 </InlineButton>
 diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
 index 0ccaaa3e..46fcc4a4 100644
 --- a/apps/web/src/components/chat/QueuedRunsControl.tsx

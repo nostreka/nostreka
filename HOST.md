@@ -27,6 +27,8 @@ The default data directory is `$XDG_DATA_HOME/nostreka`, or `~/.local/share/nost
 
 Host state, conversation history and saved HTML files live in the private `seszat` directory under the data directory. Set `NOSTREKA_HOME` to use a separate host directory. Keep it out of version control. Browser profiles attached to the same host can see its projects and threads.
 
+A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
+
 The running host serves a private snapshot of its conversation UI so an application update cannot replace modules it still needs. The host releases that snapshot on normal shutdown. The next host start loads the new version. Let active jobs finish before restarting a host to apply a host update.
 
 ## Run from source

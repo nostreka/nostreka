@@ -28,12 +28,15 @@ function reference(value) {
   if (
     !value ||
     typeof value.environmentId !== "string" ||
-    typeof value.threadId !== "string" ||
-    !/^[a-z0-9_-]{1,128}$/i.test(value.environmentId) ||
-    !/^[a-z0-9_:%-]{1,512}$/i.test(value.threadId)
+    !/^[a-z0-9_-]{1,128}$/i.test(value.environmentId)
   )
     return null;
-  return { environmentId: value.environmentId, threadId: value.threadId };
+  const { environmentId, attachmentId, threadId } = value;
+  if (typeof attachmentId === "string" && /^[a-z0-9_-]{1,256}-html$/i.test(attachmentId))
+    return { environmentId, attachmentId };
+  if (typeof threadId === "string" && /^[a-z0-9_:%-]{1,512}$/i.test(threadId))
+    return { environmentId, threadId };
+  return null;
 }
 
 function destination(value, allowLocal) {
@@ -44,6 +47,7 @@ function destination(value, allowLocal) {
       url.username ||
       url.password ||
       url.searchParams.get("nostreka") === "1" ||
+      url.pathname.startsWith("/api/nostreka/files/") ||
       (!allowLocal && /^(?:127\.|localhost$|\[::1\]$)/i.test(url.hostname))
     )
       return null;
@@ -118,9 +122,9 @@ function clean(id, record, allowLocal = false) {
     };
   }
   if (kind === "tab" && (d.essential || workspaceUuid)) {
-    const thread = reference(d.thread);
-    const url = thread ? null : destination(d.url, allowLocal);
-    if (!thread && !url) return null;
+    const target = reference(d.thread || d.file);
+    const url = target ? null : destination(d.url, allowLocal);
+    if (!target && !url) return null;
     return {
       kind,
       data: {
@@ -129,8 +133,10 @@ function clean(id, record, allowLocal = false) {
         folderId,
         pinned: !!d.pinned,
         essential: !!d.essential,
-        ...(thread
-          ? { thread }
+        ...(target
+          ? target.attachmentId
+            ? { file: target }
+            : { thread: target }
           : { url, title: text(d.title), staticLabel: text(d.staticLabel) || null }),
       },
     };
@@ -214,7 +220,8 @@ export function project(source, { references, importing = false }) {
         for (const pref of preferences) d[pref] = Services.prefs.getBoolPref(pref, false);
       }
     }
-    if (references?.has(id)) record.data.thread = references.get(id);
+    const ref = references?.get(id);
+    if (ref) record.data[ref.attachmentId ? "file" : "thread"] = ref;
     const value = clean(id, record, importing);
     if (
       value &&
@@ -314,13 +321,15 @@ export async function apply(items, local, firstJoin = false) {
       // local-only document, even if it supplies that document's tab id.
       if (!local[id] && win.gBrowser.isTab(win.document.getElementById(id))) continue;
       const data = { ...record.data };
-      if (data.thread) {
-        if (local[id] && !same(local[id].data.thread, data.thread)) continue;
-        win.Nostreka.adoptThread(id, data.thread);
-        data.url = win.Nostreka.sharedDestination(data.thread);
-        data.title = "Conversation";
-        bind.set(id, data.thread);
-      } else if (local[id]?.data.thread) continue;
+      const target = data.thread || data.file;
+      const old = local[id]?.data;
+      if (target) {
+        if (old && !same(old.thread || old.file, target)) continue;
+        if (data.thread) win.Nostreka.adoptThread(id, data.thread);
+        data.url = win.Nostreka.sharedDestination(target);
+        data.title = data.thread ? "Conversation" : "File";
+        bind.set(id, target);
+      } else if (old?.thread || old?.file) continue;
       if (record.kind === "layout") {
         data.essentials = { default: data.essentialTabs };
         for (const pref of preferences) {
@@ -337,7 +346,7 @@ export async function apply(items, local, firstJoin = false) {
   }
   if (!records.length) return local;
   const failed = await ZenSpacesSyncApplier.applyBatch(records, { connect: true });
-  for (const [id, ref] of bind) win.Nostreka.bindThread(id, ref);
+  for (const [id, ref] of bind) win.Nostreka.bindReference(id, ref);
   if (failed.length) throw new Error("Could not restore the entire sidebar");
   if (oldSpace && !items[oldSpace] && items.layout.data.spaces.length) {
     await spaces.changeWorkspaceWithID(items.layout.data.spaces[0]);

@@ -8,6 +8,7 @@ import {
   connect,
   defaultHost,
   dispatch,
+  fileURL,
   host,
   hostFor,
   projectFor,
@@ -60,15 +61,22 @@ function remember(tab, view) {
     mirrored.set(tab.id, view);
   }
   // Session restore needs an identity, never credentials, page text or the source URL.
-  const { environmentId, threadId, projectId, sourceId } = view;
+  const { environmentId, threadId, projectId, sourceId, attachmentId } = view;
   view.hostName = ownerOf(view)?.name || view.hostName;
   SessionStore.setCustomTabValue(
     tab,
     sessionKey,
-    JSON.stringify({ environmentId, threadId, projectId, sourceId, hostName: view.hostName })
+    JSON.stringify({
+      environmentId,
+      threadId,
+      projectId,
+      sourceId,
+      attachmentId,
+      hostName: view.hostName,
+    })
   );
   mark(tab);
-  if (view.threadId) sync.changed();
+  if (view.threadId || view.attachmentId) sync.changed();
 }
 
 function setBrowserHistory(tab, enabled) {
@@ -95,6 +103,7 @@ function forget(tab) {
 // and only a live shell can confirm that this person has the thread.
 export function sharedDestination(ref) {
   const owner = ownerOf(ref);
+  if (ref.attachmentId) return (owner?.ready && fileURL(owner, ref.attachmentId)) || placeholder;
   return owner?.ready && threadFor(ref)
     ? owner.origin + route(owner, ref.threadId) + "?nostreka=1"
     : placeholder;
@@ -103,6 +112,8 @@ export function sharedDestination(ref) {
 export function sharedReference(tab) {
   const view = viewFor(tab);
   if (!view) return undefined;
+  if (view.attachmentId)
+    return { environmentId: view.environmentId, attachmentId: view.attachmentId };
   if (!view.threadId) return null;
   return { environmentId: view.environmentId, threadId: view.threadId };
 }
@@ -126,7 +137,7 @@ export function adoptThread(id, ref) {
   }
 }
 
-export function bindThread(id, ref) {
+export function bindReference(id, ref) {
   for (const win of windows) {
     const tab = win.document.getElementById(id);
     if (!win.gBrowser.isTab(tab)) continue;
@@ -151,12 +162,15 @@ function notice(tab, owner, offline) {
   const document = tab.ownerDocument;
   const win = document.defaultView;
   const element = (tag) => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const file = !!viewFor(tab)?.attachmentId;
   const reconnect = owner && !owner.denied && !owner.ready;
   const heading = reconnect
     ? owner.name + " is offline"
     : owner?.denied
       ? "Pair with " + owner.name + " again"
-      : "Conversation unavailable";
+      : file
+        ? "File unavailable"
+        : "Conversation unavailable";
   if (old?.querySelector("h2").textContent === heading) return;
   const panel = element("section");
   panel.className = "nostreka-offline";
@@ -165,10 +179,16 @@ function notice(tab, owner, offline) {
   title.textContent = heading;
   const text = element("p");
   text.textContent = reconnect
-    ? "This tab will reconnect automatically. Your draft stays on this computer."
+    ? file
+      ? "This file will reopen when the computer reconnects."
+      : "This tab will reconnect automatically. Your draft stays on this computer."
     : owner?.ready
-      ? "The host hasn’t made this conversation available to your account."
-      : "Connect to the computer that owns this conversation to open it here.";
+      ? file
+        ? "This version is unavailable on the connected computer."
+        : "The host hasn’t made this conversation available to your account."
+      : file
+        ? "Connect to the computer that holds this file to open it here."
+        : "Connect to the computer that owns this conversation to open it here.";
   const button = element("button");
   button.textContent = reconnect ? "Reconnect now" : "Connected computers";
   button.addEventListener("click", () => {
@@ -212,6 +232,19 @@ function mark(tab) {
   }
   const thread = threadFor(view);
   const owner = ownerOf(view);
+  if (view.attachmentId) {
+    const file = owner?.files.find((item) => item.versions.includes(view.attachmentId));
+    const offline = !file || (owner !== host && !owner.ready);
+    notice(tab, owner, offline);
+    if (offline) tab.setAttribute("nostreka-status", "offline");
+    else tab.removeAttribute("nostreka-status");
+    if ((!tab.linkedPanel || offline) && !tab.zenStaticLabel)
+      tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, file?.title || "File", {
+        isContentTitle: true,
+        _zenChangeLabelFlag: true,
+      });
+    return;
+  }
   const state = !owner?.ready
     ? "offline"
     : view.sending
@@ -272,7 +305,7 @@ function authorized(context, principal, owner) {
   }
   const tab = win.gBrowser.getTabForBrowser(browser);
   const view = tab && viewFor(tab);
-  if (!view || ownerOf(view) !== owner || tab.closing) {
+  if (!view || view.attachmentId || ownerOf(view) !== owner || tab.closing) {
     return false;
   }
   const url = new URL(current.documentURI.spec);
@@ -299,8 +332,14 @@ export function hostLabel(browser, uri) {
   const context = browser.browsingContext;
   const page = context?.currentWindowGlobal;
   const tab = browser.ownerDocument.defaultView.gBrowser?.getTabForBrowser(browser);
-  const owner = tab && ownerOf(viewFor(tab));
-  if (tab && viewFor(tab) && uri?.spec === placeholder) return "Conversation";
+  const view = tab && viewFor(tab);
+  const owner = ownerOf(view);
+  if (view && uri?.spec === placeholder) return view.attachmentId ? "File" : "Conversation";
+  if (view?.attachmentId) {
+    return uri?.specIgnoringRef === fileURL(owner, view.attachmentId)
+      ? "Files · " + owner.name
+      : null;
+  }
   if (page && uri?.equals(page.documentURI) && authorized(context, page.documentPrincipal, owner)) {
     return owner.name;
   }
@@ -327,6 +366,7 @@ function receive(owner, message, context) {
   const view = viewFor(tab);
   switch (message?.type) {
     case "ready":
+      delete view.retrying;
       updateAddress(browser.ownerDocument.defaultView);
       if (!view.threadId && view.projectId) {
         bridges
@@ -357,13 +397,14 @@ function receive(owner, message, context) {
           browser.currentURI.filePath === route(owner, message.threadId)) &&
         (!view.threadId || view.threadId === message.threadId)
       ) {
+        delete view.retrying;
         view.threadId = message.threadId;
         remember(tab, view);
       }
       break;
     case "open-result":
       if (view.threadId && typeof message.attachmentId === "string") {
-        openResult(browser.ownerDocument.defaultView, message.attachmentId, view).catch(
+        openResult(browser.ownerDocument.defaultView, message.attachmentId, owner, view).catch(
           unavailable
         );
       }
@@ -376,7 +417,7 @@ function connected(owner) {
   const bridge = new WebChannel("nostreka", Services.io.newURI(owner.origin));
   bridges.set(owner, bridge);
   bridge.listen((_, message, context) => receive(owner, message, context));
-  if (owner === host) readFiles();
+  refreshFiles(owner, true);
   for (const win of windows) {
     if (
       win.gURLBar.hasAttribute("zen-newtab") &&
@@ -387,7 +428,7 @@ function connected(owner) {
       win.gURLBar.search("");
     }
     for (const tab of tabs(win)) {
-      restore(tab, owner);
+      if (!viewFor(tab)?.attachmentId) restore(tab, owner);
     }
   }
   for (const thread of owner.threads.values()) {
@@ -411,8 +452,8 @@ function changed(owner, thread) {
     showWork(owner, thread);
   } else if (thread.settledAt || thread.archivedAt) {
     closeSettled(owner, thread);
-  } else if (owner === host && thread.latestRunId) {
-    readFiles();
+  } else if (thread.latestRunId) {
+    refreshFiles(owner);
   }
   for (const win of windows) {
     for (const tab of tabs(win)) {
@@ -517,6 +558,17 @@ function restore(tab, reconnect) {
   if (!owner?.ready || (reconnect && owner !== reconnect)) {
     return;
   }
+  if (view.attachmentId) {
+    const url = fileURL(owner, view.attachmentId);
+    if (!url || !tab.linkedPanel || tab.hasAttribute("pending")) return;
+    const browser = tab.linkedBrowser;
+    if (browser.currentURI.specIgnoringRef !== url || (reconnect && owner !== host)) {
+      browser.loadURI(Services.io.newURI(url), {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      });
+    }
+    return;
+  }
   // A browser quit can interrupt the first send between navigation and the acknowledgement.
   if (!view.threadId && view.projectId) {
     const uri = tab.linkedBrowser?.currentURI;
@@ -535,13 +587,13 @@ function restore(tab, reconnect) {
   if ((reconnect || (pending && thread)) && tab.linkedPanel && !tab.hasAttribute("pending")) {
     const browser = tab.linkedBrowser;
     const url = browser.currentURI;
-    if (view.threadId && thread && url.prePath !== owner.origin) {
-      browser.loadURI(
-        Services.io.newURI(owner.origin + route(owner, view.threadId) + "?nostreka=1"),
-        {
-          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-        }
-      );
+    const pairing = url.prePath === owner.origin && url.filePath === "/pair";
+    if (pairing || (thread && url.prePath !== owner.origin)) {
+      if (view.threadId && !thread) return;
+      const path = thread ? route(owner, view.threadId) : "/";
+      browser.loadURI(Services.io.newURI(owner.origin + path + "?nostreka=1"), {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      });
     } else if (url.prePath === owner.origin) {
       // A replacement listener could have served this document while the host was away.
       const previous = browser.browsingContext?.currentWindowGlobal;
@@ -578,24 +630,48 @@ async function openDraft(win, text = "", selection = {}) {
   });
 }
 
-async function openResult(win, id, view) {
-  if (view && ownerOf(view) !== host) return unavailable();
-  const files = await readFiles();
+function authorizedFile(context, url, owner) {
+  const browser = context.embedderElement;
+  const win = browser?.ownerDocument.defaultView;
+  if (!windows.has(win)) return false;
+  const tab = win.gBrowser.getTabForBrowser(browser);
+  const view = tab && viewFor(tab);
+  return (
+    !!view?.attachmentId &&
+    !tab.closing &&
+    ownerOf(view) === owner &&
+    fileURL(owner, view.attachmentId) === url
+  );
+}
+
+async function refreshFiles(owner, reconnect = false) {
+  await readFiles(owner);
+  for (const win of windows) {
+    for (const tab of tabs(win)) {
+      const view = viewFor(tab);
+      if (view?.attachmentId && ownerOf(view) === owner)
+        restore(tab, reconnect ? owner : undefined);
+    }
+  }
+}
+
+async function openResult(win, id, owner, view) {
+  const files = await readFiles(owner);
   const file = files.find(
     (item) => item.versions.includes(id) && (!view || view.threadId === item.threadId)
   );
-  if (!file || !/^[a-z0-9_-]+-html$/i.test(id) || !windows.has(win)) {
-    return;
-  }
-  const path = PathUtils.join(host.filesPath, id + ".html");
-  const url = PathUtils.toFileURI(path);
-  const existing = tabs(win).find((tab) => tab.linkedBrowser.currentURI?.spec === url);
-  if (existing) {
-    return focusTab(win, existing);
-  }
+  const url = fileURL(owner, id);
+  if (!file || !url || !windows.has(win)) return unavailable();
+  const existing = tabs(win).find((tab) => {
+    const other = viewFor(tab);
+    return other?.attachmentId === id && ownerOf(other) === owner;
+  });
+  if (existing) return focusTab(win, existing);
   const source =
     view && (tabs(win).find((tab) => tab.id === view.sourceId) || win.gBrowser.selectedTab);
-  const result = win.gZenUIManager.openAndChangeToTab(url);
+  const result = win.gZenUIManager.openAndChangeToTab(placeholder);
+  remember(result, { environmentId: owner.environmentId, attachmentId: id });
+  restore(result);
   if (
     source?.isConnected &&
     source.ownerDocument.defaultView === win &&
@@ -746,7 +822,24 @@ export function initWindow(win) {
         }
         const owner = ownerOf(view);
         if (!owner?.origin) return;
+        if (view.attachmentId) {
+          const file = fileURL(owner, view.attachmentId);
+          if (file && uri.specIgnoringRef !== file) forget(tab);
+          return;
+        }
         const url = new URL(uri.spec);
+        // T3 may finish its session check just as the connection drops. Its
+        // pairing screen is transient and must not replace the thread in sync.
+        if (url.origin === owner.origin && url.pathname === "/pair") {
+          if (owner.ready && !view.retrying) {
+            view.retrying = true;
+            win.setTimeout(() => {
+              if (tab.isConnected && viewFor(tab) === view && browser.currentURI.equals(uri))
+                restore(tab, owner);
+            }, 0);
+          }
+          return;
+        }
         if (
           url.origin !== owner.origin ||
           url.searchParams.get("nostreka") !== "1" ||
@@ -779,7 +872,7 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    startHost({ connected, disconnected, changed, authorized });
+    startHost({ connected, disconnected, changed, authorized, authorizedFile });
     win.addEventListener("TabSelect", () => {
       updateAddress(win);
       const tab = win.gBrowser.selectedTab;
@@ -931,17 +1024,25 @@ function localMatches(query, win) {
       }
     }
   if (!filter && text) {
-    for (const file of host.files) {
-      if (file.title.toLowerCase().includes(text)) {
-        matches.push({
-          label: file.title,
-          icon,
-          file,
-          command: (window) => openResult(window, file.versions.at(-1)).catch(unavailable),
-          extraPayload: { prettyName: "Files" },
-        });
+    for (const owner of allHosts())
+      for (const file of owner.files) {
+        if (file.title.toLowerCase().includes(text)) {
+          matches.push({
+            label: file.title,
+            icon,
+            file,
+            owner,
+            command: (window) =>
+              owner.ready
+                ? openResult(window, file.versions.at(-1), owner).catch(unavailable)
+                : openConnect(window, true),
+            extraPayload: {
+              prettyName:
+                (owner.ready ? "Files" : "Offline") + (owner === host ? "" : " · " + owner.name),
+            },
+          });
+        }
       }
-    }
   }
   const byName = Map.groupBy(matches, (match) => match.label.toLowerCase());
   for (const group of byName.values()) {
@@ -952,7 +1053,7 @@ function localMatches(query, win) {
           extraPayload.prettyName +=
             " · " + project + " · " + createdTime.format(new Date(thread.createdAt));
         } else if (file) {
-          const title = host.threads.get(file.threadId)?.title || file.threadId.slice(0, 8);
+          const title = owner.threads.get(file.threadId)?.title || file.threadId.slice(0, 8);
           extraPayload.prettyName += " · " + title + " · v" + file.versions.length;
         }
       }

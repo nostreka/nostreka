@@ -200,6 +200,7 @@ export async function withdrawHost(tag) {
 function remote({ name, origin, environmentId, access }) {
   const owner = {
     name,
+    files: [],
     origin: httpsOrigin(origin),
     environmentId,
     ready: false,
@@ -264,6 +265,7 @@ function forget(owner) {
   connections.get(owner)?.disconnect();
   owner.threads.clear();
   owner.projects.clear();
+  owner.files = [];
 }
 
 export async function removeHost(owner) {
@@ -311,6 +313,7 @@ export async function connect(owner) {
     if (owner.denied) {
       owner.threads.clear();
       owner.projects.clear();
+      owner.files = [];
     }
   } finally {
     session.disconnect();
@@ -329,14 +332,42 @@ export async function dispatch(owner, command) {
   });
 }
 
-export async function readFiles() {
-  const path = PathUtils.join(host.filesPath, "index.json");
+const filesPrefix = "/api/nostreka/files/";
+export function fileURL(owner, id) {
+  if (
+    !owner ||
+    !/^[a-z0-9_-]+-html$/i.test(id) ||
+    !owner.files.some((file) => file.versions.includes(id))
+  )
+    return null;
+  if (owner === host) return PathUtils.toFileURI(PathUtils.join(host.filesPath, id + ".html"));
+  return owner.origin + filesPrefix + id;
+}
+
+export async function readFiles(owner = host) {
+  if (!owner?.ready) return [];
+  const session = connections.get(owner);
   try {
-    host.files = await IOUtils.readJSON(path);
+    const rows =
+      owner === host
+        ? await IOUtils.readJSON(PathUtils.join(owner.filesPath, "index.json"))
+        : await request(owner.origin, filesPrefix + "index.json", {
+            headers: { Authorization: "Bearer " + credentials.get(owner) },
+          });
+    if (session === connections.get(owner) && owner.ready) {
+      owner.files = rows.filter(
+        (f) =>
+          typeof f?.threadId === "string" &&
+          typeof f.title === "string" &&
+          Array.isArray(f.versions) &&
+          f.versions.length &&
+          f.versions.every((id) => typeof id === "string" && /^[a-z0-9_-]+-html$/i.test(id))
+      );
+    }
   } catch {
-    host.files = [];
+    if (session === connections.get(owner)) owner.files = [];
   }
-  return host.files;
+  return owner.files;
 }
 
 class Session {
@@ -455,6 +486,19 @@ class Session {
     } = channel.loadInfo;
     const policy = Ci.nsIContentPolicy;
     const path = channel.URI.filePath;
+    if (type === policy.TYPE_DOCUMENT && path.startsWith(filesPrefix)) {
+      // A file tab can load its own immutable document. Its scripts never receive API access.
+      if (
+        this.#host.ready &&
+        channel.requestMethod === "GET" &&
+        browsingContext &&
+        browsingContext === browsingContext.top &&
+        this.#callbacks.authorizedFile(browsingContext, channel.URI.spec, this.#host)
+      ) {
+        channel.setRequestHeader("Authorization", "Bearer " + this.#access, false);
+      }
+      return;
+    }
     const socket = type === policy.TYPE_WEBSOCKET && path === "/ws";
     const api =
       (type === policy.TYPE_FETCH || type === policy.TYPE_XMLHTTPREQUEST) &&

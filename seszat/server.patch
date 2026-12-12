@@ -20,7 +20,7 @@ index 3cd73565..28c0994b 100644
      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
      awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
 diff --git a/apps/server/src/htmlRender/HtmlRender.ts b/apps/server/src/htmlRender/HtmlRender.ts
-index e0264945..2b806731 100644
+index e0264945..13cf1a6a 100644
 --- a/apps/server/src/htmlRender/HtmlRender.ts
 +++ b/apps/server/src/htmlRender/HtmlRender.ts
 @@ -8,7 +8,6 @@ import {
@@ -53,7 +53,7 @@ index e0264945..2b806731 100644
          readonly height: number;
          readonly localImages: boolean;
        },
-@@ -494,11 +497,32 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
+@@ -494,11 +497,35 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
  const MIN_PREVIEW_WIDTH = 240;
  const MAX_PREVIEW_WIDTH = 1_600;
  const MAX_CONCURRENT_BROWSERS = 2;
@@ -71,17 +71,20 @@ index e0264945..2b806731 100644
 +  ),
  );
 +const isStoreError = Schema.is(HtmlRenderStoreError);
-+const decodeFiles = Schema.decodeEffect(FileIndex);
++export const decodeFiles = Schema.decodeEffect(FileIndex);
 +const encodeFiles = Schema.encodeEffect(FileIndex);
 +
 +const escapeMarkup = (s: string) =>
 +  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 +
++export const resultPolicy =
++  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
++
 +// This document can be opened from disk. Only the opaque sandbox may run the agent's code.
 +function isolatedPage(title: string, html: string) {
 +  return `<!doctype html>
 +<meta charset="utf-8">
-+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">
++<meta http-equiv="Content-Security-Policy" content="${resultPolicy}">
 +<title>${escapeMarkup(title)}</title>
 +<style>body{margin:0}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
 +<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${escapeMarkup(title)}" srcdoc="${escapeMarkup(html)}"></iframe>`;
@@ -89,7 +92,7 @@ index e0264945..2b806731 100644
  
  const make = Effect.gen(function* () {
    const fileSystem = yield* FileSystem.FileSystem;
-@@ -542,36 +566,52 @@ const make = Effect.gen(function* () {
+@@ -542,36 +569,52 @@ const make = Effect.gen(function* () {
        ),
      );
  
@@ -170,7 +173,7 @@ index e0264945..2b806731 100644
    );
  
    const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
-@@ -640,6 +680,7 @@ const make = Effect.gen(function* () {
+@@ -640,6 +683,7 @@ const make = Effect.gen(function* () {
      input: HtmlRenderSource & {
        readonly threadId: ThreadId;
        readonly title: string;
@@ -178,7 +181,7 @@ index e0264945..2b806731 100644
        readonly height: number;
        readonly localImages: boolean;
      },
-@@ -658,20 +699,14 @@ const make = Effect.gen(function* () {
+@@ -658,20 +702,14 @@ const make = Effect.gen(function* () {
      if (attachmentId === null || filePath === null) {
        return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
      }
@@ -201,7 +204,7 @@ index e0264945..2b806731 100644
          return mcpSessions
            .recordHtmlRender(
              input.threadId,
-@@ -683,14 +718,18 @@ const make = Effect.gen(function* () {
+@@ -683,14 +721,18 @@ const make = Effect.gen(function* () {
              },
              reference,
            )
@@ -237,10 +240,81 @@ index 653090ff..9d5996db 100644
          expect(response.headers["x-frame-options"]).toBe("DENY");
          expect(response.headers["etag"]).toBeUndefined();
 diff --git a/apps/server/src/http.ts b/apps/server/src/http.ts
-index c2ec4cbc..1fdd1421 100644
+index c2ec4cbc..d6eb45f0 100644
 --- a/apps/server/src/http.ts
 +++ b/apps/server/src/http.ts
-@@ -997,7 +997,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
+@@ -57,7 +57,13 @@ import { OtlpTracer, OtlpSerialization } from "effect/observability";
+ import * as ServerConfig from "./config.ts";
+ import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+ import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
+-import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
++import {
++  openMediaFile,
++  statMediaFile,
++  streamMediaFile,
++  type OpenMediaFile,
++} from "./assets/MediaFile.ts";
++import { decodeFiles, HtmlRenderStoreError, resultPolicy } from "./htmlRender/HtmlRender.ts";
+ import {
+   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+   storeAttachmentUpload,
+@@ -700,6 +706,55 @@ export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+     ),
+   );
+ 
++const filesPrefix = "/api/nostreka/files/";
++export const layerResultFiles = HttpRouter.add(
++  "GET",
++  `${filesPrefix}*`,
++  Effect.gen(function* () {
++    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
++    const url = requestUrl(yield* HttpServerRequest.HttpServerRequest);
++    const id = Option.isSome(url) ? url.value.pathname.slice(filesPrefix.length) : "";
++    const missing = HttpServerResponse.empty({ status: 404 });
++    if (id !== "index.json" && !/^[a-z0-9_-]+-html$/i.test(id)) return missing;
++    const path = yield* Path.Path;
++    const config = yield* ServerConfig.ServerConfig;
++    const dir = path.join(config.baseDir, "files");
++    const index = yield* openMediaFile(path.join(dir, "index.json"));
++    if (!index || index.info.nlink !== 1n) return missing;
++    const json = yield* Effect.tryPromise({
++      try: () => index.handle.readFile("utf8"),
++      catch: (cause) => new HtmlRenderStoreError({ cause }),
++    });
++    const files = yield* decodeFiles(json);
++    const headers = {
++      "Cache-Control": "private, no-store",
++      "X-Content-Type-Options": "nosniff",
++      "Referrer-Policy": "no-referrer",
++    };
++    if (id === "index.json") return HttpServerResponse.jsonUnsafe(files, { headers });
++    // Serve only the sandboxed document saved by html_render, never a path or a raw attachment.
++    if (!files.some((f) => f.versions.includes(id))) return missing;
++    const page = yield* openMediaFile(path.join(dir, `${id}.html`));
++    if (!page || page.info.nlink !== 1n) return missing;
++    const body = streamMediaFile(page, 0n, page.info.size);
++    if (!body) return missing;
++    return HttpServerResponse.stream(body, {
++      headers: {
++        ...headers,
++        "Content-Type": "text/html; charset=utf-8",
++        "Content-Security-Policy": `sandbox allow-scripts; ${resultPolicy}; frame-ancestors 'none'`,
++      },
++    });
++  }).pipe(
++    Effect.catchTags({
++      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
++      EnvironmentInternalError: HttpServerRespondable.toResponse,
++      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
++    }),
++    Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 404 })),
++  ),
++);
++
+ export const layerAssetRoute = HttpRouter.add(
+   "GET",
+   `${ASSET_ROUTE_PREFIX}/*`,
+@@ -997,7 +1052,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
        !isHtml &&
        /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
        immutableBuildAssets.has(relativePath);
@@ -520,6 +594,18 @@ index 5421de7f..594a0aa8 100644
  
  const refuse = (policy: PolicyDocument, action: string, detail?: string) =>
    new ManagedPolicyRefusedError({
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index cffb7dfe..8f878222 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -961,6 +961,7 @@ const layerMakeRoutes = Layer.mergeAll(
+     ServerHttp.layerOtlpTracesProxyRoute,
+     ServerHttp.layerDesktopReadinessProofRoute,
+     ServerHttp.layerAssetRoute,
++    ServerHttp.layerResultFiles,
+     ServerHttp.layerAttachmentUploadRoute,
+     GuestHttp.layer,
+     LinkThreadHttp.layer,
 diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
 index f8eecaaa..a69ac52e 100644
 --- a/packages/provider-core/src/server/orchestrationInstructions.ts

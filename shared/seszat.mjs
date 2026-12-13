@@ -218,9 +218,37 @@ export function models(config, projectId = null, targets) {
   return options;
 }
 
+function checkUsage(config, selection) {
+  if (!selection) return;
+  const provider = config.providers.find(p => p.instanceId === selection.instanceId);
+  if (exhaustedUsageWindow(provider, Date.now(), selection.model)) {
+    fail(409, "This model has reached its limit. Your draft is still here.");
+  }
+}
+
+// Avoid spending a memory run on a reply the host already knows it cannot start.
+export async function checkReplyBudget(host, { threadId, projectId = null, modelId, signal }) {
+  const config = await host.client.getConfig();
+  const now = Date.now();
+  if (!config.providers?.some(p => exhaustedUsageWindow(p, now))) return;
+  if (threadId) {
+    const { projection } = await host.client.threads.getSnapshot(threadId, { bounded: true });
+    if (!projection.thread.activeRunId) checkUsage(config, projection.thread.modelSelection);
+    return;
+  }
+  const targets = config.environment.capabilities.threadModelRouting
+    ? await refreshModelTargets(host, signal) : null;
+  if (!modelId && targets === null) {
+    checkUsage(config, resolveInitialThreadModel(config.settings, config.providers, projectId, now).modelSelection);
+  }
+  if (!models(config, projectId, targets).some(row => !modelId || row.id === modelId)) {
+    fail(409, "No model is ready for this reply. Your draft is still here.");
+  }
+}
+
 async function initialModel(host, projectId, modelId, signal) {
   const { client } = host;
-  const config = await client.getConfig();
+  let config = await client.getConfig();
   if (modelId) {
     const targets = config.environment.capabilities.threadModelRouting
       ? await refreshModelTargets(host, signal) : null;
@@ -236,11 +264,13 @@ async function initialModel(host, projectId, modelId, signal) {
     // The first local provider check can finish after the connection opens.
     const deadline = AbortSignal.timeout(15000);
     for await (const _ of client.subscribeConfig(signal ? AbortSignal.any([signal, deadline]) : deadline)) {
-      result = resolve(await client.getConfig());
+      config = await client.getConfig();
+      result = resolve(config);
       if (!result.pending) break;
     }
   }
   if (!result.modelSelection) fail(409, "No model is ready on this host.");
+  checkUsage(config, result.modelSelection);
   return result.modelSelection;
 }
 
@@ -262,6 +292,8 @@ export async function send(host, ref, message, {
     });
   }
   const { thread } = await threads.get(threadId);
+  if (delivery === "auto" && !thread.activeRunId) checkUsage(await host.client.getConfig(), thread.modelSelection);
+  signal?.throwIfAborted();
   if (thread.archivedAt) await threads.unarchive(threadId);
   if (thread.settledAt) await threads.unsettle(threadId);
   return threads.send(threadId, {

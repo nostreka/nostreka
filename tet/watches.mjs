@@ -192,7 +192,7 @@ export function createWatches(db, hooks) {
     }
     if (!await allowed(source) || !stillActive()) return skipped;
     const input = { knownIds: JSON.parse(row.knownIds), releaseIds: feed.ids };
-    const match = await compare(row.spaceId, input, stillActive);
+    const match = await compare(row.spaceId, input, async () => await allowed(source) && stillActive());
     if (!await allowed(source) || !stillActive()) return skipped;
     const release = feed.releases.find(item => item.id === match.id);
     const quiet = release && isQuietTime(hooks.quietHours, now());

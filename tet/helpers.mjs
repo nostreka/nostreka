@@ -97,15 +97,15 @@ export function createHelpers(db, hooks) {
     if (writing.has(spaceId) || !hooks.writeHelper) return;
     writing.add(spaceId);
     try {
-      if (!await allowed(spaceId, 'write') || !stillActive() || !find(spaceId)?.enabled) return;
+      if (!await allowed(spaceId, 'write') || !await stillActive() || !find(spaceId)?.enabled) return;
       let answer;
       try {
         answer = await hooks.writeHelper({ spaceId, prompt });
       } catch {
-        // A refused or exhausted run must not block an agreed reminder.
-        return;
+        // Pause the writer just like an invalid rule. Keep checking without inference.
+        answer = null;
       }
-      if (!await allowed(spaceId, 'write') || !stillActive()) return;
+      if (!await allowed(spaceId, 'write') || !await stillActive()) return;
       const rule = parse(answer);
       if (!verified(rule)) {
         db.prepare('UPDATE tet_release_helpers SET enabled = 0 WHERE spaceId = ?').run(spaceId);

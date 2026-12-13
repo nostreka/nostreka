@@ -146,7 +146,8 @@ function watches(state) {
   if (state.helpers?.length) {
     const enabled = state.helpers.some(h => h.enabled);
     list.append(el("h3", "", "Release checks"),
-      el("small", "", state.helpers.map(h => h.name + " v" + h.version).join(", ")),
+      el("small", "", state.helpers.map(h => h.enabled && h.version
+        ? "Using saved comparison " + h.version.slice(0, 8) + "." : "Using the built-in comparison.").join(" ")),
       button(enabled ? "Disable helpers" : "Enable helpers", () => request("helper", { enabled: !enabled }), "secondary"));
   }
   return list;

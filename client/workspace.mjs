@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
-import { contextMessage, fail, liveRef, models, online, refreshModelTargets, send } from "../shared/seszat.mjs";
+import { checkReplyBudget, contextMessage, fail, liveRef, models, online, refreshModelTargets, send } from "../shared/seszat.mjs";
 import { readAttachment, outgoing } from "./transcript.mjs";
 import { connectHome } from "./home.mjs";
 import { follow } from "./thread.mjs";
@@ -373,6 +373,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const context = [];
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (asking) {
+          await checkReplyBudget(host, { threadId: v.ref?.threadId, projectId: v.projectId, modelId, signal });
+          check();
           const result = await library("askMemory", spaceId, { question: text }, signal);
           context.push(["memory", "Answer and sources", result]);
         }

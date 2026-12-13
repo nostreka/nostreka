@@ -10,6 +10,12 @@ Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. R
 
 While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again.
 
+## Choose a project
+
+Select the folder name above the message field. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
+
+Each Space remembers your last choice for that host in the current browser profile. Pick **Conversations** to go back to the packaged browser’s default folder. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
+
 ## Find a saved result
 
 An interactive HTML result opens in a sandboxed page. Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.

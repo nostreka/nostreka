@@ -180,7 +180,7 @@ index bf5b76f0..8fb01b62 100644
 +export const DESKTOP_DOWNLOAD_URL = "https://github.com/i-kacba/nostreka";
 +export const MOBILE_APP_URL = DESKTOP_DOWNLOAD_URL;
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 43b91ff6..16d1331d 100644
+index 43b91ff6..e33a1f70 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -1,4 +1,5 @@
@@ -189,7 +189,46 @@ index 43b91ff6..16d1331d 100644
  import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
  import { useGT, useMessages, plural, part as gtPart } from "gt-react";
  import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
-@@ -995,22 +996,23 @@ export default function ChatView(props: ChatViewProps) {
+@@ -104,6 +105,7 @@ import {
+   type MessageId,
+   type ModelSelection,
+   type PreviewAnnotationPayload,
++  ProjectId,
+   ProviderInstanceId,
+   type ServerProvider,
+   type OrchestrationV2ProjectedTurnItem,
+@@ -829,6 +831,30 @@ export default function ChatView(props: ChatViewProps) {
+   });
+   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- browser chrome chooses the folder, this tab owns the unsent draft and its attachments
++  useEffect(() => {
++    if (!isNostreka || routeKind !== "draft" || !draftId) return;
++    const controller = new AbortController();
++    window.addEventListener(
++      "WebChannelMessageToContent",
++      (event) => {
++        if (!(event instanceof CustomEvent) || event.detail?.id !== "nostreka") return;
++        const { message } = event.detail;
++        if (message?.type !== "project" || typeof message.projectId !== "string") return;
++        const current = useComposerDraftStore.getState().getDraftSession(draftId);
++        if (!current || current.promotedTo || current.projectId !== message.previousProjectId)
++          return;
++        setDraftThreadContext(draftId, {
++          projectRef: scopeProjectRef(current.environmentId, ProjectId.make(message.projectId)),
++          envMode: "local",
++          environmentSelection: "manual",
++        });
++      },
++      { signal: controller.signal },
++    );
++    return () => controller.abort();
++  }, [draftId, routeKind, setDraftThreadContext]);
++
+   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
+   const composerFilesRef = useRef<ComposerFileAttachment[]>([]);
+   const composerTerminalContextsRef = useRef<TerminalContextDraft[]>([]);
+@@ -995,22 +1021,23 @@ export default function ChatView(props: ChatViewProps) {
          fallbackDraftProject ?? undefined,
        ).settings.defaultModelSelection
      : null;
@@ -229,7 +268,7 @@ index 43b91ff6..16d1331d 100644
    const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;
    const localDraftThread = draftThread
      ? buildLocalDraftThread(
-@@ -1234,9 +1236,11 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1234,9 +1261,11 @@ export default function ChatView(props: ChatViewProps) {
    const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
      .settings.defaultRuntimeMode;
    const runtimeMode =
@@ -244,7 +283,7 @@ index 43b91ff6..16d1331d 100644
    const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
    const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
    const activeThreadId = activeThread?.id ?? null;
-@@ -1349,7 +1353,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1349,7 +1378,7 @@ export default function ChatView(props: ChatViewProps) {
    );
    const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
    const previewPanelOpen = activeRightPanelSurface?.kind === "preview" && browserAvailable;
@@ -253,7 +292,7 @@ index 43b91ff6..16d1331d 100644
    const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
      usePanelAnimationSettings();
    // `usePanelPresence` keeps the last open value and compares it by identity, so it takes the
-@@ -1559,12 +1563,24 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1559,12 +1588,24 @@ export default function ChatView(props: ChatViewProps) {
          worktreePath: activeThread?.worktreePath ?? null,
        })
      : null;
@@ -279,7 +318,7 @@ index 43b91ff6..16d1331d 100644
    const composerModelSelectionApplies = draftModelSelectionApplies(
      { modelSelectionExplicit: composerModelSelectionExplicit },
      threadHasStarted(activeThread),
-@@ -2150,6 +2166,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -2150,6 +2191,7 @@ export default function ChatView(props: ChatViewProps) {
            reportedModelSelection,
          );
    const showComposerContextStrip =
@@ -287,7 +326,7 @@ index 43b91ff6..16d1331d 100644
      !embedded &&
      shouldShowComposerContextStrip({
        isDraftHeroState,
-@@ -2327,6 +2344,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -2327,6 +2369,7 @@ export default function ChatView(props: ChatViewProps) {
      AuthPreviewOperateScope,
    );
    const shownPreviewMiniPlayer =
@@ -295,7 +334,7 @@ index 43b91ff6..16d1331d 100644
      activeThreadRef &&
      activePreviewMiniPlayer &&
      previewMiniPlayerVisible &&
-@@ -2449,7 +2467,8 @@ export default function ChatView(props: ChatViewProps) {
+@@ -2449,7 +2492,8 @@ export default function ChatView(props: ChatViewProps) {
    const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
    useProactivePanels({
      threadRef: isServerThread && !embedded ? activeThreadRef : null,
@@ -305,7 +344,7 @@ index 43b91ff6..16d1331d 100644
      settingsHydrated: clientSettingsHydrated,
      threadDetailLoading,
      runningTurnId: activeRunningTurnId,
-@@ -3391,7 +3410,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3391,7 +3435,7 @@ export default function ChatView(props: ChatViewProps) {
          : serverConfig === null
            ? gt`Side chats are not ready yet. Try again in a moment.`
            : serverConfig.environment.capabilities.sideChats !== true
@@ -314,7 +353,7 @@ index 43b91ff6..16d1331d 100644
              : poppedOut
                ? gt`Return to the main window to start a side chat.`
                : sideChatsOffered && !isServerThread
-@@ -4004,13 +4023,14 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4004,13 +4048,14 @@ export default function ChatView(props: ChatViewProps) {
          data-chat-column
          style={
            {
@@ -331,7 +370,7 @@ index 43b91ff6..16d1331d 100644
            <header
              ref={threadPanelPopoverAnchorRef}
              data-chat-header
-@@ -4189,7 +4209,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4189,7 +4234,7 @@ export default function ChatView(props: ChatViewProps) {
                    announceTurnStatus={!isProviderSubagent}
                    onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                    // A fork would promote the side chat.
@@ -340,7 +379,7 @@ index 43b91ff6..16d1331d 100644
                    onOpenThread={onOpenRelatedThreadStable}
                    parentThreadLink={parentThreadLink}
                    workflowOpening={workflowOpening}
-@@ -4257,7 +4277,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4257,7 +4302,7 @@ export default function ChatView(props: ChatViewProps) {
                    data-chat-composer-stack="true"
                    className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
                  >
@@ -349,7 +388,7 @@ index 43b91ff6..16d1331d 100644
                      <div className="absolute inset-x-0 bottom-full">
                        <div
                          // The dictation level pill floats in the same spot, so the headline steps up for it.
-@@ -4323,6 +4343,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4323,6 +4368,7 @@ export default function ChatView(props: ChatViewProps) {
                                  reportedModelSelection={reportedModelSelection}
                                  multipleModelSelections={multipleModelSelections}
                                  supportsMultipleModels={
@@ -357,7 +396,7 @@ index 43b91ff6..16d1331d 100644
                                    serverConfig?.environment.capabilities
                                      .requiredWorktreeBootstrap === true
                                  }
-@@ -4411,6 +4432,14 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4411,6 +4457,14 @@ export default function ChatView(props: ChatViewProps) {
                                  defaultRuntimeMode={defaultRuntimeMode}
                                  lockedProvider={modelPickerLockedProvider}
                                  providerStatuses={providerStatuses as ServerProvider[]}
@@ -372,7 +411,15 @@ index 43b91ff6..16d1331d 100644
                                  providerCatalogKnown={serverConfig !== null}
                                  activeProjectDefaultModelSelection={
                                    activeProjectDefaultModelSelection
-@@ -4594,7 +4623,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4418,6 +4472,7 @@ export default function ChatView(props: ChatViewProps) {
+                                 activeThreadModelSelection={activeThread?.modelSelection}
+                                 activeProjectId={activeProject?.id ?? null}
+                                 projectName={activeProject?.title}
++                                projectPath={activeWorkspaceRoot}
+                                 compactThreadUnavailable={compactThreadUnavailable}
+                                 compactDisabled={compactDisabled}
+                                 resolvedTheme={resolvedTheme}
+@@ -4594,7 +4649,7 @@ export default function ChatView(props: ChatViewProps) {
                />
              ) : null}
  
@@ -381,7 +428,7 @@ index 43b91ff6..16d1331d 100644
                <>
                  <BranchRestoreConfirmHost
                    threadKey={activeThreadKey}
-@@ -4790,7 +4819,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4790,7 +4845,7 @@ export default function ChatView(props: ChatViewProps) {
          onConfirm={onConfirmRevertStable}
        />
        {embedded ? null : <LinkPullRequestDialogHost />}
@@ -486,18 +533,34 @@ index 1f629dfe..bd168be4 100644
    );
  }
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 40a4e252..9865b7fc 100644
+index 40a4e252..2aac7001 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -274,6 +274,7 @@ import {
    type ExpandedImagePreview,
  } from "./ExpandedImagePreview";
  import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
-+import { draftSource, isNostreka } from "../../nostreka";
++import { draftSource, isNostreka, notifyNostreka } from "../../nostreka";
  import {
    getComposerPromptLengthValidationMessage,
    getComposerSubmissionValidationMessage,
-@@ -296,7 +297,7 @@ import { Button } from "../ui/button";
+@@ -288,7 +289,14 @@ import { observeResize } from "~/lib/observeResize";
+ const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+ import { toastManager } from "../ui/toast";
+ import { m as resolveMessage } from "../../i18n/messages";
+-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
++import {
++  ArrowRightIcon,
++  BuildingIcon,
++  ChevronDownIcon,
++  FolderIcon,
++  PlayIcon,
++  ReplyIcon,
++} from "lucide-react";
+ import { useNavigate } from "@tanstack/react-router";
+ import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+ import { openAssistantCitation } from "../../lib/assistantCitationNavigation";
+@@ -296,7 +304,7 @@ import { Button } from "../ui/button";
  import { closeOpenPopups } from "../ui/open-popups";
  import { Spinner } from "../ui/spinner";
  import { useManagedPolicy } from "../../state/managedPolicy";
@@ -506,7 +569,7 @@ index 40a4e252..9865b7fc 100644
  import { type AppModelOption, getAppModelOptionsForInstance } from "../../modelSelection";
  import type { UnifiedSettings } from "@t3tools/contracts/settings";
  import { isVideoAttachment, type SessionPhase, type Thread } from "../../types";
-@@ -445,6 +446,7 @@ export interface ChatComposerHandle {
+@@ -445,6 +453,7 @@ export interface ChatComposerHandle {
      selectedModelSelection: ModelSelection;
      multipleModelSelections: ReadonlyArray<ModelSelection> | null;
      providerAvailable: boolean;
@@ -514,7 +577,7 @@ index 40a4e252..9865b7fc 100644
      selectedProvider: ProviderDriverKind;
      selectedModel: string;
      selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
-@@ -514,6 +516,7 @@ export interface ChatComposerProps {
+@@ -514,12 +523,14 @@ export interface ChatComposerProps {
  
    lockedProvider: ProviderDriverKind | null;
    providerStatuses: ServerProvider[];
@@ -522,7 +585,14 @@ index 40a4e252..9865b7fc 100644
    providerCatalogKnown: boolean;
    activeProjectDefaultModelSelection: ModelSelection | null | undefined;
    activeThreadModelSelection: ModelSelection | null | undefined;
-@@ -1176,6 +1179,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   reportedModelSelection?: ModelSelection | null;
+   activeProjectId: ProjectId | null;
+   projectName?: string | undefined;
++  projectPath?: string | undefined;
+ 
+   compactThreadUnavailable: boolean;
+   compactDisabled: boolean;
+@@ -1176,6 +1187,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    });
    const noProviderAvailable =
      selectedProviderEntry === undefined && multipleModelSelections === null;
@@ -532,7 +602,7 @@ index 40a4e252..9865b7fc 100644
    const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
    const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
    const providerSetupInstanceId = noProviderAvailable
-@@ -2852,7 +2858,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2852,7 +2866,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    useLayoutEffect(() => {
      submitComposerRef.current = (mode, intent, options) =>
        submitComposerStable(undefined, mode, intent, options);
@@ -541,7 +611,7 @@ index 40a4e252..9865b7fc 100644
    useDictationSubmissionShortcut({
      enabled: voiceInputActive && !speechInput.preparing,
      formRef: composerFormRef,
-@@ -3150,7 +3156,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3150,7 +3164,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      : composerControlsCollapsed
        ? 0
        : expandedControlsIconOnlyBlockCount;
@@ -550,7 +620,7 @@ index 40a4e252..9865b7fc 100644
      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
        <ComposerControlsBar
          environmentId={environmentId}
-@@ -4255,6 +4261,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4255,6 +4269,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
          });
        },
        getSendContext: () => ({
@@ -558,7 +628,7 @@ index 40a4e252..9865b7fc 100644
          answeringPendingUserInput: activePendingProgress !== null,
          shownPendingApprovalIds: pendingApprovals
            .map((approval) => approval.requestId)
-@@ -4318,6 +4325,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4318,6 +4333,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        addComposerAttachments,
        stageComposerAttachments,
        fileStagingLimit,
@@ -567,22 +637,52 @@ index 40a4e252..9865b7fc 100644
        gt,
        addComposerFoldersStable,
        canInsertComposerText,
-@@ -4760,6 +4769,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4760,6 +4777,66 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                  {/* The draft keeps its place and height under the level row; only its text hides.
                      Opacity, not visibility: a hidden editor hands a thread switch's focus to Attach. */}
                  <div className={cn(dictationCoversDraft && "opacity-0")}>
-+                  {browserDraft && (
-+                    <div className="mb-3 space-y-2 border-b pb-3 text-sm text-muted-foreground">
-+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-+                        <strong className="break-all font-medium text-foreground">
-+                          {projectName}
-+                        </strong>
-+                        <span>{showProviderUnavailable ? gt`Codex unavailable` : "Codex"}</span>
-+                        <span>
-+                          <T>Supervised</T>
-+                        </span>
++                  {isNostreka && (
++                    <div
++                      className={cn(
++                        "text-muted-foreground",
++                        browserDraft ? "mb-3 space-y-2 border-b pb-3 text-sm" : "mb-2 text-xs",
++                      )}
++                    >
++                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
++                        <button
++                          type="button"
++                          className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded px-1 py-0.5 -mx-1 hover:bg-muted focus-visible:outline-ring disabled:opacity-70"
++                          aria-label={gt`Choose project`}
++                          aria-description={props.projectPath}
++                          disabled={
++                            isSendBusy ||
++                            phase === "connecting" ||
++                            phase === "running" ||
++                            !!activePendingApproval ||
++                            !!activePendingProgress ||
++                            isPreparingWorktree
++                          }
++                          onClick={() => notifyNostreka({ type: "choose-project" })}
++                        >
++                          <FolderIcon className="size-3.5 shrink-0" />
++                          <span className="truncate font-medium text-foreground">
++                            {projectName ?? gt`Choose project`}
++                          </span>
++                          <ChevronDownIcon className="size-3 shrink-0" />
++                        </button>
++                        {browserDraft && (
++                          <>
++                            <span>{showProviderUnavailable ? gt`Codex unavailable` : "Codex"}</span>
++                            <span>
++                              <T>Supervised</T>
++                            </span>
++                          </>
++                        )}
++                        {props.projectPath && (
++                          <bdi className="min-w-0 truncate text-xs">{props.projectPath}</bdi>
++                        )}
 +                      </div>
-+                      {showProviderUnavailable && (
++                      {browserDraft && showProviderUnavailable && (
 +                        <CodexSetup provider={props.draftCodex} environmentId={environmentId} />
 +                      )}
 +                      {source && (
@@ -604,7 +704,7 @@ index 40a4e252..9865b7fc 100644
                    <ComposerContextActionsContext value={composerContextActions}>
                      <ComposerPromptEditor
                        draftKey={composerDraftTargetKey}
-@@ -4812,9 +4851,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4812,9 +4889,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                  : gt`Type your own answer, or leave this blank to use the selected option`
                              : projectSelectionRequired
                                ? gt`Choose a project above to start a thread`
@@ -1888,10 +1988,10 @@ index 00000000..72d17bf5
 +}
 diff --git a/apps/web/src/nostreka.ts b/apps/web/src/nostreka.ts
 new file mode 100644
-index 00000000..accce57e
+index 00000000..ba70dca0
 --- /dev/null
 +++ b/apps/web/src/nostreka.ts
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +import type { ScopedThreadRef } from "@t3tools/contracts";
 +
 +// Only the initial document opts in. SPA navigation stays in the same browser tab.
@@ -1901,6 +2001,7 @@ index 00000000..accce57e
 +
 +type BrowserMessage =
 +  | { type: "ready" }
++  | { type: "choose-project" }
 +  | { type: "sending"; active: boolean; environmentId: string; threadId: string }
 +  | { type: "thread"; environmentId: string; threadId: string }
 +  | { type: "open-result"; attachmentId: string; title: string };

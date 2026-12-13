@@ -1,8 +1,8 @@
 diff --git a/src/zen/migration/jar.inc.mn b/src/zen/migration/jar.inc.mn
-index f372af1..9b94c2e 100644
+index f372af1..ad7d71d 100644
 --- a/src/zen/migration/jar.inc.mn
 +++ b/src/zen/migration/jar.inc.mn
-@@ -3,3 +3,9 @@
+@@ -3,3 +3,11 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
          content/browser/zen-images/migration/dia.png                            (../../zen/migration/brands/dia.png)
@@ -12,6 +12,8 @@ index f372af1..9b94c2e 100644
 +        content/browser/nostreka/connect.xhtml                                   (../../zen/migration/connect.xhtml)
 +        content/browser/nostreka/connect.js                                      (../../zen/migration/connect.js)
 +        content/browser/nostreka/connect.css                                     (../../zen/migration/connect.css)
++        content/browser/nostreka/project.xhtml                                   (../../zen/migration/project.xhtml)
++        content/browser/nostreka/project.js                                      (../../zen/migration/project.js)
 diff --git a/src/zen/migration/moz.build b/src/zen/migration/moz.build
 index 30bf092..f254e99 100644
 --- a/src/zen/migration/moz.build

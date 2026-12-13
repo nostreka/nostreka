@@ -11,7 +11,9 @@ import {
   fileURL,
   host,
   hostFor,
+  moveThread,
   projectFor,
+  rememberProject,
   readFiles,
   startHost,
 } from "./NostrekaHost.sys.mjs";
@@ -410,6 +412,9 @@ function receive(owner, message, context) {
         remember(tab, view);
       }
       break;
+    case "choose-project":
+      chooseProject(owner, context, tab, view).catch(unavailable);
+      break;
     case "open-result":
       if (view.threadId && typeof message.attachmentId === "string") {
         openResult(browser.ownerDocument.defaultView, message.attachmentId, owner, { view }).catch(
@@ -615,22 +620,92 @@ function restore(tab, reconnect) {
   }
 }
 
+async function projectForFolder(owner, folder) {
+  if (owner !== host) throw new Error("Pick a folder on its own computer");
+  const existing = Array.from(owner.projects.values()).find(
+    (p) => p.workspaceRoot === folder && !p.archivedAt
+  );
+  if (existing) return existing.id;
+  if (folder.trim() !== folder) throw new Error("Ambiguous directory name");
+  const created = await dispatch(owner, {
+    type: "project.create",
+    projectId: Services.uuid.generateUUID().toString().slice(1, -1),
+    title: PathUtils.filename(folder) || folder,
+    workspaceRoot: folder,
+  });
+  return created.id;
+}
+
+async function chooseProject(owner, context, tab, view) {
+  const win = tab.ownerDocument.defaultView;
+  const page = context.browsingContext.currentWindowGlobal;
+  const thread = threadFor(view);
+  const projectId = thread?.projectId ?? view.projectId;
+  const space = win.gZenWorkspaces.activeWorkspace;
+  const current = () => {
+    const now = threadFor(view);
+    return (
+      win.gBrowser?.selectedTab === tab &&
+      viewFor(tab) === view &&
+      context.browsingContext.currentWindowGlobal === page &&
+      authorized(context.browsingContext, context.principal, owner) &&
+      !view.sending &&
+      !closing.has(view) &&
+      win.gZenWorkspaces.activeWorkspace === space &&
+      (view.threadId
+        ? now &&
+          now.id === thread?.id &&
+          now.projectId === projectId &&
+          now.worktreePath === thread.worktreePath &&
+          !busy(now) &&
+          !now.settledAt &&
+          !now.archivedAt
+        : !thread && view.projectId === projectId)
+    );
+  };
+  if (!projectId || !current() || win.gDialogBox.isOpen) return;
+
+  // Only browser chrome can pick a path. A remote host can offer its own projects.
+  await win.gDialogBox.open("chrome://browser/content/nostreka/project.xhtml", {
+    name: owner.name,
+    local: owner === host,
+    projectId,
+    worktree: thread?.worktreePath,
+    projects: Array.from(owner.projects.values()).filter((p) => !p.archivedAt),
+    async choose({ id, workspaceRoot }) {
+      if (!current()) throw new Error("Conversation changed");
+      if (id) {
+        const target = owner.projects.get(id);
+        if (!target || target.archivedAt || target.workspaceRoot !== workspaceRoot)
+          throw new Error("Project changed");
+      } else {
+        id = await projectForFolder(owner, workspaceRoot);
+        if (!current()) throw new Error("Conversation changed");
+      }
+      if (id !== projectId) {
+        if (thread) {
+          await moveThread(owner, thread.id, id);
+        } else {
+          bridges
+            .get(owner)
+            .send({ type: "project", previousProjectId: projectId, projectId: id }, context);
+          view.projectId = id;
+          remember(tab, view);
+        }
+      }
+      rememberProject(owner, space, id);
+    },
+  });
+}
+
 async function openDraft(win, text = "", selection = {}) {
   if (!windows.has(win)) return;
   const owner = defaultHost();
   if (!owner?.ready) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
-  let projectId = projectFor(owner)?.id;
+  let projectId = projectFor(owner, win.gZenWorkspaces.activeWorkspace)?.id;
   if (!projectId && owner !== host) return openConnect(win, true);
-  if (!projectId) {
-    projectId = Services.uuid.generateUUID().toString().slice(1, -1);
-    await dispatch(owner, {
-      type: "project.create",
-      projectId,
-      title: PathUtils.filename(host.project),
-      workspaceRoot: host.project,
-    });
-  }
+  projectId ??= await projectForFolder(owner, host.project);
   const tab = win.gZenUIManager.openAndChangeToTab(owner.origin + "/?nostreka=1");
   remember(tab, {
     environmentId: owner.environmentId,
@@ -1173,12 +1248,13 @@ export function conversationPriority(context, win) {
     : 0;
 }
 
-function newThreadLabel() {
+function newThreadLabel(win) {
   const owner = defaultHost();
   if (!owner) return "Choose a host";
   if (!owner.ready) return owner.name + " · Offline";
-  if (owner === host) return PathUtils.filename(host.project);
-  return owner.name + " · " + (projectFor(owner)?.title || "Choose project");
+  const project = projectFor(owner, win.gZenWorkspaces.activeWorkspace);
+  if (owner === host) return project?.title || PathUtils.filename(host.project);
+  return owner.name + " · " + (project?.title || "Choose project");
 }
 
 export function conversationActions(query, win) {
@@ -1201,7 +1277,7 @@ export function conversationActions(query, win) {
       label: "New conversation",
       icon,
       command: (window) => openDraft(window, query).catch(unavailable),
-      extraPayload: { prettyName: newThreadLabel() },
+      extraPayload: { prettyName: newThreadLabel(win) },
     },
   ];
   if (!query.trim()) {

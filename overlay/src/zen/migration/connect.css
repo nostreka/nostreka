@@ -1,6 +1,28 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#connect {
+#connect,
+#project {
   padding: 22px 24px 16px;
+}
+#project #path,
+#project #worktree,
+#project #computer {
+  overflow-wrap: anywhere;
+}
+#project #path {
+  min-height: 2.9em;
+  color: inherit;
+  margin-top: 10px;
+}
+#project #projects {
+  flex: 1;
+  width: 0;
+  text-overflow: ellipsis;
+}
+#project #browse {
+  flex: none;
+}
+#project .row {
+  margin-top: 6px;
 }
 main {
   min-width: 0;

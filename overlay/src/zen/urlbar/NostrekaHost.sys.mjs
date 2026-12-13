@@ -77,8 +77,21 @@ export function selectHost(owner, projectId) {
   notify();
 }
 
-export function projectFor(owner) {
+function spaceProjectKey(owner, space = "") {
+  return "nostreka.spaceProject." + encodeURIComponent(owner.environmentId) + ":" + space;
+}
+
+export function rememberProject(owner, space, projectId) {
+  if (space) Services.prefs.setStringPref(spaceProjectKey(owner, space), projectId);
+}
+
+export function projectFor(owner, space) {
   const projects = Array.from(owner.projects.values()).filter((p) => !p.archivedAt);
+  if (space) {
+    const id = Services.prefs.getStringPref(spaceProjectKey(owner, space), "");
+    const last = projects.find((p) => p.id === id);
+    if (last) return last;
+  }
   if (owner === host) return projects.find((p) => p.workspaceRoot === project);
   const preferred = Services.prefs.getStringPref("nostreka.project." + owner.environmentId, "");
   if (preferred) return projects.find((p) => p.id === preferred);
@@ -273,6 +286,7 @@ export async function removeHost(owner) {
   await saveRemotes(Array.from(remotes.values()).filter((h) => h !== owner));
   if (owner === defaultHost()) Services.prefs.clearUserPref(defaultKey);
   Services.prefs.clearUserPref("nostreka.project." + owner.environmentId);
+  Services.prefs.deleteBranch(spaceProjectKey(owner));
   forget(owner);
   notify();
 }
@@ -324,9 +338,19 @@ export async function connect(owner) {
   }
 }
 
+export async function moveThread(owner, threadId, projectId) {
+  if (!owner?.ready) throw new Error("Host disconnected");
+  return connections.get(owner).call("threads.moveWorkspace", {
+    threadId,
+    target: { type: "project", projectId },
+  });
+}
+
 export async function dispatch(owner, command) {
   if (!owner?.ready) throw new Error("Host disconnected");
-  return connections.get(owner).call("dispatchCommand", {
+  const method =
+    command.type === "project.create" ? "projects.mutate" : "orchestration.dispatchCommand";
+  return connections.get(owner).call(method, {
     ...command,
     commandId: Services.uuid.generateUUID().toString().slice(1, -1),
   });
@@ -553,7 +577,7 @@ class Session {
       JSON.stringify({
         _tag: "Request",
         id,
-        tag: method.startsWith("nostreka.") ? method : "orchestration." + method,
+        tag: method,
         payload,
         headers: [],
       })
@@ -618,7 +642,10 @@ class Session {
 
   onStart() {
     // A snapshot on each connection avoids applying deltas from a different host.
-    this.#send("shell", "subscribeShell", { omitIdleSubagents: true, acceptShellDeltas: true });
+    this.#send("shell", "orchestration.subscribeShell", {
+      omitIdleSubagents: true,
+      acceptShellDeltas: true,
+    });
   }
 
   onMessageAvailable(_, message) {
@@ -656,7 +683,7 @@ class Session {
 
   #refreshArchive() {
     // The active shell only emits a removal when a thread moves to the archive.
-    this.call("getArchivedShellSnapshot", {})
+    this.call("orchestration.getArchivedShellSnapshot", {})
       .then((snapshot) => {
         if (this.#closed) {
           return;

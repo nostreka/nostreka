@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<?csp default-src chrome:; style-src chrome: 'unsafe-inline'; ?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        title="Choose project" style="width: 34em">
+  <dialog id="project" buttons="accept,cancel" buttonlabelaccept="Use project">
+    <linkset>
+      <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
+      <html:link rel="stylesheet" href="chrome://browser/content/nostreka/connect.css"/>
+    </linkset>
+    <script src="chrome://browser/content/nostreka/project.js"/>
+    <html:main>
+      <html:h1>Choose project</html:h1>
+      <html:p>The agent will work in this folder on your next message. New conversations in this Space will start here too.</html:p>
+      <html:label for="projects" id="computer"/>
+      <html:div class="row">
+        <html:select id="projects"/>
+        <html:button type="button" id="browse" hidden="hidden">Choose folder…</html:button>
+      </html:div>
+      <html:p id="path" dir="auto"/>
+      <html:p id="worktree" hidden="hidden"/>
+      <html:p id="status" role="alert" class="error"/>
+    </html:main>
+  </dialog>
+</window>

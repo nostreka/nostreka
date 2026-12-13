@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MPL-2.0
+import { button, confirm, date, dialog, el, field, icon, report, request, reset, tool } from "./ui.js";
+import { note, result } from "./content.js";
+
+function names(spaces) {
+  return spaces.map(s => s.name).join(", ");
+}
+
+function edit(state, space, afterCreate) {
+  const name = field("Space name", false, space?.name);
+  const choices = el("div", "stack");
+  const sources = new Set(space?.sources);
+  const reader = el("p", "muted");
+  const selected = () => state.spaces.filter(s => sources.has(s.id));
+  const explain = () => {
+    reader.textContent = sources.size
+      ? (name.value.trim() || "This Space") + " can search the full history of " + names(selected()) +
+        ", including quotes. This is read-only and one-way."
+      : "Search only this Space. Adding a source lets this Space read it.";
+  };
+  name.addEventListener("input", explain);
+  explain();
+  for (const other of state.spaces) {
+    if (other.id === space?.id || (other.archived && !sources.has(other.id))) continue;
+    const input = el("input");
+    input.type = "checkbox";
+    input.checked = sources.has(other.id);
+    input.addEventListener("change", () => {
+      if (input.checked) sources.add(other.id);
+      else sources.delete(other.id);
+      explain();
+    });
+    choices.append(el("label", "row", input, "Also search " + other.name));
+  }
+  const fields = [name];
+  if (choices.childElementCount) fields.push(choices, reader);
+  if (space) {
+    const readers = state.spaces.filter(s => s.sources.includes(space.id));
+    fields.push(el("p", "muted", readers.length ? "Also searchable from " + names(readers) + "." : "No other Space searches this one."));
+  }
+  confirm(space ? "Edit Space" : "Create a Space", fields, space ? "Save changes" : "Create", async () => {
+    const params = { name: name.value.trim(), sources: [...sources] };
+    if (!params.name) throw new Error("Enter a Space name.");
+    if (space) await request("editSpace", { id: space.id, ...params });
+    else {
+      const created = await request("createSpace", params);
+      if (afterCreate) await afterCreate(created);
+    }
+  });
+}
+
+export function currentSpace(state) {
+  return state.spaces.find(s => s.id === state.spaceId);
+}
+
+export function chooseSpace(state, item, onMoved) {
+  const thread = state.mode === "thread" && state.threadId;
+  const moving = !!(thread || item);
+  const destination = async space => {
+    if (!moving) {
+      await request("switchSpace", { spaceId: space.id });
+      box.close();
+      return;
+    }
+    const warnings = [];
+    if (item) {
+      const readers = state.spaces.filter(s => s.sources.includes(space.id));
+      warnings.push(el("p", "", "Move “" + item.title + "” and all its versions?"));
+      if (readers.length) warnings.push(el("p", "", "Also searchable from " + names(readers) + "."));
+    } else {
+      const chooser = document.querySelector("dialog[open]");
+      const { readers, unavailable } = await request("previewMove", { spaceId: space.id });
+      if (!chooser?.isConnected || !chooser.open) return;
+      warnings.push(el("p", "", "The whole conversation moves with its attachments. Saved files stay in their Spaces."));
+      if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + " will be able to find the full history, including quotes."));
+      if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
+    }
+    confirm("Move to " + space.name + "?", warnings, "Move", async () => {
+      if (item) {
+        await request("moveSaved", { id: item.id, spaceId: space.id });
+        onMoved();
+      } else await request("move", { spaceId: space.id });
+    });
+  };
+  const choices = state.spaces.filter(s => !s.archived && s.id !== state.spaceId)
+    .map(s => button(s.name, () => destination(s), "choice", "spaces"));
+  choices.push(button("Create a Space", () => edit(state, null, destination), "choice", "add"));
+  const box = dialog(moving ? "Move to…" : "Switch Space", el("div", "choices", ...choices));
+}
+
+function settings(state) {
+  const list = el("section", "", el("div", "row", el("h2", "grow", "Manage Spaces"),
+    button("Create a Space", () => edit(state), "primary", "add")));
+  for (const space of state.spaces) {
+    const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
+    const readers = names(state.spaces.filter(s => s.sources.includes(space.id)));
+    const actions = el("div", "row wrap", button("Edit", () => edit(state, space)));
+    if (space.id !== "personal") {
+      const id = space.id;
+      if (space.archived) {
+        actions.append(button("Restore", () => request("editSpace", { id, archived: false })),
+          button("Delete", () => confirm("Delete " + space.name + "?",
+            [el("p", "", "Only empty Spaces can be deleted.")], "Delete", () => request("deleteSpace", { id }), true), "danger"));
+      } else {
+        actions.append(button("Archive", () => confirm("Archive " + space.name + "?",
+          [el("p", "", "This hides the Space from everyday choices. Its contents and source settings stay in place.")],
+          "Archive", () => request("editSpace", { id, archived: true }))));
+      }
+    }
+    list.append(el("section", "item",
+      el("h3", "", space.name, space.archived ? " · Archived" : ""),
+      el("p", "", sources ? "Also searches " + sources : "Searches only this Space"),
+      readers && el("p", "", "Also searchable from " + readers), actions));
+  }
+  return list;
+}
+
+export function notifications(state) {
+  return (state.notifications || []).filter(n => !n.readAt).map(n => el("section", "notification",
+    el("div", "row", icon("watch"), el("strong", "grow", "Release " + n.release.version),
+      tool("Mark as read", "close", () => request("readNotification", { id: n.id }))),
+    el("p", "", n.agreement),
+    el("div", "row wrap", button("Original message", () => request("openRef", { ref: n.ref }), "accent"),
+      /^https?:\/\//i.test(n.release.url) && URL.canParse(n.release.url) &&
+        button("Release notes", () => request("openLink", { url: n.release.url }), "", "open"))));
+}
+
+function watches(state) {
+  const list = el("section", "", el("h2", "", "Watches"), ...notifications(state));
+  if (!state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
+  for (const watch of state.watches) {
+    const id = watch.id;
+    const actions = el("div", "row wrap", button("Original message", () => request("openRef", { ref: watch.ref }), "accent"));
+    if (watch.status === "active" || watch.status === "paused") {
+      const pause = watch.status === "active";
+      actions.append(button(pause ? "Pause" : "Resume", () => request(pause ? "pause" : "resume", { id })),
+        button("Cancel watch", () => confirm("Cancel watch?", [el("p", "", watch.agreement)],
+          "Cancel watch", () => request("cancel", { id }), true), "danger"));
+    }
+    const feed = state.feeds.find(f => f.id === watch.feedId);
+    list.append(el("section", "item", el("h3", "", feed?.name || watch.feedId, " · ", watch.status),
+      el("p", "", watch.agreement), el("small", "", watch.timing),
+      watch.lastCheckedAt && el("small", "", "Last checked " + date(watch.lastCheckedAt)),
+      watch.risk && el("p", "warning", watch.risk), actions));
+  }
+  if (state.helpers?.length) {
+    const enabled = state.helpers.some(h => h.enabled);
+    list.append(el("h3", "", "Release checks"),
+      el("small", "", state.helpers.map(h => h.name + " v" + h.version).join(", ")),
+      button(enabled ? "Disable helpers" : "Enable helpers", () => request("helper", { enabled: !enabled }), "secondary"));
+  }
+  return list;
+}
+
+function history(state) {
+  const title = el("h2", "", "Search history");
+  const query = field("Find a passage or file", false, state.query);
+  query.type = "search";
+  const results = el("section", "");
+  const search = button("Search", async () => {
+    const text = query.value.trim();
+    if (!text) return query.focus();
+    results.replaceChildren(el("p", "muted", "Searching…"));
+    try {
+      const { hits, gaps } = await request("search", { query: text });
+      results.replaceChildren(...gaps.map(gap => el("p", "warning", gap)),
+        el("p", "muted", hits.length ? "Results for “" + text + "”" : "No matches found for “" + text + "”."),
+        ...hits.map(result));
+    } catch (error) {
+      results.replaceChildren();
+      throw error;
+    }
+  }, "primary");
+  query.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) search.click();
+  });
+  const space = currentSpace(state);
+  const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
+  const section = el("section", "", title, el("div", "row search", query, search),
+    el("small", "", "Search " + space.name + (sources ? " and " + sources : "") + " on connected hosts."), results);
+  queueMicrotask(() => query.focus());
+  return section;
+}
+
+function library(state) {
+  const filter = field("Filter saved notes and files");
+  filter.type = "search";
+  const list = el("div", "");
+  function inspect(item) {
+    const body = [];
+    if (item.text) body.push(el("div", "passage", item.text));
+    if (item.statement) body.push(el("blockquote", "", item.statement));
+    for (const v of item.versions) {
+      body.push(button(v.name + " · " + date(v.createdAt),
+        () => request("openSaved", { id: item.id, versionId: v.id }), "choice", "open"));
+    }
+    body.push(el("div", "row wrap", button("Move to…", () => chooseSpace(state, item, load)),
+      button("Undo save", () => confirm("Undo save?", [el("p", "", "Undo the latest save of “" + item.title + "”? The conversation stays in place.")],
+        "Undo save", async () => {
+          await request("undoSave", { id: item.id, revisionId: item.revisionId });
+          load();
+        }, true), "danger")));
+    dialog(item.title, ...body);
+  }
+  async function load() {
+    list.replaceChildren(el("p", "muted", "Loading files…"));
+    try {
+      const items = await request("library");
+      const show = () => {
+        list.replaceChildren();
+        const q = filter.value.toLocaleLowerCase();
+        for (const item of items) {
+          if (![item.title, item.text, item.statement, ...item.versions.map(v => v.name)].join(" ").toLocaleLowerCase().includes(q)) continue;
+          const open = button(item.title, () => item.kind === "note" ? inspect(item) : request("openSaved", { id: item.id }),
+            "file grow", item.kind === "note" ? "bookmark" : "file");
+          list.append(el("section", "item", el("div", "row", open,
+            button(item.kind === "note" ? "Details" : "Versions", () => inspect(item))),
+            item.text && el("p", "snippet", item.text), el("small", "", date(item.createdAt))));
+        }
+        if (!list.childElementCount) list.append(el("p", "muted", q ? "No matching items." : "No saved items in this Space yet."));
+      };
+      filter.oninput = show;
+      show();
+    } catch (error) {
+      list.replaceChildren(button("Retry", load, "secondary"));
+      report(error);
+    }
+  }
+  load();
+  return el("section", "stack", el("div", "row", el("h2", "grow", "Files"),
+    button("New note", () => note(), "secondary", "add"), tool("Refresh files", "refresh", load)), filter, list);
+}
+
+export function spacesView(main, initial) {
+  const header = el("header", "row top");
+  const nav = el("nav", "row");
+  const content = el("div", "library");
+  main.replaceChildren(header, el("div", "scroll", el("div", "column", nav, content)));
+  let section = initial.section || "history";
+  let state;
+  function show(next) {
+    const sections = { history: ["History", history], files: ["Files", library], spaces: ["Spaces", settings] };
+    if (state.feeds?.length) sections.watches = ["Watches", watches];
+    section = Object.hasOwn(sections, next) ? next : "history";
+    nav.replaceChildren();
+    for (const [id, [label]] of Object.entries(sections)) {
+      const b = button(label, () => show(id));
+      b.ariaCurrent = id === section ? "page" : null;
+      nav.append(b);
+    }
+    content.replaceChildren(sections[section][1](state));
+  }
+  return { update(next) {
+    const previous = state;
+    state = next;
+    const space = currentSpace(state);
+    const available = state.libraryAvailable && !state.offline && space;
+    const sourceChange = previous && JSON.stringify(currentSpace(previous)) !== JSON.stringify(space);
+    if (previous && (!available || sourceChange)) reset();
+    header.replaceChildren(el("h1", "grow", "Spaces"));
+    if (!available) {
+      nav.replaceChildren();
+      content.replaceChildren(el("p", "warning", state.error || (state.homeOffline ? "Tet is offline. Spaces will reconnect automatically." : "Spaces is unavailable on " + state.host + ".")));
+      return;
+    }
+    if (state.spaces.filter(s => !s.archived).length > 1) {
+      header.append(button(space.name, () => chooseSpace(state), "secondary", "spaces"));
+    }
+    const spaceId = state.spaceId;
+    header.append(button("Tet", () => request("openTet", { spaceId })),
+      button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
+    if (previous && state.section !== previous.section) section = state.section;
+    const current = content.querySelector("input[type=search]");
+    if (section === "history" && current && !sourceChange && previous?.query === state.query &&
+        previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length) return;
+    const focused = document.activeElement === current;
+    show(section);
+    if (current && previous?.query === state.query && previous?.section === state.section) {
+      const input = content.querySelector("input[type=search]");
+      if (input) {
+        input.value = current.value;
+        input.dispatchEvent(new Event("input"));
+        if (focused) input.focus();
+      }
+    }
+  } };
+}

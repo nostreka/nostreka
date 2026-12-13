@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { connectHost, fail, liveRef, online } from "../shared/seszat.mjs";
+import { available, createCatalog } from "./catalog.mjs";
+import { createConversations, memoryContext } from "./conversations.mjs";
+import { createLibrary } from "./library.mjs";
+import { loadThreads, sourceThread } from "./lineage.mjs";
+import { createMemory } from "./memory.mjs";
+import { createFollowUps } from "./schedules.mjs";
+
+// A home serves one person. The database, SDK credentials and schedules never
+// change owners when another browser signs in.
+function openHomeDatabase(path, { owner, homeEnvironmentId }) {
+  if (!owner || !homeEnvironmentId) fail(400, "Configure one owner and a home host.");
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    PRAGMA busy_timeout=5000;
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS tet_owner (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, home TEXT);
+  `);
+  db.prepare("INSERT OR IGNORE INTO tet_owner VALUES (1,?,?)").run(owner, homeEnvironmentId);
+  if (!db.prepare("SELECT 1 FROM tet_owner WHERE owner=? AND home=?").get(owner, homeEnvironmentId)) {
+    db.close();
+    fail(403, "This database belongs to another home.");
+  }
+  return db;
+}
+
+export function createHome(path, config, changed = () => {}) {
+  const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
+  if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
+      new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
+    fail(400, "Configure one owner and a unique home host.");
+  }
+  const db = openHomeDatabase(path, config);
+  let watches;
+  const hostChanged = host => {
+    if (host.environmentId === homeEnvironmentId) watches?.sync();
+    changed();
+  };
+  const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
+  const home = hosts.get(homeEnvironmentId);
+  const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  const catalog = createCatalog(lib, hosts);
+  const memory = createMemory({ lib, hosts, home });
+  const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
+  watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed,
+    allowed: async ({ spaceId, ref }) => {
+      if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
+      await catalog.message(spaceId, ref);
+      return true;
+    },
+  });
+  const modified = result => { changed(); return result; };
+
+  async function call(method, s, p, signal) {
+    signal.throwIfAborted();
+    if (home.denied) fail(403, "Access to your home ended.");
+    const spaces = lib.spaces();
+    const space = available(spaces.find(row => row.id === s));
+    switch (method) {
+      case "catalog": {
+        const assignments = [];
+        await loadThreads(hosts, p.threads ?? []);
+        for (const { environmentId, threadId } of p.threads ?? []) {
+          if (!hosts.has(environmentId)) continue;
+          const ref = liveRef(environmentId, threadId);
+          const spaceId = lib.spaceOf(ref);
+          if (spaceId !== "personal") assignments.push({ ref, spaceId });
+        }
+        const history = lib.threads(s).map(row => ({ ...row, live: lib.continuation(row.ref) }));
+        const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
+          ({ id, spaceId, name, createdAt, kind, revisionId }));
+        return { owner, homeEnvironmentId, spaces, assignments, history, files,
+          contact: conversation.contact(s), feeds: watches.feeds, available: home.ready };
+      }
+      case "panel": {
+        const [notifications, tracked, jobs, helpers] = await Promise.all([
+          watches.notifications(s), watches.list(s), conversation.jobs(s), watches.helpers.status(s),
+        ]);
+        return { notifications, watches: tracked, jobs, helpers };
+      }
+      case "history": return conversation.history(s, p);
+      case "reference": {
+        const { ref } = p;
+        if (ref.source === "library") {
+          const item = available(lib.versions(s, ref.threadId).find(row => row.revisionId === ref.messageId));
+          return { spaceId: item.spaceId, ref };
+        }
+        await catalog.checkSource(s, ref);
+        if (ref.source === "seszat") {
+          await online(hosts, ref.environmentId).client.threads.getSnapshot(ref.threadId, { bounded: true });
+        } else available(lib.page(s, ref, { limit: 1 }));
+        catalog.requireAccess(s, ref);
+        return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" || conversation.isContact(ref) };
+      }
+      case "search": return memory.search(s, p.query, { thread: p.thread, signal });
+      case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, signal }));
+      case "library": return catalog.library(s);
+      case "openFile": return catalog.file(s, p.ref);
+      case "openSaved": return catalog.document(s, p.id, p.versionId);
+      case "createSpace": return modified(lib.createSpace(p.name, p.sources));
+      case "editSpace": return modified(lib.updateSpace(p.id, p));
+      case "deleteSpace": return modified(lib.deleteSpace(p.id));
+      case "readNotification": return watches.readNotification(p.id, s);
+      case "pause": case "cancel": return watches[method](p.id, s);
+      case "stopWork": return conversation.control(s, p, true);
+    }
+    if (space.archived) fail(409, "Restore this Space to make changes.");
+    switch (method) {
+      case "reserve": {
+        // A browser may reserve a brand-new ID, never reassign an existing conversation.
+        online(hosts, p.environmentId);
+        const ref = liveRef(p.environmentId, randomUUID());
+        lib.assign(ref, s);
+        return modified(ref);
+      }
+      case "saveFile": return modified(await catalog.saveFile(s, p));
+      case "saveNote": return modified(await catalog.saveNote(s, p));
+      case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
+      case "moveSaved": return modified(catalog.moveSaved(s, p));
+      case "move": case "previewMove": {
+        if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
+          fail(409, "A Tet conversation stays in its own Space.");
+        }
+        const plan = await catalog.move(s, p, method === "move");
+        return method === "move" ? modified(plan) : plan;
+      }
+      case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,
+        agreement: p.agreement, confirmed: p.confirmed });
+      case "resume": return watches.resume(p.id, s);
+      case "helper": return watches.helpers.enable(s, p.enabled);
+      case "sendTet": return conversation.submit(s, "tet", p, signal);
+      case "continueArchive": return conversation.submit(s, "archive", p, signal);
+      case "startWork": return conversation.submit(s, "work", p, signal);
+      case "steerWork": return conversation.control(s, p, false);
+      default: fail(400, "Unknown home request.");
+    }
+  }
+
+  return {
+    call, start: () => watches.start(),
+    async close() {
+      await watches.close();
+      await Promise.all([...hosts.values()].map(host => host.close()));
+      db.close();
+    },
+  };
+}

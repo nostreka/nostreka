@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MPL-2.0
+import { call } from "./bridge.js";
+
+export function el(tag, className = "", ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter(c => c != null && c !== false));
+  return node;
+}
+
+const paths = {
+  add: "M12 5v14M5 12h14",
+  close: "M6 6l12 12M18 6 6 18",
+  send: "M12 19V5m-6 6 6-6 6 6",
+  down: "M12 5v14m-6-6 6 6 6-6",
+  refresh: "M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3",
+  stop: "M6 6h12v12H6z",
+  panel: "M3 4h18v16H3zM14 4v16",
+  attach: "M20 11 11 20a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8",
+  tab: "M3 5h18v14H3zM3 9h18M6 7h3",
+  spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
+  folder: "M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
+  file: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4",
+  open: "M6 18 18 6M8 6h10v10",
+  smile: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 10v.5m6-.5v.5M8.5 14q3.5 4 7 0",
+  more: "M5 12h.2M12 12h.2M19 12h.2",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
+  watch: "M5 10a7 7 0 1 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7M10 20q2 2 4 0",
+  bookmark: "M5 3h14v18l-7-5-7 5z",
+};
+
+export function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  if (name === "more") path.setAttribute("stroke-width", "3.5");
+  svg.append(path);
+  return svg;
+}
+
+export function button(label, action, className = "", symbol) {
+  const b = el("button", className, symbol && icon(symbol), label);
+  b.type = "button";
+  b.addEventListener("click", () => run(b, action));
+  return b;
+}
+
+export function tool(label, symbol, action) {
+  const b = button("", action, "tool", symbol);
+  b.title = b.ariaLabel = label;
+  return b;
+}
+
+export function field(placeholder, multiline = false, value = "") {
+  const input = el(multiline ? "textarea" : "input");
+  input.autocomplete = "off";
+  input.ariaLabel = input.placeholder = placeholder;
+  input.value = value;
+  return input;
+}
+
+export function date(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function notice(message, ...actions) {
+  const bar = document.querySelector("#notice");
+  bar.replaceChildren();
+  if (message) bar.append(el("span", "", message), ...actions, tool("Dismiss", "close", () => notice()));
+}
+
+export function report(error) {
+  if (error.name === "AbortError") return;
+  const target = document.querySelector("dialog[open] [role=alert]");
+  if (target) target.textContent = error.message;
+  else notice(error.message);
+}
+
+// In-flight lookups must not repopulate the UI after access or context changes.
+let generation = 0;
+export function reset() {
+  generation++;
+  document.querySelector("dialog")?.remove();
+  notice();
+}
+
+export async function request(method, params = {}) {
+  const current = generation;
+  try {
+    return await call(method, params);
+  } finally {
+    if (generation !== current) throw new DOMException("View changed", "AbortError");
+  }
+}
+
+export async function run(control, action) {
+  if (control.ariaBusy === "true") return;
+  control.ariaBusy = "true";
+  try {
+    await action();
+  } catch (error) {
+    report(error);
+  } finally {
+    control.ariaBusy = "false";
+  }
+}
+
+export function dialog(title, ...children) {
+  document.querySelector("dialog")?.remove();
+  const box = el("dialog");
+  const header = el("header", "row", el("h2", "grow", title), tool("Close", "close", () => box.close()));
+  const error = el("p", "warning");
+  error.role = "alert";
+  box.setAttribute("aria-label", title);
+  box.append(header, ...children, error);
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  return box;
+}
+
+export function confirm(title, children, label, action, destructive = false) {
+  const accept = button(label, async () => {
+    await action();
+    box.close();
+  }, destructive ? "danger" : "primary");
+  const cancel = button("Cancel", () => box.close());
+  const box = dialog(title, ...children, el("div", "row end", cancel, accept));
+  (box.querySelector("input:not([type=checkbox]),textarea,select") || cancel).focus();
+  return box;
+}

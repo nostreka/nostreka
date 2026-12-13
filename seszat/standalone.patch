@@ -1,0 +1,288 @@
+--- a/apps/server/src/provider/builtInDrivers.ts
++++ b/apps/server/src/provider/builtInDrivers.ts
+@@ -3,9 +3,7 @@
+   type AcpRegistryDriverEnv,
+ } from "@seszat/provider-acp-registry/server";
+ import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
+-import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+ import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
+-import { CursorDriver, type CursorDriverEnv } from "@seszat/provider-cursor/server";
+ import { FxDriver, type FxDriverEnv } from "@seszat/provider-fx/server";
+ import { OpenCodeDriver, type OpenCodeDriverEnv } from "@seszat/provider-opencode/server";
+ import { MuseDriver, type MuseDriverEnv } from "@seszat/provider-muse/server";
+@@ -19,9 +17,7 @@
+ export type BuiltInDriversEnv =
+   | AcpRegistryDriverEnv
+   | AntigravityDriverEnv
+-  | ClaudeDriverEnv
+   | CodexDriverEnv
+-  | CursorDriverEnv
+   | FxDriverEnv
+   | KiroDriverEnv
+   | OpenCodeDriverEnv
+@@ -30,8 +26,6 @@
+ 
+ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
+   CodexDriver,
+-  ClaudeDriver,
+-  CursorDriver,
+   FxDriver,
+   OpenCodeDriver,
+   AntigravityDriver,
+@@ -42,11 +36,9 @@
+ ];
+ 
+ export type BuiltInUsageReadersEnv =
+-  | ProviderUsageReaderEnv<typeof ClaudeDriver>
+   | ProviderUsageReaderEnv<typeof CodexDriver>
+   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
+   | ProviderUsageReaderEnv<typeof AntigravityDriver>
+-  | ProviderUsageReaderEnv<typeof CursorDriver>
+   | ProviderUsageReaderEnv<typeof PiDriver>
+   | ProviderUsageReaderEnv<typeof MuseDriver>;
+ 
+@@ -54,11 +46,9 @@
+ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
+ > = [
+-  ClaudeDriver,
+   CodexDriver,
+   PiDriver,
+   OpenCodeDriver,
+   MuseDriver,
+   AntigravityDriver,
+-  CursorDriver,
+ ];
+--- a/apps/server/src/claudeHistoryWorker.ts
++++ b/apps/server/src/claudeHistoryWorker.ts
+@@ -1,4 +1,4 @@
+-import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
++import { claudeSdk } from "./provider/claudeSdk.ts";
+ import * as Schema from "effect/Schema";
+ 
+ // Bundled import.meta.main is always true; imports must have no side effects.
+@@ -20,6 +20,7 @@
+ ): Promise<void> {
+   const options = decodeHistoryOptions(rawOptions ?? "{}");
+   if (!sessionId) throw new Error("Claude history session id is required.");
++  const { forkSession, getSessionMessages } = claudeSdk();
+   const result =
+     method === "getSessionMessages"
+       ? await getSessionMessages(sessionId, options)
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -58,34 +58,30 @@
+   type ClaudeModelLedger,
+ } from "../../provider/ClaudeTurnTokenUsage.ts";
+ import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
+-import {
+-  type CanUseTool,
+-  type ElicitationRequest,
+-  type ElicitationResult,
+-  forkSession as forkClaudeSession,
+-  type EffortLevel,
+-  type ForkSessionOptions,
+-  type ForkSessionResult,
+-  getSessionMessages,
+-  getSubagentMessages,
+-  type HookCallback,
+-  type McpServerStatus as ClaudeMcpServerStatus,
+-  query,
+-  resolveSettings as resolveClaudeSettings,
+-  type Options as ClaudeQueryOptions,
+-  type PermissionMode,
+-  type PermissionResult,
+-  type PermissionUpdate,
+-  type Query as ClaudeQuery,
+-  type Settings as ClaudeSdkSettings,
+-  type SpawnOptions as ClaudeSpawnOptions,
+-  type SpawnedProcess as ClaudeSpawnedProcess,
+-  type SDKAssistantMessage,
+-  type SDKAPIRetryMessage,
+-  type SDKMessage,
+-  type SDKRateLimitInfo,
+-  type SDKResultMessage,
+-  type SDKUserMessage,
++import { claudeSdk } from "../../provider/claudeSdk.ts";
++import type {
++  CanUseTool,
++  ElicitationRequest,
++  ElicitationResult,
++  EffortLevel,
++  ForkSessionOptions,
++  ForkSessionResult,
++  HookCallback,
++  McpServerStatus as ClaudeMcpServerStatus,
++  Options as ClaudeQueryOptions,
++  PermissionMode,
++  PermissionResult,
++  PermissionUpdate,
++  Query as ClaudeQuery,
++  Settings as ClaudeSdkSettings,
++  SpawnOptions as ClaudeSpawnOptions,
++  SpawnedProcess as ClaudeSpawnedProcess,
++  SDKAssistantMessage,
++  SDKAPIRetryMessage,
++  SDKMessage,
++  SDKRateLimitInfo,
++  SDKResultMessage,
++  SDKUserMessage,
+ } from "@anthropic-ai/claude-agent-sdk";
+ import type {
+   AskUserQuestionInput,
+@@ -2117,7 +2113,7 @@
+         Effect.try({
+           try: () =>
+             withoutClaudeCanUseToolShadowedWarning(() =>
+-              query({
++              claudeSdk().query({
+                 prompt,
+                 options: { ...options, spawnClaudeCodeProcess },
+               }),
+@@ -2553,7 +2549,7 @@
+           unknown
+         > = usesHostConfig
+           ? Effect.tryPromise({
+-              try: () => forkClaudeSession(input.sessionId, input.options),
++              try: () => claudeSdk().forkSession(input.sessionId, input.options),
+               catch: (cause) => queryRunnerError(cause, "forkSession"),
+             })
+           : forkClaudeSessionInWorker(input).pipe(
+@@ -2576,7 +2572,7 @@
+         const headMessageId = usesHostConfig
+           ? yield* Effect.tryPromise({
+               try: () =>
+-                getSessionMessages(
++                claudeSdk().getSessionMessages(
+                   result.sessionId,
+                   input.options.dir === undefined ? {} : { dir: input.options.dir },
+                 ),
+@@ -2608,7 +2604,7 @@
+           });
+           const messages = yield* Effect.tryPromise({
+             try: () =>
+-              getSubagentMessages(input.sessionId, input.agentId, {
++              claudeSdk().getSubagentMessages(input.sessionId, input.agentId, {
+                 ...(input.dir === null ? {} : { dir: input.dir }),
+                 limit: 1,
+               }),
+@@ -2628,7 +2624,7 @@
+       ) {
+         const messages = yield* Effect.tryPromise({
+           try: () =>
+-            getSubagentMessages(
++            claudeSdk().getSubagentMessages(
+               input.sessionId,
+               input.agentId,
+               input.dir === null ? {} : { dir: input.dir },
+@@ -4485,7 +4481,7 @@
+     const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
+     const resolved = yield* Effect.tryPromise({
+       try: () =>
+-        resolveClaudeSettings({
++        claudeSdk().resolveSettings({
+           ...(cwd === null ? {} : { cwd }),
+           settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+           serverManagedSettings: claudeSdkBypassSettings(remote),
+@@ -6843,7 +6839,7 @@
+       if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
+       const resolved = yield* Effect.tryPromise({
+         try: () =>
+-          resolveClaudeSettings({
++          claudeSdk().resolveSettings({
+             ...(cwd === null ? {} : { cwd }),
+             settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+           }),
+--- a/apps/server/src/provider/ClaudeCodeModelRoutes.ts
++++ b/apps/server/src/provider/ClaudeCodeModelRoutes.ts
+@@ -1,8 +1,8 @@
+-import {
+-  type ModelInfo as ClaudeModelInfo,
+-  resolveSettings as resolveClaudeSettings,
+-  type SettingSource,
+-  type Settings as ClaudeSdkSettings,
++import { claudeSdk } from "./claudeSdk.ts";
++import type {
++  ModelInfo as ClaudeModelInfo,
++  SettingSource,
++  Settings as ClaudeSdkSettings,
+ } from "@anthropic-ai/claude-agent-sdk";
+ import * as Deferred from "effect/Deferred";
+ import * as Effect from "effect/Effect";
+@@ -50,7 +50,7 @@
+   const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
+   if (localDirectory !== null && localDirectory !== cwd) {
+     const rootLocal = yield* Effect.tryPromise({
+-      try: () => resolveClaudeSettings({ cwd: localDirectory, settingSources: ["local"] }),
++      try: () => claudeSdk().resolveSettings({ cwd: localDirectory, settingSources: ["local"] }),
+       catch: (cause) => new ClaudeModelSettingsReadError({ cause }),
+     }).pipe(
+       Effect.map(({ sources }) => sources.find(({ source }) => source === "local")?.settings),
+@@ -60,7 +60,7 @@
+   }
+   return yield* Effect.tryPromise({
+     try: () =>
+-      resolveClaudeSettings({
++      claudeSdk().resolveSettings({
+         ...(cwd === null ? {} : { cwd }),
+         settingSources: [...settingSources],
+       }),
+--- a/apps/server/src/provider/ClaudeProvider.ts
++++ b/apps/server/src/provider/ClaudeProvider.ts
+@@ -25,15 +25,15 @@
+ import * as LaunchedChild from "../process/launchedChild.ts";
+ import * as SpawnWorker from "../process/SpawnWorker.ts";
+ import { resolveSpawnCommand } from "@seszat/shared/shell";
+-import {
+-  query as claudeQuery,
+-  type ModelInfo as ClaudeModelInfo,
+-  type Options as ClaudeQueryOptions,
+-  type SlashCommand as ClaudeSlashCommand,
+-  type SDKControlGetUsageResponse,
+-  type SDKUserMessage,
+-  type SettingSource,
+-  type SpawnOptions as ClaudeSpawnOptions,
++import { claudeSdk } from "./claudeSdk.ts";
++import type {
++  ModelInfo as ClaudeModelInfo,
++  Options as ClaudeQueryOptions,
++  SlashCommand as ClaudeSlashCommand,
++  SDKControlGetUsageResponse,
++  SDKUserMessage,
++  SettingSource,
++  SpawnOptions as ClaudeSpawnOptions,
+ } from "@anthropic-ai/claude-agent-sdk";
+ 
+ import {
+@@ -603,7 +603,7 @@
+           : undefined;
+     return yield* Effect.tryPromise({
+       try: async () => {
+-        const q = claudeQuery({
++        const q = claudeSdk().query({
+           // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the API
+           prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
+             await waitForAbortSignal(abort.signal);
+--- /dev/null
++++ b/apps/server/src/provider/claudeSdk.ts
+@@ -0,0 +1,9 @@
++// Keep the SDK in the source installation. Nostreka's standalone host does not distribute it.
++import * as NodeModule from "node:module";
++
++const localRequire = NodeModule.createRequire(import.meta.url);
++export function claudeSdk() {
++  return localRequire(
++    "@anthropic-ai/claude-agent-sdk",
++  ) as typeof import("@anthropic-ai/claude-agent-sdk");
++}
+--- a/scripts/external.json
++++ b/scripts/external.json
+@@ -1,8 +1,5 @@
+ [
+-  "@anthropic-ai/claude-agent-sdk",
+-  "@anthropic-ai/sdk",
+   "@breezystack/lamejs",
+-  "@cursor/sdk",
+   "@modelcontextprotocol/sdk",
+   "ffi-rs",
+   "katex",

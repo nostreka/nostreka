@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+unset CDPATH
+root=$(cd "$(dirname "$0")" && pwd -P)
+export NOSTREKA_HOME="${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}"
+case "$NOSTREKA_HOME" in /*) ;; *) NOSTREKA_HOME="$PWD/$NOSTREKA_HOME" ;; esac
+command=${1-}
+if [[ $# -gt 0 ]]; then shift; fi
+case "$command" in
+  serve)
+    if [[ ${1-} == --config && $# == 2 ]]; then
+      exec "$root/node" "$root/tet/main.mjs" "$2"
+    fi
+    options=(--headless)
+    if [[ ${1-} == --host-only ]]; then options+=(--host-only); shift; fi
+    if [[ $# == 1 && -d $1 ]]; then
+      exec /usr/bin/python3 -I "$root/local-session.py" "${options[@]}" "$NOSTREKA_HOME" "$root/seszat" "$1"
+    fi
+    ;;
+  web) exec "$root/node" "$root/web/main.mjs" "$@" ;;
+  connect) exec "$root/node" "$root/connect/owner.mjs" "$@" ;;
+esac
+cat <<'HELP'
+Usage: nostreka-ai serve [--host-only] PROJECT
+       nostreka-ai serve --config TET_CONFIG
+       nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
+       nostreka-ai web list | approve ID | revoke ID
+       nostreka-ai connect DIR enroll|list|start|approve|revoke|remove|reconcile
+
+Use the same NOSTREKA_HOME for all commands. See HOST.md for setup.
+HELP
+[[ $command == --help || $command == -h ]] || exit 2

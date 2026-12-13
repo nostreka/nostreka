@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: MPL-2.0
+// Only the local operator can select the host and its data directory.
+import { execFile } from "node:child_process";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { createSeszatClient } from "@seszat/sdk";
+import { endpoint, requirePersonal } from "./seszat.mjs";
+
+const cli = fileURLToPath(import.meta.resolve("@seszat/server/dist/bin.mjs"));
+const run = promisify(execFile);
+const scopes = ["orchestration:read", "orchestration:operate"];
+
+async function auth(home, group, action, ...args) {
+  const json = action !== "revoke";
+  try {
+    const { stdout } = await run(process.execPath, [
+      cli, "auth", group, action, "--base-dir", home, ...args, ...(json ? ["--json"] : []),
+    ], {
+      cwd: home, timeout: 15000,
+      env: { HOME: process.env.HOME, PATH: process.env.PATH, SESZAT_HOME: home },
+    });
+    if (json) return JSON.parse(stdout);
+  } catch {
+    // execFile errors include stdout and stderr, which can contain credentials.
+    throw new Error(`Seszat auth ${group} ${action} failed.`);
+  }
+}
+
+async function verify(origin, environmentId) {
+  const response = await fetch(origin + "/.well-known/seszat/environment", {
+    redirect: "error", signal: AbortSignal.timeout(5000),
+  });
+  const descriptor = response.ok && await response.json();
+  if (descriptor.environmentId !== environmentId || descriptor.orchestrationProtocolVersion !== 2) {
+    throw new Error("Unexpected Seszat environment.");
+  }
+}
+
+async function host(home, tag) {
+  if (!isAbsolute(home) || typeof tag !== "string" || !/^[0-9a-f]{32}$/.test(tag)) {
+    throw new Error("Expected an absolute operator home and random device tag.");
+  }
+  const dir = join(home, "userdata");
+  for (const path of [home, dir]) {
+    const info = await lstat(path);
+    if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022)) {
+      throw new Error("Unsafe Seszat home.");
+    }
+  }
+  const environmentId = (await readFile(join(dir, "environment-id"), "utf8")).trim();
+  const runtime = JSON.parse(await readFile(join(dir, "server-runtime.json"), "utf8"));
+  if (!environmentId || !runtime.ownerId || !Number.isInteger(runtime.port) ||
+      runtime.origin !== "http://127.0.0.1:" + runtime.port) {
+    throw new Error("Expected a local Seszat server.");
+  }
+
+  // The stock revoke CLI contacts the runtime port. Reject stale records using
+  // the server's own ownership check before trusting that port.
+  using lock = new DatabaseSync(join(dir, "server-owner.sqlite"), { readOnly: true, timeout: 0 });
+  try {
+    lock.prepare("SELECT 1 FROM sqlite_schema").get();
+    throw new Error("The Seszat host is offline.");
+  } catch (error) {
+    if (error.errcode !== 5) throw error; // SQLITE_BUSY while the host holds its exclusive lock
+  }
+  await verify(runtime.origin, environmentId);
+  return { environmentId, local: runtime.origin, ownerId: runtime.ownerId, label: "Connect " + tag };
+}
+
+async function singleOwner(home, local, environmentId) {
+  const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "15s");
+  await using client = createSeszatClient({
+    url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token: probe.token },
+    reconnect: { enabled: false },
+  });
+  await client.connect();
+  await requirePersonal(client);
+}
+
+export async function issue({ home, origin, name, tag }) {
+  origin = endpoint(origin);
+  if (typeof name !== "string" || !name.trim()) throw new Error("Missing host name.");
+  const { local, environmentId, ownerId, label } = await host(home, tag);
+  if (origin !== local) await verify(origin, environmentId);
+  await singleOwner(home, local, environmentId);
+
+  const link = await auth(home, "pairing", "create", "--ttl", "5m", "--label", label,
+    "--scope", scopes[0], "--scope", scopes[1]);
+  const runtime = JSON.parse(await readFile(join(home, "userdata/server-runtime.json"), "utf8"));
+  if (runtime.ownerId !== ownerId || link.label !== label || link.scopes.length !== scopes.length ||
+      !scopes.every(s => link.scopes.includes(s))) {
+    await auth(home, "pairing", "revoke", link.id);
+    throw new Error("Unexpected pairing grant.");
+  }
+  return { origin, name, environmentId, credential: link.credential, tag };
+}
+
+function exactScopes(granted) {
+  return Array.isArray(granted) && granted.length === scopes.length && scopes.every(s => granted.includes(s));
+}
+
+function personSession({ client, method, subject }, tag) {
+  // OIDC clients can present the same label. The CLI has no HTTP request metadata.
+  return client.label === "Connect person " + tag && client.deviceType === "bot" &&
+    !client.ipAddress && !client.userAgent && method === "bearer-access-token" && /^[a-z][a-z0-9_-]*:.+$/u.test(subject);
+}
+
+// The operator supplies the mapping. Only the authenticated Connect account can use it.
+export async function issuePerson({ home, origin, name, tag, person }, verifiedAccountId) {
+  const { accountId, subject, prefix } = person ?? {};
+  if (typeof accountId !== "string" || accountId !== verifiedAccountId || accountId.length !== 43 ||
+      Buffer.from(accountId, "base64url").toString("base64url") !== accountId ||
+      typeof subject !== "string" || !subject || subject.trim() !== subject || /[\0\r\n\u2028\u2029]/.test(subject) ||
+      typeof prefix !== "string" || !/^[a-z][a-z0-9_-]*:$/.test(prefix) ||
+      prefix === "peer:" || prefix === "mcp-approval:") {
+    throw new Error("Expected a verified Connect account and a configured Seszat person.");
+  }
+  origin = endpoint(origin);
+  if (typeof name !== "string" || !name.trim()) throw new Error("Missing host name.");
+  const { local, environmentId, ownerId } = await host(home, tag);
+  if (origin !== local) await verify(origin, environmentId);
+
+  const label = "Connect person " + tag;
+  const start = Date.now();
+  const grant = await auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,
+    "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
+  try {
+    const { token, expiresAt, sessionId } = grant;
+    const issuedAt = Date.parse(expiresAt) - 30 * 86400000;
+    if (!token || !sessionId || grant.subject !== prefix + subject || !personSession(grant, tag) ||
+        !exactScopes(grant.scopes) || !(issuedAt >= start && issuedAt <= Date.now())) throw new Error();
+
+    const response = await fetch(local + "/api/auth/session", {
+      headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    const state = response.ok && await response.json();
+    if (!state.authenticated || state.sessionId !== sessionId || state.sessionMethod !== grant.method ||
+        state.expiresAt !== expiresAt || !exactScopes(state.scopes) || !exactScopes(state.permissions)) {
+      throw new Error();
+    }
+
+    await using client = createSeszatClient({
+      url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token },
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    // A CLI subject alone proves neither admission nor the prefix in use by the running server.
+    const { selfSubject, people, environmentOwnerSubject } = await client.rpc("people.get", {});
+    if (!environmentOwnerSubject || selfSubject !== subject || !people.some(p => p.subject === subject) ||
+        (await host(home, tag)).ownerId !== ownerId) throw new Error();
+    return { origin, name, environmentId, tag, session: { token, subject, expiresAt } };
+  } catch {
+    await auth(home, "session", "revoke", grant.sessionId);
+    throw new Error("Could not verify the Seszat person and session.");
+  }
+}
+
+export async function revoke({ home, tag }) {
+  const { label } = await host(home, tag);
+  // Spend unredeemed offers first, then look for sessions. The server persists
+  // the grant label over the exchanging client's label and across restarts.
+  for (const link of await auth(home, "pairing", "list")) {
+    if (link.label === label) await auth(home, "pairing", "revoke", link.id);
+  }
+  for (const session of await auth(home, "session", "list")) {
+    if ((session.subject === "one-time-token" && session.client.label === label) || personSession(session, tag)) {
+      await auth(home, "session", "revoke", session.sessionId);
+    }
+  }
+  return { revoked: true };
+}

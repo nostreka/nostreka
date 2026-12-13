@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+unset CDPATH
+root=$(cd -- "$(dirname "$0")" && pwd -P)
+export SESZAT_HOME="${SESZAT_HOME:-${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}}"
+exec "$root/node" "$root/node_modules/@seszat/server/dist/bin.mjs" "$@"

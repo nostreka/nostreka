@@ -62,6 +62,10 @@ export class NostrekaPageChild extends JSWindowActorChild {
   }
 
   receiveMessage({ name, data }) {
+    if (name === "ShareText" && this.manager.isCurrentGlobal) {
+      const selection = this.contentWindow.getSelection()?.toString();
+      return (selection || this.contentWindow.document.body?.innerText || "").trim().slice(0, 12000);
+    }
     if (name === "Grant") {
       this.#stop();
       this.#grant = data;

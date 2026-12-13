@@ -1,94 +1,115 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
+# SESZAT_INPUTS contains the original release archives and SHA256SUMS.
+# SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
-
+unset CDPATH
 cd "$(dirname "$0")"
-case "${1-}" in
-  ""|--prepare|--package) ;;
-  *) echo "Usage: ./build-seszat.sh [--prepare|--package]" >&2; exit 2 ;;
-esac
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)
-    node_package=node-linux-x64; key=linux-x64; platform=linux
-    sha=(sha256sum)
-    node_sha=60d8c15fd5297c82b93afb606a1031a05abff9d2b7d00dc7db1a280198a774bb ;;
-  Darwin-arm64)
-    node_package=node-bin-darwin-arm64; key=darwin-arm64; platform=mac
-    sha=(shasum -a 256)
-    node_sha=dd4bddbcbdb164dad81b35c610223711f43b3ff77c6c93115eb1dfa54aed1c13 ;;
-  *) echo "Unsupported build platform" >&2; exit 1 ;;
-esac
-
-revision=$(cat seszat/t3.rev)
-[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 root=$PWD
-inputs=$(bash seszat/inputs.sh)
-src="$root/build/seszat"
-if [[ ! -d "$src/.git" ]]; then
-  git init -q "$src"
-fi
-if ! git -C "$src" rev-parse --verify --quiet HEAD >/dev/null; then
-  git -C "$src" fetch --no-tags --depth=1 https://github.com/pingdotgg/t3code.git "$revision"
-  git -C "$src" checkout --quiet --detach "$revision"
-fi
-[[ "$(git -C "$src" rev-parse HEAD)" == "$revision" ]] || {
-  echo "Unexpected T3 revision in $src. Move this checkout aside and retry." >&2
+release=1.2.0
+lab=$root/build/packlab
+mode=${1-}
+case "$mode" in
+  ''|--prepare|--smoke|--package|--restage) ;;
+  *) echo 'Usage: ./build-seszat.sh [--prepare|--smoke|--package|--restage]' >&2; exit 2 ;;
+esac
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
+  Darwin-arm64) native=darwin-arm64; sha=(shasum -a 256) ;;
+  *) echo 'Unsupported build platform' >&2; exit 1 ;;
+esac
+key=${SESZAT_TARGET:-$native}
+case $key in
+  linux-x64|darwin-arm64) ;;
+  *) echo 'Expected SESZAT_TARGET linux-x64 or darwin-arm64' >&2; exit 2 ;;
+esac
+target=$lab/$key
+src=$target/engine
+mkdir -p "$target"
+stage=$target/seszat
+if [[ $key == "$native" ]]; then stage=$root/build/seszat; fi
+if [[ -d $stage/.git ]]; then
+  echo "Move the previous prototype checkout at $stage aside before building." >&2
   exit 1
-}
-for patch in "$PWD"/seszat/*.patch; do
-  if ! git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$src" apply "$patch"
-  fi
-done
-
-# Match the pinned T3 toolchain without changing the user's Node installation.
-tools="$PWD/build/node-tools"
-mkdir -p "$tools"
-cp seszat/tools/package{,-lock}.json "$tools/"
-npm ci --prefix "$tools" --no-fund --no-audit --ignore-scripts --include=optional
-node_dir="$tools/node_modules/$node_package/bin"
-# The standalone host embeds this executable. Compare it with bin/node from
-# the corresponding official nodejs.org release before using it.
-echo "$node_sha  $node_dir/node" | "${sha[@]}" -c -
-test -x "$tools/node_modules/@pnpm/exe.$key/pnpm"
-export PATH="$node_dir:$tools/node_modules/.bin:$src/node_modules/.bin:$PATH"
-# Build a local host, independent of any parent T3 development environment.
-unset "${!T3CODE_@}" "${!VITE_@}" APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
-export APP_VERSION="0.1.16+nostreka.${revision:0:10}"
-export CI=1 VITE_PLUS_TELEMETRY_DISABLED=1 HUSKY=0
-export ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-cd "$src"
-pnpm --filter "t3..." --filter "@t3tools/web..." --filter "@t3tools/monorepo" \
-  --filter "@t3tools/scripts..." install --frozen-lockfile
-if [[ "${1-}" == --prepare ]]; then
-  exit 0
 fi
-pnpm --filter @t3tools/web run build
-(cd apps/server && node --run build:bundle)
-# Ship the conversation view with our own icon and no upstream app links or manifest.
-client=apps/server/dist/client
-mkdir -p "$client"
-cp -R apps/web/dist/{assets,index.html,epub-preview.html,third-party-licenses.json} "$client/"
-cp "$root/overlay/nostreka/nostreka.svg" "$client/"
-test -s apps/server/dist/bin.mjs
-test -s apps/server/dist/client/index.html
-{
-  echo '#!/usr/bin/env bash'
-  printf 'exec %q %q "$@"\n' "$node_dir/node" "$src/apps/server/dist/bin.mjs"
-} > t3
-chmod +x t3
-echo "Built $src/t3"
+export CI=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 COPYFILE_DISABLE=1
+input_dir=${SESZAT_INPUTS:-upstream}
+unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
+export VITE_PLUS_TELEMETRY_DISABLED=1
+if [[ $mode != --restage ]]; then
+  inputs=$(cd "$input_dir" && pwd -P)
+  cmp seszat/SHA256SUMS "$inputs/SHA256SUMS"
+  (cd "$inputs" && "${sha[@]}" -c "$root/seszat/SHA256SUMS")
+  if [[ $mode == --smoke ]]; then
+    # Exercise the unchanged release in isolation, including its own provider dependencies.
+    cd "$lab"
+    rm -rf stock; mkdir stock; cd stock
+    echo '{"private":true}' > package.json
+    npm install --no-fund --no-audit --ignore-scripts --prefer-offline \
+      "$inputs"/seszat-{contracts,sdk,server}-"$release".tgz
+    export HOME=$PWD/home SESZAT_HOME=$PWD/home/host
+    mkdir -p "$SESZAT_HOME"
+    node_modules/.bin/seszat --version
+    node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
+    exit 0
+  fi
+  bash seszat/inputs.sh --engine > "$target/engine.sha256"
+  rm -rf "$src"; mkdir "$src"
+  tar -xzf "$inputs/seszat-$release-source.tar.gz" -C "$src" --strip-components=1
+  (
+    cd "$src"
+    patch -p1 -F 0 < "$root/seszat/standalone.patch"
+    pnpm install --frozen-lockfile
+    if [[ $mode != --prepare ]]; then
+      pnpm build
+      pnpm run pack
+    fi
+  )
+  if [[ $mode == --prepare ]]; then exit 0; fi
+  runtime=$target/runtime
+  rm -rf "$runtime"; mkdir "$runtime"
+  cp seszat/tools/package{,-lock}.json "$runtime/"
+  npm ci --prefix "$runtime" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
+    --include=optional --no-fund --no-audit --prefer-offline
+  python3 seszat/stage.py "$key" "$release" "$runtime" "$src/artifacts"
+  mv "$target/engine.sha256" "$runtime/"
+  rm -rf "$stage"; mv "$runtime" "$stage"
+fi
+bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
+  echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
+}
+rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
+mkdir -p "$stage"/{client/view,connect,overlay/src/zen/urlbar,shared,tet,web/page}
+cp local-session.py nostreka-ai HOST.md LICENSE TRADEMARK.md seszat/{T3-LICENSE,COPYING,COPYING.LESSER} "$stage/"
+cp client/*.mjs "$stage/client/"
+cp client/view/* "$stage/client/view/"
+cp web/*.mjs "$stage/web/"
+cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
+cp connect/{owner.mjs,OWNER.md,README.md} "$stage/connect/"
+cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
+cp shared/*.mjs "$stage/shared/"
+cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
+bash seszat/inputs.sh > "$stage/inputs.sha256"
+echo "Staged $stage"
+if [[ $mode == --package || $mode == --restage ]]; then
+  test -x "$stage/nostreka-ai"
+  for file in client/{main,workspace,transcript}.mjs client/view/index.html web/main.mjs web/page/index.html \
+      connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+      shared/{host-grant,seszat}.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
+    test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
+  done
+  out=$root/build/archives
+  mkdir -p "$out"
+  file="nostreka-ai-$key.tar.gz"
+  python3 - "$stage" "$target/$file" <<'PY'
+import sys
+import tarfile
 
-if [[ "${1-}" == --package ]]; then
-  node apps/server/scripts/cli.ts build-exe
-  cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
-  python3 "$root/seszat/notices.py" "$tools/node_modules/$node_package" "$client/third-party-licenses.json"
-  monitor="apps/server/dist/resource-monitor/$key"
-  mkdir -p "$monitor"
-  cp native/resource-monitor/target/release/t3-resource-monitor "$monitor/"
-  printf '%s\n' "$inputs" > "$monitor/../inputs.sha256"
-  output="$root/build/archives"
-  node scripts/build-cli-archive.ts --platform "$platform" --arch "${key#*-}" \
-    --system-libatomic --version "$APP_VERSION" --output-dir "$output"
-  mv "$output/t3-$APP_VERSION-$key.tar.gz" "$output/seszat-$key.tar.gz"
+with tarfile.open(sys.argv[2], "w:gz", compresslevel=4) as archive:
+    archive.add(sys.argv[1], arcname="nostreka-ai")
+PY
+  mv "$target/$file" "$out/$file"
+  cd "$out"
+  "${sha[@]}" "$file" > "$file.sha256"
+  echo "Built $out/$file"
 fi

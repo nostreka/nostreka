@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash, randomUUID } from "node:crypto";
+import { open as openFile } from "node:fs/promises";
+import { contextMessage, fail, liveRef, models, online, send } from "../shared/seszat.mjs";
+import { readAttachment, outgoing } from "./transcript.mjs";
+import { connectHome } from "./home.mjs";
+import { follow } from "./thread.mjs";
+
+const personal = { id: "personal", name: "Personal", sources: [], archived: false };
+const empty = () => ({ messages: [], requests: [], running: false });
+const isDraft = v => v.mode === "thread" && !v.ref && !v.originRef;
+const isDocument = page => page?.recordKind === "page" || page?.recordKind === "library";
+const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
+const reactions = new Set(["👍", "👎", "❤️", "👀", "🤔", "😂"]);
+const same = (left, right) => left?.threadId === right?.threadId && left?.environmentId === right?.environmentId;
+const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+async function picked({ path, name, mime, size, modified }) {
+  // A file picker grants this revision, not whatever later replaces its path.
+  const file = await openFile(path, "r");
+  try {
+    async function check() {
+      const current = await file.stat();
+      if (!current.isFile() || current.size !== size || Math.trunc(current.mtimeMs) !== Math.trunc(modified)) {
+        fail(409, "This attachment changed. Choose it again.");
+      }
+      if (current.size > 50 * 1024 * 1024) fail(413, "Choose a file up to 50 MiB.");
+    }
+    await check();
+    const base64 = await file.readFile("base64");
+    await check();
+    return { name, mime, base64 };
+  } finally { await file.close(); }
+}
+
+export function workspace({ hosts, emit, native, pickedFile = picked }) {
+  const views = new Map();
+  const placement = new Map();
+  let home;
+  let homeConfig;
+  let catalog;
+  let homeOffline = false;
+  let version = 0;
+  let metadataTimer;
+
+  function active(v) {
+    return views.get(v.id) === v;
+  }
+  function ensure(v) {
+    if (!active(v)) fail(409, "This view changed.");
+  }
+  function library(method, space, params, signal) {
+    if (!home) fail(503, "Connect to Tet to use your library.");
+    return home.call(method, space, params, signal);
+  }
+  function currentSpace(v) {
+    return v.ref && placement.get(threadKey(v.ref)) || v.spaceId || "personal";
+  }
+  function needsHome(v) {
+    return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
+  }
+  function state(v) {
+    const host = hosts.get(v.environmentId);
+    const spaceId = currentSpace(v);
+    const archive = v.originRef?.source === "chatgpt";
+    const live = v.live;
+    const projectId = live.projectId ?? v.projectId;
+    const space = catalog?.spaces.find(item => item.id === spaceId);
+    const readOnly = !!(live.readOnly || space?.archived || isDocument(v.prefix) || (archive && !v.prefix));
+    const options = isDraft(v) && !readOnly ? models(host?.config, projectId) : [];
+    return {
+      ...live, ...v.panel, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query,
+      recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
+      modelOptions: options.map(({ id, label }) => ({ id, label })), modelId: isDraft(v) ? v.modelId : "",
+      title: v.mode === "tet" ? "Tet" : v.prefix?.title || live.title || "New conversation",
+      host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
+      environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
+      projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
+      offline: !host?.ready || !!(needsHome(v) && (!catalog || homeOffline)), readOnly,
+      homeOffline: !!(homeOffline && needsHome(v)),
+      feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
+      messages: (v.prefix?.messages || []).concat(live.messages), hasOlder: !!(live.hasOlder || v.prefix?.cursor),
+      running: !!(v.pendingRun || live.running), activity: v.pendingRun ? v.activity : live.activity,
+      focusId: v.focusId ?? live.focusId,
+    };
+  }
+  function push(v) {
+    if (!active(v)) return;
+    emit("view", { id: v.id, update: { type: "state", state: state(v) } });
+    v.focusId = undefined;
+    delete v.live.focusId;
+  }
+  function close(id, clear = false) {
+    const v = views.get(id);
+    if (!v) return;
+    views.delete(id);
+    v.stream?.stop();
+    v.pendingRun?.abort();
+    v.cancel.abort();
+    if (clear) emit("view", { id, update: { type: "clear" } });
+  }
+  async function panel(v) {
+    if (!catalog || v.mode === "thread") return;
+    const s = currentSpace(v);
+    const data = await library("panel", s, {}, v.cancel.signal);
+    if (!active(v) || s !== currentSpace(v)) return;
+    v.panel = data;
+    push(v);
+  }
+  async function history(v, older = false) {
+    const page = await library("history", currentSpace(v), older ? v.prefix.cursor : { ref: v.originRef }, v.cancel.signal);
+    ensure(v);
+    // Imported text, authors and cards are records. Only live messages supply actionable citations.
+    for (const message of page.messages) {
+      message.historical = true;
+      message.canReact = false;
+      delete message.citations;
+    }
+    if (older) {
+      v.prefix.messages.unshift(...page.messages);
+      v.prefix.cursor = page.cursor;
+    } else {
+      v.prefix = page;
+      v.ref = isDocument(page) ? null : page.live;
+      if (v.ref) v.environmentId = v.ref.environmentId;
+    }
+  }
+  function subscribe(v) {
+    const host = hosts.get(v.environmentId);
+    if (!active(v) || v.mode === "spaces" || !v.ref || !host?.ready || v.stream?.threadId === v.ref.threadId) return;
+    v.stream?.stop();
+    const id = v.ref.threadId;
+    const focus = v.originRef?.messageId ? undefined : v.focusId;
+    v.stream = follow(host, id, focus, data => {
+      if (!active(v) || v.ref?.threadId !== id) return;
+      if (data.removed) return close(v.id, true);
+      const { files, ...rest } = data;
+      if (files?.length) {
+        const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
+        emit("documents", { environmentId: v.environmentId, threadId: id, files, refs });
+      }
+      Object.assign(v.live, rest);
+      push(v);
+    });
+  }
+
+  async function refresh() {
+    if (!home) return;
+    const current = ++version;
+    const threads = [...hosts.values()].flatMap(host =>
+      [...host.threads.keys()].map(id => liveRef(host.environmentId, id)));
+    const next = await library("catalog", "personal", { threads });
+    if (version !== current) return;
+    if ((homeConfig.owner && next.owner !== homeConfig.owner) ||
+        (homeConfig.homeEnvironmentId && next.homeEnvironmentId !== homeConfig.homeEnvironmentId)) {
+      setHome(null);
+      fail(403, "The Tet home does not match your account.");
+    }
+    const previous = catalog;
+    catalog = next;
+    homeOffline = false;
+    placement.clear();
+    for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
+    const { owner, ...metadata } = next;
+    emit("catalog", { catalog: metadata });
+    for (const v of views.values()) {
+      if (!next.spaces.some(space => space.id === currentSpace(v))) {
+        close(v.id, true);
+        continue;
+      }
+      if (v.mode === "tet" && (!previous || !v.ref) || (v.originRef && !v.prefix)) {
+        history(v).then(() => { subscribe(v); push(v); }).catch(() => {});
+      }
+      panel(v).catch(() => {});
+      push(v);
+    }
+    const { notifications } = await library("panel", "personal", {});
+    if (version === current) emit("inbox", { unread: notifications.filter(item => !item.readAt).length });
+  }
+
+  function scheduleRefresh() {
+    if (!home || metadataTimer) return;
+    metadataTimer = setTimeout(() => {
+      metadataTimer = null;
+      refresh().catch(() => {});
+    }, 140);
+  }
+  function offline() {
+    homeOffline = true;
+    emit("homeOffline");
+    for (const v of views.values()) push(v);
+  }
+  function suspendHome() {
+    home?.close();
+    ++version;
+    home = null;
+    offline();
+  }
+  function setHome(spec) {
+    if (spec && home && homeConfig === spec) return;
+    const previous = homeConfig;
+    home?.close();
+    ++version;
+    home = homeConfig = catalog = null;
+    homeOffline = false;
+    if (!spec || (previous && (spec.owner !== previous.owner || spec.homeEnvironmentId !== previous.homeEnvironmentId))) {
+      for (const v of views.values()) {
+        if (needsHome(v)) close(v.id, true);
+        else push(v);
+      }
+      emit("catalog", { catalog: null });
+      emit("inbox", { unread: 0 });
+    }
+    placement.clear();
+    if (!spec) return;
+    homeConfig = spec;
+    home = connectHome(spec, status => {
+      if (spec !== homeConfig) return;
+      if (status.denied) return setHome(null);
+      if (status.ready) scheduleRefresh();
+      else offline();
+    });
+  }
+
+  function changed(host, updates, removed = []) {
+    const gone = !hosts.has(host.environmentId) || host.denied;
+    for (const v of views.values()) {
+      if (v.environmentId !== host.environmentId) continue;
+      if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
+      if (!host.ready) {
+        v.stream?.stop();
+        v.stream = null;
+      } else subscribe(v);
+      if (!updates || !host.ready || (isDraft(v) && !updates.length)) push(v);
+    }
+    if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
+    if (updates?.length && catalog) {
+      for (const v of views.values()) {
+        if (v.panel?.jobs?.some(job => updates.some(row => row.id === job.ref.threadId))) {
+          panel(v).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async function open(spec) {
+    const previous = views.get(spec.id);
+    close(spec.id);
+    const { id, environmentId, threadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
+    const v = { id, environmentId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
+      focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
+      modelId: previous && isDraft(previous) && previous.environmentId === environmentId
+        ? previous.modelId : pending?.modelId ?? "",
+      query: spec.query, section: spec.section, cancel: new AbortController(), live: empty(),
+      panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
+    views.set(id, v);
+    if (home && !catalog) await refresh().catch(() => {});
+    ensure(v);
+    if (catalog) {
+      if (v.mode === "tet" || originRef) await history(v);
+      if (v.mode !== "thread") await panel(v);
+    }
+    ensure(v);
+    subscribe(v);
+    return state(v);
+  }
+
+  function update({ id, pinned, projectId, focusId }) {
+    const v = views.get(id);
+    if (!v) return;
+    if (pinned !== undefined) v.pinned = pinned;
+    if (projectId !== undefined) v.projectId = projectId;
+    if (focusId) {
+      v.focusId = focusId;
+      v.stream?.focus(focusId);
+    }
+    push(v);
+  }
+
+  async function file({ ref, spaceId = "personal", item }) {
+    if (item) return library("openSaved", spaceId, item);
+    if (ref.source !== "seszat") return library("openFile", spaceId, { ref });
+    const host = online(hosts, ref.environmentId);
+    if (catalog) await library("reference", spaceId, { ref });
+    if (!host.threads.has(ref.threadId)) fail(404, "Conversation unavailable.");
+    const result = await readAttachment(host, ref);
+    online(hosts, ref.environmentId);
+    if (catalog) await library("reference", spaceId, { ref });
+    return result;
+  }
+
+  async function react(v, message, reaction) {
+    const host = online(hosts, v.environmentId);
+    if (!host.canReact || !v.ref || !message?.canReact || !message.itemId || !same(message.ref, v.ref) ||
+        (reaction !== null && !reactions.has(reaction))) fail(409, "This reaction is unavailable.");
+    await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
+  }
+
+  async function deliver(v, input, asking) {
+    const view = state(v);
+    if (v.sending || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
+    const text = asking ? input.question : input.text ?? "";
+    const { quote, source, files = [] } = input;
+    if (typeof text !== "string" || !(text.trim() || quote || source || files.length)) fail(400, "Write a message first.");
+    const host = online(hosts, v.environmentId);
+    const spaceId = currentSpace(v);
+    const contact = v.mode === "tet";
+    const archive = v.originRef?.source === "chatgpt";
+    const modelId = view.modelId || undefined;
+    if (modelId && !view.modelOptions.some(row => row.id === modelId)) {
+      v.modelId = "";
+      push(v);
+      fail(409, "Your model is unavailable. Review the model choice before sending.");
+    }
+    const fingerprint = hash({ text, quote, source, files, spaceId, asking, modelId });
+    const pending = v.pending?.fingerprint === fingerprint ? v.pending :
+      { commandId: randomUUID(), messageId: randomUUID(), fingerprint, modelId };
+    const controller = new AbortController();
+    const signal = AbortSignal.any([v.cancel.signal, controller.signal]);
+    const special = !files.length && !quote && !source && !asking && reactions.has(text.trim());
+    const last = special && v.live.messages.findLast(row => row.canReact);
+    if (last) {
+      await react(v, last, text.trim());
+      return native("ack", { id: v.id, clearDraft: true });
+    }
+    const check = () => {
+      ensure(v);
+      signal.throwIfAborted();
+      if (spaceId !== currentSpace(v) || host !== online(hosts, v.environmentId)) {
+        fail(409, "The conversation changed. Review your message.");
+      }
+    };
+    v.sending = true;
+    v.pending = pending;
+    if (asking || contact) {
+      v.pendingRun = controller;
+      v.activity = asking ? "Checking memory…" : "Sending to Tet…";
+      push(v);
+    }
+    try {
+      if (!contact && !archive && !pending.ref) {
+        pending.ref = v.ref ?? (spaceId !== "personal"
+          ? await library("reserve", spaceId, { environmentId: host.environmentId }, signal)
+          : liveRef(host.environmentId));
+        pending.create = !v.ref;
+      }
+      check();
+      await native("checkpoint", { id: v.id, pending });
+      const attachments = [];
+      for (const entry of files) {
+        attachments.push(entry.ref ? await file({ ref: entry.ref, spaceId }) : await pickedFile(entry));
+      }
+      check();
+      let ref;
+      if (contact || archive) {
+        const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
+          text, quote, source, files: attachments, origin: v.originRef, commandId: pending.commandId, askMemory: asking,
+        }, signal);
+        ref = result.ref;
+      } else {
+        ref = pending.ref;
+        const context = [];
+        if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
+        if (asking) {
+          const result = await library("askMemory", spaceId, { question: text }, signal);
+          context.push(["memory", "Answer and sources", result]);
+        }
+        check();
+        const message = contextMessage(text, context);
+        message.attachments = await outgoing(attachments, host);
+        check();
+        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, signal });
+      }
+      ensure(v);
+      v.ref = ref;
+      v.environmentId = ref.environmentId;
+      if (spaceId !== "personal") placement.set(threadKey(ref), spaceId);
+      await native("ack", { id: v.id, ref, clearDraft: !asking });
+      v.pending = null;
+      subscribe(v);
+      scheduleRefresh();
+    } finally {
+      v.sending = false;
+      v.pendingRun = null;
+      if (active(v)) {
+        emit("finished", { id: v.id });
+        push(v);
+      }
+    }
+  }
+
+  async function call(id, method, params = {}) {
+    const v = views.get(id);
+    if (!v) fail(409, "Reopen this view.");
+    const { signal } = v.cancel;
+    const space = currentSpace(v);
+    const action = (name, data) => library(name, space, data, signal);
+    const thread = () => {
+      if (!v.ref || !hosts.get(v.environmentId)?.threads.has(v.ref.threadId)) fail(404, "Conversation unavailable.");
+      return online(hosts, v.environmentId).client.threads;
+    };
+    let result;
+    switch (method) {
+      case "chooseModel": {
+        online(hosts, v.environmentId);
+        const view = state(v);
+        if (!isDraft(v) || v.sending || view.readOnly) fail(409, "Choose a model before starting a conversation.");
+        if (params.id !== "" && !view.modelOptions.some(row => row.id === params.id)) {
+          fail(409, "This model is unavailable.");
+        }
+        v.modelId = params.id;
+        push(v);
+        return;
+      }
+      case "send": case "askMemory": return deliver(v, params, method === "askMemory");
+      case "stop":
+        if (v.pendingRun) return v.pendingRun.abort();
+        await thread().stop(v.ref.threadId);
+        return;
+      case "respond": {
+        const { requestId, decision, answers, feedback } = params;
+        const request = v.live.requests.find(row => row.id === requestId);
+        if (!request || (request.kind === "approval" &&
+            !request.options.some(option => option.decision === decision))) fail(409, "This request changed.");
+        await thread().respondToRequest(v.ref.threadId, { requestId, decision, answers, feedback });
+        return;
+      }
+      case "react": {
+        const row = v.live.messages.find(m => m.id === params.ref?.messageId && same(m.ref, params.ref));
+        return react(v, row, params.reaction);
+      }
+      case "older":
+        if (await v.stream?.older()) return;
+        if (v.prefix?.cursor) { await history(v, true); push(v); }
+        return;
+      case "search": return action("search", { query: params.query });
+      case "reference": {
+        const { ref } = params;
+        if (catalog) return action("reference", { ref });
+        if (ref?.source !== "seszat" || !same(ref, v.ref)) fail(404, "Connect to Tet to open this source.");
+        return { ref, spaceId: space };
+      }
+      case "library": return action(method, {});
+      case "startWork":
+        result = await action(method, { text: params.text, commandId: randomUUID() });
+        break;
+      case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
+      case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
+        result = await action(method, params);
+        break;
+      case "previewMove": case "move": {
+        const ref = v.originRef ?? v.ref;
+        if (!ref || v.sending) fail(409, "This conversation is not ready to move.");
+        const to = params.spaceId;
+        result = await action(method, { ref, to, preview: v.movePreview });
+        if (method === "previewMove") { v.movePreview = result.preview; return result; }
+        v.spaceId = to;
+        if (v.ref) placement.set(threadKey(v.ref), to);
+        await native("placement", { id: v.id, spaceId: to });
+        break;
+      }
+      case "moveSaved":
+        result = await action(method, { id: params.id, to: params.spaceId });
+        break;
+      case "saveFile": case "saveNote": case "undoSave":
+        result = await action(method, params);
+        break;
+      default: fail(400, "Unknown view request.");
+    }
+    ensure(v);
+    scheduleRefresh();
+    await panel(v).catch(() => {});
+    return result;
+  }
+  function dispose() {
+    clearTimeout(metadataTimer);
+    for (const id of views.keys()) close(id);
+    home?.close();
+  }
+  return { setHome, suspendHome, changed, open, close, update, call, file, dispose };
+}

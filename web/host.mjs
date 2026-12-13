@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: MPL-2.0
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { connections } from "../client/hosts.mjs";
+import { workspace } from "../client/workspace.mjs";
+import { busy, fail } from "../shared/seszat.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+
+// Attach to an existing personal service. No raw RPC endpoint, native browser
+// proof or host credential is ever exposed by the web listener.
+export async function attach(home, hostOnly, environmentId, ended) {
+  const child = spawn("/usr/bin/python3", ["-I", root + "local-session.py", "--attach",
+    ...(hostOnly ? ["--host-only"] : []), home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
+  const result = Promise.withResolvers();
+  let payload = Buffer.alloc(0);
+  let attached = false;
+  const timer = setTimeout(() => result.reject(), 35_000);
+  child.stdin.on("error", () => {});
+  child.on("error", () => result.reject());
+  child.stdout.on("end", () => attached ? ended() : result.reject());
+  child.stdout.on("data", bytes => {
+    payload = Buffer.concat([payload, bytes]);
+    if (payload.length < 4) return;
+    const length = payload.readUInt32LE(0);
+    if (length > 65536) return result.reject();
+    if (payload.length < length + 4) return;
+    try {
+      const frame = JSON.parse(payload.subarray(4));
+      if (frame.environmentId !== environmentId || !frame.access || frame.browserProof) throw new Error();
+      attached = true;
+      result.resolve({ frame, close: () => child.stdin.end() });
+    } catch { result.reject(); }
+  });
+  try {
+    return await result.promise;
+  } catch {
+    child.stdin.end();
+    throw new Error("Cannot attach. Run serve first and use the same home and --host-only setting.");
+  } finally { clearTimeout(timer); }
+}
+
+function upload({ name, mime, base64, path }) {
+  if (path !== undefined || typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}]/u.test(name) ||
+      typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime) ||
+      typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
+      Buffer.from(base64, "base64").toString("base64") !== base64) fail(400, "Invalid file upload.");
+  return { name, mime, base64 };
+}
+
+export function connect({ hosts, tet }, authorized) {
+  if (!Array.isArray(hosts) || !hosts.length || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
+      (tet && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
+    throw new Error("Assign unique hosts and include Tet's home.");
+  }
+  const views = new Map();
+  const primary = tet?.homeEnvironmentId ?? hosts[0].environmentId;
+  let catalog;
+  let unread = 0;
+  let revision = 0;
+  const pool = connections({ emit, changed: (...args) => app.changed(...args) });
+  const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload, native: async () => {} });
+  try {
+    for (const { environmentId, name, url, auth, person } of hosts) {
+      pool.register({ environmentId, name, url, auth, person, personal: !person });
+    }
+    if (tet) app.setHome(tet);
+  } catch {
+    closeAll();
+    throw new Error("Check the web host assignments and Tet connection.");
+  }
+
+  function close(v) {
+    views.delete(v.id);
+    app.close(v.id);
+    v.wake?.();
+  }
+  function emit(type, data) {
+    if (type === "view") {
+      const v = views.get(data.id);
+      if (!v) return;
+      if (data.update.type === "clear") return close(v);
+      v.state = data.update.state;
+      v.version++;
+      v.wake?.();
+      return;
+    }
+    switch (type) {
+      case "snapshot": case "delta": case "disconnected": break;
+      case "catalog": catalog = data.catalog; break;
+      case "homeOffline": catalog = null; break;
+      case "inbox": unread = data.unread; break;
+      default: return;
+    }
+    revision++;
+    for (const v of views.values()) v.wake?.();
+  }
+  function navigation() {
+    const threads = [];
+    const environments = [];
+    const history = pool.hosts.get(primary)?.denied ? [] : catalog?.history ?? [];
+    for (const host of pool.hosts.values()) {
+      if (host.denied) continue;
+      const { name, environmentId, ready } = host;
+      const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
+      environments.push({ name, environmentId, ready, projects });
+      const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
+      if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
+      for (const row of host.threads.values()) {
+        if (row.nested || linked.has(row.id)) continue;
+        threads.push({ environmentId, threadId: row.id, title: row.title, date: row.updatedAt ?? row.createdAt,
+          waiting: row.pendingRuntimeRequest, running: busy(row), archived: !!row.archivedAt });
+      }
+    }
+    for (const row of history) {
+      if (row.ref.source !== "chatgpt") continue;
+      const environmentId = row.live?.environmentId ?? primary;
+      const host = pool.hosts.get(environmentId);
+      if (!host || host.denied) continue;
+      const live = host.threads.get(row.live?.threadId);
+      threads.push({ environmentId, originRef: row.ref, title: row.title, date: live?.updatedAt ?? row.createdAt,
+        waiting: live?.pendingRuntimeRequest, running: live && busy(live), spaceId: row.spaceId, archived: true });
+    }
+    return { environments, threads, home: !!catalog && !pool.hosts.get(primary)?.denied, unread };
+  }
+  function check(v) {
+    if (!authorized(v.client)) {
+      close(v);
+      fail(401, "Access ended.");
+    }
+    if (pool.hosts.get(v.state?.environmentId)?.denied) close(v);
+    if (!views.has(v.id)) fail(410, "Reopen this conversation.");
+  }
+  function snapshot(v, after, seen) {
+    check(v);
+    return { id: v.id, version: v.version, revision, state: after === v.version ? undefined : v.state,
+      navigation: seen === revision ? undefined : navigation() };
+  }
+  async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
+    focusId, section, projectId }) {
+    if (mode !== "thread" || originRef) environmentId = primary;
+    if (!environmentId) environmentId = !pool.hosts.get(primary)?.denied ? primary :
+      [...pool.hosts.values()].find(host => !host.denied)?.environmentId;
+    const host = pool.hosts.get(environmentId);
+    if (!host || host.denied) fail(403, "Host access ended.");
+    if (!host.ready && (threadId || projectId)) fail(503, "This host is offline.");
+    if (!["thread", "tet", "spaces"].includes(mode) ||
+        (threadId && !host.threads.has(threadId)) ||
+        (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
+        (originRef && !["tet", "chatgpt"].includes(originRef.source))) fail(404, "Conversation unavailable.");
+    if (mode === "thread" && threadId) {
+      if (environmentId === catalog?.contact?.environmentId && threadId === catalog.contact.threadId) mode = "tet";
+      originRef = catalog?.history.find(row => row.live?.environmentId === environmentId &&
+        row.live.threadId === threadId)?.ref;
+    }
+    if (mode !== "thread" && !catalog) fail(503, "Tet is offline.");
+    if (originRef?.source === "tet" && mode !== "tet") fail(400, "Open this conversation with Tet.");
+    if (originRef && !catalog) fail(503, "History is offline.");
+    if (views.size >= 64) fail(429, "Close an unused page first.");
+    const id = randomUUID();
+    const v = { id, client, version: 1, touched: Date.now() };
+    views.set(id, v);
+    try {
+      const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
+        spaceId, originRef, focusId, section, projectId });
+      v.state ??= initial;
+      return snapshot(v);
+    } catch (error) {
+      close(v);
+      throw error;
+    }
+  }
+  async function request(client, action, { id, after, seen, method, params = {} }, signal) {
+    const v = views.get(id);
+    if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
+    check(v);
+    v.touched = Date.now();
+    if (action === "close") return close(v);
+    if (action === "poll") {
+      if (after === v.version && seen === revision && !signal.aborted) {
+        v.wake?.();
+        await new Promise(resolve => {
+          const timer = setTimeout(wake, 20_000);
+          function wake() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", wake);
+            v.wake = null;
+            resolve();
+          }
+          v.wake = wake;
+          signal.addEventListener("abort", wake, { once: true });
+        });
+      }
+      return snapshot(v, after, seen);
+    }
+    if (action !== "call") fail(404, "Unknown request.");
+    const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
+    const host = pool.hosts.get(environmentId);
+    const call = (name, data) => app.call(id, name, data);
+    switch (method) {
+      case "project": {
+        const { projectId } = params;
+        const row = host.threads.get(threadId);
+        if (!host?.ready || mode !== "thread" || readOnly || v.state.running ||
+            (threadId && (!row || busy(row) || row.settledAt || row.archivedAt || row.worktreePath)) ||
+            (projectId !== null && !host.projects.some(p => p.id === projectId && !p.archivedAt))) {
+          fail(409, "Cannot change the project in this conversation.");
+        }
+        if (!threadId) return app.update({ id, projectId });
+        const target = projectId ? { type: "project", projectId } : { type: "scratch" };
+        return pool.dispatch({ environmentId, command: { type: "threads.moveWorkspace", threadId, target } }).then(() => null);
+      }
+      case "openFile": {
+        const { ref } = params;
+        const target = await call("reference", { ref });
+        check(v);
+        return app.file({ ref, spaceId: target.spaceId });
+      }
+      case "openSaved":
+        return app.file({ item: { id: params.id, versionId: params.versionId }, spaceId });
+      // Only the conversation view's operations are reachable. A web upload
+      // supplies bytes, never a native file-picker path or an executable.
+      case "send": case "askMemory": {
+        await call(method, params);
+        const { threadId, environmentId } = v.state;
+        return { threadId, environmentId };
+      }
+      case "reference": case "respond": case "stop": case "older":
+      case "chooseModel": case "react": case "search": case "library": case "startWork":
+      case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
+      case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
+      case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
+        return call(method, params);
+      default: fail(400, "Unknown conversation action.");
+    }
+  }
+  const clean = setInterval(() => {
+    for (const v of views.values()) if (!authorized(v.client) || Date.now() - v.touched > 90_000) close(v);
+  }, 1500);
+  function closeAll() {
+    for (const v of views.values()) close(v);
+    app.dispose();
+    for (const id of [...pool.hosts.keys()]) pool.detach(id);
+  }
+  return {
+    open, request,
+    revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
+    dispose() {
+      clearInterval(clean);
+      closeAll();
+    },
+  };
+}

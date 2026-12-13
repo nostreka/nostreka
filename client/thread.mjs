@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+import { applyThreadHistoryPage } from "@seszat/sdk";
+import { expandTranscript, transcript } from "./transcript.mjs";
+import { fail } from "../shared/seszat.mjs";
+
+export function follow(host, threadId, focusId, update) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const { client, environmentId } = host;
+  const pages = new Map();
+  let current;
+  let latest;
+  let rendering;
+  let focus = focusId;
+
+  function withHistory(state) {
+    const seen = new Set();
+    while (state.historyCursor && pages.has(state.historyCursor)) {
+      const cursor = state.historyCursor;
+      if (seen.has(cursor)) fail(502, "Incomplete conversation history.");
+      seen.add(cursor);
+      const page = pages.get(cursor);
+      state = applyThreadHistoryPage(state, cursor, page);
+      const { projection } = state;
+      const messages = new Map(projection.messages.map(message => [message.id, message]));
+      for (const row of page.messages ?? []) if (!messages.has(row.id)) messages.set(row.id, row);
+      state = { ...state, projection: { ...projection, messages: [...messages.values()] } };
+    }
+    return state;
+  }
+
+  async function older() {
+    const cursor = current?.historyCursor;
+    if (!cursor) return false;
+    const page = await client.threads.getHistoryPage(threadId, { cursor });
+    signal.throwIfAborted();
+    if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this conversation.");
+    pages.set(cursor, page);
+    current = withHistory(current);
+    render();
+    return true;
+  }
+
+  async function paint() {
+    // Limit expensive expansion and IPC to the most recent stream state.
+    while (latest && !signal.aborted) {
+      const state = latest;
+      latest = null;
+      const projection = await expandTranscript(client, state.projection);
+      if (signal.aborted || !host.ready) return;
+      const mapped = transcript(projection, environmentId);
+      if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
+      const located = focus && mapped.messages.some(message => message.id === focus);
+      update({ ...mapped, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
+      if (located) focus = undefined;
+      if (focus && !latest && state.historyCursor) await older();
+      else if (focus && !state.historyCursor) {
+        focus = undefined;
+        update({ error: "The linked message is no longer available." });
+      }
+    }
+  }
+
+  function render() {
+    if (!current?.projection || signal.aborted) return;
+    latest = current;
+    if (!rendering) {
+      rendering = paint().catch(() => {
+        if (!signal.aborted) update({ error: "Couldn’t load the whole conversation." });
+      }).finally(() => {
+        rendering = null;
+        if (latest) render();
+      });
+    }
+  }
+
+  async function stream() {
+    for await (const { state } of client.threads.subscribe(threadId, { signal, acceptBoundedSnapshot: true })) {
+      if (signal.aborted) return;
+      if (!state.projection) continue;
+      if (state.projection.thread.id !== threadId || state.projection.thread.deletedAt) {
+        update({ removed: true });
+        return;
+      }
+      current = withHistory(state);
+      render();
+    }
+  }
+  stream().catch(() => {
+    if (!signal.aborted) update({ error: "Conversation unavailable. Reopen it to try again.", readOnly: true });
+  });
+  return { threadId, older, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
+}

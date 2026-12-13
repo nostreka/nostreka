@@ -2,6 +2,7 @@
 """Package one committed browser revision and its corresponding upstream sources."""
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,22 +13,10 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 LIBRARIES = {
-    # Release source revisions from the npm gitHead and the heic-to build recipe.
+    # Release source revision from the npm gitHead.
     "lamejs-1.2.7": (
         "shijinyu/lamejs/tar.gz/1fb0ef5fa177413107e2e107d054a9b994e3f79c",
         "af8f08f0ff9a13777f2ffff737b48e40019b53a4b21db270dd62e829574e2b83",
-    ),
-    "heic-to-1.5.2": (
-        "hoppergee/heic-to/tar.gz/f37af866f9aa6212ddc84b67a279c9f2386aba4f",
-        "9d89de791cf8cc394637dcc74eb39319b9e3c5cff3271abbb4902916a94c785d",
-    ),
-    "libheif-1.22.2": (
-        "strukturag/libheif/tar.gz/v1.22.2",
-        "af30a8b32dfbc1dc86a7f0f55a53107dad35010a65ebf1feb468082e402b11e0",
-    ),
-    "libde265-1.0.16": (
-        "strukturag/libde265/tar.gz/v1.0.16",
-        "ed12c931759c1575848832f70db5071a001ac813db4e4f568ee08aef6e234d4e",
     ),
 }
 
@@ -49,7 +38,18 @@ def build():
     prefix = f"nostreka-{revision}"
     timestamp = int(git("show", "-s", "--format=%ct", revision))
     zen = git("show", revision + ":zen.rev")
-    t3 = git("show", revision + ":seszat/t3.rev")
+    inputs = Path(os.environ.get("SESZAT_INPUTS", ROOT / "upstream"))
+    sums = inputs / "SHA256SUMS"
+    pinned = git("show", revision + ":seszat/SHA256SUMS")
+    if sums.read_text().strip() != pinned:
+        raise SystemExit("Unexpected Seszat release manifest")
+    sources = [sums]
+    for line in pinned.splitlines():
+        checksum, filename = line.split()
+        archive = inputs / filename
+        if digest(archive) != checksum:
+            raise SystemExit(f"Unexpected Seszat release archive {filename}")
+        sources.append(archive)
     expected, name = git("show", revision + ":overlay/nostreka/firefox.sha512").split()
     browser = BUILD / f"zen-{zen}"
     firefox = browser / ".surfer/engine" / name
@@ -62,12 +62,9 @@ def build():
         stage = Path(tmp)
         result = stage / f"{prefix}-source.tar"
         git("archive", "--prefix=" + prefix + "/", "-o", result, revision)
-        sources = [firefox]
-        for project, repo, commit in (("zen", browser, zen), ("t3", BUILD / "seszat", t3)):
-            stem = f"{project}-{commit}"
-            archive = stage / f"{stem}.tar.gz"
-            git("-C", repo, "archive", "--prefix=" + stem + "/", "-o", archive, commit)
-            sources.append(archive)
+        archive = stage / f"zen-{zen}.tar.gz"
+        git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen)
+        sources.extend([firefox, archive])
 
         for library, (source, checksum) in LIBRARIES.items():
             archive = stage / f"{library}.tar.gz"

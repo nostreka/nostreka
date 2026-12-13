@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: MPL-2.0
+import {
+  AgentAttachmentCreateUploadUrlInput, AuthOrchestrationReadScope, ChatAttachmentId,
+  getProviderAttachmentLimitError, isProviderSendTurnSupportedImageMimeType,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES, sessionGrantsScope, WS_METHODS,
+} from "@seszat/contracts";
+import * as Schema from "effect/Schema";
+
+const validId = Schema.is(ChatAttachmentId);
+const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
+const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const iso = date => typeof date === "string" ? date : date.toJSON();
+const isMessage = item => item.type === "user_message" || item.type === "assistant_message";
+
+function visibleTool(item) {
+  if (item.type !== "dynamic_tool" || item.status !== "completed") return;
+  if (item.toolName === "execute") return "execute";
+  return /^(?:(?:mcp__)?(?:seszat|t3[-_]?code)(?:[-_]direct)?(?:__|[.:/]| · ))?(html_render|send_to_user)$/i
+    .exec(item.toolName)?.[1].toLowerCase();
+}
+
+function parse(value) {
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return undefined; }
+}
+
+// The wire carries compact metadata. Item detail can instead carry the MCP envelope.
+function resultOf(value, depth = 0) {
+  if (depth > 4) return;
+  const data = parse(value);
+  if (!data || data.isError || data.is_error || data.error || data._tag === "OrchestratorMcpFailure") return;
+  if (Array.isArray(data)) {
+    for (const block of data.slice(0, 32)) {
+      const result = resultOf(block?.text?.text ?? block?.text, depth + 1);
+      if (result) return result;
+    }
+  } else if (data.structuredContent || data.content) {
+    return resultOf(data.structuredContent ?? data.content, depth + 1);
+  } else if (data.htmlRender || data.sentMessage) {
+    return data;
+  }
+}
+
+function publication(item, threadId, documents) {
+  const tool = visibleTool(item);
+  if (!tool) return;
+  const result = resultOf(item.output);
+  if (tool !== "html_render" && typeof result?.sentMessage === "string" && result.sentMessage.trim())
+    return { role: "assistant", text: result.sentMessage };
+  const page = result?.htmlRender;
+  if (tool === "send_to_user" || !validId(page?.attachmentId) || !Number.isFinite(page.height) ||
+      !page.attachmentId.endsWith("-html") || typeof page.title !== "string") return;
+  const title = page.title.trim().slice(0, 200) || "HTML";
+  const id = page.attachmentId;
+  const key = attachment => threadId + ":" + attachment;
+  const numbered = validId(page.fileId) && page.fileId.endsWith("-html") &&
+    Number.isSafeInteger(page.version) && page.version > 0;
+  let fileId = numbered ? page.fileId : id;
+  let version = numbered ? page.version : 1;
+  if (!numbered) {
+    // The prototype recorded explicit revision links in the tool arguments only.
+    const input = parse(item.input);
+    const previous = input?.revisionOf ?? input?.arguments?.revisionOf ?? page.revisionOf;
+    const prior = documents.get(key(previous));
+    if (prior && prior.versions.get(prior.latest) === previous) {
+      fileId = prior.fileId;
+      version = prior.latest + 1;
+    }
+  }
+  const doc = documents.get(key(fileId)) ?? { threadId, fileId, latest: 0, versions: new Map() };
+  if (version > doc.latest) {
+    doc.title = title;
+    doc.latest = version;
+  }
+  doc.versions.set(version, id);
+  documents.set(key(fileId), doc);
+  documents.set(key(id), doc);
+  const name = title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ").trim().slice(0, 120)
+    .replace(/\p{Surrogate}$/u, "").trim() || "Page";
+  return { role: "assistant", text: "", attachments: [
+    { id, fileId, name: name + ".html", mimeType: "text/html", version },
+  ] };
+}
+
+function pendingRequests(projection) {
+  const items = new Map();
+  for (const item of projection.turnItems) {
+    if (item.threadId === projection.thread.id &&
+        (item.type === "approval_request" || item.type === "user_input_request"))
+      items.set(item.requestId, item);
+  }
+  const requests = [];
+  for (const request of projection.runtimeRequests) {
+    const { id, responseCapability } = request;
+    if (request.status !== "pending" || responseCapability.type === "not_resumable") continue;
+    const item = items.get(id);
+    if (item?.type === "user_input_request" && request.kind === "user_input") {
+      requests.push({ id, kind: "question", prompt: item.title || "Question", questions: item.questions });
+    } else if (item?.type === "approval_request" && request.kind === item.requestKind &&
+               responseCapability.type === "live") {
+      const { prompt, reason, appName, pushHooks, fullAccessOverride, options } = item;
+      const detail = [
+        appName, reason, fullAccessOverride && "Full access check (" + fullAccessOverride + ")",
+        pushHooks && "Branch " + pushHooks.branch, ...(pushHooks?.files ?? []),
+        ...(pushHooks?.commands.map(({ name, command }) => name + " — " + command) ?? []),
+      ].filter(Boolean).join("\n");
+      requests.push({
+        id, kind: "approval", prompt: prompt || item.title || item.requestKind, detail,
+        supportsFeedback: responseCapability.supportsFeedback === true,
+        options: options ?? [{ decision: "accept", label: "Allow once" }, { decision: "decline", label: "Decline" }],
+      });
+    }
+  }
+  return requests;
+}
+
+const contextKinds = new Set(["selection", "memory", "tet", "archive"]);
+
+function citation(hit) {
+  const { source, environmentId, threadId, messageId, fileId } = hit?.ref ?? {};
+  if (!["seszat", "tet", "chatgpt", "library"].includes(source) ||
+      ![environmentId, threadId, messageId].every(value => typeof value === "string" && value)) return;
+  const ref = { source, environmentId, threadId, messageId };
+  if (typeof fileId === "string") ref.fileId = fileId;
+  const { title, sourceLabel, author, createdAt } = hit;
+  if (![title, sourceLabel, author, createdAt].every(value => typeof value === "string")) return;
+  return { ref, title, sourceLabel, author, createdAt, text: "", files: [] };
+}
+
+function visibleContent({ role, text, context }) {
+  if (context?.guest) return { text: context.guest.text };
+  if (role !== "user" || !context) return { text };
+  const quotes = [];
+  const citations = [];
+  let memory;
+  // Remove only the links appended by contextMessage. Keep any links the person typed.
+  for (const { kind, label, contextId, payload, citation: response } of context.records.toReversed()) {
+    if (kind === "response") quotes.unshift(response.text);
+    if (!contextKinds.has(kind)) continue;
+    const link = "[" + label + "](t3-context://v1/" + kind + "/" + contextId + ")";
+    if (text.endsWith("\n" + link)) text = text.slice(0, -link.length - 1);
+    else if (text === link) text = "";
+    else continue;
+    if (kind === "selection") {
+      const quote = [payload?.text, payload?.source].filter(s => typeof s === "string" && s).join("\n");
+      if (quote) quotes.unshift(quote);
+    }
+    if (kind === "memory" && Array.isArray(payload?.citations)) {
+      citations.unshift(...payload.citations.map(citation).filter(Boolean));
+      if (typeof payload.answer === "string" && Array.isArray(payload.gaps)) {
+        memory = { answer: payload.answer, gaps: payload.gaps.filter(gap => typeof gap === "string") };
+      }
+    }
+  }
+  return { text, quote: quotes.join("\n") || undefined, memory, citations: citations.length ? citations : undefined };
+}
+
+function viewMessage(message, environmentId, item, currentThreadId) {
+  const { id, threadId, role, createdAt, context, attachments, streaming } = message;
+  const ref = { source: "seszat", environmentId, threadId, messageId: id };
+  const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({
+    id, fileId, name, mime: mimeType, version, ref: { ...ref, fileId: id },
+  }));
+  const author = context?.guest?.name || message.linkedSender?.title || message.senderSubject ||
+    message.senderThreadId || (message.scheduledTaskId && "Scheduled task") ||
+    (role === "system" || message.createdBy === "system" ? "Seszat" :
+      role === "assistant" || message.createdBy === "agent" ? "Assistant" : "You");
+  return { id, ref, role, author, ...visibleContent(message),
+    createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
+    canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
+      item.status === "completed" && !item.streaming && !streaming };
+}
+
+// Provider titles can contain commands, arguments or output. Only project
+// structured activity metadata, even when full turn items are available.
+const activities = new Map([
+  ["file_search", "File search"], ["web_search", "Web search"],
+  ["subagent", "Subagent"], ["todo_list", "Task list"], ["proposed_plan", "Plan"],
+  ["compaction", "Context compaction"], ["handoff", "Handoff"], ["fork", "Fork"],
+  ["thread_created", "New thread"], ["run_interrupt_request", "Stop requested"],
+]);
+
+function activity(item, checkpoints) {
+  const { status } = item;
+  if (item.type === "dynamic_tool") {
+    const name = item.toolName?.replace(/^mcp__([\w-]+?)__/, "$1.").replace(" · ", ".");
+    return { label: /^[\w.-]{1,160}$/.test(name ?? "") ? name : "Tool call", status };
+  }
+  if (item.type === "command_execution") return { label: "Command", status, exitCode: item.exitCode };
+  if (item.type === "file_change") {
+    const files = item.changes?.length
+      ? item.changes.map(({ operation, path, oldPath }) => ({ kind: operation, path, oldPath }))
+      : [{ path: item.fileName }];
+    return { label: "File change", status, files, additions: item.additions, deletions: item.deletions };
+  }
+  if (item.type === "checkpoint") {
+    const snapshot = item.filesOmitted ? checkpoints.get(item.checkpointId) : item;
+    if (!snapshot || snapshot.threadId !== item.threadId) return;
+    const total = snapshot.filesTotal?.count;
+    if (!snapshot.files.length && !total) return;
+    const files = snapshot.files.map(({ path, kind, additions, deletions }) => ({ path, kind, additions, deletions }));
+    return { label: "Checkpoint", status, files, total };
+  }
+  const label = activities.get(item.type);
+  if (label) return { label, status };
+}
+
+export function transcript(projection, environmentId) {
+  const { thread, runs } = projection;
+  const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
+    .map(message => [message.id, message]));
+  const timeline = [];
+  const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
+  const documents = new Map();
+  const seen = new Set();
+  for (const { item, sourceThreadId, sourceItemId } of projection.visibleTurnItems) {
+    if (isMessage(item)) {
+      const message = sourceThreadId === thread.id ? byId.get(item.messageId) : undefined;
+      if (sourceThreadId === thread.id) {
+        if (seen.has(item.messageId)) continue;
+        seen.add(item.messageId);
+      }
+      const attachments = message?.attachments.length ? message.attachments : item.attachments;
+      const text = message?.text ?? item.text;
+      const streaming = message?.streaming ?? item.streaming;
+      if (item.type === "assistant_message" && !streaming && !text.trim() && !attachments?.length) continue;
+      timeline.push(viewMessage({
+        ...item, ...message, id: item.messageId, threadId: sourceThreadId,
+        role: item.type === "user_message" ? "user" : "assistant",
+        text, attachments, streaming, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
+      }, environmentId, item, thread.id));
+      continue;
+    }
+    const step = activity(item, checkpoints);
+    if (step) timeline.push({ step, id: JSON.stringify([sourceThreadId, sourceItemId]),
+      createdAt: iso(item.startedAt ?? item.updatedAt) });
+    let result = publication(item, sourceThreadId, documents);
+    if (item.type === "system_notice" || item.type === "run_interrupt_result")
+      result = { role: "system", text: item.message };
+    if (item.type === "error") result = { role: "system", text: item.failure.message };
+    if (item.type === "user_input_request" && item.questionAnswer) {
+      const { requestId, answers, attachmentsByQuestionId } = item.questionAnswer;
+      // Seszat also records some replies as messages. Keep that message's ID for links and files.
+      const reply = byId.get("async-answer:" + requestId);
+      if (reply && reply.threadId === sourceThreadId && reply.runId === item.runId) continue;
+      const text = item.questions.map(({ id, question }) =>
+        [question, answers[id]].flat().filter(value => typeof value === "string").join("\n")).join("\n\n");
+      result = { role: "user", text, attachments: Object.values(attachmentsByQuestionId).flat() };
+    }
+    if (result) timeline.push(viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
+      createdAt: item.completedAt ?? item.startedAt ?? item.updatedAt }, environmentId));
+  }
+
+  // Some records (including system messages and a fresh stream event) have no turn item.
+  const itemized = new Set(projection.turnItems.filter(isMessage).map(item => item.messageId));
+  for (const message of byId.values()) {
+    if (seen.has(message.id) || itemized.has(message.id)) continue;
+    const row = viewMessage(message, environmentId);
+    // Work timestamps can overlap several messages. Keep the original message order.
+    let index = timeline.findLastIndex(other => !other.step && other.createdAt <= row.createdAt) + 1;
+    while (timeline[index]?.step && timeline[index].createdAt <= row.createdAt) index++;
+    timeline.splice(index, 0, row);
+  }
+
+  // Keep work out of message history. Anchor consecutive steps to the next
+  // visible message, including inline results and inherited messages.
+  const messages = [];
+  const workLog = [];
+  let group;
+  for (const row of timeline) {
+    if (row.step) {
+      if (!group) {
+        group = { id: row.id, entries: [] };
+        workLog.push(group);
+      }
+      group.entries.push(row.step);
+    } else {
+      if (group) group.before = row.ref;
+      group = undefined;
+      messages.push(row);
+    }
+  }
+
+  const run = runs.find(run => active.has(run.status) && run.status !== "queued") ??
+    runs.find(run => run.status === "queued");
+  const archived = thread.archivedAt != null;
+  const readOnly = (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
+    thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
+  return {
+    messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode },
+    activity: run?.resourceWaitReason ?? run?.status, model: thread.modelSelection.model,
+    title: thread.title, projectId: thread.projectId, archived, readOnly,
+    files: [...new Set(documents.values())].map(({ threadId, title, fileId, versions }) => ({
+      threadId, title, fileId,
+      versions: [...versions].sort(([a], [b]) => a - b).map(([, id]) => id),
+    })),
+  };
+}
+
+// Resolve only transcript rows whose useful content was withheld. Most tools also
+// have outputOmitted set, but their raw output does not belong in the conversation.
+export async function expandTranscript(client, projection, select = () => true) {
+  const local = new Map(projection.messages.map(message => [message.id, message]));
+  const replacements = new Map();
+  const rows = [];
+  for (const row of projection.visibleTurnItems) {
+    const { item, sourceThreadId, sourceItemId } = row;
+    const tool = visibleTool(item);
+    const omitted = isMessage(item) && item.textOmitted;
+    const result = tool && resultOf(item.output);
+    const needsOutput = tool && tool !== "execute" && item.outputOmitted && !result;
+    const needsRevision = result?.htmlRender && !result.htmlRender.fileId && item.input?.truncated;
+    if (!select(row) || !(omitted || needsOutput || needsRevision)) {
+      rows.push(row);
+      continue;
+    }
+    const message = omitted && sourceThreadId === projection.thread.id && local.get(item.messageId);
+    const detail = message ? { ...item, text: message.text, textOmitted: undefined } :
+      (await client.threads.getTurnItem(sourceThreadId, sourceItemId)).item;
+    if (!detail || detail.threadId !== sourceThreadId || detail.id !== sourceItemId ||
+        detail.type !== item.type || detail.messageId !== item.messageId ||
+        detail.toolName !== item.toolName || detail.textOmitted)
+      throw new Error("This part of the conversation is unavailable.");
+    const expanded = tool && result ? { ...detail, output: item.output } : detail;
+    rows.push({ ...row, item: expanded });
+    if (sourceThreadId === projection.thread.id) replacements.set(item.id, expanded);
+  }
+  if (rows.every((row, i) => row === projection.visibleTurnItems[i])) return projection;
+  return { ...projection, visibleTurnItems: rows,
+    turnItems: projection.turnItems.map(item => replacements.get(item.id) ?? item) };
+}
+
+function origin({ client, url }) {
+  const base = new URL(url);
+  if (!["https:", "http:"].includes(base.protocol) || base.username || base.password ||
+      base.search || base.hash || base.pathname !== "/" || base.origin !== new URL(client.httpBaseUrl).origin)
+    throw new Error("Invalid attachment host.");
+  return base.origin;
+}
+
+// A dynamic tool's output can contain an arbitrary ID. Seszat stores rendered
+// pages under the source thread's normalized segment followed by a UUID.
+function belongsToThread(id, threadId) {
+  const segment = threadId.toLowerCase().replace(/[^a-z0-9_]+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "").slice(0, 80).replace(/[-_]+$/, "");
+  const match = /^(.+)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-html$/i.exec(id);
+  return match?.[1] === (segment === "pending" ? "_pending" : segment);
+}
+
+async function findFile(client, ref) {
+  const { threadId, messageId, fileId, environmentId } = ref;
+  const snapshot = await client.threads.getSnapshot(threadId, { bounded: true });
+  let { projection, historyCursor } = snapshot;
+  if (projection.thread.id !== threadId || projection.thread.deletedAt != null) return;
+  const visited = new Set();
+  for (;;) {
+    const expanded = await expandTranscript(client, projection, row =>
+      row.sourceThreadId === threadId && row.sourceItemId === messageId &&
+      visibleTool(row.item) && !resultOf(row.item.output));
+    const message = transcript(expanded, environmentId).messages.find(message =>
+      message.id === messageId && message.ref.threadId === threadId);
+    if (message) return message.files.find(file => file.id === fileId);
+    if (!historyCursor || visited.has(historyCursor)) return;
+    visited.add(historyCursor);
+    const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor });
+    projection = { ...projection, messages: page.messages ?? [], visibleTurnItems: page.items,
+      turnItems: page.items.map(row => row.item) };
+    historyCursor = page.hasMoreHistory ? page.nextCursor : null;
+  }
+}
+
+export async function readAttachment(host, ref) {
+  try {
+    const { client } = host;
+    const base = origin(host);
+    if (ref.source !== "seszat" || !validId(ref.fileId) || !ref.messageId ||
+        typeof ref.threadId !== "string" || !ref.threadId || /^\.{1,2}$|[\\/?#\p{Cc}]/u.test(ref.threadId) ||
+        (await client.getDescriptor()).environmentId !== ref.environmentId ||
+        !sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope))
+      throw new Error();
+    const file = await findFile(client, ref);
+    if (!file || (file.version && !belongsToThread(file.id, ref.threadId))) throw new Error();
+    const { relativeUrl } = await client.rpc(WS_METHODS.assetsCreateUrl, {
+      resource: { _tag: "attachment", attachmentId: file.id },
+    });
+    const asset = /^\/api\/assets\/[\w-]+\.[\w-]+\/([\w-]+)\.[a-z0-9]+$/i.exec(relativeUrl);
+    if (asset?.[1] !== file.id) throw new Error();
+    const response = await fetch(base + relativeUrl, {
+      redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+    });
+    if (response.status !== 200 || !response.body) throw new Error();
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) throw new Error();
+      chunks.push(chunk);
+    }
+    if (!sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope)) throw new Error();
+    return { id: file.id, name: file.name, mime: file.mime, base64: Buffer.concat(chunks).toString("base64") };
+  } catch {
+    // Signed URLs and server diagnostics must stay out of the view.
+    throw new Error("Attachment unavailable or larger than 50 MiB.");
+  }
+}
+
+export async function outgoing(files = [], host) {
+  if (!files.length) return [];
+  const uploads = files.map(({ name, mime, base64 }) => {
+    if (typeof base64 !== "string" || typeof name !== "string" || typeof mime !== "string")
+      throw new Error("Invalid attachment.");
+    const mimeType = mime.toLowerCase() || "application/octet-stream";
+    const type = isProviderSendTurnSupportedImageMimeType(mimeType) ? "image" : "file";
+    const sizeBytes = Buffer.byteLength(base64, "base64");
+    const input = { name, mimeType, type, sizeBytes };
+    if (!validUpload(input) || /[\\/\p{Cc}]/u.test(name) ||
+        Buffer.from(base64, "base64").toString("base64") !== base64)
+      throw new Error("Invalid attachment. Use a file up to 50 MiB or an image up to 10 MiB.");
+    return input;
+  });
+  const error = getProviderAttachmentLimitError(uploads);
+  if (error) throw new Error(error);
+  if (!host) throw new Error("Connect to a host before uploading attachments.");
+  const base = origin(host);
+  const attachments = [];
+  try {
+    for (const [index, input] of uploads.entries()) {
+      const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input);
+      if (!validId(attachmentId) || !attachmentId.startsWith("pending-") ||
+          !/^\/api\/attachments\/upload\/[\w-]+\.[\w-]+$/.test(relativeUrl))
+        throw new Error();
+      const response = await fetch(base + relativeUrl, {
+        method: "POST", body: Buffer.from(files[index].base64, "base64"),
+        redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+      });
+      if (response.status !== 204) throw new Error();
+      attachments.push({ ...input, id: attachmentId });
+    }
+  } catch {
+    throw new Error("Could not upload the attachment. Check your connection and try again.");
+  }
+  return attachments;
+}

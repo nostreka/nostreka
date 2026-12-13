@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MPL-2.0
+import { fail, liveRef } from "../shared/seszat.mjs";
+
+// A delegation follows the thread that started the work, including after a
+// move. Only SDK shells supply parent links. A fork has its own Space.
+export async function listThreads(host) {
+  const { config } = host;
+  const rows = await host.client.threads.list({
+    includeArchived: true, includeOlderSettled: true, includeSubagents: true,
+  });
+  if (!host.ready || host.denied || host.config !== config) fail(503, "The connection changed.");
+  const parents = new Map();
+  for (const { id, lineage, delegatedFrom, deletedAt } of rows) {
+    if (deletedAt) continue;
+    if (delegatedFrom) {
+      parents.set(id, liveRef(delegatedFrom.environmentId, delegatedFrom.threadId));
+    } else if (lineage?.relationshipToParent === "subagent" || lineage?.sideChat || lineage?.workflowStep) {
+      parents.set(id, lineage.parentThreadId ? liveRef(host.environmentId, lineage.parentThreadId) : null);
+    } else {
+      parents.set(id, false);
+    }
+  }
+  host.lineage = { config, parents };
+  return rows;
+}
+
+function known(host, id) {
+  return host?.ready && !host.denied && host.lineage?.config === host.config && host.lineage?.parents.has(id);
+}
+
+export async function loadThreads(hosts, refs) {
+  const needed = new Set();
+  for (const ref of refs) {
+    const host = hosts.get(ref.environmentId);
+    if (host?.ready && !host.denied && !known(host, ref.threadId)) needed.add(host);
+  }
+  await Promise.all([...needed].map(listThreads));
+}
+
+export function sourceThread(hosts, ref) {
+  if (ref.source !== "seszat") return ref;
+  let current = ref;
+  const seen = new Set();
+  for (;;) {
+    const host = hosts.get(current.environmentId);
+    // A client may reserve a brand-new thread before it exists on its host.
+    if (!known(host, current.threadId)) return current === ref ? ref : null;
+    const parent = host.lineage.parents.get(current.threadId);
+    if (parent === false) return current;
+    if (!parent || seen.has(parent)) return null;
+    seen.add(parent);
+    current = parent;
+  }
+}
+
+export function listed(host, threadId) {
+  return !!known(host, threadId);
+}

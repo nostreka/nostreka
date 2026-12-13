@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; font: 14px/1.5 system-ui, sans-serif; }
+main { margin: auto; padding: 2rem; }
+a { color: LinkText; text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; padding: .6rem 1rem; }
+header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+pre { margin: 2rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+img { object-fit: contain; flex: 1; min-height: 0; max-width: 100%; }

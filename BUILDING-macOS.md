@@ -4,6 +4,12 @@ Run `./build-macos.sh` from the repository root in a native arm64 shell. The scr
 
 The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 with npm, Python 3.12, rustup, GNU tar (`gtar`), XZ, GNU Make (`gmake`) and Zstandard. Check that `python3` and `node` resolve to the intended versions. Rustup selects Zen’s pinned Rust toolchain. Allow space for the source, compiler tools and output. The first build used about 21 GiB in total.
 
+## Package the service
+
+The Node 22 version above applies to the browser build only. For the [service build](BUILDING.md#nostreka-ai-service), switch to Node.js 24.13.1 or later with npm 11 and pnpm and supply the pinned Seszat release files. On Apple silicon run `./build-seszat.sh --package` and then `./package.sh` for the combined disk image.
+
+On Linux x64, `SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --package` builds `nostreka-ai-darwin-arm64.tar.gz` and stages it under `build/packlab/darwin-arm64/seszat/`. Use `SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --restage` after product-only edits. To build the disk image, copy the archive and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision and run `./package.sh` there. It signs the nested executables and app and verifies the image. The archive also runs on its own without the browser.
+
 ## Run with a separate profile
 
 ```sh

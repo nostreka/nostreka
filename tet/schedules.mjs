@@ -1,0 +1,264 @@
+import { fail } from '../shared/seszat.mjs';
+import { createWatches } from './watches.mjs';
+import { maxReleases } from './helpers.mjs';
+
+const writerSchema = {
+  type: 'object', additionalProperties: false, required: ['from', 'exclude', 'select'],
+  properties: {
+    from: { type: 'string', enum: ['knownIds', 'releaseIds'] },
+    exclude: { type: 'string', enum: ['knownIds', 'releaseIds'] },
+    select: { type: 'string', enum: ['first', 'last'] },
+  },
+};
+
+function configure(feeds) {
+  const sources = new Map();
+  for (const { id, name, url, everyMs = 3_600_000 } of feeds) {
+    const bad = new Error('Invalid release feed configuration');
+    if (![id, name].every(value => typeof value === 'string' && value.trim()) || sources.has(id) ||
+        !Number.isSafeInteger(everyMs) || everyMs < 60_000 || !URL.canParse(url)) throw bad;
+    const endpoint = new URL(url);
+    if (endpoint.username || endpoint.password || endpoint.hash) throw bad;
+    const github = endpoint.origin === 'https://api.github.com' &&
+      /^\/repos\/[\w.-]+\/[\w.-]+\/releases\/?$/.test(endpoint.pathname);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname) &&
+      ['http:', 'https:'].includes(endpoint.protocol);
+    if (!local && !github) throw bad;
+    if (github) endpoint.search = '?per_page=100';
+    sources.set(id, { id, name, endpoint, github, everyMs });
+  }
+  return sources;
+}
+
+async function readFeed({ endpoint, github }, signal) {
+  const url = new URL(endpoint);
+  const releases = [];
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+  for (let page = 1; ; page++) {
+    deadline.throwIfAborted();
+    if (page > 1) url.searchParams.set('page', page);
+    const response = await fetch(url, {
+      signal: deadline, redirect: 'error', credentials: 'omit', headers: { Accept: 'application/json' },
+    });
+    if (response.status !== 200) throw new Error('Release feed unavailable');
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw new Error('Invalid release feed');
+    if (!github) return rows;
+    for (const row of rows) {
+      if (row.draft === true || row.prerelease === true) continue;
+      if (row.draft !== false || row.prerelease !== false || !Number.isSafeInteger(row.id) ||
+          !Number.isFinite(Date.parse(row.published_at))) throw new Error('Incomplete GitHub release');
+      releases.push({ id: String(row.id), version: row.tag_name, url: row.html_url, at: Date.parse(row.published_at) });
+    }
+    // Build subsequent requests from the configured endpoint. Never follow a server-supplied URL.
+    if (!/rel="next"/.test(response.headers.get('link'))) break;
+    if (page * 100 >= maxReleases) throw new Error('Release feed too large');
+  }
+  return releases.sort((a, b) => b.at - a.at);
+}
+
+export function createFollowUps(db, {
+  host, feeds = [], allowed, quietHours, allowBackgroundInference = false, changed = () => {},
+}) {
+  const { client } = host;
+  const sources = configure(feeds);
+  const controller = new AbortController();
+  const { signal } = controller;
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_release_signals (
+    scheduleId TEXT PRIMARY KEY, watchId TEXT NOT NULL, createdAt TEXT NOT NULL, consumed INTEGER NOT NULL
+  )`);
+  const cursor = db.prepare('SELECT * FROM tet_release_signals WHERE scheduleId = ?');
+  const forget = db.prepare('DELETE FROM tet_release_signals WHERE scheduleId = ?');
+  const save = db.prepare(`INSERT INTO tet_release_signals VALUES (?, ?, ?, 0)
+    ON CONFLICT(scheduleId) DO UPDATE SET createdAt = excluded.createdAt, consumed = 0
+    WHERE createdAt != excluded.createdAt`);
+  const consume = db.prepare(`UPDATE tet_release_signals SET consumed = ? WHERE scheduleId = ? AND createdAt = ?`);
+  const prompt = 'Signal Tet to check a release.';
+  const registered = new Map();
+  let started = false;
+  let restoredGeneration;
+  let session = null;
+  let listening = null;
+
+  function homeReady() {
+    return !signal.aborted && host.ready && !host.denied;
+  }
+
+  function generationReady(state) {
+    return homeReady() && state.phase === 'connected' && host.generation === state.generation;
+  }
+
+  async function verifiedReady() {
+    if (!homeReady()) return false;
+    try {
+      return generationReady(await client.getState());
+    } catch {
+      return false;
+    }
+  }
+
+  async function requireReady() {
+    signal.throwIfAborted();
+    if (host.denied) fail(403, 'Host access is unavailable.');
+    if (!await verifiedReady()) fail(503, host.name + ' is offline.');
+  }
+
+  function rpcSignal() {
+    return session ? AbortSignal.any([signal, session.controller.signal]) : signal;
+  }
+
+  async function schedule({ id, scheduleId, feedId, restoring }) {
+    signal.throwIfAborted();
+    if (!await verifiedReady()) return false;
+    // A regular scheduled prompt would start a model turn.
+    const config = await client.getConfig();
+    if (!await verifiedReady()) return false;
+    if (config.environment.capabilities.scheduledSignals !== true) return false;
+    const { everyMs } = sources.get(feedId);
+    let task = registered.get(scheduleId);
+    if (task && (task.threadMode !== 'signal' || task.prompt !== prompt || !task.enabled)) return false;
+    if (!restoring || task?.schedule.everyMs !== everyMs) {
+      ({ task } = await client.rpc('scheduledTasks.upsert', {
+        id: scheduleId, title: 'Tet release reminder', prompt,
+        enabled: true, schedule: { type: 'interval', everyMs }, threadMode: 'signal',
+        projectId: null, threadId: null, workspaceStrategy: { type: 'root' },
+        modelSelection: config.settings.textGenerationModelSelection, runtimeMode: 'approval-required', interactionMode: 'default',
+      }, rpcSignal()));
+    }
+    if (!await verifiedReady() || task.id !== scheduleId || task.threadMode !== 'signal' || !task.enabled || task.blockedByPolicy ||
+        task.schedule.type !== 'interval' || task.schedule.everyMs !== everyMs || !task.createdAt) return false;
+    save.run(scheduleId, id, task.createdAt);
+    registered.set(scheduleId, task);
+  }
+
+  async function unschedule({ scheduleId, restoring }) {
+    signal.throwIfAborted();
+    if (!await verifiedReady()) return false;
+    const task = registered.get(scheduleId);
+    if (task && (task.threadMode !== 'signal' || task.prompt !== prompt)) return false;
+    // A lost creation acknowledgement may leave no cursor. Only a fresh list can settle that case.
+    if (!task && !cursor.get(scheduleId)) return restoring;
+    const result = await client.rpc('scheduledTasks.delete', { id: scheduleId }, rpcSignal());
+    if (!await verifiedReady() || result.id !== scheduleId) return false;
+    registered.delete(scheduleId);
+    forget.run(scheduleId);
+  }
+
+  const watches = createWatches(db, {
+    quietHours, schedule, unschedule,
+    allowed: async ({ spaceId, ref, feedId }) => await verifiedReady() && sources.has(feedId) && await allowed({ spaceId, ref }),
+    readFeed: ({ feedId }) => readFeed(sources.get(feedId), rpcSignal()),
+    helperAllowed: async ({ action }) => {
+      if (!await verifiedReady()) return false;
+      if (action !== 'write') return true;
+      if (allowBackgroundInference !== true) return false;
+      const config = await client.getConfig();
+      return await verifiedReady() && config.environment.capabilities.ephemeralGeneration === true;
+    },
+    async writeHelper({ prompt }) {
+      await requireReady();
+      const { output } = await client.rpc('server.runEphemeral', {
+        prompt, complexity: 'standard', outputSchema: writerSchema,
+      }, rpcSignal());
+      return JSON.stringify(output);
+    },
+  });
+
+  function notify() {
+    if (!signal.aborted) Promise.resolve().then(changed).catch(() => {});
+  }
+
+  async function listen(sessionSignal) {
+    // Subscribe only while the verified home is ready; each fresh subscription receives the full task list.
+    for await (const { tasks } of client.subscribe('scheduledTasks.subscribe', { includeSignals: true }, { signal: sessionSignal })) {
+      if (sessionSignal.aborted) return;
+      const state = await client.getState();
+      if (!generationReady(state)) continue;
+      registered.clear();
+      for (const task of tasks) {
+        if (task.id.startsWith('tet-release-')) registered.set(task.id, task);
+      }
+      if (restoredGeneration !== state.generation) {
+        await watches.restore();
+        if (sessionSignal.aborted || !generationReady(await client.getState())) return;
+        restoredGeneration = state.generation;
+        notify();
+      }
+      for (const task of [...registered.values()]) {
+        if (sessionSignal.aborted || !generationReady(await client.getState())) return;
+        if (task.threadMode !== 'signal' || task.prompt !== prompt || !task.enabled ||
+            task.lastRunStatus !== 'succeeded') continue;
+        const row = cursor.get(task.id);
+        if (!row || task.createdAt !== row.createdAt || task.runCount <= row.consumed) continue;
+        await watches.check(row.watchId);
+        // A fresh read covers every missed occurrence. A recreated schedule has its own counter.
+        if (sessionSignal.aborted || !generationReady(await client.getState())) return;
+        consume.run(task.runCount, task.id, task.createdAt);
+        notify();
+      }
+    }
+  }
+
+  function stopSession() {
+    if (!session) return;
+    const active = session;
+    session = null;
+    registered.clear();
+    active.controller.abort();
+  }
+
+  function sync() {
+    if (signal.aborted || !started) return;
+    if (!homeReady()) {
+      stopSession();
+      return;
+    }
+    const targetGeneration = host.generation;
+    if (session && session.generation !== targetGeneration) stopSession();
+    if (listening) return;
+    const current = { controller: new AbortController(), generation: targetGeneration };
+    session = current;
+    const sessionSignal = AbortSignal.any([signal, current.controller.signal]);
+    listening = listen(sessionSignal)
+      .catch(async () => {
+        if (sessionSignal.aborted || !await verifiedReady()) return;
+        db.prepare(`UPDATE tet_watches SET risk = ? WHERE status = 'active'`)
+          .run('Tet lost its schedule subscription. A reminder may be delayed.');
+        notify();
+      })
+      .finally(() => {
+        if (session === current) session = null;
+        listening = null;
+        if (homeReady() && (current.generation !== host.generation || current.controller.signal.aborted)) {
+          sync();
+        }
+      });
+  }
+
+  const action = fn => async (...args) => {
+    await requireReady();
+    const result = await fn(...args);
+    notify();
+    return result;
+  };
+  return {
+    ...watches,
+    feeds: [...sources.values()].map(({ id, name }) => ({ id, name })),
+    restore: async () => { if (await verifiedReady()) return watches.restore(); },
+    check: async id => (await verifiedReady() ? watches.check(id) : { result: 'skipped' }),
+    create: action(watches.create), pause: action(watches.pause), resume: action(watches.resume),
+    cancel: action(watches.cancel), readNotification: action(watches.readNotification),
+    helpers: { ...watches.helpers, enable: action(watches.helpers.enable) },
+    sync,
+    start() {
+      if (signal.aborted || started) return;
+      started = true;
+      sync();
+    },
+    async close() {
+      controller.abort();
+      stopSession();
+      await listening;
+    },
+  };
+}

@@ -1,16 +1,20 @@
 # Conversation hosts
 
-The [combined package](BUILDING.md#combined-package) starts a separate Seszat process when the browser opens. Closing the browser disconnects that client. The host can keep working with no windows open. The next launch reconnects to the same host. Normal browsing works without a host or an AI account.
+Nostreka runs its own conversation client. It loads the interface locally and uses the Seszat SDK to talk directly to each host. Seszat runs agents and keeps projects, threads and files on the host computer. Tet is a personal assistant service that can work across several Seszat hosts. The Nostreka AI service runs both and can also serve a private web app.
+
+Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
 ## Start a conversation
 
-On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. To start local conversations, run `xcode-select --install` in Terminal or select an existing Xcode installation, then choose **Check again** in the draft.
+The combined package runs no conversations on this computer until you open **Tools → Connected computers → Conversation hosts** and choose **Use this computer as a host**. It then starts or reconnects to the local service at every launch, including Tet unless this profile uses Tet from another computer. A computer that already has a local host directory skips this step.
 
-Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows the project, Codex and Supervised mode. For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
+On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation, then choose **Check again** in the draft.
 
-Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, the composer opens in the original Space’s project. If the project is gone or the local data directory changed during startup, you can copy the text from the offline tab.
+Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and choose an available model or leave **Host decides** selected. For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
-Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. Run `codex login` there if needed, then select **Check again** in the draft. Seszat uses the existing CLI sign-in. The host checks the launcher's PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. No message is sent until you choose Send.
+Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
+
+Set up the provider on the computer that runs the agent. For example, install the [Codex CLI](https://developers.openai.com/codex/cli/) there and run `codex login` if needed. Review the draft before choosing **Send**.
 
 ## Return to a conversation
 
@@ -20,9 +24,9 @@ Choose **Threads** in the new tab field to browse conversations or type part of 
 
 ## Choose a project
 
-Select the folder name above the message field. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
+Select the folder name in the composer. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
 
-Each Space remembers your last choice for that host in the current browser profile. Pick **Conversations** to go back to the packaged browser’s default folder. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
+Each Space remembers your last choice for that host in the current browser profile. A draft can show **No project** until you choose one. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
 
 ## Find a saved result
 
@@ -52,43 +56,109 @@ To share a page where you are already signed in, drop its tab on the middle of t
 - **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.
 - **Stop sharing** ends access. Access to a personal tab also ends on a change of origin, when the turn ends or when the browser loses its connection.
 
-The browser tools work on the top-level page. Screenshots are limited to isolated tabs. The host needs a connected local Nostreka window to use these tools. Pairing another computer does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
+The browser tools work on the top-level page. Screenshots are limited to isolated tabs. The host needs a connected local Nostreka window to use these tools. Pairing another computer or opening the web app does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
 
 ## Connect to another host
 
 Open **Tools → Connected computers → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
 
-For remote access, use a dedicated HTTPS origin on a trusted network. Forward HTTP and WebSocket traffic to the loopback address printed by `./run.sh --headless /path/to/project`. Preserve the original Host header and WebSocket upgrade. Keep authorization headers, request bodies and query parameters out of proxy logs. Only connect to a trusted server because it supplies the conversation UI.
+### Pair a personal host directly
 
-- With [Connect](connect/README.md), the computer approving sidebar sync can include its own host in the same approval.
-- To pair a standalone host, choose **Add a host**. Enter the HTTPS origin and a one-time pairing key from that host. The host operator can create the key with `t3 auth pairing create --base-dir /path/to/host --ttl 5m --scope orchestration:read --scope orchestration:operate`. Keep the output private. Use the same Seszat build on both computers.
+On the other computer, [start the service](#run-the-service-without-the-browser) with `--host-only`. Use a dedicated HTTPS origin on a trusted network. Forward HTTP and WebSocket traffic to the loopback origin that `serve` prints. Preserve the Host header and WebSocket upgrade. Keep authorization headers, request bodies and query parameters out of proxy logs.
 
-The client checks the environment ID and protocol before exchanging the key and before reconnecting. It stores the remote session in `nostreka-hosts.json` using the browser profile’s secret decoder ring. A remote session lasts until expiry or revocation. To reconnect after expiry, add the same origin with a new pairing key. **Forget** clears the saved connection on this computer. Revoke a manually paired session on its host as well if the device may have been compromised.
+In a second terminal in the same directory and with the same `NOSTREKA_HOME`, create a one-time key for the running host:
+
+```sh
+./seszat auth pairing create --base-dir "$NOSTREKA_HOME" --ttl 5m \
+  --scope orchestration:read --scope orchestration:operate
+```
+
+Choose **Add a host** and enter the HTTPS origin without a path and the pairing key. Keep the key private. It expires in five minutes. Pairing lets this browser read conversations and run agents on that host.
+
+The browser checks the environment and protocol and saves the session encrypted in the profile. After expiry, pair again with a fresh key. **Forget** removes the connection locally. Revoke the session on the host if the computer is lost or compromised.
+
+### Connect and shared hosts
+
+[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. An operator on the host computer can send invitations for personal hosts or one Tet home independently of sidebar sync. The browser still needs direct access to each service.
+
+On a shared Seszat host, each person signs in with Clerk through Connect. The administrator manually [maps a verified Connect account ID](connect/OWNER.md#add-a-shared-seszat-host) to a person already admitted on that host. There is no separate host sign-in. Never share the host owner’s pairing key.
+
+## Run the service without the browser
+
+Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`. The combined package contains the same command in `nostreka/seszat/` or `Nostreka.app/Contents/Resources/seszat/`.
+
+Choose a private data directory with `NOSTREKA_HOME` and use the same value for every command below. It defaults to the browser’s host directory.
+
+```sh
+export NOSTREKA_HOME=/path/to/host
+./nostreka-ai serve /path/to/project              # Seszat and Tet
+./nostreka-ai serve --host-only /path/to/project  # Seszat only
+./nostreka-ai serve --config /path/to/config.json # Tet with an existing private configuration
+```
+
+`serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `approval-required` with automatic settlement after inactivity or a merge disabled. Existing settings stay unchanged.
+
+Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the host directory and enables Connect invitations for it. With `--config`, Tet runs from your own configuration. Keep that file and its directory accessible only to their owner. Tet needs access to a running Seszat home host. Use a separate session for Tet on each assigned host. See [host sessions](connect/OWNER.md#serve-assigned-hosts) for the fields and scopes. A minimal configuration for an individual host with Connect invitations looks like this.
+
+```json
+{
+  "owner": "example-owner",
+  "homeEnvironmentId": "REPLACE_WITH_HOST_ENVIRONMENT_ID",
+  "connect": true,
+  "port": 4823,
+  "devices": [],
+  "hosts": [{
+    "name": "Studio",
+    "environmentId": "REPLACE_WITH_HOST_ENVIRONMENT_ID",
+    "url": "https://studio.example.org",
+    "personal": true,
+    "auth": { "type": "bearer", "token": "REPLACE_WITH_TET_HOST_SESSION" }
+  }]
+}
+```
+
+Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url`. The default check interval is one hour. Set `allowBackgroundInference` to `true` only if you want the helper writer to run a temporary model on that host.
+
+## Open conversations on the web
+
+`./nostreka-ai web` serves conversations and Tet from a running `serve` in a web browser. Use the same `NOSTREKA_HOME`, and add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
+
+Each web browser needs separate approval on the host. A browser that requests access shows its ID and a command. Approval allows conversations and agent work for 24 hours. A request expires after ten minutes.
+
+```sh
+./nostreka-ai web list
+./nostreka-ai web approve ID
+./nostreka-ai web revoke ID
+```
+
+For private HTTPS access from other devices, [enroll an operator with a web address](connect/OWNER.md#open-the-web-app-from-connect) and run `./nostreka-ai web --connect DIR`. Then open the web address, choose **Open Connect**, sign in with Clerk and pick this computer. Approval through Connect, a sidebar or a host invitation never replaces web approval on the host.
+
+To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app never receives host credentials or control of browser tabs.
 
 ## Storage and updates
 
-The default data directory is `$XDG_DATA_HOME/nostreka`, or `~/.local/share/nostreka` when unset. The packaged app creates a `Conversations` project there. Set `NOSTREKA_PROJECT` to an existing absolute directory to use another project. Check the directory in the composer before granting access.
+The default data directory is `$XDG_DATA_HOME/nostreka`, or `~/.local/share/nostreka` when unset. When you turn on the local host, the packaged app creates a `Conversations` folder there for local startup. Set `NOSTREKA_PROJECT` to an existing absolute directory to start elsewhere. A startup folder does not automatically become a project. Check the directory in the composer before granting access.
 
-Host state, conversation history and saved HTML files live in the private `seszat` directory under the data directory. Set `NOSTREKA_HOME` to use a separate host directory. Keep it out of version control. Browser profiles attached to the same host can see its projects and threads.
+Host state, conversation history, Tet and saved HTML files live in the private `host` directory under the data directory. Set `NOSTREKA_HOME` to use a separate host directory. Keep it out of version control. Browser profiles and web browsers attached to the same host can see its projects and threads.
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The running host serves a private snapshot of its conversation UI so an application update cannot replace modules it still needs. The host releases that snapshot on normal shutdown. The next host start loads the new version. Let active jobs finish before restarting a host to apply a host update.
+Restart the browser to load an updated client. Let active jobs finish before restarting the service to apply a host update.
 
 ## Run from source
 
-Run `./build-seszat.sh` to prepare `build/seszat/t3`. Use `NOSTREKA_T3` for another trusted T3 executable or `NOSTREKA_BROWSER` for a custom browser build. A wrapper must `exec` the server so its PID matches the runtime record.
+Follow `BUILDING.md` in the source checkout to stage the runtime in `build/seszat/`. Remote conversations also require the local client. A browser-only build launched without the runtime cannot connect to hosts.
 
 ```sh
-./run.sh                        # Standalone browser build
-./run.sh --headless /path/to/project
-./run.sh /path/to/project       # Browser and conversation host
+./run.sh                        # Browser only
+./run.sh /path/to/project       # Browser with the client and local services
+./run.sh --headless [--host-only] /path/to/project  # Service only, like serve
 ```
 
-Starting headless first keeps the host in the foreground until Ctrl+C. A second launcher attaches to that host. A fresh host listens on `127.0.0.1` with Supervised mode (`approval-required`) and automatic settlement after inactivity or a merge disabled. Existing host settings stay unchanged. If another service occupies the saved port, the launcher refuses the connection and leaves that service alone.
+Use `NOSTREKA_BROWSER` for a custom browser build. To use another staged runtime, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `local-session.py`. Keep the bundled Node executable and client alongside them.
 
-## Session boundary
+## Local session boundary
 
-The helper uses `/usr/bin/python3` with `pidfd_open` on Linux or `kqueue` on macOS. It checks the readiness proof, process, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. The browser reads one JSON frame (`origin`, `environmentId`, `access`) preceded by its four-byte native-endian length. It keeps the grant in memory and attaches it only to authorized requests. A pasted address, private window or embedded frame cannot acquire that grant. Loss of the host closes the pipe. Closing the browser closes the other end.
+The Python helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
 
-Revocation uses a separate ten-second `access:write` credential on the verified connection. If the monitor is killed or the host exits before revocation, the launcher revokes the abandoned session on the next verified start or attachment. Without another connection it can remain valid until T3’s default expiry of 30 days.
+The helper revokes the browser session on disconnect. If cleanup is interrupted, it retries on the next verified start or attachment. Without another attachment, the session can remain valid until expiry.

@@ -46,12 +46,23 @@ label {
   font-weight: 600;
   margin: 16px 0 6px;
 }
-#first,
-#includeHost:not([hidden]) {
+#connect h2 {
+  margin: 0 0 6px;
+  font-size: 1.05em;
+}
+.choice {
   display: flex;
-  align-items: center;
-  gap: 0.45em;
-  font-weight: normal;
+  align-items: baseline;
+  gap: 0.55em;
+  margin: 12px 0 0;
+}
+.choice input {
+  margin: 0;
+  flex: none;
+}
+.choice + p {
+  margin-inline-start: 1.8em;
+  margin-block-start: 2px;
 }
 main input:not([type="checkbox"], [type="radio"]),
 main select {
@@ -66,7 +77,8 @@ main select {
   padding: 8px 10px;
   margin: 0;
 }
-main input:focus-visible {
+main input:focus-visible,
+main select:focus-visible {
   outline: var(--focus-outline);
   outline-offset: 1px;
 }
@@ -78,6 +90,9 @@ li {
 }
 .row {
   margin-top: 12px;
+}
+#connect .row {
+  flex-wrap: wrap;
 }
 main button {
   margin: 0;
@@ -101,21 +116,60 @@ li {
 li:first-child {
   border-top: 1px solid var(--border-color-deemphasized);
 }
-li span {
+#devices li > div {
   flex: 1;
   font-weight: 600;
 }
-li span,
+#devices p {
+  margin-top: 2px;
+  font-weight: normal;
+}
+#devices li > div,
+#pendingId,
+#ownId,
 #address {
   overflow-wrap: anywhere;
 }
-#code {
-  display: block;
-  font: 1.15em monospace;
-  margin: 24px 0;
-  text-align: center;
+#identity {
+  margin-top: 12px;
+}
+summary {
+  cursor: pointer;
+}
+#pendingId,
+#ownId {
   user-select: all;
-  -moz-user-select: all;
+}
+.phrase {
+  display: block;
+  font: 600 1.12em monospace;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--border-color, currentColor);
+  border-radius: var(--border-radius-small, 5px);
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#approveStatus {
+  flex: 1;
+  margin: 0;
+}
+#add {
+  margin-bottom: 16px;
+}
+#add label[for="request"] {
+  margin-top: 0;
+}
+#hostOffer {
+  margin-inline-start: 1.8em;
+}
+#hostOffer label {
+  margin-top: 8px;
+}
+#revocations:not(:empty) {
+  color: inherit;
+  margin-top: 12px;
 }
 #status {
   margin: 12px 0;
@@ -124,7 +178,8 @@ li span,
 #status:empty {
   margin-top: 0;
 }
-#status.error {
+#status.error,
+#approveStatus.error {
   color: var(--text-color-error, currentColor);
 }
 
@@ -138,6 +193,7 @@ nav {
 }
 nav button {
   flex: 1;
+  white-space: normal;
   background-color: transparent;
   font-size: 0.94em;
   font-weight: 500;
@@ -166,6 +222,7 @@ nav button[aria-pressed="true"] {
 #servers input {
   margin: 0;
 }
+#enableLocal,
 #newHost {
   margin-top: 16px;
 }

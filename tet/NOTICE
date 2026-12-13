@@ -1,0 +1,9 @@
+Nod
+Copyright 2026 n8n GmbH
+
+This product includes software developed at n8n GmbH (https://n8n.io/).
+
+Nostreka adapted Nod v0.10.15 (e4e871457210910bbc1ef744b09c4a2ec7c05f13)
+from https://github.com/n8n-io/nod under Apache License 2.0 (LICENSE-Nod).
+watch-guidance.mjs adapts the conversation guidance in src/shared/conversation-style.ts,
+quiet hours in src/server/preferences.ts and evidence ordering in src/shared/proactivity.ts.

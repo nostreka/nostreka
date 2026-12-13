@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="connect" content="">
+  <title>Nostreka AI</title>
+  <link rel="icon" href="/nostreka.svg">
+  <link rel="stylesheet" href="/view.css">
+  <link rel="stylesheet" href="/web.css">
+  <script type="module" src="/web.js"></script>
+</head>
+<body>
+  <section id="gate">
+    <div>
+      <div class="brand"><img src="/nostreka.svg" alt="" width="34" height="34">Nostreka AI</div>
+      <h1 id="heading">Opening the host…</h1>
+      <p id="description" aria-live="polite"></p>
+      <div id="actions" class="stack"></div>
+      <noscript>Enable JavaScript to use Nostreka AI.</noscript>
+    </div>
+  </section>
+  <div id="desk" hidden>
+    <div id="mobile" class="row"></div>
+    <aside id="side" aria-label="Conversations">
+      <div class="brand"><img src="/nostreka.svg" alt="" width="26" height="26">Nostreka AI</div>
+      <div id="shortcuts"></div>
+      <input id="filter" type="search" aria-label="Find a conversation" placeholder="Find a conversation" autocomplete="off">
+      <div id="recent" role="navigation" aria-label="Recent conversations"></div>
+      <div id="session" class="row"></div>
+    </aside>
+    <button id="outside" aria-label="Close conversation list"></button>
+    <main></main>
+  </div>
+  <aside id="notice" role="status"></aside>
+</body>
+</html>

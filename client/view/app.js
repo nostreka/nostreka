@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MPL-2.0
+import { subscribe } from "./bridge.js";
+import { conversation } from "./conversation.js";
+import { spacesView } from "./spaces.js";
+import { button, el, report, request, reset } from "./ui.js";
+
+let main = document.querySelector("main");
+let view;
+let previous;
+let cleared = false;
+let pendingState, pendingDraft;
+
+document.addEventListener("keydown", event => {
+  if (previous?.mode === "tet" && previous.platform !== "web" && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    request("dismiss").catch(report);
+  }
+});
+
+function replace() {
+  reset();
+  const next = el("main");
+  main.replaceWith(next);
+  main = next;
+  view = previous = null;
+}
+
+function render(state) {
+  const changed = !previous || previous.mode !== state.mode ||
+    previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
+    (previous.threadId && previous.threadId !== state.threadId);
+  if (changed) {
+    const sameThread = previous?.mode === "thread" && state.mode === "thread" &&
+      previous.environmentId === state.environmentId && previous.threadId === state.threadId;
+    const draft = sameThread ? view.currentDraft() : null;
+    replace();
+    main.className = state.mode;
+    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main, state);
+    if (draft && !state.draft && !state.readOnly) view.draft(draft);
+  }
+  document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : state.title || "New conversation";
+  view.update(state);
+  if (changed && !state.focusId) view.focus?.();
+  previous = state;
+}
+
+subscribe(event => {
+  if (event.type === "open") {
+    cleared = false;
+    pendingState = pendingDraft = null;
+    previous = null;
+    return render(event.state);
+  }
+  if (cleared) return;
+  if (event.type === "clear") {
+    cleared = true;
+    pendingState = pendingDraft = null;
+    replace();
+    document.title = "Nostreka";
+    main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
+  } else if (!view) {
+    // The first push can race ready(), which also supplies the persisted draft.
+    if (event.type === "state") pendingState = event.state;
+    if (event.type === "draft") pendingDraft = event.draft;
+  } else if (event.type === "state") render(event.state);
+  else if (event.type === "draft") view?.draft?.(event.draft);
+  else if (event.type === "focus") view?.focus?.();
+});
+
+async function ready() {
+  try {
+    const state = await request("ready");
+    if (cleared) return;
+    render({ ...(pendingState || state), draft: pendingDraft || state.draft });
+    pendingState = pendingDraft = null;
+  } catch (error) {
+    if (cleared || view) return;
+    main.replaceChildren(el("section", "empty", el("p", "", "Couldn’t open this view."), button("Retry", ready, "secondary")));
+    report(error);
+  }
+}
+ready();

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
+import { busy, fail, online } from "../shared/seszat.mjs";
+import { readAttachment } from "../client/transcript.mjs";
+import { listed, loadThreads } from "./lineage.mjs";
+
+export function available(value) {
+  if (!value) fail(404, "This source is unavailable here.");
+  return value;
+}
+
+function saved(row) {
+  const { id, revisionId, name, kind, createdAt, text, statement, spaceId } = row;
+  return { id, revisionId, title: name, createdAt, spaceId, text, statement: statement?.text,
+    kind: kind === "note" ? "note" : "file" };
+}
+
+export function createCatalog(lib, hosts) {
+  function requireAccess(spaceId, ref) {
+    available(lib.canRead(spaceId, ref));
+    return ref.source === "seszat" ? online(hosts, ref.environmentId) : null;
+  }
+
+  async function checkSource(spaceId, ref) {
+    if (ref.source === "seszat") {
+      const host = online(hosts, ref.environmentId);
+      await loadThreads(hosts, [ref]);
+      available(listed(host, ref.threadId));
+    }
+    return requireAccess(spaceId, ref);
+  }
+
+  async function message(spaceId, ref) {
+    if (!ref?.messageId) fail(400, "Choose a message.");
+    const host = await checkSource(spaceId, ref);
+    if (!host) return available(lib.open(spaceId, ref, { before: 0, after: 0 })?.messages[0]);
+    const { threadId, messageId } = ref;
+    const { target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+    requireAccess(spaceId, ref);
+    available(target.messageId === messageId);
+    return { id: messageId, text: target.text, role: target.role,
+      author: target.author || (target.role === "user" ? "You" : "Assistant"),
+      createdAt: target.createdAt.toJSON?.() ?? target.createdAt };
+  }
+
+  function document(spaceId, id, revisionId) {
+    const row = available(lib.item(spaceId, id, revisionId));
+    if (row.kind === "note") return { ...saved(row), name: row.name + ".txt",
+      mime: "text/plain", base64: Buffer.from(row.text).toString("base64") };
+    return { ...saved(row), name: row.name, mime: row.mime, base64: row.base64 };
+  }
+
+  async function file(spaceId, ref) {
+    if (ref.source === "library") return document(spaceId, ref.threadId, ref.messageId);
+    const host = await checkSource(spaceId, ref);
+    const row = host ? await readAttachment(host, ref) : lib.file(spaceId, ref);
+    requireAccess(spaceId, ref);
+    if (!row || row.missing || typeof row.base64 !== "string") fail(404, "The original file is missing.");
+    return row;
+  }
+
+  function library(spaceId) {
+    return lib.items(spaceId).map(row => ({
+      ...saved(row), versions: lib.versions(spaceId, row.id).map(({ revisionId, name, createdAt }) =>
+        ({ id: revisionId, name, createdAt })),
+    }));
+  }
+
+  async function saveFile(spaceId, { ref, statement, id, baseRevisionId }) {
+    const source = await file(spaceId, ref);
+    const words = statement ? await message(spaceId, statement) : null;
+    requireAccess(spaceId, ref);
+    return saved(lib.save(spaceId, { fileRef: ref, statementRef: statement, id, baseRevisionId },
+      { file: source, statement: words }));
+  }
+
+  async function saveNote(spaceId, { ref, title, text, id, baseRevisionId }) {
+    if (ref) await message(spaceId, ref);
+    if (typeof text !== "string" || !text.trim()) fail(400, "Write a note first.");
+    return saved(lib.note(spaceId, { name: title?.trim() || text.slice(0, 60), text,
+      refs: ref ? [ref] : [], id, baseRevisionId }));
+  }
+
+  async function move(spaceId, { ref, to, preview }, commit) {
+    await checkSource(spaceId, ref);
+    available(lib.spaceOf(ref) === spaceId);
+    const live = ref.source === "seszat" ? ref : lib.continuation(ref);
+    if (live) {
+      const host = requireAccess(spaceId, live);
+      const { projection } = await host.client.threads.getSnapshot(live.threadId, { bounded: true });
+      requireAccess(spaceId, live);
+      if (busy(projection.thread) || projection.runs.some(run =>
+        ["running", "queued", "starting", "waiting"].includes(run.status))) {
+        fail(409, "Wait for the conversation to finish before moving it.");
+      }
+    }
+    const plan = lib.move(ref, to);
+    available(plan.from === spaceId);
+    const digest = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+    if (commit) {
+      if (digest !== preview) fail(409, "Access changed. Review the move again.");
+      lib.move(ref, to, { commit: true });
+    }
+    return { readers: plan.gained.map(x => x.name), unavailable: plan.unavailable.map(x => x.name), preview: digest };
+  }
+
+  function moveSaved(spaceId, { id, to }) {
+    available(lib.versions(spaceId, id)[0]?.spaceId === spaceId);
+    return lib.move(id, to, { commit: true });
+  }
+
+  return { checkSource, requireAccess, message, file, document, library, saveFile, saveNote, move, moveSaved };
+}

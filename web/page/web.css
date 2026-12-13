@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#desk[hidden], #gate[hidden] { display:none }
+.brand { display:flex; align-items:center; gap:10px; font: 680 17px/1.3 var(--heading); letter-spacing:-.04em }
+.brand img { border-radius:23% }
+#gate { display:grid; overflow:auto; height:100dvh; place-items:center; padding:24px }
+#gate>div { width:min(100%, 410px) }
+#gate .brand { font-size:19px }
+#gate h1 { margin:36px 0 12px; font-size:clamp(26px,6vw,32px); line-height:1.13; letter-spacing:-.04em; text-wrap:balance }
+#description { color:var(--muted); line-height:1.55; text-wrap:pretty }
+#actions { margin-top:24px }
+#actions button, #actions a { min-height:44px; font-size:15px; border-radius:11px; display:flex; justify-content:center; align-items:center; text-decoration:none }
+#actions .primary { background:var(--ink); color:var(--paper) }
+#actions code { background:none; padding:0; font-size:14px; user-select:all; text-align:left }
+#actions .command { border-radius:12px; padding:10px 8px 10px 16px; background:var(--fog); gap:8px }
+#actions .command button { min-height:32px; font-size:13px }
+#actions small { margin-top:2px }
+#desk { display:grid; grid-template-columns:clamp(226px,23vw,300px) minmax(0,1fr); height:100dvh }
+#side { background:color-mix(in srgb, var(--fog) 63%, var(--paper)); border-right:1px solid var(--line); display:flex; flex-direction:column; height:100dvh; padding:0 12px }
+#side .brand { padding:18px 9px 22px }
+#side button { width:100%; justify-content:start; text-align:left; font-size:14px; font-weight:480; padding:9px 10px; gap:10px }
+#side button:hover:enabled { background:var(--line) }
+#shortcuts button { font-weight:540 }
+#side button[aria-current=page] { background:var(--raised); color:var(--ink); box-shadow:var(--shadow); font-weight:570 }
+#side .badge { color:var(--blue); font-size:12px }
+#side .dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; background:var(--blue) }
+#side .waiting { background:var(--warning) }
+#filter { margin:14px 0 4px; background:var(--paper); border-color:var(--line); font-size:14px }
+#recent { overflow:auto; overscroll-behavior:contain; flex:1 }
+#recent:empty::after { display:block; font-size:13px; color:var(--muted); padding:15px 10px; content:"No conversations here yet." }
+#recent button small { display:block; font-size:12px; color:var(--muted); font-weight:420; margin-top:3px }
+#recent h2 { font:550 12px/1.4 system-ui; color:var(--muted); padding:16px 10px 6px; letter-spacing:0 }
+#session { padding:10px 0; border-top:1px solid var(--line) }
+#session small { margin-left:8px }
+#session button { width:auto; font-size:13px; white-space:nowrap }
+#mobile, #outside { display:none }
+.file-view { width:min(950px,95vw); max-width:none }
+.file-view iframe, .file-view pre, .file-view img { width:100%; max-height:72dvh; display:block; object-fit:contain; border:0 }
+.file-view iframe { height:70dvh; background:white }
+.file-view a { color:var(--blue); font-size:14px }
+@media(prefers-color-scheme:dark) { .brand img { outline:1px solid var(--line) } }
+@media(max-width:740px) {
+  #desk { display:flex; flex-direction:column }
+  #desk main { height:auto; flex:1; min-height:0 }
+  #mobile { display:flex; padding:4px 10px; border-bottom:1px solid var(--line); gap:6px }
+  #mobile .brand { font-size:15px; margin-inline:auto }
+  #side { position:fixed; z-index:12; inset:0 auto 0 0; width:min(85vw,300px); display:none }
+  #desk.browse #side { display:flex }
+  #desk.browse #outside { display:block; background:#060b1666; position:fixed; inset:0; z-index:11; border-radius:0 }
+  #desk .top { min-height:56px }
+  #desk input, #desk textarea { font-size:16px }
+}

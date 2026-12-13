@@ -7,7 +7,12 @@ root=$(cd "$(dirname "$0")" && pwd -P)
 headless=false
 if [[ ${1-} == --headless ]]; then
   headless=true
+  flags=(--headless)
   shift
+  if [[ ${1-} == --host-only ]]; then
+    flags+=(--host-only)
+    shift
+  fi
 fi
 if ! $headless; then
   dist="$root/build/zen-$(cat "$root/zen.rev")/engine/obj-nostreka/dist/nostreka"
@@ -21,31 +26,33 @@ if ! $headless; then
     exit 1
   fi
 fi
-t3=${NOSTREKA_T3:-$root/build/seszat/t3}
-unset NOSTREKA_SESSION NOSTREKA_PROJECT NOSTREKA_T3
-if ! $headless && [[ $# == 0 ]]; then
+host=${NOSTREKA_SESZAT:-$root/build/seszat/seszat}
+session=${NOSTREKA_SESSION:-$root/build/seszat/local-session.py}
+project=${NOSTREKA_PROJECT:-}
+unset NOSTREKA_SESSION NOSTREKA_PROJECT NOSTREKA_SESZAT
+if ! $headless && [[ $# == 0 && -z $project ]]; then
   exec "$browser"
 fi
-[[ $# == 1 && -d $1 ]] || { echo "Usage: ./run.sh [[--headless] project-directory]" >&2; exit 2; }
-project=$(cd -- "$1" && pwd -P)
+project=${1-$project}
+[[ $# -le 1 && -d $project ]] || { echo "Usage: ./run.sh [[--headless [--host-only]] project-directory]" >&2; exit 2; }
+project=$(cd -- "$project" && pwd -P)
 
-# A parent T3 session may have a different home, network policy or development server.
-unset VITE_DEV_SERVER_URL "${!T3CODE_@}"
-if [[ ! -f "$t3" || ! -x "$t3" ]]; then
+# Inherited engine settings must not select a different local host.
+unset VITE_DEV_SERVER_URL "${!SESZAT_@}" "${!T3CODE_@}"
+if [[ ! -x $host || ! -f $host || ! -f $session ]]; then
   if $headless; then
-    echo "Run ./build-seszat.sh first or set NOSTREKA_T3 to a local executable." >&2
+    echo "Run ./build-seszat.sh first or set NOSTREKA_SESZAT and NOSTREKA_SESSION." >&2
     exit 1
   fi
   echo "Seszat unavailable. Starting Nostreka without conversations." >&2
   exec "$browser"
 fi
-[[ $t3 == /* ]] || t3="$PWD/$t3"
-export NOSTREKA_PROJECT="$project"
-export NOSTREKA_T3="$t3"
-export NOSTREKA_SESSION="$root/local-session.py"
-export NOSTREKA_HOME="${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/seszat}"
+[[ $host == /* ]] || host="$PWD/$host"
+[[ $session == /* ]] || session="$PWD/$session"
+export NOSTREKA_PROJECT="$project" NOSTREKA_SESZAT="$host" NOSTREKA_SESSION="$session"
+export NOSTREKA_HOME="${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}"
 [[ $NOSTREKA_HOME == /* ]] || NOSTREKA_HOME="$PWD/$NOSTREKA_HOME"
 if $headless; then
-  exec /usr/bin/python3 -I "$NOSTREKA_SESSION" --headless "$NOSTREKA_HOME" "$NOSTREKA_T3" "$project"
+  exec /usr/bin/python3 -I "$session" "${flags[@]}" "$NOSTREKA_HOME" "$host" "$project"
 fi
 exec "$browser"

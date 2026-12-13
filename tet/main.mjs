@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MPL-2.0
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { dirname, join, resolve } from "node:path";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { fail } from "../shared/seszat.mjs";
+import { grantDigest, openDevices, readConfig } from "./devices.mjs";
+import { createHome } from "./service.mjs";
+
+async function main(path) {
+  process.umask(0o077);
+  path = resolve(path);
+  const config = readConfig(path);
+  const { port, socket, devices } = config;
+  const grants = devices.map(key => grantDigest(config, "Bearer " + key));
+  let revision = randomUUID();
+  const waiting = new Set();
+  function changed() {
+    revision = randomUUID();
+    for (const resolve of waiting) resolve();
+  }
+  async function changes(after, signal) {
+    if (after !== revision) return;
+    let wake;
+    const event = new Promise(resolve => { wake = resolve; waiting.add(resolve); });
+    const timer = new AbortController();
+    try {
+      await Promise.race([event, delay(25000, undefined, { signal: AbortSignal.any([signal, timer.signal]) })]);
+    } finally {
+      waiting.delete(wake);
+      timer.abort();
+    }
+  }
+
+  const database = join(dirname(path), "tet.sqlite");
+  const home = createHome(database, config, changed);
+  const connectGrants = config.connect === true ? openDevices(path) : null;
+  const server = createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, async (request, response) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    response.on("close", () => controller.abort());
+    response.setHeader("Content-Type", "application/json");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    let device;
+    let timer;
+    function revoked() {
+      if (signal.aborted) return true;
+      try {
+        if (!device || connectGrants.has(device)) return false;
+      } catch { /* Deny access if the database becomes unavailable. */ }
+      controller.abort();
+      response.statusCode = 401;
+      response.end(JSON.stringify({ error: "Reconnect to Tet." }));
+      return true;
+    }
+    try {
+      const { authorization } = request.headers;
+      if (!authorization || request.headers.origin || request.headers["sec-fetch-site"]) fail(401, "Reconnect to Tet.");
+      const provided = grantDigest(config, authorization);
+      if (!grants.some(grant => timingSafeEqual(provided, grant))) {
+        if (!connectGrants) fail(401, "Reconnect to Tet.");
+        device = provided;
+        if (revoked()) return;
+        // Interrupt long polls and pending SDK calls even when the home is idle.
+        timer = setInterval(revoked, 250);
+        signal.addEventListener("abort", () => clearInterval(timer));
+      }
+      if (request.method !== "POST" || request.url !== "/call" ||
+          request.headers["content-type"] !== "application/json") fail(400, "Invalid request.");
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of request) {
+        if (signal.aborted) return;
+        size += chunk.length;
+        if (size > 75 * 1024 * 1024) fail(413, "The attachment is too large.");
+        chunks.push(chunk);
+      }
+      const { method, spaceId = "personal", params = {} } = JSON.parse(Buffer.concat(chunks).toString());
+      if (revoked()) return;
+      let value;
+      if (method === "changes") await changes(params.after, signal);
+      else value = await home.call(method, spaceId, params, signal);
+      if (!revoked()) response.end(JSON.stringify({ value, revision }));
+    } catch (error) {
+      // Upstream errors can include prompts or signed URLs. Only send our own errors.
+      if (revoked()) return;
+      const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+      response.statusCode = safe ? error.status : 502;
+      response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
+    } finally {
+      clearInterval(timer);
+    }
+  });
+  server.listen(socket ? { path: socket } : { port, host: "127.0.0.1" });
+  await once(server, "listening");
+  home.start();
+  async function close() {
+    server.close();
+    server.closeAllConnections();
+    changed();
+    await home.close();
+    connectGrants?.close();
+  }
+  process.once("SIGTERM", close);
+  process.once("SIGINT", close);
+  console.log("Tet is listening.");
+}
+
+main(process.argv[2]).catch(error => {
+  console.error(error.status ? error.message : "Unable to start Tet. Check the private configuration and listener.");
+  process.exit(1);
+});

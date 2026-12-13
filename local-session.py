@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Start the local T3 host or connect a browser to it."""
+"""Start a personal Seszat host and attach local clients to it and Tet."""
 
 from contextlib import closing, contextmanager
+from datetime import datetime
 import fcntl
+import hashlib
 import hmac
 import http.client
 import json
@@ -13,6 +15,7 @@ import select
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -58,12 +61,52 @@ def verify(connection, secret):
     # Never reconnect implicitly, especially between the proof and a privileged request.
     connection.auto_open = False
     challenge = secrets.token_hex(32)
-    proof, headers = request(connection, "/.well-known/t3/desktop-readiness?challenge=" + challenge)
+    proof, _ = request(connection, "/.well-known/seszat/desktop-readiness?challenge=" + challenge)
     expected = hmac.new(secret.encode(), f"t3-desktop-readiness:{challenge}".encode(), "sha256")
     if not hmac.compare_digest(proof, expected.hexdigest().encode()):
         raise RuntimeError("Port belongs to a different service")
-    # An application update can leave the previous host running a turn.
-    return headers.get("Nostreka-Browser") == "1"
+
+
+def expires(session):
+    return datetime.fromisoformat(session["expiresAt"].replace("Z", "+00:00")).timestamp()
+
+
+def no_follow(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+
+
+def private(path, kind):
+    info = path.lstat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or not kind(info.st_mode):
+        raise RuntimeError("Unsafe local service path")
+
+
+def client_pipe(fd, attach_only):
+    mode = os.fstat(fd).st_mode
+    if stat.S_ISFIFO(mode):
+        return True
+    # Node's spawn uses unnamed Unix socketpairs for piped stdio.
+    if attach_only and stat.S_ISSOCK(mode):
+        with socket.socket(fileno=os.dup(fd)) as sock:
+            return (sock.family == socket.AF_UNIX and sock.type == socket.SOCK_STREAM and
+                    not sock.getsockname() and not sock.getpeername())
+    return False
+
+
+def write_state(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
+        json.dump(data, temp)
+    os.replace(temp.name, path)
+
+
+def terminate(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 class LocalHost:
@@ -74,6 +117,8 @@ class LocalHost:
         self.state = home / "service.json"
         self.runtime = home / "userdata/server-runtime.json"
         self.clients = home / "clients"
+        # Seszat excludes its secrets directory from client file reads.
+        self.tet_folder = home / "userdata/secrets/tet"
         self.process = None
 
     def connect(self):
@@ -81,23 +126,44 @@ class LocalHost:
         connection.connect()
         return connection
 
-    def start(self):
+    def save(self):
+        write_state(self.state, {"port": self.port, "pid": self.pid, "secret": self.secret,
+                                 "hostOnly": self.host_only})
+
+    def shutdown(self):
+        terminate(self.process)
+        # A later launch may have started a replacement Tet supervisor.
+        # Both it and its child hold this lock until they finish shutting down.
+        try:
+            lock = open(self.tet_folder / "lock", "r", opener=no_follow)
+        except FileNotFoundError:
+            return
+        with lock:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    if json.loads(self.state.read_text())["pid"] != self.pid:
+                        return
+                    time.sleep(0.05)
+            raise TimeoutError("Local Tet did not stop")
+
+    def start(self, browser_tabs):
         self.secret = secrets.token_hex(32)
         self.process = subprocess.Popen(
-            [self.binary, "--mode", "web", "--host", HOST, "--port", str(self.port),
-             "--base-dir", self.home, "--no-browser", "--bootstrap-fd", "0",
-             "--auto-bootstrap-project-from-cwd", self.project],
+            [self.binary, "serve", "--mode", "web", "--host", HOST, "--port", str(self.port),
+             "--base-dir", self.home, "--bootstrap-fd", "0", self.project],
             cwd=self.project, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, text=True,
         )
         self.pid = self.process.pid
         with self.process.stdin as pipe:
-            with tempfile.NamedTemporaryFile(mode="w", dir=self.home, delete=False) as temp:
-                json.dump({"port": self.port, "pid": self.pid, "secret": self.secret}, temp)
-            os.replace(temp.name, self.state)
+            self.save()
             pipe.write(json.dumps({
-                "mode": "desktop", "noBrowser": True, "host": HOST, "port": self.port,
-                "desktopBootstrapToken": "", "desktopReadinessSecret": self.secret,
+                "mode": "desktop", "shellEnvironmentPrepared": True, "host": HOST, "port": self.port,
+                "desktopBootstrapToken": "", "desktopReadinessSecret": self.secret, "browserTabs": browser_tabs,
                 "tailscaleServeEnabled": False, "tailscaleServePort": 443,
             }) + "\n")
 
@@ -107,7 +173,7 @@ class LocalHost:
                 raise RuntimeError("Local service failed to start")
             try:
                 with closing(self.connect()) as connection:
-                    self.browser = verify(connection, self.secret)
+                    verify(connection, self.secret)
                     if self.runtime.exists() and json.loads(self.runtime.read_text())["pid"] == self.pid:
                         return self.identify(connection)
             except (OSError, http.client.HTTPException):
@@ -120,7 +186,7 @@ class LocalHost:
         origin = f"http://{HOST}:{self.port}"
         if runtime["origin"] != origin or runtime["pid"] != self.pid:
             raise RuntimeError("Unexpected local server process")
-        body, _ = request(connection, "/.well-known/t3/environment")
+        body, _ = request(connection, "/.well-known/seszat/environment")
         environment = json.loads(body)
         identity = (self.home / "userdata/environment-id").read_text().strip()
         if (environment["orchestrationProtocolVersion"] != 2 or not identity or
@@ -128,13 +194,17 @@ class LocalHost:
             raise RuntimeError("Unexpected local environment")
         return {"origin": origin, "environmentId": identity}
 
-    def ensure(self):
+    def ensure(self, mode, host_only):
         try:
             config = json.loads(self.state.read_text())
         except (FileNotFoundError, ValueError):
             config = {}
-        self.port = config.get("port") if isinstance(config, dict) else None
-        if type(self.port) is int and 0 < self.port <= 65535:
+        if not isinstance(config, dict):
+            config = {}
+        self.port = config.get("port")
+        self.host_only = config.get("hostOnly", False)
+        valid_port = type(self.port) is int and 0 < self.port <= 65535
+        if valid_port:
             try:
                 connection = self.connect()
             except ConnectionRefusedError:
@@ -142,10 +212,12 @@ class LocalHost:
             else:
                 with closing(connection):
                     self.secret = config["secret"]
-                    self.browser = verify(connection, self.secret)
+                    verify(connection, self.secret)
                     self.pid = config["pid"]
                     return self.identify(connection)
-        else:
+        if mode == "--attach":
+            raise RuntimeError("No running local service")
+        if not valid_port:
             # Never replace the readiness secret of an existing server when
             # its launcher record has been lost or damaged.
             if self.runtime.exists():
@@ -158,27 +230,24 @@ class LocalHost:
             with socket.socket() as sock:
                 sock.bind((HOST, 0))
                 self.port = sock.getsockname()[1]
+        # A browser with a remote Tet skips local Tet for that session only.
+        if mode == "--headless" and host_only:
+            self.host_only = True
         try:
-            return self.start()
+            return self.start(browser_tabs=mode != "--headless")
         except BaseException:
-            if self.process is not None:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait()
+            terminate(self.process)
             raise
 
-    def issue(self, *args):
+    def issue(self, *args, label="Nostreka"):
         return json.loads(subprocess.check_output(
             [self.binary, "auth", "session", "issue", "--base-dir", self.home, "--json",
-             "--label", "Nostreka", *args],
+             "--label", label, *args],
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
         ))
 
     def revoke(self, session_id, *, pairing=False):
-        # The T3 revoke CLI trusts the recorded port. Use the same verified TCP
+        # The Seszat revoke CLI trusts the recorded port. Use the same verified TCP
         # connection for the request instead. The browser never sees this authority.
         with closing(self.connect()) as connection:
             verify(connection, self.secret)
@@ -235,9 +304,20 @@ class LocalHost:
             except (FileNotFoundError, BlockingIOError):
                 continue
 
-    def attach(self, host, lock, pidfd):
-        def exited():
-            return bool(select.select([pidfd], [], [], 0)[0])
+    def check_tet_grant(self, config):
+        # Only send a bearer on the connection that answered the readiness challenge.
+        with closing(self.connect()) as connection:
+            verify(connection, self.secret)
+            token = config["hosts"][0]["auth"]["token"]
+            body, _ = request(connection, "/api/auth/session",
+                              headers={"Authorization": "Bearer " + token})
+        grant = json.loads(body)
+        if (not grant.get("authenticated") or grant["sessionId"] != config["sessionId"] or
+                set(grant["scopes"]) != set(SCOPES) or expires(grant) != expires(config)):
+            raise RuntimeError("Invalid local Tet authorization")
+
+    def attach(self, host, lock, pidfd, tet, tet_fd, *, native):
+        watched = [pidfd] if tet_fd is None else [pidfd, tet_fd]
 
         session = self.issue("--scope", SCOPES[0], "--scope", SCOPES[1])
         path = self.clients / session["sessionId"]
@@ -247,38 +327,213 @@ class LocalHost:
             try:
                 # EOF tells the browser to drop the grant before waiting for cleanup.
                 with os.fdopen(1, "wb") as pipe:
-                    if set(session["scopes"]) != set(SCOPES) or stopping or exited():
+                    if (set(session["scopes"]) != set(SCOPES) or stopping or
+                            select.select(watched, [], [], 0)[0]):
                         raise RuntimeError("Local session unavailable")
-                    # The local process can host agent tabs. A paired browser with
-                    # the same conversation scopes cannot subscribe on its behalf.
-                    frame = {**host, "access": session["token"]}
-                    if self.browser:
+                    # Only the native browser can host agent tabs.
+                    frame = {**host, "access": session["token"], "tet": tet}
+                    if native:
                         frame["browserProof"] = hmac.new(
-                            self.secret.encode(), ("nostreka-browser:" + session["sessionId"]).encode(),
+                            self.secret.encode(), ("browser:" + session["sessionId"]).encode(),
                             "sha256").hexdigest()
                     payload = json.dumps(frame).encode()
                     pipe.write(len(payload).to_bytes(4, sys.byteorder) + payload)
                     pipe.flush()
-                    while not stopping and not select.select([sys.stdin, pidfd], [], [], 0.5)[0]:
-                        pass
+                    # EOF makes the browser request a fresh frame after either service
+                    # exits or before its own bearer expires.
+                    watched.append(sys.stdin)
+                    renew_at = expires(session) - 30
+                    while not stopping and time.time() < renew_at:
+                        if select.select(watched, [], [], 0.5)[0]:
+                            break
             finally:
-                if not exited():
+                if not select.select([pidfd], [], [], 0)[0]:
                     self.revoke(path.name)
                     path.unlink(missing_ok=True)
 
 
+class LocalTet:
+    def __init__(self, service, host, *, attach_only=False):
+        self.service = service
+        self.host = host
+        self.attach_only = attach_only
+        self.folder = service.tet_folder
+        private(self.folder.parent, stat.S_ISDIR)
+        if not attach_only:
+            self.folder.mkdir(mode=0o700, exist_ok=True)
+        private(self.folder, stat.S_ISDIR)
+        self.config = self.folder / "config.json"
+        self.owner = "local:" + host["environmentId"]
+
+    def read(self):
+        private(self.config, stat.S_ISREG)
+        config = json.loads(self.config.read_text())
+        environment = self.host["environmentId"]
+        if (config["owner"] != self.owner or config["homeEnvironmentId"] != environment or
+                len(config["hosts"]) != 1 or config["hosts"][0]["environmentId"] != environment or
+                len(config["devices"]) != 1):
+            raise RuntimeError("Unexpected local Tet home")
+        return config
+
+    def start_if_idle(self):
+        # The launch lock serializes browsers. This second lock outlives every
+        # browser and is inherited by the independent home and its supervisor.
+        with open(self.folder / "lock", "a", opener=no_follow) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return None
+            return subprocess.Popen(
+                [sys.executable, "-I", __file__, "--tet", str(lock.fileno()),
+                 self.service.home, self.service.binary, self.service.project],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                pass_fds=(lock.fileno(),), start_new_session=True,
+            )
+
+    def connect(self):
+        supervisor = None
+        deadline = time.monotonic() + 20
+        while not stopping and time.monotonic() < deadline:
+            if not self.attach_only:
+                supervisor = supervisor or self.start_if_idle()
+                if supervisor and supervisor.poll() is not None:
+                    break
+            try:
+                config = self.read()
+                if (config["pid"] and config["hostPid"] == self.service.pid and
+                        config["hosts"][0]["url"] == self.host["origin"] and time.time() < expires(config)):
+                    self.probe(config)
+                    self.service.check_tet_grant(config)
+                    return ({"socket": config["socket"], "token": config["devices"][0],
+                             "owner": self.owner, "homeEnvironmentId": self.host["environmentId"]},
+                            config["pid"])
+            except (FileNotFoundError, ConnectionError, http.client.HTTPException):
+                pass
+            if self.attach_only:
+                break
+            time.sleep(0.15)
+        raise RuntimeError("Local Tet unavailable")
+
+    def probe(self, config):
+        path = Path(config["socket"])
+        private(path.parent, stat.S_ISDIR)
+        private(path, stat.S_ISSOCK)
+        with closing(http.client.HTTPConnection("localhost")) as conn:
+            conn.auto_open = False
+            conn.sock = socket.socket(socket.AF_UNIX)
+            conn.sock.settimeout(3)
+            conn.sock.connect(str(path))
+            if sys.platform == "darwin":
+                pid = conn.sock.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID
+            else:
+                peer = conn.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                pid, _, _ = struct.unpack("3i", peer)
+            if pid != config["pid"]:
+                raise RuntimeError("Unexpected local Tet process")
+            request(conn, "/call", body=json.dumps({"method": "changes"}),
+                    headers={"Content-Type": "application/json",
+                             "Authorization": "Bearer " + config["devices"][0]})
+
+    def socket_path(self):
+        # Never remove an existing socket. A fresh name also handles SIGKILL.
+        name = secrets.token_hex(8) + ".sock"
+        folder = self.folder
+        if len(os.fsencode(folder / name)) >= 104:
+            # Keep the short private parent after shutdown. Browsers briefly
+            # retry the old socket while switching to the new monitor frame.
+            tag = "tet-" + hashlib.sha256(os.fsencode(folder)).hexdigest()[:16]
+            folder = Path(tempfile.gettempdir()) / tag
+            if len(os.fsencode(folder / name)) >= 104:
+                folder = Path("/tmp") / tag
+            folder.mkdir(mode=0o700, exist_ok=True)
+            private(folder, stat.S_ISDIR)
+        path = folder / name
+        if os.path.lexists(path):
+            raise RuntimeError("Local Tet socket already exists")
+        return str(path)
+
+    def serve(self, lock, host_fd):
+        if not os.path.samestat(os.fstat(lock), (self.folder / "lock").lstat()):
+            raise RuntimeError("Invalid local Tet lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            config = self.read()
+        except FileNotFoundError:
+            config = {"owner": self.owner, "homeEnvironmentId": self.host["environmentId"],
+                      "devices": [secrets.token_urlsafe(32)]}
+        root = self.service.binary.parent
+        while not stopping and not select.select([host_fd], [], [], 0)[0]:
+            # Reuse an unexpired grant across host restarts. A revoked grant is
+            # not an expired grant and must not silently authorize a replacement.
+            if "hosts" not in config or time.time() >= expires(config):
+                session = self.service.issue("--scope", SCOPES[0], "--scope", SCOPES[1], label="Local Tet")
+                config.update(sessionId=session["sessionId"], expiresAt=session["expiresAt"], hosts=[{
+                    "environmentId": self.host["environmentId"], "name": "This computer",
+                    "auth": {"type": "bearer", "token": session["token"]},
+                }])
+            config["hosts"][0].update(url=self.host["origin"], personal=True)
+            self.service.check_tet_grant(config)
+            config.update(connect=True, socket=self.socket_path(), hostPid=self.service.pid, pid=None)
+            write_state(self.config, config)
+            child = subprocess.Popen([root / "node", root / "tet/main.mjs", self.config],
+                                     cwd=self.folder, pass_fds=(lock,))
+            try:
+                config["pid"] = child.pid
+                write_state(self.config, config)
+                deadline = expires(config)
+                with process_exit(child.pid) as child_fd:
+                    while not stopping and time.time() < deadline:
+                        if select.select([host_fd, child_fd], [], [], 1)[0]:
+                            return
+            finally:
+                terminate(child)
+
+
+def serve(service, host, lock, pidfd, host_only):
+    try:
+        service.reap_clients()
+        if host_only:
+            if not service.host_only:
+                raise RuntimeError("A personal host is already running")
+        else:
+            LocalTet(service, host).connect()
+            if service.host_only:
+                # Only an explicit personal launch can promote an execution host.
+                service.host_only = False
+                service.save()
+        if stopping or select.select([pidfd], [], [], 0)[0]:
+            raise RuntimeError("Local service unavailable")
+        lock.close()
+        if service.process is None:
+            print("Nostreka host already running at", host["origin"], flush=True)
+            return
+        print("Nostreka host ready at", host["origin"], flush=True)
+        while not stopping:
+            if select.select([pidfd], [], [], 0.5)[0]:
+                sys.exit(service.process.wait())
+    finally:
+        if service.process is not None:
+            service.shutdown()
+
+
 def main():
-    headless = sys.argv[1:2] == ["--headless"]
-    pairing = sys.argv[1:2] == ["--pairing"]
-    if not headless and not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1)):
-        raise RuntimeError("This helper requires private browser pipes")
+    args = sys.argv[1:]
+    mode = args.pop(0) if args and args[0] in ("--headless", "--attach", "--pairing", "--tet") else None
+    headless = mode == "--headless"
+    attach_only = mode == "--attach"
+    host_only = mode in (None, "--headless", "--attach") and args[:1] == ["--host-only"]
+    if host_only:
+        args.pop(0)
+    if mode == "--tet":
+        tet_lock = int(args.pop(0))
+    elif not headless and not all(client_pipe(fd, attach_only) for fd in (0, 1)):
+        raise RuntimeError("This helper requires private client pipes")
     os.umask(0o077)
-    args = sys.argv[2:] if headless or pairing else sys.argv[1:]
     home, binary, project = (Path(arg).resolve() for arg in args)
     if not project.is_dir():
         raise RuntimeError("Expected a project directory")
     for key in list(os.environ):
-        if key.startswith("T3CODE_") or key == "VITE_DEV_SERVER_URL":
+        if key.startswith(("T3CODE_", "SESZAT_")) or key == "VITE_DEV_SERVER_URL":
             del os.environ[key]
     # Finder and desktop launchers often omit the Codex installer and Homebrew paths.
     # Keep an explicit PATH first and allow a first-time install while the host is up.
@@ -287,40 +542,51 @@ def main():
         if path not in search:
             search.append(path)
     os.environ["PATH"] = os.pathsep.join(search)
-    os.environ["T3CODE_TELEMETRY_ENABLED"] = "false"
-    os.environ["T3CODE_HOME"] = str(home)
+    os.environ["SESZAT_HOME"] = str(home)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
-    (home / "userdata").mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not attach_only:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = home.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise RuntimeError("Unsafe local service directory")
+    if not attach_only:
+        (home / "userdata").mkdir(mode=0o700, exist_ok=True)
+    private(home / "userdata", stat.S_ISDIR)
     service = LocalHost(home, binary, project)
-    with (home / "launch.lock").open("a") as lock:
+    if mode == "--tet":
+        state = json.loads(service.state.read_text())
+        service.pid, service.port, service.secret = state["pid"], state["port"], state["secret"]
+        with process_exit(service.pid) as pidfd:
+            with closing(service.connect()) as connection:
+                verify(connection, service.secret)
+                host = service.identify(connection)
+            return LocalTet(service, host).serve(tet_lock, pidfd)
+    with open(home / "launch.lock", "r+" if attach_only else "a", opener=no_follow) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         settings = home / "userdata/settings.json"
-        if not settings.exists():
+        if not attach_only and not settings.exists():
             settings.write_text(json.dumps({
                 "defaultRuntimeMode": "approval-required",
                 "sidebarAutoSettleAfterDays": None,
                 "sidebarAutoSettleOnMerge": False,
             }))
-        host = service.ensure()
-        if pairing:
+        host = service.ensure(mode, host_only)
+        if mode == "--pairing":
             command = json.loads(sys.stdin.buffer.read(2048))
             json.dump(service.pairing(host, command), sys.stdout)
             return
-        service.reap_clients()
-        if not headless:
-            with process_exit(service.pid) as pidfd:
-                return service.attach(host, lock, pidfd)
-
-    if service.process is None:
-        print("Nostreka host already running at", host["origin"])
-    else:
-        print("Nostreka host ready at", host["origin"], flush=True)
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(sig, lambda *_: service.process.terminate())
-        if stopping:
-            service.process.terminate()
-        sys.exit(service.process.wait())
+        with process_exit(service.pid) as pidfd:
+            if headless:
+                return serve(service, host, lock, pidfd, host_only)
+            service.reap_clients()
+            if service.host_only and attach_only and not host_only:
+                raise RuntimeError("The running host has no Tet home")
+            if host_only or service.host_only:
+                return service.attach(host, lock, pidfd, None, None, native=not attach_only)
+            device, pid = LocalTet(service, host, attach_only=attach_only).connect()
+            with process_exit(pid) as tet_fd:
+                return service.attach(host, lock, pidfd, device, tet_fd, native=not attach_only)
 
 
 if __name__ == "__main__":

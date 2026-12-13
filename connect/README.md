@@ -1,46 +1,48 @@
-# Share a sidebar with another computer
+# Pair browser profiles with Connect
 
-Connect is an optional, self-hosted service. One data directory holds one person's sidebar. Use separate test profiles for this pre-alpha. Pairing merges the tabs already on each computer. Changing or closing one of those tabs affects the other computer too.
+Connect treats each Nostreka profile as a separate computer. Sign in with Clerk through Connect. Use the same Connect HTTPS address and account for all your profiles. Signing in alone grants no access. Pick names you can recognize and avoid sensitive details. Connect can see names and approval relationships. The browser encrypts the sidebar and service invitations.
 
-## Run a private server
+## Connect the first profile
 
-From this checkout, use Node.js 24 or newer with its built-in SQLite module.
+1. Open **Tools → Connected computers → Connect**. Enter a name and the Connect server address, then choose **Continue** and **Sign in to Connect**.
+2. Check the address and account in the sign-in tab. Confirm only a request you started. Return to **Tools → Connected computers**.
+3. If asked **Trust this first computer?**, choose whether to **Share this sidebar**, then select **Trust this computer**. This profile can approve and remove devices either way. You can start sharing later with **Share this sidebar…**.
 
-```sh
-node connect/server.mjs ~/.local/share/nostreka-connect
-```
+## Add another profile
 
-The service listens on `127.0.0.1:8765`. Pass a port as the second argument to change it. Keep the data directory private. The server creates a random `setup-key` file for the first computer and removes it once used.
+Repeat steps 1 and 2 in the new profile. Leave **Waiting for approval** open. In a profile that can approve devices, open **Connected computers** and select the request. Compare **all four words and five digits** on both screens. Names can repeat. Stop if anything differs.
 
-For multiple computers, put the service behind a private HTTPS origin you control. Forward `POST /v1/*`, including the Authorization header. Allow 4 MiB requests and a response time of at least 30 seconds for long polling. Keep authorization headers and request bodies out of logs. For local testing, the browser also accepts `http://127.0.0.1:8765`. Each computer needs the same origin. On a second computer a loopback address requires a tunnel to the same server.
+Confirm the match, select one or both options and choose **Approve**.
 
-## Pair
+- **Share sidebar** merges Spaces, folders, Essentials, tabs and layout settings. Closing a shared tab closes it elsewhere too. The new profile can also approve and remove devices. Only a profile sharing the sidebar can pass it on.
+- **Share this computer’s conversation host** lets the new profile read conversations and run agents on this computer’s online, personal Seszat host. Enter its reachable HTTPS address. Host access alone leaves the sidebar local and gives no device management rights.
 
-1. Open **Tools → Connected computers**. Name this computer, enter the server origin, select **This is the first computer** and enter the setup key.
-2. On the other computer open the same dialog, enter a different name and the same origin, then select **Get pairing code**.
-3. Enter that code on the first computer. To let the new computer work with the local conversation host too, select **Share this computer’s conversation host** and enter its [private HTTPS origin](../HOST.md#connect-to-another-host). This permits the new computer to read conversations and run agents on this host.
-4. Choose **Approve** within five minutes. Only approve a computer you trust with every shared tab.
+If a server manages enrollment, follow [the operator instructions](OWNER.md#start-with-a-server-instead). Requests expire after ten minutes. For an expired request, choose **Cancel** and start again.
 
-Each computer can open its own Space and select a different tab. If the server is unreachable, keep working. On reconnect the browser compares the local sidebar with its last saved copy and merges changes per field. For the same field, the last accepted change wins. A close takes precedence over an older edit. A page with an unsaved form recognized by Firefox stays open locally after a remote close.
+## Use a host or Tet from another machine
 
-## What travels
+A profile that can approve devices can [trust a separate operator](OWNER.md#grant-access-to-an-existing-browser) on each machine. Each operator can send encrypted invitations for personal hosts, your own account on a shared Seszat host, or Tet. If the request lists a web address, verify it with the administrator before approving. You can receive several hosts and one Tet home. Trust only services you intend to use. The browser accepts their invitations automatically.
 
-Connect synchronizes Spaces, regular folders, Essentials, pinned and ordinary web tabs, their order, split groups and three sidebar preferences (side, new tab button position and single toolbar). Shared URLs include query strings and fragments. A pinned tab shares its saved destination. New pages load on demand in the receiving computer's own session.
+The profile needs a direct connection to each service. Connect does not relay conversations. For a shared host, the administrator [maps your verified Connect account to your Seszat person](OWNER.md#add-a-shared-seszat-host). You use the same Clerk sign-in through Connect. The shared host session expires after 30 days. Ask the administrator for a fresh invitation when it expires.
 
-A conversation tab contains only its environment ID, thread ID and position in the strip. Each computer needs its own permission to open the thread. An unpaired host shows a placeholder. An unreachable host reconnects in place. The host must confirm settlement before another computer closes the tab.
+Keep the receiving profile online. Invitations expire after ten minutes and personal host pairing keys after five. Check **Conversation hosts** for the host and choose where new conversations start. An offline host reconnects automatically. If pairing fails, check the address and permissions with the issuer before requesting fresh access. **Forget** removes a saved connection locally.
 
-A Space remembers references to saved HTML results. Each reference contains a host ID and the ID of the first revision. An open result tab points to the specific revision it displays. File names, contents and the version list come from the original host using the receiving computer’s own session.
+## Open a personal host on the web
 
-Cookies, passwords, private windows, local files, browsing history, scroll positions, form contents, unsent drafts, container tabs and conversation sessions stay on their original computer. Connect skips loopback pages and URLs with embedded credentials.
+An operator can offer a private web address for its host. Open that address, choose **Open Connect**, sign in with Clerk and select the computer. Only the Connect account that enrolled the operator can sign in. The first time, the page shows a request that must be [approved where the web service runs](../HOST.md#open-conversations-on-the-web). Approval lasts 24 hours.
 
-## Trust and recovery
+Sidebar sharing, host invitations, Tet access and web approval are independent grants. Revoking one leaves the others in place.
 
-The browser encrypts the sidebar and device names with AES-256-GCM. It uses a fresh nonce and authenticates the revision. The pairing code derives a one-time ticket and a separate wrapping key. The server sees device identifiers, request times, revision numbers and encrypted payload sizes. A TLS proxy also sees the bearer credentials for requests it handles.
+## What stays and what changes
 
-When you share a host, your browser verifies that the address serves the local environment. A separate encrypted invitation carries the host address and a single-use pairing key valid for five minutes. The receiving browser redeems the key directly over HTTPS. The shared snapshot contains a public device label for revocation. No host session token travels through Connect.
+Shared web addresses include query strings and fragments. Review open tabs before merging. Cookies, passwords, private windows, container tabs, local files and unsent drafts stay local. Conversation and saved result tabs share references. Opening them requires access to the original host.
 
-Each profile protects its key and access credential using Firefox's secret decoder ring. Keep at least one working profile. There is no password recovery or server-side copy of the decryption key. Losing all paired profiles means starting a new sidebar with a fresh data directory.
+While Connect is offline you can keep working. The browser merges sidebar changes on reconnect. Keep a working manager and a second trusted sidebar reader if you share a sidebar. Clerk sign-in alone cannot recover the encryption key.
 
-Use **Remove** on the computer that shared its host to revoke both the host session and sidebar access. A removal elsewhere reaches the granting browser when that browser next syncs. **Disconnect this computer** clears its local Connect credentials. Manage independently paired host sessions on their respective hosts. Both leave the browser's own tabs and history in place. The service protects the last paired profile against accidental removal. Revocation cannot erase data already received or rotate a leaked key. If a device or key is compromised, begin again with a fresh server directory and trusted profiles.
+## Remove access
 
-The server stores the latest encrypted snapshot in `connect.sqlite`. It has no account system, public directory or backup service.
+Use **Remove** on a trusted manager or **Disconnect this computer** on the departing profile. Keep the last manager and last sidebar reader enrolled. Removing a reader rotates the key for future updates. Local tabs and previously downloaded data remain. Removing a profile also removes operators it approved.
+
+A host or Tet session can still work while the granting machine is offline. Reconnect each granting browser and its host, wait for pending revocations to clear and [reconcile each operator](OWNER.md#revoke-access). For urgent removal, revoke access directly at the service. Check independently paired sessions separately.
+
+If access was removed, let cleanup finish, then choose **Disconnect this computer** before signing in again. If the profile cannot unlock Connect, reopen the browser before trying again. Keep the profile intact while revocations are pending.

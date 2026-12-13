@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
@@ -149,7 +150,11 @@ export function connections({ emit, native, changed }) {
     host.threads = new Map();
     host.projects = [];
     hosts.set(environmentId, host);
-    emit("registered", { environmentId, url, name });
+    // Managed profiles have no local grant record. Keep their saved drafts
+    // separate across people, even when they use the same host and thread.
+    const account = spec.person && createHash("sha256")
+      .update(JSON.stringify([environmentId, host.url, spec.person.subject])).digest("base64url");
+    emit("registered", { environmentId, url, name, account });
   }
 
   // Renewal rotates the credential while retaining the same user's open views and drafts.

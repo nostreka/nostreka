@@ -17,7 +17,7 @@ const data = env.get("XDG_DATA_HOME").startsWith("/")
   ? env.get("XDG_DATA_HOME")
   : PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".local", "share");
 const home = env.get("NOSTREKA_HOME") || PathUtils.join(data, "nostreka", "host");
-const config = env.get("NOSTREKA_CONFIG");
+const config = env.get("NOSTREKA_CONFIG") || Services.prefs.getStringPref("nostreka.hostConfig", "");
 const runtime = bundled ? resources.path : binary && PathUtils.parent(binary);
 export const managed = Boolean(config);
 const useDefaultProject = bundled && !env.get("NOSTREKA_PROJECT");
@@ -495,8 +495,9 @@ function receive(frame) {
   let owner = hostFor(environmentId);
   switch (event) {
     case "registered":
-      if (!owner && managed) {
-        owner = { name: frame.name, environmentId, origin: frame.url,
+      if (managed && (!owner || owner.account !== frame.account)) {
+        if (owner) disconnected(owner, true);
+        owner = { name: frame.name, environmentId, origin: frame.url, account: frame.account,
           files: [], ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }

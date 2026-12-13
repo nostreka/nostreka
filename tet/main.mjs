@@ -13,7 +13,10 @@ async function main(path) {
   process.umask(0o077);
   path = resolve(path);
   const config = readConfig(path);
-  const { port, socket, devices } = config;
+  const { port, socket, devices, bind = "127.0.0.1" } = config;
+  if (bind !== "127.0.0.1" && (socket || bind !== "0.0.0.0")) {
+    fail(400, "Use a private socket, loopback or a private HTTPS proxy for Tet.");
+  }
   const grants = devices.map(key => grantDigest(config, "Bearer " + key));
   let revision = randomUUID();
   const waiting = new Set();
@@ -38,6 +41,10 @@ async function main(path) {
   const home = createHome(database, config, changed);
   const connectGrants = config.connect === true ? openDevices(path) : null;
   const server = createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, async (request, response) => {
+    if (request.method === "GET" && request.url === "/healthz") {
+      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return response.end('{"ok":true}');
+    }
     const controller = new AbortController();
     const { signal } = controller;
     response.on("close", () => controller.abort());
@@ -94,7 +101,7 @@ async function main(path) {
       clearInterval(timer);
     }
   });
-  server.listen(socket ? { path: socket } : { port, host: "127.0.0.1" });
+  server.listen(socket ? { path: socket } : { port, host: bind });
   await once(server, "listening");
   home.start();
   async function close() {

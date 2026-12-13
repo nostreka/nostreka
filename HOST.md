@@ -83,6 +83,14 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 On a shared Seszat host, each person signs in with Clerk through Connect. The administrator manually [maps a verified Connect account ID](connect/OWNER.md#add-a-shared-seszat-host) to a person already admitted on that host. There is no separate host sign-in. Never share the host owner’s pairing key.
 
+### Assign a managed browser
+
+An operator with access to a trusted computer can configure one browser profile directly. Set the profile’s `nostreka.hostConfig` string preference to an absolute path, or set `NOSTREKA_CONFIG` for one launch. The environment variable takes precedence. Store the file outside the browser installation and version control, in a private directory (`0700`), as a regular file owned by the person running Nostreka (`0600`).
+
+Use the [assigned host fields](connect/OWNER.md#serve-assigned-hosts) `hosts` and optional `tet`. Issue the browser its own sessions and Tet device grant. Never copy the operator's, web app's or Tet's Seszat sessions. A shared host requires the exact `person` and expiry. The browser verifies the person on every connection and keeps drafts separate when the operator changes the assignment.
+
+While managed, the browser uses only these assignments. It does not start a local host or accept service invitations. Sidebar sync remains independent. Renew assigned sessions in the private file and restart the browser. Revoke the sessions and the Tet device grant at their source before removing the file or clearing the preference.
+
 ## Run the service without the browser
 
 Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`. The combined package contains the same command in `nostreka/seszat/` or `Nostreka.app/Contents/Resources/seszat/`.
@@ -118,6 +126,8 @@ Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the ho
 ```
 
 Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url`. The default check interval is one hour. Set `allowBackgroundInference` to `true` only if you want the helper writer to run a temporary model on that host.
+
+By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call`. The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
 
 ## Open conversations on the web
 

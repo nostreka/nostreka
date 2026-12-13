@@ -128,6 +128,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
   function subscribe(v) {
     const host = hosts.get(v.environmentId);
     if (!active(v) || v.mode === "spaces" || !v.ref || !host?.ready || v.stream?.threadId === v.ref.threadId) return;
+    // Tet can return a reserved ID before launch. The host's shell update calls subscribe again.
+    if ((v.mode === "tet" || v.originRef) && !host.threads.has(v.ref.threadId)) return;
     v.stream?.stop();
     const id = v.ref.threadId;
     const focus = v.originRef?.messageId ? undefined : v.focusId;

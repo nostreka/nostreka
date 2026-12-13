@@ -53,12 +53,19 @@ function privateFile(filename) {
 
 function configure(filename) {
   const config = privateFile(filename);
-  if (!Array.isArray(config?.hosts) || !config.hosts.length) throw new Error();
+  const { hosts, tet } = config ?? {};
+  if (!Array.isArray(hosts) || !hosts.length || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
+      (tet && !hosts.some(h => h.environmentId === tet.homeEnvironmentId))) throw new Error();
   managed = true;
-  for (const { environmentId, name, url, auth, person, personal } of config.hosts) {
-    pool.register({ environmentId, name, url, auth, person, personal });
+  try {
+    for (const { environmentId, name, url, auth, person } of hosts) {
+      pool.register({ environmentId, name, url, auth, person, personal: !person });
+    }
+    if (tet) app.setHome(tet);
+  } catch (error) {
+    for (const id of pool.hosts.keys()) pool.detach(id);
+    throw error;
   }
-  if (config.tet) app.setHome(config.tet);
 }
 
 async function command(method, args) {

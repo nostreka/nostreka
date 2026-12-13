@@ -198,6 +198,7 @@ function notice(tab, owner, offline) {
   const reconnect = owner && !owner.denied && !owner.ready;
   let heading = file ? "File unavailable" : "Conversation unavailable";
   if (missingDraftProject(view, owner)) heading = "Project unavailable";
+  else if (owner?.setup) heading = "Set up local conversations";
   else if (reconnect) heading = owner.name + " is offline";
   else if (owner?.denied) heading = "Pair with " + owner.name + " again";
   else if (view.sealedDraft) heading = "Saved draft";
@@ -208,7 +209,9 @@ function notice(tab, owner, offline) {
   const title = element("h2");
   title.textContent = heading;
   const text = element("p");
-  if (view.sealedDraft) {
+  if (owner?.setup) {
+    text.textContent = owner.setup + (view.sealedDraft ? "\nYour draft stays here." : "");
+  } else if (view.sealedDraft) {
     text.textContent = owner?.ready
       ? "This project is no longer available. Copy the text into a new conversation."
       : "Your draft is saved on this computer. You can edit it when the host reconnects.";
@@ -226,7 +229,11 @@ function notice(tab, owner, offline) {
       : "Connect to the computer that owns this conversation to open it here.";
   }
   const button = element("button");
-  button.textContent = reconnect ? "Reconnect now" : "Connected computers";
+  button.textContent = owner?.setup
+    ? "Check again"
+    : reconnect
+      ? "Reconnect now"
+      : "Connected computers";
   button.addEventListener("click", () => {
     if (reconnect) connect(owner);
     else openConnect(win, true);
@@ -311,11 +318,13 @@ function mark(tab) {
   const descriptions = {
     running: "Working. Stop the agent before closing this tab.",
     waiting: "Waiting for your answer",
-    offline: missingDraftProject(view, owner)
-      ? "Project unavailable"
-      : owner
-        ? owner.name + (owner.denied ? " · Pair again to reconnect" : " · Offline. Reconnecting…")
-        : "Host unavailable. Open Connected computers to pair.",
+    offline:
+      owner?.setup ||
+      (missingDraftProject(view, owner)
+        ? "Project unavailable"
+        : owner
+          ? owner.name + (owner.denied ? " · Pair again to reconnect" : " · Offline. Reconnecting…")
+          : "Host unavailable. Open Connected computers to pair."),
   };
   if (state) {
     tab.setAttribute("nostreka-status", state);
@@ -1488,6 +1497,7 @@ export function conversationPriority(context, win) {
 function newThreadLabel(win) {
   const owner = defaultHost();
   if (!owner) return "Choose a host";
+  if (owner.setup) return "Set up local conversations";
   if (!owner.ready) return owner.name + " · Offline";
   const project = projectFor(owner, win.gZenWorkspaces.activeWorkspace);
   if (owner === host) return project?.title || PathUtils.filename(host.project);

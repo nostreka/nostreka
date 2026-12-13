@@ -176,7 +176,8 @@ window.addEventListener(
         radio.checked = owner === Hosts.defaultHost();
         radio.addEventListener("change", () => Hosts.selectHost(owner));
         label.append(radio, owner.name);
-        const description = owner.denied ? "Pair again" : owner.ready ? "Online" : "Offline";
+        const description =
+          owner.setup || (owner.denied ? "Pair again" : owner.ready ? "Online" : "Offline");
         block.append(
           label,
           element("p", description + (owner !== Hosts.host ? " · " + owner.origin : ""))
@@ -197,6 +198,12 @@ window.addEventListener(
           block.append(pick);
         }
         row.append(block);
+        if (owner.setup) {
+          const retry = element("button", "Check again");
+          retry.type = "button";
+          retry.addEventListener("click", () => Hosts.connect(owner));
+          row.append(retry);
+        }
         if (owner !== Hosts.host) {
           const button = element("button", "Forget");
           button.type = "button";

@@ -4,6 +4,8 @@ The [combined package](BUILDING.md#combined-package) starts a separate Seszat pr
 
 ## Start a conversation
 
+On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. To start local conversations, run `xcode-select --install` in Terminal or select an existing Xcode installation, then choose **Check again** in the draft.
+
 Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows the project, Codex and Supervised mode. For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, the composer opens in the original Space’s project. If the project is gone or the local data directory changed during startup, you can copy the text from the offline tab.

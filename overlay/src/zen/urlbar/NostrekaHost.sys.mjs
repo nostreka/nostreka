@@ -343,7 +343,7 @@ export async function connect(owner) {
   } finally {
     session.disconnect();
     connections.delete(owner);
-    if (!stopped && !owner.denied && (owner === host || credentials.has(owner))) {
+    if (!stopped && !owner.denied && !owner.setup && (owner === host || credentials.has(owner))) {
       setTimeout(() => connect(owner), 5000);
     }
   }
@@ -405,6 +405,26 @@ export async function readFiles(owner = host) {
   return owner.files;
 }
 
+async function localSetup() {
+  const python = "/usr/bin/python3";
+  if (Services.appinfo.OS === "Darwin") {
+    // The system python3 stub can start the developer tools installer. Browsing
+    // should never trigger an installation prompt, even on a brand new Mac.
+    const select = await Subprocess.call({
+      command: "/usr/bin/xcode-select",
+      arguments: ["--print-path"],
+    });
+    const path = (await select.stdout.readString()).trim();
+    const { exitCode } = await select.wait();
+    if (exitCode !== 0 || !path || !(await IOUtils.exists(path + python))) {
+      return "To install Apple’s Command Line Tools, run this command in Terminal.\nxcode-select --install";
+    }
+  } else if (!(await IOUtils.exists(python))) {
+    return "To run conversations on this computer, install Python 3.9 or later at /usr/bin/python3.";
+  }
+  return null;
+}
+
 class Session {
   #host;
   #access;
@@ -436,6 +456,8 @@ class Session {
       });
       return;
     }
+    host.setup = await localSetup();
+    if (this.#closed || host.setup) return;
     if (useDefaultProject) {
       await IOUtils.makeDirectory(project, { permissions: 0o700 });
     }

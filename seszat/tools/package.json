@@ -1,0 +1,11 @@
+{
+  "name": "nostreka-host-tools",
+  "private": true,
+  "dependencies": {
+    "pnpm": "12.26.0"
+  },
+  "optionalDependencies": {
+    "node-bin-darwin-arm64": "26.14.0",
+    "node-linux-x64": "26.14.0"
+  }
+}

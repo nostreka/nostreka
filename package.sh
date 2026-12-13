@@ -33,19 +33,33 @@ else
 fi
 app="$stage/image/$resources"
 version=$(sed -n 's/^Version=//p' "$app/application.ini")
-[[ $version =~ ^[0-9a-z.]+$ ]]
+revision=$(sed -n 's/^SourceStamp=//p' "$app/application.ini")
+firefox=$(sed -n 's/^Milestone=//p' "$app/platform.ini")
+[[ $version =~ ^[0-9a-z.]+$ && $revision =~ ^[0-9a-f]{40}$ && $firefox =~ ^[0-9.]+$ ]]
 mkdir "$app/seszat"
 tar -xzf "$host" -C "$app/seszat" --strip-components=1
-cp local-session.py LICENSE TRADEMARK.md seszat/T3-LICENSE "$app/seszat/"
+cp local-session.py LICENSE TRADEMARK.md seszat/{T3-LICENSE,COPYING,COPYING.LESSER} "$app/seszat/"
 test -x "$app/seszat/t3"
 test -s "$app/seszat/client/index.html"
-test -s "$app/seszat/client/third-party-licenses.json"
+if ! bash seszat/inputs.sh | cmp - "$app/seszat/resource-monitor/inputs.sha256" ||
+    [[ -d $app/seszat/node_modules/@cursor || -d $app/seszat/node_modules/@anthropic-ai ]] ||
+    ! grep -q '"name":"Node.js"' "$app/seszat/client/third-party-licenses.json"; then
+  echo 'Rebuild the host archive with ./build-seszat.sh --package.' >&2
+  exit 1
+fi
 cat > "$app/seszat/NOTICE" <<EOF
 Nostreka $version is an independent browser based on Zen and Firefox.
 Its conversation host is an unofficial fork of T3 Code, unaffiliated with
 T3 Tools, Inc. T3 Tools, Inc. neither endorses nor maintains this build.
-See T3-LICENSE and client/third-party-licenses.json for attribution.
+See about:license in the browser, T3-LICENSE and client/third-party-licenses.json.
 
+The HEIC decoder uses heic-to, libheif and libde265. The speech encoder uses
+LAME (https://lame.sourceforge.net/) through @breezystack/lamejs. These
+libraries are covered by the GNU LGPL. See COPYING.LESSER and COPYING.
+
+Corresponding source archive: nostreka-$revision-source.tar
+Nostreka revision: $revision
+Firefox source: $firefox
 Zen revision: $zen
 T3 revision: $(cat seszat/t3.rev)
 EOF

@@ -8,14 +8,21 @@ case "${1-}" in
   *) echo "Usage: ./build-seszat.sh [--prepare|--package]" >&2; exit 2 ;;
 esac
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) node_package=node-linux-x64; key=linux-x64; platform=linux ;;
-  Darwin-arm64) node_package=node-bin-darwin-arm64; key=darwin-arm64; platform=mac ;;
+  Linux-x86_64)
+    node_package=node-linux-x64; key=linux-x64; platform=linux
+    sha=(sha256sum)
+    node_sha=60d8c15fd5297c82b93afb606a1031a05abff9d2b7d00dc7db1a280198a774bb ;;
+  Darwin-arm64)
+    node_package=node-bin-darwin-arm64; key=darwin-arm64; platform=mac
+    sha=(shasum -a 256)
+    node_sha=dd4bddbcbdb164dad81b35c610223711f43b3ff77c6c93115eb1dfa54aed1c13 ;;
   *) echo "Unsupported build platform" >&2; exit 1 ;;
 esac
 
 revision=$(cat seszat/t3.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 root=$PWD
+inputs=$(bash seszat/inputs.sh)
 src="$root/build/seszat"
 if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"
@@ -36,9 +43,14 @@ done
 
 # Match the pinned T3 toolchain without changing the user's Node installation.
 tools="$PWD/build/node-tools"
-npm install --prefix "$tools" --no-fund --no-audit --ignore-scripts --no-save \
-  "$node_package@26.14.0" pnpm@12.26.0
+mkdir -p "$tools"
+cp seszat/tools/package{,-lock}.json "$tools/"
+npm ci --prefix "$tools" --no-fund --no-audit --ignore-scripts --include=optional
 node_dir="$tools/node_modules/$node_package/bin"
+# The standalone host embeds this executable. Compare it with bin/node from
+# the corresponding official nodejs.org release before using it.
+echo "$node_sha  $node_dir/node" | "${sha[@]}" -c -
+test -x "$tools/node_modules/@pnpm/exe.$key/pnpm"
 export PATH="$node_dir:$tools/node_modules/.bin:$src/node_modules/.bin:$PATH"
 # Build a local host, independent of any parent T3 development environment.
 unset "${!T3CODE_@}" "${!VITE_@}" APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
@@ -70,9 +82,11 @@ echo "Built $src/t3"
 if [[ "${1-}" == --package ]]; then
   node apps/server/scripts/cli.ts build-exe
   cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+  python3 "$root/seszat/notices.py" "$tools/node_modules/$node_package" "$client/third-party-licenses.json"
   monitor="apps/server/dist/resource-monitor/$key"
   mkdir -p "$monitor"
   cp native/resource-monitor/target/release/t3-resource-monitor "$monitor/"
+  printf '%s\n' "$inputs" > "$monitor/../inputs.sha256"
   output="$root/build/archives"
   node scripts/build-cli-archive.ts --platform "$platform" --arch "${key#*-}" \
     --system-libatomic --version "$APP_VERSION" --output-dir "$output"

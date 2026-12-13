@@ -1412,6 +1412,98 @@ index ad6961f9..6b4567d0 100644
 -  component: ChatIndexRouteView,
 +  component: isNostreka ? NostrekaDraft : ChatIndexRouteView,
  });
+diff --git a/apps/web/src/session-logic.test.ts b/apps/web/src/session-logic.test.ts
+index f0c8d0b7..b95a992e 100644
+--- a/apps/web/src/session-logic.test.ts
++++ b/apps/web/src/session-logic.test.ts
+@@ -1242,6 +1242,32 @@ describe("HTML renders in the timeline", () => {
+       supportsConversationRollback: false,
+     }).map((row) => row.kind);
+ 
++  it("omits a blank reply after a reaction but preserves real replies and failed reactions", () => {
++    const reaction: OrchestrationV2TurnItem = {
++      ...base("reaction", 2),
++      type: "dynamic_tool",
++      toolName: "t3-code.react_to_message",
++      input: { emoji: "👍" },
++      output: { sequence: 42 },
++    };
++    const blank: OrchestrationV2TurnItem = {
++      ...base("reply", 4),
++      type: "assistant_message",
++      messageId: MessageId.make("reply"),
++      text: "",
++      streaming: false,
++    };
++    const entries = (items: OrchestrationV2TurnItem[]) =>
++      deriveTimelineEntriesFromVisibleTurnItems({
++        visibleTurnItems: items.map(visible),
++        optimisticMessages: [],
++      }).map((entry) => entry.kind);
++    expect(entries([reaction, blank])).toEqual([]);
++    expect(entries([reaction, { ...blank, text: "Done" }])).toEqual(["message"]);
++    expect(entries([{ ...reaction, status: "failed" }, blank])).toEqual(["work", "message"]);
++    expect(entries([blank])).toEqual(["message"]);
++  });
++
+   it("shows a completed render in place, above the reply, through the turn fold", () => {
+     const entries = turn(
+       renderCall("completed", { structuredContent: { htmlRender }, content: [] }),
+diff --git a/apps/web/src/session-logic.ts b/apps/web/src/session-logic.ts
+index fc744833..668740cf 100644
+--- a/apps/web/src/session-logic.ts
++++ b/apps/web/src/session-logic.ts
+@@ -19,10 +19,12 @@ import {
+ import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
+ import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+ import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
++import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+ import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
+ import type { McpAppReference } from "@t3tools/shared/mcpApp";
+ import {
++  compactDynamicToolOutput,
+   htmlRenderFromToolItem,
+   mcpAppFromToolItem,
+   sentMessageFromToolItem,
+@@ -624,11 +626,37 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
+         : [],
+     ),
+   );
++  const reactionRuns = new Set<RunId>();
+   for (const row of input.visibleTurnItems) {
+     const { item } = row;
+     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
+     if (item.type === "checkpoint") continue;
+     if (turnItemIsWithdrawnReply(item)) continue;
++    // A reaction appears on the original message. Some providers also end the turn with a blank reply.
++    if (
++      item.type === "dynamic_tool" &&
++      item.runId &&
++      item.status === "completed" &&
++      resolveT3McpToolId(item.toolName) === "react_to_message" &&
++      !compactDynamicToolOutput(item.output)?.isError
++    ) {
++      reactionRuns.add(item.runId);
++      if (!item.deferredWork) continue;
++    }
++    if (
++      item.type === "assistant_message" &&
++      item.runId &&
++      reactionRuns.has(item.runId) &&
++      item.status === "completed" &&
++      !item.streaming &&
++      !item.text.trim() &&
++      !item.textOmitted &&
++      !item.attachments?.length &&
++      !item.reaction
++    ) {
++      committedMessageIds.add(item.messageId);
++      continue;
++    }
+     if (
+       item.type === "user_message" &&
+       item.inputIntent === "queued_turn" &&
 diff --git a/apps/web/src/state/entities.ts b/apps/web/src/state/entities.ts
 index 12e84f1a..036df11a 100644
 --- a/apps/web/src/state/entities.ts

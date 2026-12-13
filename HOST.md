@@ -28,6 +28,10 @@ An interactive HTML result opens in a sandboxed page. Choose **Files** in the ne
 
 Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another Space adds a reference to the same document there. You can pin the tab in either Space.
 
+To ask about an earlier version, right-click the open result and choose **Discuss version**. If you select text first, **Discuss selection** also adds an editable quote. The original conversation opens with a removable reference to that exact version. Review your draft before sending.
+
+The agent can use `html_read` to read a version from this conversation. Saving a revision requires the latest version ID. If someone has already saved a newer revision, the host refuses the stale update.
+
 ## React to a message
 
 Choose the smile icon below an agent reply. Pick an emoji to see it under that message, choose another to change it or select the same one to remove it. The agent can react to an earlier message of yours too. Both sides see the same six meanings.

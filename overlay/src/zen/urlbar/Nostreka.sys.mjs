@@ -420,6 +420,16 @@ function receive(owner, message, context) {
         delete view.draft;
       }
       break;
+    case "composer":
+      if (
+        message.environmentId === owner.environmentId &&
+        message.threadId === view.threadId &&
+        view.threadId
+      ) {
+        composers.set(context.browsingContext.currentWindowGlobal, context);
+        attachResult(tab, owner);
+      }
+      break;
     case "sending":
       if (
         message.environmentId === owner.environmentId &&
@@ -965,6 +975,62 @@ export function holdClose(tab, options) {
   return true;
 }
 
+// A result can outlive its conversation tab. Wait for the matching composer in that
+// tab, and keep the quote out of URLs, session restore and the shared sidebar.
+const composers = new WeakMap();
+const pendingResults = new WeakMap();
+
+function attachResult(tab, owner) {
+  const message = pendingResults.get(tab);
+  if (!message) return;
+  const context = composers.get(tab.linkedBrowser.browsingContext?.currentWindowGlobal);
+  if (
+    !context ||
+    !authorized(context.browsingContext, context.principal, owner) ||
+    owner.environmentId !== message.environmentId ||
+    viewFor(tab)?.threadId !== message.threadId
+  )
+    return;
+  pendingResults.delete(tab);
+  bridges.get(owner).send(message, context);
+}
+
+function contextView(win) {
+  const browser = win.gContextMenu?.browser;
+  const tab = browser && win.gBrowser.getTabForBrowser(browser);
+  return tab && viewFor(tab);
+}
+
+function selectedResult(win, view) {
+  const browser = win.gContextMenu?.browser;
+  if (!browser || win.gContextMenu.onPassword) return null;
+  const owner = ownerOf(view);
+  const attachmentId = view?.attachmentId;
+  if (
+    !attachmentId ||
+    !owner?.ready ||
+    browser.currentURI.specIgnoringRef !== fileURL(owner, attachmentId)
+  )
+    return null;
+  const file = owner.files.find((file) => file.versions.includes(attachmentId));
+  if (!file || !owner.threads.has(file.threadId)) return null;
+  return {
+    owner,
+    attachmentId,
+    threadId: file.threadId,
+    title: file.title,
+    version: file.versions.indexOf(attachmentId) + 1,
+  };
+}
+
+async function discussResult(win, { owner, ...file }, quote) {
+  await openThread(win, owner, file.threadId);
+  const tab = openTabFor(win, owner, file.threadId);
+  if (!tab || !owner.ready) return unavailable();
+  pendingResults.set(tab, { type: "discuss", environmentId: owner.environmentId, ...file, quote });
+  attachResult(tab, owner);
+}
+
 function addSelectionAction(win) {
   const { document } = win;
   const menu = document.getElementById("contentAreaContextMenu");
@@ -974,13 +1040,29 @@ function addSelectionAction(win) {
   menu.insertBefore(item, document.getElementById("context-searchselect"));
   menu.addEventListener("popupshowing", (event) => {
     if (event.target === menu) {
-      item.hidden =
-        !defaultHost()?.ready || !win.gContextMenu?.isTextSelected || win.gContextMenu.onPassword;
+      const view = contextView(win);
+      const result = selectedResult(win, view);
+      const selected = win.gContextMenu?.isTextSelected;
+      item.hidden = view?.attachmentId
+        ? !result
+        : !defaultHost()?.ready || !selected || win.gContextMenu.onPassword;
+      item.setAttribute(
+        "label",
+        result
+          ? (selected ? "Discuss selection in version " : "Discuss version ") + result.version
+          : "Ask about selection"
+      );
     }
   });
   item.addEventListener("command", () => {
     const context = win.gContextMenu;
-    const quote = context?.selectionInfo?.fullText;
+    const quote = (context?.isTextSelected && context.selectionInfo?.fullText) || "";
+    const view = contextView(win);
+    if (view?.attachmentId) {
+      const result = selectedResult(win, view);
+      if (result) discussResult(win, result, quote).catch(unavailable);
+      return;
+    }
     if (!quote || context.onPassword) {
       return;
     }

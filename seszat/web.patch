@@ -533,10 +533,18 @@ index 1f629dfe..bd168be4 100644
    );
  }
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 40a4e252..2aac7001 100644
+index 40a4e252..5356f933 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -274,6 +274,7 @@ import {
+@@ -224,6 +224,7 @@ import {
+   attachmentContextRecord,
+   copyableAttachmentContextRecord,
+   previewAnnotationContextId,
++  previewAnnotationContextReference,
+   previewAnnotationContextRecord,
+   reviewCommentContextId,
+   reviewCommentContextReference,
+@@ -274,6 +275,7 @@ import {
    type ExpandedImagePreview,
  } from "./ExpandedImagePreview";
  import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
@@ -544,7 +552,7 @@ index 40a4e252..2aac7001 100644
  import {
    getComposerPromptLengthValidationMessage,
    getComposerSubmissionValidationMessage,
-@@ -288,7 +289,14 @@ import { observeResize } from "~/lib/observeResize";
+@@ -288,7 +290,14 @@ import { observeResize } from "~/lib/observeResize";
  const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
  import { toastManager } from "../ui/toast";
  import { m as resolveMessage } from "../../i18n/messages";
@@ -560,7 +568,7 @@ index 40a4e252..2aac7001 100644
  import { useNavigate } from "@tanstack/react-router";
  import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
  import { openAssistantCitation } from "../../lib/assistantCitationNavigation";
-@@ -296,7 +304,7 @@ import { Button } from "../ui/button";
+@@ -296,7 +305,7 @@ import { Button } from "../ui/button";
  import { closeOpenPopups } from "../ui/open-popups";
  import { Spinner } from "../ui/spinner";
  import { useManagedPolicy } from "../../state/managedPolicy";
@@ -569,7 +577,7 @@ index 40a4e252..2aac7001 100644
  import { type AppModelOption, getAppModelOptionsForInstance } from "../../modelSelection";
  import type { UnifiedSettings } from "@t3tools/contracts/settings";
  import { isVideoAttachment, type SessionPhase, type Thread } from "../../types";
-@@ -445,6 +453,7 @@ export interface ChatComposerHandle {
+@@ -445,6 +454,7 @@ export interface ChatComposerHandle {
      selectedModelSelection: ModelSelection;
      multipleModelSelections: ReadonlyArray<ModelSelection> | null;
      providerAvailable: boolean;
@@ -577,7 +585,7 @@ index 40a4e252..2aac7001 100644
      selectedProvider: ProviderDriverKind;
      selectedModel: string;
      selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
-@@ -514,12 +523,14 @@ export interface ChatComposerProps {
+@@ -514,12 +524,14 @@ export interface ChatComposerProps {
  
    lockedProvider: ProviderDriverKind | null;
    providerStatuses: ServerProvider[];
@@ -592,7 +600,7 @@ index 40a4e252..2aac7001 100644
  
    compactThreadUnavailable: boolean;
    compactDisabled: boolean;
-@@ -1176,6 +1187,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -1176,6 +1188,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    });
    const noProviderAvailable =
      selectedProviderEntry === undefined && multipleModelSelections === null;
@@ -602,7 +610,7 @@ index 40a4e252..2aac7001 100644
    const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
    const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
    const providerSetupInstanceId = noProviderAvailable
-@@ -2852,7 +2866,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2852,7 +2867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    useLayoutEffect(() => {
      submitComposerRef.current = (mode, intent, options) =>
        submitComposerStable(undefined, mode, intent, options);
@@ -611,7 +619,7 @@ index 40a4e252..2aac7001 100644
    useDictationSubmissionShortcut({
      enabled: voiceInputActive && !speechInput.preparing,
      formRef: composerFormRef,
-@@ -3150,7 +3164,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3150,7 +3165,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      : composerControlsCollapsed
        ? 0
        : expandedControlsIconOnlyBlockCount;
@@ -620,7 +628,85 @@ index 40a4e252..2aac7001 100644
      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
        <ComposerControlsBar
          environmentId={environmentId}
-@@ -4255,6 +4269,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3370,6 +3385,77 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   };
+   const insertComposerTextStable = useStableCallback(insertComposerText);
+ 
++  const attachSavedVersion = useStableCallback((event: Event) => {
++    if (!(event instanceof CustomEvent) || event.detail?.id !== "nostreka") return;
++    const message = event.detail.message;
++    if (
++      message?.type !== "discuss" ||
++      message.environmentId !== environmentId ||
++      message.threadId !== activeThreadId ||
++      typeof message.attachmentId !== "string" ||
++      !/^[a-z0-9_-]+-html$/i.test(message.attachmentId) ||
++      typeof message.title !== "string" ||
++      typeof message.quote !== "string" ||
++      !Number.isSafeInteger(message.version) ||
++      message.version < 1
++    )
++      return;
++    if (
++      !canInsertComposerText ||
++      pendingApprovals.length ||
++      pendingUserInputs.length ||
++      isEditingQueuedMessage
++    ) {
++      toastManager.add({
++        type: "warning",
++        title: gt`Finish the current prompt before adding a file.`,
++      });
++      return;
++    }
++    const annotation: PreviewAnnotationPayload = {
++      id: randomUUID(),
++      pageUrl: `nostreka-file:${message.attachmentId}`,
++      pageTitle: `v${message.version} · ${message.title}`,
++      comment: "",
++      elements: [],
++      regions: [],
++      strokes: [],
++      styleChanges: [],
++      screenshot: null,
++      createdAt: new Date().toISOString(),
++    };
++    const ref = formatInlineContextReference(previewAnnotationContextReference(annotation));
++    // Keep an excerpt editable, separate from the immutable file reference.
++    const quote = message.quote.replace(/\r\n?/g, "\n").replace(/^/gm, "> ");
++    const text = message.quote ? `${ref}\n${quote}\n\n` : `${ref} `;
++    addComposerDraftPreviewAnnotation(composerDraftTarget, annotation, { appendReference: false });
++    insertComposerTextStable(text, "end", { ensureLeadingBoundary: true });
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- signal the browser after the destination composer can receive a saved file
++  useEffect(() => {
++    if (
++      !isNostreka ||
++      routeKind !== "server" ||
++      !activeThreadId ||
++      backgroundThread ||
++      hiddenThread ||
++      !canOperateThread
++    )
++      return;
++    window.addEventListener("WebChannelMessageToContent", attachSavedVersion);
++    notifyNostreka({ type: "composer", environmentId, threadId: activeThreadId });
++    return () => window.removeEventListener("WebChannelMessageToContent", attachSavedVersion);
++  }, [
++    activeThreadId,
++    attachSavedVersion,
++    backgroundThread,
++    canOperateThread,
++    environmentId,
++    hiddenThread,
++    routeKind,
++  ]);
++
+   const insertAttachmentReferences = (
+     references: ReadonlyArray<ComposerContextReference>,
+     selection?: { start: number; end: number },
+@@ -4255,6 +4341,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
          });
        },
        getSendContext: () => ({
@@ -628,7 +714,7 @@ index 40a4e252..2aac7001 100644
          answeringPendingUserInput: activePendingProgress !== null,
          shownPendingApprovalIds: pendingApprovals
            .map((approval) => approval.requestId)
-@@ -4318,6 +4333,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4318,6 +4405,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        addComposerAttachments,
        stageComposerAttachments,
        fileStagingLimit,
@@ -637,7 +723,7 @@ index 40a4e252..2aac7001 100644
        gt,
        addComposerFoldersStable,
        canInsertComposerText,
-@@ -4760,6 +4777,66 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4760,6 +4849,66 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                  {/* The draft keeps its place and height under the level row; only its text hides.
                      Opacity, not visibility: a hidden editor hands a thread switch's focus to Attach. */}
                  <div className={cn(dictationCoversDraft && "opacity-0")}>
@@ -704,7 +790,7 @@ index 40a4e252..2aac7001 100644
                    <ComposerContextActionsContext value={composerContextActions}>
                      <ComposerPromptEditor
                        draftKey={composerDraftTargetKey}
-@@ -4812,9 +4889,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4812,9 +4961,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                  : gt`Type your own answer, or leave this blank to use the selected option`
                              : projectSelectionRequired
                                ? gt`Choose a project above to start a thread`
@@ -1988,10 +2074,10 @@ index 00000000..72d17bf5
 +}
 diff --git a/apps/web/src/nostreka.ts b/apps/web/src/nostreka.ts
 new file mode 100644
-index 00000000..ba70dca0
+index 00000000..e44e525b
 --- /dev/null
 +++ b/apps/web/src/nostreka.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +import type { ScopedThreadRef } from "@t3tools/contracts";
 +
 +// Only the initial document opts in. SPA navigation stays in the same browser tab.
@@ -2002,6 +2088,7 @@ index 00000000..ba70dca0
 +type BrowserMessage =
 +  | { type: "ready" }
 +  | { type: "choose-project" }
++  | { type: "composer"; environmentId: string; threadId: string }
 +  | { type: "sending"; active: boolean; environmentId: string; threadId: string }
 +  | { type: "thread"; environmentId: string; threadId: string }
 +  | { type: "open-result"; attachmentId: string; title: string };

@@ -1,0 +1,29 @@
+diff --git a/src/browser/components/sessionstore/SessionStore-sys-mjs.patch b/src/browser/components/sessionstore/SessionStore-sys-mjs.patch
+index 30d1fe3..68af7d0 100644
+--- a/src/browser/components/sessionstore/SessionStore-sys-mjs.patch
++++ b/src/browser/components/sessionstore/SessionStore-sys-mjs.patch
+@@ -258,7 +258,7 @@ index 0220c59617aa19abef8136a65bfcd52e319d4aaa..c8eb728425a4a2c35d44eb31095561b6
+  
+        if (inBackground === false) {
+          aWindow.gBrowser.selectedTab = newTab;
+-@@ -4638,6 +4701,8 @@ class _SessionStore {
++@@ -4638,14 +4701,17 @@ class _SessionStore {
+        // Append the tab if we're opening into a different window,
+        tabIndex: aSource == aTargetWindow ? pos : Infinity,
+        pinned: state.pinned,
+@@ -267,6 +267,15 @@ index 0220c59617aa19abef8136a65bfcd52e319d4aaa..c8eb728425a4a2c35d44eb31095561b6
+        userContextId: state.userContextId,
+        skipLoad: true,
+        preferredRemoteType,
++       tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
++     }));
++ 
++     // restore tab content
+++    aTargetWindow.Nostreka?.willReopen(tab);
++     this.#restoreTab(tab, state);
++ 
++     // Notify of changes to closed objects.
++     this.#notifyOfClosedObjectsChange();
+ @@ -5340,9 +5405,10 @@ class _SessionStore {
+        if (activePageData.title && activePageData.title != activePageData.url) {
+          win.gBrowser.setInitialTabTitle(tab, activePageData.title, {

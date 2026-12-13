@@ -698,6 +698,7 @@ class Session {
             this.#host.threads.set(thread.id, thread);
           }
         }
+        this.#callbacks.archiveReady(this.#host);
       })
       .catch(() => {});
   }

@@ -8,7 +8,11 @@ Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows 
 
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. Run `codex login` there if needed, then select **Check again** in the draft. Seszat uses the existing CLI sign-in. The host checks the launcher's PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. No message is sent until you choose Send.
 
-While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again.
+## Return to a conversation
+
+While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
+
+Choose **Threads** in the new tab field to browse conversations or type part of a title. Active conversations come first, followed by Settled and Archived. After 30 days without changes, a settled conversation appears under **Archived**. The browser groups these results locally and leaves the host’s retention and sharing settings alone. Reopening a result resumes the same conversation.
 
 ## Choose a project
 

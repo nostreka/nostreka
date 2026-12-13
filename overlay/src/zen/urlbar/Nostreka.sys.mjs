@@ -33,8 +33,9 @@ const placeholder = "about:blank#nostreka-conversation";
 const windows = new Set();
 const views = new WeakMap();
 const mirrored = new Map();
-const closing = new Set();
+const closing = new WeakMap();
 const allowClose = new WeakSet();
+const reopening = new WeakSet();
 const previousDocuments = new WeakSet();
 const bridges = new Map();
 
@@ -255,6 +256,8 @@ function mark(tab) {
       });
     return;
   }
+  if (!owner?.ready) closing.delete(view);
+  if (view.resuming && thread && !thread.settledAt && !thread.archivedAt) view.resuming = false;
   const state = !owner?.ready
     ? "offline"
     : view.sending
@@ -451,6 +454,16 @@ function connected(owner) {
   }
 }
 
+// The archive arrives after the active shell. A saved tab can refer to either.
+function archiveReady(owner) {
+  for (const win of windows) {
+    for (const tab of tabs(win)) {
+      const view = viewFor(tab);
+      if (ownerOf(view) === owner && threadFor(view)?.archivedAt) restore(tab);
+    }
+  }
+}
+
 function disconnected(owner) {
   bridges.get(owner)?.stopListening();
   bridges.delete(owner);
@@ -537,15 +550,19 @@ async function resume(owner, thread) {
   }
 }
 
+function openTabFor(win, owner, threadId, except) {
+  return tabs(win).find(
+    (tab) => tab !== except && ownerOf(viewFor(tab)) === owner && viewFor(tab).threadId === threadId
+  );
+}
+
 async function openThread(win, owner, threadId) {
   const thread = owner.threads.get(threadId);
   if (!owner.ready || !windows.has(win) || !thread) {
     return;
   }
   await resume(owner, thread);
-  const existing = tabs(win).find(
-    (tab) => ownerOf(viewFor(tab)) === owner && viewFor(tab).threadId === threadId
-  );
+  const existing = openTabFor(win, owner, threadId);
   if (existing) {
     return focusTab(win, existing);
   }
@@ -555,8 +572,15 @@ async function openThread(win, owner, threadId) {
   remember(tab, { environmentId: owner.environmentId, threadId });
 }
 
+// Only Undo Close Tab can override a settlement. A session restore or a
+// stale sidebar from a sleeping computer must respect the host's decision.
+export function willReopen(tab) {
+  reopening.add(tab);
+}
+
 function restore(tab, reconnect) {
-  if (!windows.has(tab.ownerDocument.defaultView)) {
+  const win = tab.ownerDocument.defaultView;
+  if (!windows.has(win) || tab.closing || !tab.isConnected) {
     return;
   }
   let view = viewFor(tab);
@@ -594,7 +618,24 @@ function restore(tab, reconnect) {
     }
   }
   const thread = threadFor(view);
-  if (thread?.settledAt || thread?.archivedAt) {
+  if (thread && reopening.delete(tab)) {
+    const existing = openTabFor(win, owner, thread.id, tab);
+    if (existing) {
+      allowClose.add(tab);
+      win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+      focusTab(win, existing).catch(unavailable);
+      return;
+    }
+    if (thread.settledAt || thread.archivedAt) {
+      view.resuming = true;
+      resume(owner, thread).catch(() => {
+        view.resuming = false;
+        if (!owner.ready) reopening.add(tab);
+        else restore(tab);
+      });
+    }
+  }
+  if (!view.resuming && (thread?.settledAt || thread?.archivedAt)) {
     closeSettled(owner, thread);
     return;
   }
@@ -829,15 +870,24 @@ export function keepVisible(tab) {
   return Boolean((view?.sending || view?.threadId) && !allowClose.has(tab));
 }
 
-function closeSettled(owner, thread, original, options) {
+function closeSettled(owner, thread) {
   if (!owner.ready || busy(thread)) return;
   if (owner === host) endBrowserAccess(thread.id, true);
   for (const win of windows) {
     for (const other of tabs(win)) {
       const view = viewFor(other);
-      if (ownerOf(view) === owner && view.threadId === thread.id && !view.sending) {
+      if (
+        ownerOf(view) === owner &&
+        view.threadId === thread.id &&
+        !view.sending &&
+        !view.resuming
+      ) {
         allowClose.add(other);
-        win.gBrowser.removeTab(other, other === original ? options : { animate: false });
+        const request = closing.get(view);
+        win.gBrowser.removeTab(
+          other,
+          other === request?.tab ? request.options : { animate: false }
+        );
       }
     }
   }
@@ -848,19 +898,27 @@ export function holdClose(tab, options) {
   const view = viewFor(tab);
   const owner = ownerOf(view);
   const thread = threadFor(view);
-  if (!owner?.ready || !thread || view.sending || busy(thread) || closing.has(view)) return true;
-  closing.add(view);
+  if (
+    !owner?.ready ||
+    !thread ||
+    view.sending ||
+    view.resuming ||
+    busy(thread) ||
+    closing.has(view)
+  )
+    return true;
+  // The command can be acknowledged before the shell reports the settlement.
+  // Wait for that event so even an immediate Undo sees the correct state.
+  closing.set(view, { tab, options });
   dispatch(owner, {
     type: "thread.settle",
     threadId: thread.id,
     ...(thread.latestRunId && { expectedLatestRunId: thread.latestRunId }),
-  })
-    .then(() => closeSettled(owner, owner.threads.get(thread.id) || thread, tab, options))
-    .catch(() => {
-      // Host rechecks pending work inside the serialized settlement command.
-      mark(tab);
-    })
-    .finally(() => closing.delete(view));
+  }).catch(() => {
+    // Host rechecks pending work inside the serialized settlement command.
+    closing.delete(view);
+    mark(tab);
+  });
   return true;
 }
 
@@ -1018,6 +1076,7 @@ export function initWindow(win) {
     startHost({
       connected,
       disconnected,
+      archiveReady,
       changed,
       authorized,
       authorizedFile,
@@ -1116,7 +1175,20 @@ function addDraftShortcuts(win) {
   );
 }
 
+// Treat long-settled conversations as archive results. A real T3 archive
+// command would also revoke guest access and stop pull request watches.
+const archiveAfter = 30 * 24 * 60 * 60 * 1000;
+
+function threadGroup(thread, cutoff) {
+  if (thread.archivedAt) return "Archived";
+  if (!thread.settledAt || busy(thread)) return "Conversation";
+  return Date.parse(thread.settledAt) <= cutoff && Date.parse(thread.updatedAt) <= cutoff
+    ? "Archived"
+    : "Settled";
+}
+
 function localMatches(query, win) {
+  const cutoff = Date.now() - archiveAfter;
   const filter = query.startsWith(threadsFilter);
   const text = (filter ? query.slice(threadsFilter.length) : query).trim().toLowerCase();
   const matches = [];
@@ -1150,11 +1222,13 @@ function localMatches(query, win) {
   for (const owner of allHosts())
     for (const thread of owner.threads.values()) {
       if (thread.title.toLowerCase().includes(text) && thread.createdBy !== "system") {
-        const current = !thread.settledAt && !thread.archivedAt;
+        const group = threadGroup(thread, cutoff);
         matches.push({
           label: thread.title,
           icon,
-          current,
+          current: group === "Conversation",
+          archived: group === "Archived",
+          recent: Date.parse(thread.updatedAt),
           thread,
           owner,
           command: (window) =>
@@ -1163,13 +1237,7 @@ function localMatches(query, win) {
               : openConnect(window, true),
           extraPayload: {
             prettyName:
-              (!owner.ready
-                ? "Offline"
-                : thread.archivedAt
-                  ? "Archived"
-                  : thread.settledAt
-                    ? "Settled"
-                    : "Conversation") +
+              (owner.ready ? group : "Offline") +
               (owner === host && !allHosts().some((h) => h !== host) ? "" : " · " + owner.name),
           },
         });
@@ -1219,7 +1287,11 @@ function localMatches(query, win) {
     destination.exact = true;
   }
   return matches.sort(
-    (a, b) => Number(!!b.exact) - Number(!!a.exact) || Number(!!b.current) - Number(!!a.current)
+    (a, b) =>
+      Number(!!b.exact) - Number(!!a.exact) ||
+      Number(!!b.current) - Number(!!a.current) ||
+      Number(!!a.archived) - Number(!!b.archived) ||
+      (a.thread && b.thread ? b.recent - a.recent : 0)
   );
 }
 

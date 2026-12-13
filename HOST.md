@@ -10,6 +10,12 @@ Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. R
 
 While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again. A result opens in a separate sandboxed page. Search by title for the latest saved version. The message that created a version always links to that version.
 
+## React to a message
+
+Choose the smile icon below an agent reply. Pick an emoji to see it under that message, choose another to change it or select the same one to remove it. The agent can react to an earlier message of yours too. Both sides see the same six meanings.
+
+A reaction stays with the original message. It starts no work and grants no permissions. The next ordinary turn includes up to eight recent reactions with their message IDs and the first 600 characters of each reply. A request for approval still requires a separate answer.
+
 ## Browse with an agent
 
 Ask a local agent to open a page. Its tabs appear under the conversation and share an isolated cookie jar. A filled dot marks the page in use. Right-click the conversation and choose **Follow agent** to keep that page beside the conversation in Split View. You can switch to another tab without losing the split. Choose **Stop following** to separate the two tabs, or **Hide agent tabs** to fold the pages away.

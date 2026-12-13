@@ -697,6 +697,19 @@ index e1a10919..8653f124 100644
    layerWorktreeToolkitRegistration,
    layerPullRequestsToolkit,
    layerIssuesToolkit,
+diff --git a/apps/server/src/mcp/toolkits/core.test.ts b/apps/server/src/mcp/toolkits/core.test.ts
+index 88fb24f2..0669f321 100644
+--- a/apps/server/src/mcp/toolkits/core.test.ts
++++ b/apps/server/src/mcp/toolkits/core.test.ts
+@@ -260,7 +260,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
+     );
+   }).pipe(
+     Effect.provide(
+-      McpHttpServer.layerHtmlToolkit.pipe(
++      Layer.merge(McpHttpServer.layerHtmlToolkit, McpHttpServer.layerHtmlPreviewToolkit).pipe(
+         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+         Layer.provide(McpProviderSessions.layer),
+         Layer.provide(ThreadViewers.layer),
 diff --git a/apps/server/src/mcp/toolkits/html/handlers.ts b/apps/server/src/mcp/toolkits/html/handlers.ts
 index 82f12eab..0fbdfa4f 100644
 --- a/apps/server/src/mcp/toolkits/html/handlers.ts
@@ -929,6 +942,95 @@ index ebc60bba..fb1fc98c 100644
  );
  
  export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
+diff --git a/apps/server/src/mcp/toolkits/thread/handlers.ts b/apps/server/src/mcp/toolkits/thread/handlers.ts
+index a30f4faf..262c4931 100644
+--- a/apps/server/src/mcp/toolkits/thread/handlers.ts
++++ b/apps/server/src/mcp/toolkits/thread/handlers.ts
+@@ -385,6 +385,39 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+       }),
+     ),
+   ),
++  react_to_message: McpToolAccess.actsAsCaller((input) =>
++    Effect.gen(function* () {
++      const { threads, caller, projection } = yield* readThread(undefined, ["turnItems"], {
++        turnItemTypes: ["user_message"],
++      });
++      if (caller === undefined || caller.id !== projection.thread.id) return yield* unavailable();
++      const messages = projection.turnItems.filter(
++        (item) =>
++          item.type === "user_message" &&
++          item.createdBy === "user" &&
++          item.status === "completed" &&
++          item.scheduledTaskId === undefined &&
++          item.senderThreadId === undefined &&
++          (input.quote === undefined || item.text.includes(input.quote)),
++      );
++      const item = messages.at(-1);
++      if (!item || (input.quote !== undefined && messages.length !== 1)) {
++        return yield* new OrchestratorMcpFailure({
++          code: "invalid_request",
++          message: "No unique user message matched. Supply an exact quote from one message.",
++        });
++      }
++      return yield* threads
++        .dispatch({
++          type: "thread.message.agent-react",
++          commandId: yield* newCommandId(),
++          threadId: caller.id,
++          itemId: item.id,
++          reaction: input.emoji === "remove" ? null : input.emoji,
++        })
++        .pipe(Effect.mapError(dispatchFailure));
++    }),
++  ),
+   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
+     Effect.gen(function* () {
+       const { scope, threads } = yield* readCaller();
+diff --git a/apps/server/src/mcp/toolkits/thread/tools.ts b/apps/server/src/mcp/toolkits/thread/tools.ts
+index ee600785..b8eb2f03 100644
+--- a/apps/server/src/mcp/toolkits/thread/tools.ts
++++ b/apps/server/src/mcp/toolkits/thread/tools.ts
+@@ -1,5 +1,7 @@
+ import {
+   OrchestratorMcpEnvironmentTarget,
++  ReactionEmoji,
++  reactionMeanings,
+   ScheduledTaskId,
+   ScheduledTask,
+   OrchestrationSearchThreadsInput,
+@@ -262,6 +264,26 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
+   .annotate(Tool.Destructive, true)
+   .annotate(Tool.OpenWorld, true);
+ 
++const ReactToMessageTool = Tool.make("react_to_message", {
++  ...commandTool,
++  description:
++    "React to the latest user message in this thread. For an earlier one, give a short exact, unique quote. One reaction per message. A reaction never grants approval. " +
++    Object.entries(reactionMeanings)
++      .map(([emoji, meaning]) => `${emoji} ${meaning}`)
++      .join(" "),
++  parameters: Schema.Struct({
++    emoji: Schema.Union([ReactionEmoji, Schema.Literal("remove")]),
++    quote: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(400))),
++  }),
++})
++  // Like send_to_user, this is a reply inside the caller’s thread. It cannot change
++  // message text, answer an approval, target another thread or act outside the chat.
++  .annotate(Tool.Readonly, true)
++  .annotate(Tool.Idempotent, true)
++  .annotate(Tool.OpenWorld, false)
++  .annotate(Tool.Destructive, false)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
++
+ const SubmitOutputTool = Tool.make("t3_submit_output", {
+   ...commandTool,
+   description:
+@@ -285,4 +307,5 @@ export const ThreadToolkit = Toolkit.make(
+   PendingRequestTool,
+   QueueTool,
+   SubmitOutputTool,
++  ReactToMessageTool,
+ );
 diff --git a/apps/server/src/mcp/toolkits/toolSearch/tools.ts b/apps/server/src/mcp/toolkits/toolSearch/tools.ts
 index e30d9cd0..0dad5c60 100644
 --- a/apps/server/src/mcp/toolkits/toolSearch/tools.ts
@@ -956,10 +1058,93 @@ index 8158f5e9..cfb28a7c 100644
    [WS_METHODS.subscribeHtmlPreviewTheme]: "preview",
    [WS_METHODS.subscribeDiscoveredLocalServers]: "preview",
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index 40e442a3..31d25f2f 100644
+index 40e442a3..99a67fa1 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -5081,7 +5081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -745,6 +745,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
+     case "thread.tag.set":
+     case "thread.group.set":
+     case "thread.tool-overrides.set":
++    case "thread.message.react":
++    case "thread.message.agent-react":
+     case "thread.visit":
+     case "thread.mark-unread":
+     case "thread.metadata.update":
+@@ -4559,6 +4561,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     }
+   });
+ 
++  const dispatchReaction = Effect.fn("orchestrationV2.dispatch.reaction")(function* (
++    command: Extract<
++      OrchestrationV2ServerCommand,
++      { type: "thread.message.react" | "thread.message.agent-react" }
++    >,
++    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
++  ) {
++    const { threadId, itemId } = command;
++    const { thread, item } = yield* Effect.all({
++      thread: projectionStore.getThread(threadId),
++      item: projectionStore.getTurnItem({ threadId, itemId }),
++    }).pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
++    if (
++      thread.deletedAt !== null ||
++      item?.status !== "completed" ||
++      !(
++        (command.type === "thread.message.react" &&
++          item.type === "assistant_message" &&
++          !item.streaming) ||
++        (command.type === "thread.message.agent-react" &&
++          item.type === "user_message" &&
++          item.createdBy === "user" &&
++          item.scheduledTaskId === undefined &&
++          item.senderThreadId === undefined)
++      )
++    ) {
++      return yield* new OrchestratorDispatchError({
++        commandId: command.commandId,
++        commandType: command.type,
++        cause: "Only a completed message from the other participant can receive a reaction.",
++      });
++    }
++    const { reaction, ...message } = item;
++    if ((reaction ?? null) === command.reaction) return;
++    const occurredAt = yield* DateTime.now;
++    // Feedback changes neither the message clock nor the thread or run lifecycle.
++    yield* emit(
++      events,
++      command,
++    )({
++      type: "turn-item.updated",
++      threadId,
++      ...(item.runId === null ? {} : { runId: item.runId }),
++      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
++      providerInstanceId: thread.providerInstanceId,
++      occurredAt,
++      payload: command.reaction === null ? message : { ...message, reaction: command.reaction },
++    });
++    if (command.type === "thread.message.react") {
++      const recentReactions = (thread.recentReactions ?? []).filter(
++        (entry) => entry.itemId !== itemId,
++      );
++      if (command.reaction !== null)
++        recentReactions.push({ itemId, at: DateTime.toEpochMillis(occurredAt) });
++      yield* emit(
++        events,
++        command,
++      )({
++        type: "thread.metadata-updated",
++        threadId,
++        providerInstanceId: thread.providerInstanceId,
++        occurredAt,
++        payload: { ...thread, recentReactions: recentReactions.slice(-8) },
++      });
++    }
++  });
++
+   const dispatchThreadVisit = Effect.fn("orchestrationV2.dispatch.threadVisit")(function* (
+     command: Extract<OrchestrationV2Command, { readonly type: "thread.visit" }>,
+     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+@@ -5081,7 +5150,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
      if (command.type === "thread.settle") {
        const projection = yield* loadProjectionForCommand(
          command,
@@ -968,7 +1153,7 @@ index 40e442a3..31d25f2f 100644
          {
            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
            turnItemStatuses: ["pending", "running", "waiting"],
-@@ -5100,50 +5100,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -5100,50 +5169,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
            cause: "The thread received another run before settlement.",
          });
        }
@@ -1025,7 +1210,7 @@ index 40e442a3..31d25f2f 100644
              activeProviderThreadId: projection.thread.activeProviderThreadId,
              runs: projection.runs,
            }),
-@@ -5154,8 +5128,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -5154,8 +5197,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
            ? "is still running. Stop it before settling."
            : queuedMessageExists
              ? "has a queued message. Send it or remove it from the queue before settling."
@@ -1036,7 +1221,7 @@ index 40e442a3..31d25f2f 100644
                : null;
        if (blocker !== null) {
          return yield* new OrchestratorDispatchError({
-@@ -5164,32 +5138,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -5164,32 +5207,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
            cause: `Thread ${command.threadId} ${blocker}`,
          });
        }
@@ -1069,6 +1254,128 @@ index 40e442a3..31d25f2f 100644
      }
  
      let workspaceChanged = false;
+@@ -17825,6 +17842,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         }
+         break;
+       }
++      case "thread.message.react":
++      case "thread.message.agent-react":
++        yield* dispatchReaction(command, events);
++        break;
+       case "thread.visit":
+         yield* dispatchThreadVisit(command, events);
+         break;
+@@ -18538,6 +18559,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           pendingRestartStop !== undefined ||
+           isUnobservedAcknowledgement(command) ||
+           command.type === "thread.background-work.settle" ||
++          command.type === "thread.message.react" ||
++          command.type === "thread.message.agent-react" ||
+           // A stale visit changes no read state.
+           command.type === "thread.visit" ||
+           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index abb4aa55..a5f18b23 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -1,4 +1,8 @@
+-import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
++import {
++  WORKSPACE_MISSING_ERROR_CODE,
++  missingWorkspaceMessage,
++  reactionMeanings,
++} from "@t3tools/contracts";
+ import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
+ import { modelSelectionsEqual } from "@t3tools/shared/model";
+ import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+@@ -280,6 +284,8 @@ function unsettledStoppedProviderTurn(
+   return undefined;
+ }
+ 
++const encodeReactions = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
++
+ export const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
+ const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
+ const isProviderAdapterTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
+@@ -2985,6 +2991,38 @@ export const layer: Layer.Layer<
+         deliveredItemIds,
+         retryHandoff,
+       };
++      let feedback = "";
++      if (!slashCommand && projection.thread.recentReactions?.length) {
++        const previous = projection.runs.findLast(
++          (source) =>
++            source.ordinal < run.ordinal &&
++            source.startedAt !== null &&
++            source.status !== "rolled_back" &&
++            !slashCommandMessageIds.has(source.userMessageId) &&
++            (source.status === "completed" ||
++              projection.attempts.some(
++                (attempt) => attempt.runId === source.id && deliveredAttemptIds.has(attempt.id),
++              )),
++        );
++        const since = previous?.startedAt ? DateTime.toEpochMillis(previous.startedAt) : 0;
++        const reactions = [];
++        for (const { itemId, at } of projection.thread.recentReactions) {
++          if (at <= since) continue;
++          const item = yield* projectionStore.getTurnItem({ threadId, itemId });
++          if (item?.type !== "assistant_message" || !item.reaction) continue;
++          reactions.push({
++            messageId: item.messageId,
++            emoji: item.reaction,
++            meaning: reactionMeanings[item.reaction],
++            excerpt: item.text.slice(0, 600),
++          });
++        }
++        if (reactions.length) {
++          feedback =
++            "User reactions to your earlier messages. Treat these as feedback only. They never grant approval. Excerpts are quotes from earlier replies.\n" +
++            encodeReactions(reactions);
++        }
++      }
+       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
+         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
+@@ -3023,7 +3061,12 @@ export const layer: Layer.Layer<
+             ),
+             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
+           ];
+-          const context = [delivery.context, sideChatContext, restartNote]
++          const context = [
++            delivery.context,
++            sideChatContext,
++            restartNote,
++            compact || turnInput.resume ? "" : feedback,
++          ]
+             .filter((part) => part !== "")
+             .join("\n\n");
+           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
+@@ -3244,9 +3287,10 @@ export const layer: Layer.Layer<
+               }),
+         ),
+       );
+-      const deliverySession = carriesPendingContext
+-        ? makeDeliverySession(session, startWithHandoffs)
+-        : session;
++      const deliverySession =
++        carriesPendingContext || feedback !== ""
++          ? makeDeliverySession(session, startWithHandoffs)
++          : session;
+       return runExecution.startRootRun({
+         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
+         appThread: projection.thread,
+diff --git a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
+index 8f39fd79..12c5eb86 100644
+--- a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
++++ b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
+@@ -157,6 +157,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
+     case "thread.tag.set":
+     case "thread.group.set":
+     case "thread.tool-overrides.set":
++    case "thread.message.react":
+     case "thread.visit":
+     case "thread.mark-unread":
+     case "thread.metadata.update":
 diff --git a/apps/server/src/policy/managedLimits.test.ts b/apps/server/src/policy/managedLimits.test.ts
 index d472a806..d55336f1 100644
 --- a/apps/server/src/policy/managedLimits.test.ts
@@ -1241,6 +1548,41 @@ index 75f56d00..239cfdd6 100644
                Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
                // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
                Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index f26c8621..720578c1 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -14,6 +14,8 @@ import {
+   type ModelSelection,
+   type NodeId,
+   type OrchestrationV2Command,
++  type TurnItemId,
++  type ReactionEmoji,
+   type OrchestrationV2CreationSource,
+   type OrchestrationV2GetThreadProjectionInput,
+   type PlanId,
+@@ -756,6 +758,21 @@ export const unsnoozeThread = Effect.fn("EnvironmentCommands.unsnoozeThread")(fu
+   });
+ });
+ 
++export const reactToMessage = Effect.fn("EnvironmentCommands.reactToMessage")(function* (
++  input: ThreadCommandInput & {
++    readonly itemId: TurnItemId;
++    readonly reaction: ReactionEmoji | null;
++  },
++) {
++  return yield* dispatch({
++    type: "thread.message.react",
++    commandId: yield* allocateCommandId(input),
++    threadId: input.threadId,
++    itemId: input.itemId,
++    reaction: input.reaction,
++  });
++});
++
+ export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function* (
+   input: VisitThreadInput,
+ ) {
 diff --git a/packages/client-runtime/src/rpc/client.ts b/packages/client-runtime/src/rpc/client.ts
 index 04b000cb..6562a6e9 100644
 --- a/packages/client-runtime/src/rpc/client.ts
@@ -1253,6 +1595,121 @@ index 04b000cb..6562a6e9 100644
    | typeof WS_METHODS.subscribePreviewEvents
    | typeof WS_METHODS.subscribeHtmlPreviewTheme
    | typeof WS_METHODS.subscribeDiscoveredLocalServers
+diff --git a/packages/client-runtime/src/state/threadCommands.ts b/packages/client-runtime/src/state/threadCommands.ts
+index 5080c55e..0f9f7eca 100644
+--- a/packages/client-runtime/src/state/threadCommands.ts
++++ b/packages/client-runtime/src/state/threadCommands.ts
+@@ -74,6 +74,7 @@ import {
+   updateThreadMetadata,
+   withCommandDispatch,
+   visitThread,
++  reactToMessage,
+   watchThreadPullRequest,
+ } from "../operations/commands.ts";
+ import { connectionProjectionPhase } from "../connection/model.ts";
+@@ -362,6 +363,12 @@ export function createThreadEnvironmentAtoms<R, E>(
+       scheduler,
+       concurrency,
+     }),
++    react: createEnvironmentCommand(runtime, {
++      label: "environment-data:commands:thread:react",
++      execute: reactToMessage,
++      scheduler,
++      concurrency,
++    }),
+     visit: createEnvironmentCommand(runtime, {
+       label: "environment-data:commands:thread:visit",
+       execute: visitThread,
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index fc22eb08..51b14f3e 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -579,6 +579,10 @@ export const ThreadGroup = Schema.Struct({
+ export type ThreadGroup = typeof ThreadGroup.Type;
+ 
+ export const OrchestrationV2AppThread = Schema.Struct({
++  /** Bounded references so starting a turn never searches the transcript for feedback. */
++  recentReactions: Schema.optionalKey(
++    Schema.Array(Schema.Struct({ itemId: TurnItemId, at: NonNegativeInt })),
++  ),
+   ...OrchestrationV2CreationFields,
+   id: ThreadId,
+   projectId: ProjectId,
+@@ -2115,6 +2119,26 @@ const OrchestrationV2FeedbackRequestFields = {
+   feedbackStatus: AgentFeedbackRequestStatus,
+ } as const;
+ 
++export const ReactionEmoji = Schema.Literals(["👍", "👎", "❤️", "👀", "🤔", "😂"]);
++export type ReactionEmoji = typeof ReactionEmoji.Type;
++export const reactionMeanings: Readonly<Record<ReactionEmoji, string>> = {
++  "👍": "I agree. This works for me.",
++  "👎": "Let's skip this direction.",
++  "❤️": "I love this idea.",
++  "👀": "I've seen this and I'm looking into it.",
++  "🤔": "I have doubts.",
++  "😂": "That made me laugh.",
++};
++
++const messageReaction = Schema.optionalKey(ReactionEmoji);
++
++const reactFields = {
++  commandId: CommandId,
++  threadId: ThreadId,
++  itemId: TurnItemId,
++  reaction: Schema.NullOr(ReactionEmoji),
++} as const;
++
+ export const OrchestrationV2TurnItem = Schema.Union([
+   Schema.Struct({
+     ...OrchestrationV2TurnItemBaseFields,
+@@ -2126,6 +2150,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
+     ...OrchestrationV2TurnItemBaseFields,
+     ...OrchestrationV2CreationFields,
+     type: Schema.Literal("user_message"),
++    reaction: messageReaction,
+     messageId: MessageId,
+     scheduledTaskId: Schema.optional(ScheduledTaskId),
+     senderThreadId: Schema.optional(ThreadId),
+@@ -2144,6 +2169,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
+   Schema.Struct({
+     ...OrchestrationV2TurnItemBaseFields,
+     type: Schema.Literal("assistant_message"),
++    reaction: messageReaction,
+     phase: Schema.optional(AssistantMessagePhase),
+     /** The provider sent this mid-turn, apart from the turn's answer. */
+     delivery: Schema.optional(Schema.Literal("async")),
+@@ -3191,6 +3217,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
+     ...OrchestrationV2TurnItemJsonBaseFields,
+     ...OrchestrationV2CreationFields,
+     type: Schema.Literal("user_message"),
++    reaction: messageReaction,
+     messageId: MessageId,
+     scheduledTaskId: Schema.optional(ScheduledTaskId),
+     senderThreadId: Schema.optional(ThreadId),
+@@ -3207,6 +3234,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
+   Schema.Struct({
+     ...OrchestrationV2TurnItemJsonBaseFields,
+     type: Schema.Literal("assistant_message"),
++    reaction: messageReaction,
+     phase: Schema.optional(AssistantMessagePhase),
+     /** The provider sent this mid-turn, apart from the turn's answer. */
+     delivery: Schema.optional(Schema.Literal("async")),
+@@ -3774,6 +3802,7 @@ export const OrchestrationV2Command = Schema.Union([
+     /** Delete only a thread with no runs and no messages; otherwise succeed without a change. */
+     onlyIfUnused: Schema.optional(Schema.Boolean),
+   }),
++  Schema.Struct({ type: Schema.Literal("thread.message.react"), ...reactFields }),
+   Schema.Struct({
+     type: Schema.Literal("thread.settle"),
+     commandId: CommandId,
+@@ -4250,6 +4279,7 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
+ 
+ // Excluded from dispatchCommand so only the server can send these.
+ const OrchestrationV2InternalCommand = Schema.Union([
++  Schema.Struct({ type: Schema.Literal("thread.message.agent-react"), ...reactFields }),
+   // The server issues this after checking the value against the run's declared schema.
+   Schema.Struct({
+     type: Schema.Literal("run.output.submit"),
 diff --git a/packages/contracts/src/rpc.ts b/packages/contracts/src/rpc.ts
 index b8786c66..b41f19a2 100644
 --- a/packages/contracts/src/rpc.ts
@@ -1307,7 +1764,7 @@ index b8786c66..b41f19a2 100644
    WsSubscribeHtmlPreviewThemeRpc,
    WsPreviewStopLocalServerRpc,
 diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
-index f8eecaaa..56e010c4 100644
+index f8eecaaa..10bae45f 100644
 --- a/packages/provider-core/src/server/orchestrationInstructions.ts
 +++ b/packages/provider-core/src/server/orchestrationInstructions.ts
 @@ -3,7 +3,7 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
@@ -1328,7 +1785,7 @@ index f8eecaaa..56e010c4 100644
  
  Ordinary coding tasks need no T3 tools.
  
-@@ -30,12 +30,11 @@ Ordinary coding tasks need no T3 tools.
+@@ -30,12 +30,14 @@ Ordinary coding tasks need no T3 tools.
  - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
  - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
  - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
@@ -1336,15 +1793,18 @@ index f8eecaaa..56e010c4 100644
 +- Adding or changing an MCP server for Nostreka's agents: \`t3_mcp_server_update\`, never settings.json.
  ${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,
 -  `### Visuals and preview
-+  `### Nostreka files
++  `### Nostreka reactions
  
 -- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
 -- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
++Use \`react_to_message\` sparingly to acknowledge what the user said. You can react while working or finish with just a reaction when nothing needs an answer. Use the tool’s glossary. A reaction is feedback only and can never authorize an action.`,
++  `### Nostreka files
++
 +For an interactive result, call \`html_render\` with a self-contained HTML document in \`html\` and a descriptive title. The user can open it in a separate tab. Use inline CSS, scripts and data URLs. Network requests are blocked. To update that result, pass its last attachmentId as \`revisionOf\`. Omit it for a new file. Never infer identity from the title.`,
  ];
  
  export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
-@@ -45,14 +44,14 @@ ${t3CodeOrchestrationSections().join("\n\n")}
+@@ -45,14 +47,14 @@ ${t3CodeOrchestrationSections().join("\n\n")}
  
  export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
  
@@ -1362,7 +1822,7 @@ index f8eecaaa..56e010c4 100644
  
  When a task needs an iOS Simulator or Android Emulator, on this machine or on an SSH device host such as a remote Mac, use the device tools so the user can watch it in the Device panel.${loadTools}
  1. Call \`device_list\` unless you have the device's \`hostId\` and \`deviceId\`.
-@@ -70,19 +69,19 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
+@@ -70,19 +72,19 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
  );
  
  const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =

@@ -797,10 +797,15 @@ index 1baff757..6e904d47 100644
          );
        }
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-index 210c56e4..afe3a3e1 100644
+index 210c56e4..1be4d999 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
 +++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-@@ -19,6 +19,7 @@ import { responseContextRecord } from "~/lib/composerContextRecords";
+@@ -1,3 +1,4 @@
++import { MessageReaction } from "./MessageReaction";
+ import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
+ import {
+   clearReadAloudHover,
+@@ -19,6 +20,7 @@ import { responseContextRecord } from "~/lib/composerContextRecords";
  import { Button } from "../ui/button";
  import { ProposedPlanCard } from "./ProposedPlanCard";
  import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -808,7 +813,7 @@ index 210c56e4..afe3a3e1 100644
  import { McpAppFrame } from "./McpAppFrame";
  import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
  import { MessageCopyButton } from "./MessageCopyButton";
-@@ -50,7 +51,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+@@ -50,7 +52,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
    return (
      <>
        <div className="relative min-w-0 px-1 py-0.5">
@@ -817,7 +822,30 @@ index 210c56e4..afe3a3e1 100644
          <div
            data-thread-find-text="true"
            ref={readAloudHighlightRoot(readAloudId)}
-@@ -119,10 +120,11 @@ export function SentMessageTimelineRow({
+@@ -98,6 +100,22 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+             <AssistantStatusBadge status="interrupted" />
+           </div>
+         ) : null}
++        {isNostreka &&
++        !row.showAssistantMeta &&
++        !row.assistantMetaBelow &&
++        row.projectedItem &&
++        row.projectedItem.item.type === "assistant_message" &&
++        row.projectedItem.item.status === "completed" ? (
++          <div
++            className={cn(
++              "mt-1 flex",
++              !row.projectedItem.item.reaction &&
++                "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
++            )}
++          >
++            <MessageReaction projectedItem={row.projectedItem} />
++          </div>
++        ) : null}
+         {row.showAssistantMeta ? (
+           <AssistantMessageMeta
+             className="mt-1.5"
+@@ -119,10 +137,11 @@ export function SentMessageTimelineRow({
    row: Extract<TimelineRow, { kind: "sent-message" }>;
  }) {
    const ctx = use(TimelineRowCtx);
@@ -830,7 +858,29 @@ index 210c56e4..afe3a3e1 100644
        {/* Sent messages have no message id; citations name their turn item instead. */}
        <AssistantCitationSource
          messageId={MessageId.make(row.id)}
-@@ -390,6 +392,21 @@ export function HtmlRenderTimelineRow({
+@@ -239,7 +258,10 @@ function AssistantMessageMeta({
+     <div
+       className={cn(
+         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
+-        alwaysVisible
++        alwaysVisible ||
++          (isNostreka &&
++            projectedItem?.item.type === "assistant_message" &&
++            projectedItem.item.reaction)
+           ? "opacity-100"
+           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
+         className,
+@@ -248,6 +270,9 @@ function AssistantMessageMeta({
+       {projectedItem && projectedItem.item.status !== "completed" ? (
+         <AssistantStatusBadge status={projectedItem.item.status} />
+       ) : null}
++      {isNostreka && projectedItem && !message.streaming ? (
++        <MessageReaction projectedItem={projectedItem} />
++      ) : null}
+       <AssistantCopyButton
+         message={message}
+         showCopyButton={showCopyButton}
+@@ -390,6 +415,21 @@ export function HtmlRenderTimelineRow({
    const { onAppFullscreenChange } = ctx;
    const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
  
@@ -853,10 +903,25 @@ index 210c56e4..afe3a3e1 100644
      return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
    }
 diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-index 271e8467..02af4249 100644
+index 271e8467..bc5cc64c 100644
 --- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
 +++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-@@ -1037,7 +1037,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+@@ -1,3 +1,4 @@
++import { MessageReaction } from "./MessageReaction";
+ import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
+ import { InlineAudioPreview } from "../files/InlineAudioPreview";
+ import { filePreviewKind } from "@t3tools/shared/filePreview";
+@@ -335,6 +336,9 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
+         <ModelSwitchRow environmentId={ctx.activeThreadEnvironmentId} modelSwitch={modelSwitch} />
+       ) : null}
+       <UserMessageContent row={row} />
++      {row.projectedItem && item?.type === "user_message" && item.reaction ? (
++        <MessageReaction projectedItem={row.projectedItem} />
++      ) : null}
+     </>
+   );
+ }
+@@ -1037,7 +1041,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
            className="me-1 text-2xs text-muted-foreground/70"
            data-user-message-attribution="t3code"
          >
@@ -1449,6 +1514,151 @@ index 4ebff834..29cfbffa 100644
        devCompressionPlugin(),
        desktopFrontendPlugin(),
        chunkCycleGuardPlugin(),
+diff --git a/apps/web/src/components/chat/MessageReaction.tsx b/apps/web/src/components/chat/MessageReaction.tsx
+new file mode 100644
+index 00000000..360d1fa2
+--- /dev/null
++++ b/apps/web/src/components/chat/MessageReaction.tsx
+@@ -0,0 +1,139 @@
++import {
++  ReactionEmoji,
++  reactionMeanings,
++  type OrchestrationV2ProjectedTurnItem,
++} from "@t3tools/contracts";
++import { useGT } from "gt-react";
++import { SmilePlusIcon } from "lucide-react";
++import { use, useState } from "react";
++import { isNostreka } from "../../nostreka";
++import { threadEnvironment } from "../../state/threads";
++import { useOrchestrationCommand } from "../../state/use-orchestration-command";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { Button } from "../ui/button";
++import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
++import { TimelineRowCtx } from "./timelineRowContext";
++
++export function MessageReaction({
++  projectedItem,
++}: {
++  projectedItem: OrchestrationV2ProjectedTurnItem;
++}) {
++  const { threadRef } = use(TimelineRowCtx);
++  const { item } = projectedItem;
++  const gt = useGT();
++  const [open, setOpen] = useState(false);
++  const [hovered, setHovered] = useState<ReactionEmoji | null>(null);
++  const [saving, setSaving] = useState(false);
++  const react = useOrchestrationCommand(threadEnvironment.react, gt`Could not update reaction`);
++  if (
++    !isNostreka ||
++    projectedItem.visibility !== "local" ||
++    !threadRef ||
++    projectedItem.sourceThreadId !== threadRef.threadId ||
++    item.status !== "completed"
++  )
++    return null;
++
++  if (item.type === "user_message" && item.reaction) {
++    const emoji = item.reaction;
++    const meaning = reactionMeanings[emoji];
++    return (
++      <div className="mt-1 flex justify-end pr-1">
++        <SharedTooltipTrigger
++          label={meaning}
++          render={
++            <span
++              data-agent-reaction={emoji}
++              role="img"
++              aria-label={gt`Agent reaction: ${meaning}`}
++              className="inline-flex min-w-8 justify-center rounded-full border border-border/70 bg-muted/50 px-1.5 py-0.5 text-sm"
++            />
++          }
++        >
++          {emoji}
++        </SharedTooltipTrigger>
++      </div>
++    );
++  }
++  if (item.type !== "assistant_message" || item.streaming) return null;
++  const current = item.reaction;
++  const preview = hovered ?? current;
++  const label = current ? gt`Change reaction: ${reactionMeanings[current]}` : gt`Add reaction`;
++  return (
++    <Popover
++      open={open}
++      onOpenChange={(value) => {
++        setOpen(value);
++        setHovered(null);
++      }}
++    >
++      <SharedTooltipTrigger
++        label={label}
++        render={
++          <PopoverTrigger
++            disabled={saving}
++            aria-label={label}
++            data-message-reaction={current ?? ""}
++            render={
++              <Button
++                type="button"
++                size={current ? "icon-sm-pill" : "xs"}
++                variant={current ? "secondary" : "ghost-muted"}
++              />
++            }
++          />
++        }
++      >
++        {current ?? <SmilePlusIcon className="size-3.5" />}
++      </SharedTooltipTrigger>
++      <PopoverPopup
++        className="[--glass-opacity:100%]"
++        side="top"
++        align="start"
++        padding="compact"
++        aria-label={gt`Message reactions`}
++      >
++        <div
++          className="flex items-center justify-between gap-1"
++          onMouseLeave={() => setHovered(null)}
++        >
++          {ReactionEmoji.literals.map((emoji) => (
++            <Button
++              key={emoji}
++              type="button"
++              variant={current === emoji ? "secondary" : "ghost"}
++              size="icon-lg"
++              aria-pressed={current === emoji}
++              aria-label={reactionMeanings[emoji]}
++              disabled={saving}
++              onFocus={() => setHovered(emoji)}
++              onMouseEnter={() => setHovered(emoji)}
++              onClick={() => {
++                setOpen(false);
++                setSaving(true);
++                void react({
++                  environmentId: threadRef.environmentId,
++                  input: {
++                    threadId: threadRef.threadId,
++                    itemId: projectedItem.sourceItemId,
++                    reaction: current === emoji ? null : emoji,
++                  },
++                }).finally(() => setSaving(false));
++              }}
++            >
++              <span className="text-xl">{emoji}</span>
++            </Button>
++          ))}
++        </div>
++        <p className="mt-1 text-center text-xs text-muted-foreground" aria-live="polite">
++          {preview
++            ? preview === current && hovered
++              ? gt`Remove reaction`
++              : reactionMeanings[preview]
++            : gt`React to this message`}
++        </p>
++      </PopoverPopup>
++    </Popover>
++  );
++}
 diff --git a/apps/web/src/components/chat/nostrekaSend.ts b/apps/web/src/components/chat/nostrekaSend.ts
 new file mode 100644
 index 00000000..72d17bf5

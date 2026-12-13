@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createSeszatClient } from "@seszat/sdk";
 import {
-  exhaustedUsageWindow, isProviderAvailable, resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
+  WS_METHODS, exhaustedUsageWindow, isProviderAvailable, modelRoutingCandidateId,
+  resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
 } from "@seszat/contracts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -145,8 +146,43 @@ export function contextMessage(text, entries) {
   return records.length ? { text, context: { version: 1, records } } : { text };
 }
 
-export function models(config, projectId = null) {
+// Only an explicit null document means the host accepts unrestricted local pins.
+export async function refreshModelTargets(host, signal) {
+  const request = host.client.rpc(WS_METHODS.serverGetModelRouting, {}, signal);
+  host.routingRequest = request;
+  const { document } = await request.catch(() => ({}));
+  const standard = document?.policy?.classes?.standard;
+  const targets = document === null ? null : standard?.enabled ? standard.targets ?? [] : [];
+  if (host.routingRequest === request) {
+    host.routingRequest = null;
+    if (!signal?.aborted) host.modelTargets = targets;
+  }
+  signal?.throwIfAborted();
+  return targets;
+}
+
+function optionLabels(capabilities, options) {
+  const descriptors = new Map(capabilities.optionDescriptors?.map(d => [d.id, d]));
+  const labels = [];
+  for (const { id, value } of options) {
+    const descriptor = descriptors.get(id);
+    if (!descriptors.delete(id)) return;
+    if (descriptor.type === "boolean") {
+      if (typeof value !== "boolean") return;
+      labels.push((descriptor.label || id) + (value ? " on" : " off"));
+    } else {
+      const entry = descriptor.options.find(option => option.id === value);
+      if (typeof value !== "string" || (!entry && descriptor.options.length)) return;
+      labels.push(entry?.label || value);
+    }
+  }
+  return labels;
+}
+
+export function models(config, projectId = null, targets) {
   if (!config) return [];
+  const routed = config.environment.capabilities.threadModelRouting && targets !== null;
+  if (routed && !targets?.length) return [];
   const now = Date.now();
   const options = [];
   for (const provider of config.providers) {
@@ -154,8 +190,25 @@ export function models(config, projectId = null) {
     if (!provider.enabled || !provider.installed || provider.status !== "ready" ||
         provider.auth.status === "unauthenticated" || !isProviderAvailable(provider) ||
         (provider.supportedRuntimeModes && !provider.supportedRuntimeModes.includes(config.settings.defaultRuntimeMode)) ||
-        (projectId === null && provider.supportsRepositoryFree === false) ||
+        (projectId === null && (routed ? !provider.supportsRepositoryFree : provider.supportsRepositoryFree === false)) ||
         !resolveProjectProviderInstanceEnabled(config.settings, projectId, instanceId)) continue;
+    if (routed) {
+      for (const { harness, model, options: pins = [] } of targets) {
+        if (harness !== provider.driver) continue;
+        const entry = provider.models.find(m => m.slug === model) ??
+          provider.models.find(m => m.aliases?.includes(model));
+        if (!entry?.capabilities?.modelFamily || exhaustedUsageWindow(provider, now, model) ||
+            (entry.slug !== model && exhaustedUsageWindow(provider, now, entry.slug))) continue;
+        const labels = optionLabels(entry.capabilities, pins);
+        if (!labels) continue;
+        const target = modelRoutingCandidateId({ harness, model, options: pins });
+        const id = JSON.stringify([instanceId, "route", target]);
+        if (options.some(row => row.id === id)) continue;
+        const label = [entry.name || model, ...labels, displayName || instanceId].join(" · ");
+        options.push({ id, label, selection: { instanceId, model, options: pins } });
+      }
+      continue;
+    }
     for (const { slug, name } of provider.models) {
       if (exhaustedUsageWindow(provider, now, slug)) continue;
       options.push({ id: JSON.stringify([instanceId, slug]), label: name + " · " + (displayName || instanceId),
@@ -165,10 +218,13 @@ export function models(config, projectId = null) {
   return options;
 }
 
-async function initialModel(client, projectId, modelId, signal) {
+async function initialModel(host, projectId, modelId, signal) {
+  const { client } = host;
   const config = await client.getConfig();
   if (modelId) {
-    const choice = models(config, projectId).find(row => row.id === modelId);
+    const targets = config.environment.capabilities.threadModelRouting
+      ? await refreshModelTargets(host, signal) : null;
+    const choice = models(config, projectId, targets).find(row => row.id === modelId);
     if (!choice) fail(409, "This model is no longer available. Choose another model.");
     return choice.selection;
   }
@@ -197,7 +253,7 @@ export async function send(host, ref, message, {
   if (ref.environmentId !== host.environmentId || !host.ready) fail(503, "Reconnect to the host.");
   const { threads } = host.client;
   if (create) {
-    const modelSelection = await initialModel(host.client, projectId, modelId, signal);
+    const modelSelection = await initialModel(host, projectId, modelId, signal);
     signal?.throwIfAborted();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",

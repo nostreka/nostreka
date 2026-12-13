@@ -122,6 +122,8 @@ export function connections({ emit, native, changed }) {
     const host = connectHost(spec, current => {
       if (hosts.get(environmentId) !== current) return;
       host.controller?.abort();
+      host.routingRequest = null;
+      host.modelTargets = undefined;
       if (!current.ready) {
         if (current.denied) {
           current.threads.clear();

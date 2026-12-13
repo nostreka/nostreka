@@ -12,7 +12,7 @@ function question(item, group) {
     choice.value = option.value ?? option.label;
     if (!item.multiSelect) choice.addEventListener("change", () => { answer.value = ""; });
     box.append(el("label", "option", choice, el("span", "", option.label,
-      option.description && el("small", "", option.description),
+      option.description && option.description !== option.label && el("small", "", option.description),
       option.preview && el("pre", "", option.preview))));
   }
   if (item.allowCustomAnswer !== false) {

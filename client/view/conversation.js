@@ -314,12 +314,16 @@ export function conversation(main, initial) {
     main.classList.toggle("document", isDocument);
     scroll.ariaLabel = isDocument ? "Document" : "Conversation";
     title.textContent = title.title = tet ? "Tet" : state.title || "New conversation";
-    model.hidden = tet || !!state.threadId || !!readOnly || !state.modelOptions?.length;
+    model.hidden = tet || !!state.threadId || !!readOnly || (!state.modelOptions?.length && !state.modelId);
     if (!model.hidden) {
       model.replaceChildren(new Option("Host decides", ""),
         ...state.modelOptions.filter(o => o.id).map(o => new Option(o.label, o.id)));
       model.value = state.modelId || "";
-      if (model.selectedIndex < 0) model.selectedIndex = 0;
+      if (model.selectedIndex < 0) {
+        const stale = new Option("Model unavailable", state.modelId, false, true);
+        stale.disabled = true;
+        model.add(stale);
+      }
       model.title = model.selectedOptions[0].text;
     }
     subtitle.textContent = [source || state.host, model.hidden && !isDocument && state.model,

@@ -221,6 +221,12 @@ export function transcript(projection, environmentId) {
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
   const documents = new Map();
   const seen = new Set();
+  const replies = new Set();
+  for (const { item, sourceThreadId } of projection.visibleTurnItems) {
+    if (item.type === "user_message" && item.messageId.startsWith("async-answer:")) {
+      replies.add(JSON.stringify([sourceThreadId, item.messageId]));
+    }
+  }
   for (const { item, sourceThreadId, sourceItemId } of projection.visibleTurnItems) {
     if (isMessage(item)) {
       const message = sourceThreadId === thread.id ? byId.get(item.messageId) : undefined;
@@ -248,9 +254,9 @@ export function transcript(projection, environmentId) {
     if (item.type === "error") result = { role: "system", text: item.failure.message };
     if (item.type === "user_input_request" && item.questionAnswer) {
       const { requestId, answers, attachmentsByQuestionId } = item.questionAnswer;
-      // Seszat also records some replies as messages. Keep that message's ID for links and files.
-      const reply = byId.get("async-answer:" + requestId);
-      if (reply && reply.threadId === sourceThreadId && reply.runId === item.runId) continue;
+      // An async reply can start a later run. Keep its message position, ID and files.
+      const id = "async-answer:" + requestId;
+      if (byId.get(id)?.threadId === sourceThreadId || replies.has(JSON.stringify([sourceThreadId, id]))) continue;
       const text = item.questions.map(({ id, question }) =>
         [question, answers[id]].flat().filter(value => typeof value === "string").join("\n")).join("\n\n");
       result = { role: "user", text, attachments: Object.values(attachmentsByQuestionId).flat() };

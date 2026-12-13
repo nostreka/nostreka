@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
-import { contextMessage, fail, liveRef, models, online, send } from "../shared/seszat.mjs";
+import { contextMessage, fail, liveRef, models, online, refreshModelTargets, send } from "../shared/seszat.mjs";
 import { readAttachment, outgoing } from "./transcript.mjs";
 import { connectHome } from "./home.mjs";
 import { follow } from "./thread.mjs";
@@ -67,7 +67,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const projectId = live.projectId ?? v.projectId;
     const space = catalog?.spaces.find(item => item.id === spaceId);
     const readOnly = !!(live.readOnly || space?.archived || isDocument(v.prefix) || (archive && !v.prefix));
-    const options = isDraft(v) && !readOnly ? models(host?.config, projectId) : [];
+    const options = isDraft(v) && !readOnly ? models(host?.config, projectId, host?.modelTargets) : [];
     return {
       ...live, ...v.panel, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query,
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
@@ -224,11 +224,20 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     });
   }
 
+  function loadTargets(host) {
+    if (!host?.ready || !host.config.environment.capabilities.threadModelRouting || host.routingRequest) return;
+    const signal = host.controller?.signal;
+    refreshModelTargets(host, signal).then(() => {
+      if (!signal?.aborted) changed(host, []);
+    }).catch(() => {});
+  }
+
   function changed(host, updates, removed = []) {
     const gone = !hosts.has(host.environmentId) || host.denied;
     for (const v of views.values()) {
       if (v.environmentId !== host.environmentId) continue;
       if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
+      if (isDraft(v) && host.modelTargets === undefined) loadTargets(host);
       if (!host.ready) {
         v.stream?.stop();
         v.stream = null;
@@ -256,6 +265,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       query: spec.query, section: spec.section, cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
     views.set(id, v);
+    if (isDraft(v)) loadTargets(hosts.get(environmentId));
     if (home && !catalog) await refresh().catch(() => {});
     ensure(v);
     if (catalog) {
@@ -310,7 +320,6 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const archive = v.originRef?.source === "chatgpt";
     const modelId = view.modelId || undefined;
     if (modelId && !view.modelOptions.some(row => row.id === modelId)) {
-      v.modelId = "";
       push(v);
       fail(409, "Your model is unavailable. Review the model choice before sending.");
     }
@@ -408,6 +417,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const view = state(v);
         if (!isDraft(v) || v.sending || view.readOnly) fail(409, "Choose a model before starting a conversation.");
         if (params.id !== "" && !view.modelOptions.some(row => row.id === params.id)) {
+          push(v);
           fail(409, "This model is unavailable.");
         }
         v.modelId = params.id;

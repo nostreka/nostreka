@@ -12,9 +12,11 @@ While a job is working or waiting for you, its tab stays visible. Close an idle 
 
 ## Browse with an agent
 
-Ask a local agent to open a page. Its tab appears under the conversation. These tabs share an isolated cookie jar for that conversation. Use **Hide agent tabs** in the conversation’s tab menu to fold them away. Choosing **Take over** keeps the session open for you and ends the agent’s access to every tab using that isolated session. Settling the conversation closes the remaining agent tabs.
+Ask a local agent to open a page. Its tabs appear under the conversation and share an isolated cookie jar. A filled dot marks the page in use. Right-click the conversation and choose **Follow agent** to keep that page beside the conversation in Split View. You can switch to another tab without losing the split. Choose **Stop following** to separate the two tabs, or **Hide agent tabs** to fold the pages away.
 
-To share a page where you are already signed in, right-click its tab, choose **Share with agent**, then choose the conversation. The agent can also ask to open a new page in your profile. Check the site and conversation before accepting.
+Drag an agent tab out of the group or choose **Take over** to keep the session for yourself. This ends the agent’s access to every tab using that isolated session. Settling the conversation closes the remaining agent tabs.
+
+To share a page where you are already signed in, drop its tab on the middle of the conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. The agent can ask to open a new page in your profile. Check the site and conversation before accepting.
 
 - **Let agent watch** gives the agent the visible text and interactive elements on that page. It can read sensitive information displayed there.
 - **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.

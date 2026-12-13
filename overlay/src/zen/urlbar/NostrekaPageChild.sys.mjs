@@ -95,6 +95,12 @@ export class NostrekaPageChild extends JSWindowActorChild {
       return null;
     const win = this.contentWindow;
     el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    const { x, y, width, height } = el.getBoundingClientRect();
+    this.sendAsyncMessage("Point", {
+      id: data.id,
+      x: (x + width / 2) / win.innerWidth,
+      y: (y + height / 2) / win.innerHeight,
+    });
     if (name === "click") {
       if (el.localName === "a" && !["https:", "http:"].includes(el.protocol)) return null;
       el.focus({ preventScroll: true });

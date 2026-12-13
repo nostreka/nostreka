@@ -122,11 +122,18 @@
   }
 }
 
-.tabbrowser-tab[nostreka-child] {
-  padding-inline-start: 15px !important;
+.tabbrowser-tab[nostreka-drop] .tab-background {
+  outline: 2px solid light-dark(#2066be, #a0caff);
+  outline-offset: -2px;
+  background: color-mix(in srgb, AccentColor 12%, transparent) !important;
+}
+.tabbrowser-tab[nostreka-child]:not([split-view]) {
+  & .tab-stack {
+    margin-inline-start: 9px !important;
+  }
   border-inline-start: 2px solid color-mix(in srgb, currentColor 32%, transparent);
 }
-.tabbrowser-tab[nostreka-collapsed]:not([selected]) {
+#tabbrowser-tabs .tabbrowser-tab[nostreka-collapsed]:not([selected]) {
   display: none !important;
 }
 .tabbrowser-tab[nostreka-request] .tab-content,
@@ -139,6 +146,11 @@
     border-radius: 50%;
     background: light-dark(#2066be, #a0caff);
   }
+}
+.tabbrowser-tab[nostreka-child]:not([nostreka-current]) .tab-content::after {
+  background: transparent;
+  border: 1px solid currentColor;
+  box-sizing: border-box;
 }
 .tabbrowser-tab[nostreka-request] .tab-content::after {
   background: light-dark(#a65002, #ffc889);
@@ -176,5 +188,30 @@
     &:hover {
       background: var(--button-background-color-hover);
     }
+  }
+}
+
+.nostreka-point {
+  position: absolute;
+  pointer-events: none;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 2px solid white;
+  width: 10px;
+  height: 10px;
+  background: #1868da;
+  box-shadow: 0 0 0 6px #1868da40;
+  z-index: 1;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: nostreka-point 0.75s ease-out forwards;
+  }
+}
+@keyframes nostreka-point {
+  from {
+    transform: scale(0.65);
+  }
+  to {
+    transform: scale(1.5);
+    opacity: 0;
   }
 }

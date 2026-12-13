@@ -46,9 +46,10 @@ const failure = (tag = "PreviewAutomationControlInterruptedError") => {
 
 export class NostrekaPageParent extends JSWindowActorParent {
   receiveMessage({ name, data }) {
-    if (name !== "TakeBack") return;
     const item = pages.get(data?.id);
-    if (item?.actor === this) release(item);
+    if (item?.actor !== this) return;
+    if (name === "TakeBack") release(item);
+    if (name === "Point") showPoint(item, data);
   }
 }
 
@@ -129,6 +130,8 @@ function release(item, closing = false) {
     }
   }
   item.bar.remove();
+  if (following.get(item.parent) === tab) following.delete(item.parent);
+  tab.removeAttribute("nostreka-current");
   tab.removeAttribute("nostreka-access");
   tab.removeAttribute("nostreka-child");
   tab.removeAttribute("nostreka-collapsed");
@@ -142,11 +145,20 @@ function release(item, closing = false) {
 
 function grant(parent, tab, control, isolated = false, session) {
   const threadId = threadOf(parent);
-  if (!threadId || !host.ready || !tab.linkedPanel || byTab.has(tab) || requests.has(threadId))
+  const thread = host.threads.get(threadId);
+  if (
+    !thread ||
+    thread.settledAt ||
+    thread.archivedAt ||
+    !host.ready ||
+    !tab.linkedPanel ||
+    byTab.has(tab) ||
+    requests.has(threadId)
+  )
     failure();
   const container = tab.userContextId;
   const item = { id: uuid(), parent, tab, container, threadId, control, isolated, session };
-  const title = host.threads.get(threadId).title;
+  const title = thread.title;
   const text = (control ? "Controlled by " : "Visible to ") + title;
   item.bar = notice(tab, text, [[isolated ? "Take over" : "Stop sharing", () => release(item)]]);
   tab.setAttribute("nostreka-access", control ? "control" : "watch");
@@ -178,14 +190,13 @@ function openChild(parent, request, uri, isolated, control) {
     if (tab) gb.removeTab(tab, { animate: false });
     failure();
   }
-  const sibling = Array.from(pages.values())
-    .reverse()
-    .find((p) => p.parent === parent && p.tab.hasAttribute("nostreka-child"));
-  if (!parent.pinned) gb.moveTabAfter(tab, sibling?.tab || parent);
+  const after = childrenOf(parent).at(-1)?.tab || parent;
+  if (!parent.pinned) gb.moveTabAfter(tab, after.splitView ? after.group : after);
   const item = grant(parent, tab, control, isolated, agentSessionId);
   tab.setAttribute("nostreka-child", "true");
   if (uri) navigate(item, uri);
-  if (request.input.open !== false && gb.selectedTab === parent) gb.selectedTab = tab;
+  if (request.input.open !== false && gb.selectedTab === parent && !followedTab(parent))
+    gb.selectedTab = tab;
   return item;
 }
 
@@ -201,7 +212,7 @@ function navigate(item, uri) {
   });
 }
 
-function ask(parent, request, uri) {
+function ask(parent, request, uri, existing = false) {
   const { threadId, timeoutMs } = request;
   if (!uri || requests.has(threadId) || !parent.linkedPanel || parent.hasAttribute("pending"))
     failure();
@@ -215,7 +226,9 @@ function ask(parent, request, uri) {
     };
     const bar = notice(
       parent,
-      `Open ${uri.prePath} in your profile for ${host.threads.get(threadId).title}?`,
+      existing
+        ? `Share this tab with ${host.threads.get(threadId).title}?`
+        : `Open ${uri.prePath} in your profile for ${host.threads.get(threadId).title}?`,
       [
         ["Decline", () => finish(null)],
         ["Let agent watch", () => finish(false)],
@@ -378,11 +391,13 @@ export async function browserRequest(request) {
       item = openChild(parent, request, uri, !shared, control);
       list.push(item);
     } else if (uri) navigate(item, uri);
+    activePage(item);
     if (uri) await loaded(item, Math.min(deadline, Date.now() + 12000));
     return status(item, list, agentSessionId);
   }
   if (!item) failure("PreviewAutomationTabNotFoundError");
   item.session ??= agentSessionId;
+  if (operation !== "close") activePage(item);
   if (operation === "close" || operation === "navigate") {
     if (!item.isolated || !item.control) failure();
     if (operation === "close") {
@@ -461,6 +476,76 @@ function offer(tab, parent, control) {
   }
 }
 
+function childrenOf(parent) {
+  return Array.from(pages.values()).filter(
+    (p) => p.parent === parent && p.tab.hasAttribute("nostreka-child")
+  );
+}
+
+// Only replace a two-page split created by Follow. A manually edited layout belongs to the user.
+const following = new WeakMap();
+function followedTab(parent) {
+  const page = following.get(parent);
+  if (
+    page &&
+    parent.splitView &&
+    page.splitView &&
+    parent.group &&
+    parent.group === page.group &&
+    parent.group.tabs.length === 2
+  )
+    return page;
+  following.delete(parent);
+  return null;
+}
+
+function follow(parent, page) {
+  const previous = followedTab(parent);
+  if (page === previous || (!previous && parent.splitView) || page?.splitView) return;
+  const win = parent.ownerDocument.defaultView;
+  const activate = !previous || parent.selected || previous.selected;
+  if (previous) {
+    following.delete(parent);
+    win.gZenViewSplitter.removeTabFromGroup(previous, undefined, {
+      forUnsplit: true,
+      changeTab: !page,
+    });
+  }
+  if (!page || page.hidden || !page.isConnected || parent.hidden) return;
+  page.removeAttribute("nostreka-collapsed");
+  win.gZenViewSplitter.splitTabs([parent, page], undefined, 0, { activate });
+  if (parent.splitView && parent.group === page.group) following.set(parent, page);
+}
+
+function activePage(item) {
+  if (!item.tab.hasAttribute("nostreka-child")) return;
+  for (const other of childrenOf(item.parent))
+    other.tab.toggleAttribute("nostreka-current", other === item);
+  if (followedTab(item.parent)) follow(item.parent, item.tab);
+}
+
+function showPoint(item, { x, y }) {
+  if (
+    !item.control ||
+    !live(item) ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    y < 0 ||
+    x > 1 ||
+    y > 1
+  )
+    return;
+  const browser = item.tab.linkedBrowser;
+  const dot = browser.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  dot.className = "nostreka-point";
+  dot.setAttribute("aria-hidden", "true");
+  dot.style.left = x * browser.clientWidth + "px";
+  dot.style.top = y * browser.clientHeight + "px";
+  browser.parentNode.append(dot);
+  setTimeout(() => dot.remove(), 750);
+}
+
 function sharingMenu(win) {
   const doc = win.document;
   const context = doc.getElementById("tabContextMenu");
@@ -481,11 +566,16 @@ function sharingMenu(win) {
     if (item) release(item);
   });
   stop.id = "nostreka-stop-sharing";
+  const track = action(context, "Follow agent", () => {
+    const parent = win.TabContextMenu.contextTab;
+    const children = childrenOf(parent);
+    const target = children.find((p) => p.tab.hasAttribute("nostreka-current")) || children.at(-1);
+    if (target) follow(parent, followedTab(parent) ? null : target.tab);
+  });
+  track.id = "nostreka-follow-agent";
   const collapse = action(context, "Hide agent tabs", () => {
     const parent = win.TabContextMenu.contextTab;
-    const group = Array.from(pages.values()).filter(
-      (p) => p.parent === parent && p.tab.hasAttribute("nostreka-child")
-    );
+    const group = childrenOf(parent);
     const hide = group.some((p) => !p.tab.hasAttribute("nostreka-collapsed"));
     if (hide && group.some((p) => p.tab.selected)) win.gBrowser.selectedTab = parent;
     for (const entry of group) entry.tab.toggleAttribute("nostreka-collapsed", hide);
@@ -498,10 +588,11 @@ function sharingMenu(win) {
     const item = byTab.get(tab);
     stop.hidden = !item;
     stop.label = item?.isolated ? "Take over" : "Stop sharing";
-    const children = Array.from(pages.values()).filter(
-      (p) => p.parent === tab && p.tab.hasAttribute("nostreka-child")
-    );
-    collapse.hidden = !children.length;
+    const children = childrenOf(tab);
+    const watching = followedTab(tab);
+    track.hidden = !children.length || (tab.splitView && !watching) || tab.pinned;
+    track.label = watching ? "Stop following" : "Follow agent";
+    collapse.hidden = !children.length || children.some((p) => p.tab.splitView);
     collapse.label = children.some((p) => !p.tab.hasAttribute("nostreka-collapsed"))
       ? "Hide agent tabs"
       : "Show agent tabs";
@@ -523,8 +614,96 @@ function sharingMenu(win) {
   });
 }
 
+// The middle of a conversation accepts an existing tab. The edges still
+// reorder tabs. Dropping only opens a choice and never grants access.
+function shareByDragging(win) {
+  const gb = win.gBrowser;
+  let source = null;
+  let target = null;
+  const clear = () => {
+    target?.removeAttribute("nostreka-drop");
+    target = null;
+  };
+  const sourceTab = (event) =>
+    event.composedPath().find((node) => node.classList?.contains("tabbrowser-tab"));
+  const drag = (event) => {
+    clear();
+    const dt = event.dataTransfer;
+    if (
+      !event.isTrusted ||
+      !host.ready ||
+      dt.mozItemCount !== 1 ||
+      dt.mozTypesAt(0)[0] !== "application/x-moz-tabbrowser-tab"
+    )
+      return;
+    const parent = sourceTab(event);
+    const threadId = threadOf(parent);
+    if (!threadId || !host.threads.has(threadId) || requests.has(threadId)) return;
+    const tab = dt.mozGetDataAt("application/x-moz-tabbrowser-tab", 0);
+    if (
+      !tab ||
+      tab.ownerDocument !== win.document ||
+      !canShare(tab) ||
+      tab.multiselected ||
+      tab.hasAttribute("nostreka-request")
+    )
+      return;
+    const rect = parent.getBoundingClientRect();
+    if (Math.abs(event.clientY - rect.top - rect.height / 2) > rect.height / 4) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    dt.dropEffect = "copy";
+    if (event.type === "dragover") {
+      target = parent;
+      target.setAttribute("nostreka-drop", "true");
+      gb.tabContainer.tabDragAndDrop.clearDragOverVisuals();
+      return;
+    }
+    const browser = tab.linkedBrowser;
+    const document = browser.browsingContext?.currentWindowGlobal;
+    const uri = browser.currentURI;
+    gb.selectedTab = tab;
+    const choice = ask(tab, { threadId, timeoutMs: 60000 }, uri, true);
+    choice
+      .then((control) => {
+        if (
+          control !== null &&
+          threadOf(parent) === threadId &&
+          document === browser.browsingContext?.currentWindowGlobal &&
+          uri.equals(browser.currentURI)
+        )
+          offer(tab, parent, control);
+      })
+      .catch(() => {});
+  };
+  win.addEventListener("dragover", drag, true);
+  win.addEventListener("drop", drag, true);
+  win.addEventListener(
+    "dragstart",
+    (event) => {
+      const tab = sourceTab(event);
+      if (event.isTrusted && tab?.hasAttribute("nostreka-child")) source = tab;
+    },
+    true
+  );
+  win.addEventListener("TabMove", (event) => {
+    if (source !== event.target) return;
+    const entry = byTab.get(source);
+    if (entry) release(entry);
+  });
+  win.addEventListener(
+    "dragend",
+    () => {
+      source = null;
+      clear();
+    },
+    true
+  );
+}
+
 export function initBrowser(win) {
   sharingMenu(win);
+  shareByDragging(win);
   const progress = {
     onLocationChange(browser, webProgress, _, uri) {
       if (!webProgress.isTopLevel) return;

@@ -279,8 +279,11 @@ function mark(tab) {
     notice(tab, owner, offline);
     if (offline) tab.setAttribute("nostreka-status", "offline");
     else tab.removeAttribute("nostreka-status");
-    if ((!tab.linkedPanel || offline) && !tab.zenStaticLabel)
-      tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, file?.title || "File", {
+    let title = file?.title || "File";
+    if (file?.versions.length > 1)
+      title = `v${file.versions.indexOf(view.attachmentId) + 1} · ${title}`;
+    if (tab.label !== title && !tab.zenStaticLabel)
+      tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
         _zenChangeLabelFlag: true,
       });
@@ -1213,6 +1216,10 @@ export function initWindow(win) {
       browserStopped,
     });
     initBrowser(win);
+    // The title of the sandboxed document alone cannot distinguish revisions.
+    win.addEventListener("TabAttrModified", ({ target, detail }) => {
+      if (detail.changed.includes("label") && viewFor(target)?.attachmentId) mark(target);
+    });
     win.addEventListener("TabSelect", () => {
       updateAddress(win);
       const tab = win.gBrowser.selectedTab;

@@ -6,6 +6,8 @@ The [combined package](BUILDING.md#combined-package) starts a separate Seszat pr
 
 Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows the project, Codex and Supervised mode. For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
+Pasting multiple lines into the new tab field opens a draft. If the browser already knows your host and project when the connection drops, it keeps the new draft encrypted in this profile. Leave the tab open to recover it after a browser restart. The composer opens when that project is available again. You can copy the text from the offline tab if the project is gone.
+
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. Run `codex login` there if needed, then select **Check again** in the draft. Seszat uses the existing CLI sign-in. The host checks the launcher's PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. No message is sent until you choose Send.
 
 ## Return to a conversation

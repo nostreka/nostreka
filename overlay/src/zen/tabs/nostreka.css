@@ -107,6 +107,17 @@
     color: var(--text-color-deemphasized);
     line-height: 1.5;
   }
+  & textarea {
+    width: min(32em, 90%);
+    height: 6em;
+    padding: 12px;
+    resize: none;
+    font: inherit;
+    border-radius: 8px;
+    border: 1px solid var(--border-color, currentColor);
+    background-color: var(--background-color-box, Field);
+    color: inherit;
+  }
   & button {
     appearance: none;
     padding: 9px 16px;

@@ -17,6 +17,7 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 - Use **Tools → Import from Zen** to preview a profile and choose its sidebar, bookmarks or history. The sidebar includes Spaces, folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
 - Use **Tools → Connected computers** to pair another browser with your own [Connect server](connect/README.md) or add a [conversation host](HOST.md).
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
+- Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft waits on this computer for the same project.
 - Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and send it to Codex in Supervised mode.
 - Select the folder above the message field to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Ask the agent to use the browser. Its pages appear under the conversation in an isolated session. To [share a tab](HOST.md#browse-with-an-agent) you already have open, right-click the tab and choose **Share with agent**.

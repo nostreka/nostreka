@@ -16,6 +16,8 @@ import {
   rememberProject,
   readFiles,
   startHost,
+  protectLocal,
+  readLocal,
 } from "./NostrekaHost.sys.mjs";
 
 import { sync } from "./NostrekaSync.sys.mjs";
@@ -44,7 +46,10 @@ function ownerOf(view) {
 }
 
 function hasHost() {
-  return allHosts().some((owner) => owner.ready);
+  // A known local title must not turn into a web search on disconnect.
+  return allHosts().some(
+    (owner) => owner.ready || owner.threads.size || owner.projects.size || owner.files.length
+  );
 }
 
 function route(owner, threadId) {
@@ -70,7 +75,7 @@ function remember(tab, view) {
   if (tab.id) {
     mirrored.set(tab.id, view);
   }
-  // Session restore needs an identity, never credentials, page text or the source URL.
+  // Keep the host identity, never a credential or plaintext draft.
   const { environmentId, threadId, projectId, sourceId, attachmentId } = view;
   view.hostName = ownerOf(view)?.name || view.hostName;
   SessionStore.setCustomTabValue(
@@ -83,6 +88,7 @@ function remember(tab, view) {
       sourceId,
       attachmentId,
       hostName: view.hostName,
+      sealedDraft: view.sealedDraft,
     })
   );
   mark(tab);
@@ -157,6 +163,12 @@ export function bindReference(id, ref) {
   }
 }
 
+function missingDraftProject(view, owner) {
+  if (!view.sealedDraft || !owner?.ready) return false;
+  const project = owner.projects.get(view.projectId);
+  return !project || !!project.archivedAt;
+}
+
 function notice(tab, owner, offline) {
   if (!tab.linkedPanel || tab.closing) return;
   const browser = tab.linkedBrowser;
@@ -173,15 +185,14 @@ function notice(tab, owner, offline) {
   const document = tab.ownerDocument;
   const win = document.defaultView;
   const element = (tag) => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
-  const file = !!viewFor(tab)?.attachmentId;
+  const view = viewFor(tab);
+  const file = !!view.attachmentId;
   const reconnect = owner && !owner.denied && !owner.ready;
-  const heading = reconnect
-    ? owner.name + " is offline"
-    : owner?.denied
-      ? "Pair with " + owner.name + " again"
-      : file
-        ? "File unavailable"
-        : "Conversation unavailable";
+  let heading = file ? "File unavailable" : "Conversation unavailable";
+  if (missingDraftProject(view, owner)) heading = "Project unavailable";
+  else if (reconnect) heading = owner.name + " is offline";
+  else if (owner?.denied) heading = "Pair with " + owner.name + " again";
+  else if (view.sealedDraft) heading = "Saved draft";
   if (old?.querySelector("h2").textContent === heading) return;
   const panel = element("section");
   panel.className = "nostreka-offline";
@@ -189,24 +200,43 @@ function notice(tab, owner, offline) {
   const title = element("h2");
   title.textContent = heading;
   const text = element("p");
-  text.textContent = reconnect
-    ? file
+  if (view.sealedDraft) {
+    text.textContent = owner?.ready
+      ? "This project is no longer available. Copy the text into a new conversation."
+      : "Your draft is saved on this computer. You can edit it when the host reconnects.";
+  } else if (reconnect) {
+    text.textContent = file
       ? "This file will reopen when the computer reconnects."
-      : "This tab will reconnect automatically. Your draft stays on this computer."
-    : owner?.ready
-      ? file
-        ? "This version is unavailable on the connected computer."
-        : "The host hasn’t made this conversation available to your account."
-      : file
-        ? "Connect to the computer that holds this file to open it here."
-        : "Connect to the computer that owns this conversation to open it here.";
+      : "This tab will reconnect automatically. Your draft stays on this computer.";
+  } else if (owner?.ready) {
+    text.textContent = file
+      ? "This version is unavailable on the connected computer."
+      : "The host hasn’t made this conversation available to your account.";
+  } else {
+    text.textContent = file
+      ? "Connect to the computer that holds this file to open it here."
+      : "Connect to the computer that owns this conversation to open it here.";
+  }
   const button = element("button");
   button.textContent = reconnect ? "Reconnect now" : "Connected computers";
   button.addEventListener("click", () => {
     if (reconnect) connect(owner);
     else openConnect(win, true);
   });
-  panel.append(title, text, button);
+  panel.append(title, text);
+  if (view.sealedDraft) {
+    const preview = element("textarea");
+    preview.readOnly = true;
+    preview.setAttribute("aria-label", "Saved draft");
+    preview.dir = "auto";
+    try {
+      preview.value = readLocal(view.sealedDraft).text;
+      if (preview.value) panel.append(preview);
+    } catch {
+      text.textContent = "The browser couldn’t unlock this draft.";
+    }
+  }
+  panel.append(button);
   browser.setAttribute("inert", "true");
   if (old) old.replaceWith(panel);
   else stack.append(panel);
@@ -258,20 +288,23 @@ function mark(tab) {
   }
   if (!owner?.ready) closing.delete(view);
   if (view.resuming && thread && !thread.settledAt && !thread.archivedAt) view.resuming = false;
-  const state = !owner?.ready
-    ? "offline"
-    : view.sending
-      ? "running"
-      : view.threadId
-        ? status(thread)
-        : "";
+  const state =
+    !owner?.ready || missingDraftProject(view, owner)
+      ? "offline"
+      : view.sending
+        ? "running"
+        : view.threadId
+          ? status(thread)
+          : "";
   notice(tab, owner, state === "offline");
   const descriptions = {
     running: "Working. Stop the agent before closing this tab.",
     waiting: "Waiting for your answer",
-    offline: owner
-      ? owner.name + (owner.denied ? " · Pair again to reconnect" : " · Offline. Reconnecting…")
-      : "Host unavailable. Open Connected computers to pair.",
+    offline: missingDraftProject(view, owner)
+      ? "Project unavailable"
+      : owner
+        ? owner.name + (owner.denied ? " · Pair again to reconnect" : " · Offline. Reconnecting…")
+        : "Host unavailable. Open Connected computers to pair.",
   };
   if (state) {
     tab.setAttribute("nostreka-status", state);
@@ -281,12 +314,10 @@ function mark(tab) {
     tab.removeAttribute("aria-description");
   }
   if (thread?.title || state === "offline") {
-    const title =
-      state === "offline"
-        ? (owner?.name || view.hostName || "Host") +
-          " offline" +
-          (thread?.title ? " · " + thread.title : "")
-        : thread.title;
+    const hostName = owner?.name || view.hostName || "Host";
+    let title = thread?.title;
+    if (view.sealedDraft) title = "Draft · " + hostName;
+    else if (state === "offline") title = hostName + " offline" + (title ? " · " + title : "");
     if (tab.label !== title && !tab.zenStaticLabel) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -381,10 +412,11 @@ function receive(owner, message, context) {
     case "ready":
       delete view.retrying;
       updateAddress(browser.ownerDocument.defaultView);
-      if (!view.threadId && view.projectId) {
+      if (!view.threadId && view.projectId && !missingDraftProject(view, owner)) {
+        const draft = view.sealedDraft ? readLocal(view.sealedDraft) : view.draft;
         bridges
           .get(owner)
-          .send({ type: "draft", projectId: view.projectId, text: "", ...view.draft }, context);
+          .send({ type: "draft", projectId: view.projectId, text: "", ...draft }, context);
         delete view.draft;
       }
       break;
@@ -594,7 +626,7 @@ function restore(tab, reconnect) {
   }
   mark(tab);
   const owner = ownerOf(view);
-  if (!owner?.ready || (reconnect && owner !== reconnect)) {
+  if (!owner?.ready || (reconnect && owner !== reconnect) || missingDraftProject(view, owner)) {
     return;
   }
   if (view.attachmentId) {
@@ -640,11 +672,15 @@ function restore(tab, reconnect) {
     return;
   }
   const pending = tab.linkedBrowser?.currentURI?.spec === placeholder;
-  if ((reconnect || (pending && thread)) && tab.linkedPanel && !tab.hasAttribute("pending")) {
+  if (
+    (reconnect || (pending && (thread || view.sealedDraft))) &&
+    tab.linkedPanel &&
+    !tab.hasAttribute("pending")
+  ) {
     const browser = tab.linkedBrowser;
     const url = browser.currentURI;
     const pairing = url.prePath === owner.origin && url.filePath === "/pair";
-    if (pairing || (thread && url.prePath !== owner.origin)) {
+    if (pairing || ((thread || view.sealedDraft) && url.prePath !== owner.origin)) {
       if (view.threadId && !thread) return;
       const path = thread ? route(owner, view.threadId) : "/";
       browser.loadURI(Services.io.newURI(owner.origin + path + "?nostreka=1"), {
@@ -742,10 +778,17 @@ async function chooseProject(owner, context, tab, view) {
 async function openDraft(win, text = "", selection = {}) {
   if (!windows.has(win)) return;
   const owner = defaultHost();
-  if (!owner?.ready) return openConnect(win, true);
+  if (!owner || owner.denied) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
   let projectId = projectFor(owner, win.gZenWorkspaces.activeWorkspace)?.id;
-  if (!projectId && owner !== host) return openConnect(win, true);
+  if (!projectId && (!owner.ready || owner !== host)) return openConnect(win, true);
+  if (!owner.ready) {
+    // Keep an unsent paste bound to this host and project even through a browser restart.
+    const sealedDraft = protectLocal({ text, ...selection });
+    const tab = win.gZenUIManager.openAndChangeToTab(placeholder);
+    remember(tab, { environmentId: owner.environmentId, projectId, sealedDraft });
+    return;
+  }
   projectId ??= await projectForFolder(owner, host.project);
   const tab = win.gZenUIManager.openAndChangeToTab(owner.origin + "/?nostreka=1");
   remember(tab, {
@@ -1053,6 +1096,10 @@ export function initWindow(win) {
           }
         } else if (!view.threadId && !url.pathname.startsWith("/draft/")) {
           restore(tab);
+        } else if (view.sealedDraft && url.pathname.startsWith("/draft/")) {
+          // The web composer has accepted the draft for the selected project.
+          delete view.sealedDraft;
+          remember(tab, view);
         }
       },
     };
@@ -1106,7 +1153,6 @@ function closeBar(win) {
 function addDraftShortcuts(win) {
   const bar = win.gURLBar;
   const editing = (event) =>
-    (hasHost() || bar.value.startsWith(threadsFilter)) &&
     bar.hasAttribute("zen-newtab") &&
     event.composedPath().includes(bar.inputField) &&
     !bar.searchMode;
@@ -1115,6 +1161,7 @@ function addDraftShortcuts(win) {
     (event) => {
       if (
         !editing(event) ||
+        (!hasHost() && !bar.value.startsWith(threadsFilter)) ||
         event.isComposing ||
         event.key !== "Enter" ||
         event.altKey ||
@@ -1158,7 +1205,7 @@ function addDraftShortcuts(win) {
   win.addEventListener(
     "paste",
     (event) => {
-      if (!defaultHost()?.ready || !editing(event)) {
+      if (!editing(event) || !allHosts().length) {
         return;
       }
       const text = event.clipboardData?.getData("text/plain");

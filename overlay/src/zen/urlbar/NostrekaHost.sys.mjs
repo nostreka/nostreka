@@ -102,6 +102,20 @@ function vault() {
   return Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
 }
 
+// nsISecretDecoderRing.encryptString takes bytes. Escape non-ASCII JSON
+// code units so project labels, names and drafts survive the round trip.
+export function protectLocal(value) {
+  const json = JSON.stringify(value).replace(
+    /[^\x00-\x7f]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
+  );
+  return vault().encryptString(json);
+}
+
+export function readLocal(ciphertext) {
+  return JSON.parse(vault().decryptString(ciphertext));
+}
+
 async function saveRemotes(list) {
   const rows = list.map((owner) => ({
     origin: owner.origin,
@@ -109,11 +123,7 @@ async function saveRemotes(list) {
     name: owner.name,
     access: credentials.get(owner),
   }));
-  await IOUtils.writeJSON(
-    registry,
-    { hosts: vault().encryptString(JSON.stringify(rows)) },
-    { tmpPath: registry + ".tmp" }
-  );
+  await IOUtils.writeJSON(registry, { hosts: protectLocal(rows) }, { tmpPath: registry + ".tmp" });
   await IOUtils.setPermissions(registry, 0o600);
 }
 
@@ -294,7 +304,7 @@ export async function removeHost(owner) {
 async function loadRemotes() {
   if (!(await IOUtils.exists(registry))) return;
   const saved = await IOUtils.readJSON(registry);
-  for (const row of JSON.parse(vault().decryptString(saved.hosts))) {
+  for (const row of readLocal(saved.hosts)) {
     const owner = remote(row);
     remotes.set(owner.environmentId, owner);
     connect(owner);

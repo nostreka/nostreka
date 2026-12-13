@@ -1,0 +1,12 @@
+diff --git a/toolkit/mozapps/update/updater/moz.build b/toolkit/mozapps/update/updater/moz.build
+--- a/toolkit/mozapps/update/updater/moz.build
++++ b/toolkit/mozapps/update/updater/moz.build
+@@ -110,4 +110,7 @@
+-if CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
++if CONFIG["MOZ_UPDATE_CHANNEL"] == "nostreka":
++    primary_cert.inputs += ["nostreka.der"]
++    secondary_cert.inputs += ["nostreka.der"]
++elif CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
+     primary_cert.inputs += ["release_primary.der"]
+     secondary_cert.inputs += ["release_secondary.der"]
+ elif CONFIG["MOZ_UPDATE_CHANNEL"] in (

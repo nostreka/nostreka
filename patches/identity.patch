@@ -1,8 +1,8 @@
 diff --git a/configs/common/mozconfig b/configs/common/mozconfig
-index bf9a206..56ff757 100644
+index bf9a206..2ad2a21 100644
 --- a/configs/common/mozconfig
 +++ b/configs/common/mozconfig
-@@ -4,24 +4,25 @@
+@@ -4,24 +4,29 @@
  
  # Browser branding
  ac_add_options --with-app-name=${binName}
@@ -14,7 +14,11 @@ index bf9a206..56ff757 100644
  
 -export MOZ_APP_BASENAME=Zen
 +export MOZ_APP_BASENAME=Nostreka
-+ac_add_options --disable-updater
++if test -n "$NOSTREKA_UPDATE_HOST"; then
++    ac_add_options --enable-updater
++else
++    ac_add_options --disable-updater
++fi
  export MOZ_BRANDING_DIRECTORY=${brandingDir}
  export MOZ_OFFICIAL_BRANDING_DIRECTORY=${brandingDir}
  
@@ -47,10 +51,15 @@ index 7d29c02..f1dbf01 100644
        }
      },
 diff --git a/package.json b/package.json
-index 87f1772..a1a362a 100644
+index 87f1772..e166237 100644
 --- a/package.json
 +++ b/package.json
-@@ -11,6 +11,8 @@
+@@ -7,10 +7,13 @@
+   },
+   "type": "module",
+   "scripts": {
++    "prebuild": "node nostreka/updates.mjs",
+     "build": "surfer build",
      "build:ui": "surfer build --ui",
      "start": "cd engine && python3 ./mach run --noprofile",
      "start:bloat": "XPCOM_MEM_BLOAT_LOG=1 npm start",
@@ -59,7 +68,7 @@ index 87f1772..a1a362a 100644
      "import": "npm run ffprefs && npm run import:dumps && surfer import",
      "import:dumps": "python3 scripts/update_service_dumps.py",
      "export": "surfer export",
-@@ -58,6 +60,8 @@
+@@ -58,6 +61,8 @@
      "globals": "^16.3.0",
      "husky": "^9.1.7",
      "lint-staged": "^15.3.0",
@@ -100,7 +109,7 @@ index 653e473..50b0c08 100644
       option(
           "--with-user-appdir",
 diff --git a/surfer.json b/surfer.json
-index 62d8923..d038878 100644
+index 62d8923..b467bde 100644
 --- a/surfer.json
 +++ b/surfer.json
 @@ -1,13 +1,11 @@
@@ -122,7 +131,8 @@ index 62d8923..d038878 100644
    },
    "buildOptions": {
      "generateBranding": true
-@@ -46,4 +44,16 @@
+@@ -45,6 +43,18 @@
+           "repo": "zen-browser/desktop"
          }
        }
 +    },
@@ -139,10 +149,12 @@ index 62d8923..d038878 100644
 +      }
      }
    },
-@@ -54,4 +64,4 @@
+   "license": {
+@@ -53,5 +63,5 @@
+     ],
      "licenseType": "MPL-2.0"
    },
 -  "updateHostname": "updates.zen-browser.app"
-+  "updateHostname": "updates.invalid"
++  "updateHostname": "${NOSTREKA_UPDATE_HOST:-updates.invalid}"
  }
 \ No newline at end of file

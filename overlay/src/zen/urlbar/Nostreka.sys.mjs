@@ -42,14 +42,9 @@ const previousDocuments = new WeakSet();
 const bridges = new Map();
 
 function ownerOf(view) {
+  // Only a new local draft can predate its host's first handshake.
+  if (view?.sealedDraft && !view.environmentId && host.enabled) return host;
   return view && hostFor(view.environmentId);
-}
-
-function hasHost() {
-  // A known local title must not turn into a web search on disconnect.
-  return allHosts().some(
-    (owner) => owner.ready || owner.threads.size || owner.projects.size || owner.files.length
-  );
 }
 
 function route(owner, threadId) {
@@ -160,6 +155,19 @@ export function bindReference(id, ref) {
     if (!win.gBrowser.isTab(tab)) continue;
     if (!viewFor(tab)) remember(tab, { ...ref });
     restore(tab);
+  }
+}
+
+// A restart with different data or project directories leaves a copyable draft.
+function initialProject(view, owner) {
+  let target;
+  try {
+    target = readLocal(view.sealedDraft).target;
+  } catch {
+    return; // A locked profile is handled by the offline notice.
+  }
+  if (target?.location === (owner.home || owner.origin) && target.folder === owner.project) {
+    return projectFor(owner, target.space);
   }
 }
 
@@ -352,7 +360,13 @@ function authorized(context, principal, owner) {
   }
   const tab = win.gBrowser.getTabForBrowser(browser);
   const view = tab && viewFor(tab);
-  if (!view || view.attachmentId || ownerOf(view) !== owner || tab.closing) {
+  if (
+    !view?.environmentId ||
+    view.attachmentId ||
+    missingDraftProject(view, owner) ||
+    ownerOf(view) !== owner ||
+    tab.closing
+  ) {
     return false;
   }
   const url = new URL(current.documentURI.spec);
@@ -416,10 +430,14 @@ function receive(owner, message, context) {
       delete view.retrying;
       updateAddress(browser.ownerDocument.defaultView);
       if (!view.threadId && view.projectId && !missingDraftProject(view, owner)) {
-        const draft = view.sealedDraft ? readLocal(view.sealedDraft) : view.draft;
+        const {
+          text = "",
+          quote,
+          source,
+        } = (view.sealedDraft ? readLocal(view.sealedDraft) : view.draft) || {};
         bridges
           .get(owner)
-          .send({ type: "draft", projectId: view.projectId, text: "", ...draft }, context);
+          .send({ type: "draft", projectId: view.projectId, text, quote, source }, context);
         delete view.draft;
       }
       break;
@@ -637,8 +655,16 @@ function restore(tab, reconnect) {
     view = JSON.parse(saved);
     remember(tab, view);
   }
-  mark(tab);
   const owner = ownerOf(view);
+  if (owner?.ready && view.sealedDraft && !view.projectId) {
+    const project = initialProject(view, owner);
+    if (project) {
+      view.environmentId = owner.environmentId;
+      view.projectId = project.id;
+      remember(tab, view);
+    }
+  }
+  mark(tab);
   if (!owner?.ready || (reconnect && owner !== reconnect) || missingDraftProject(view, owner)) {
     return;
   }
@@ -793,15 +819,18 @@ async function openDraft(win, text = "", selection = {}) {
   const owner = defaultHost();
   if (!owner || owner.denied) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
-  let projectId = projectFor(owner, win.gZenWorkspaces.activeWorkspace)?.id;
-  if (!projectId && (!owner.ready || owner !== host)) return openConnect(win, true);
+  const space = win.gZenWorkspaces.activeWorkspace;
+  let projectId = projectFor(owner, space)?.id;
   if (!owner.ready) {
-    // Keep an unsent paste bound to this host and project even through a browser restart.
-    const sealedDraft = protectLocal({ text, ...selection });
+    const target = projectId
+      ? undefined
+      : { space, location: owner.home || owner.origin, folder: owner.project };
+    const sealedDraft = protectLocal({ text, ...selection, target });
     const tab = win.gZenUIManager.openAndChangeToTab(placeholder);
     remember(tab, { environmentId: owner.environmentId, projectId, sealedDraft });
     return;
   }
+  if (!projectId && owner !== host) return openConnect(win, true);
   projectId ??= await projectForFolder(owner, host.project);
   const tab = win.gZenUIManager.openAndChangeToTab(owner.origin + "/?nostreka=1");
   remember(tab, {
@@ -1250,7 +1279,7 @@ function addDraftShortcuts(win) {
     (event) => {
       if (
         !editing(event) ||
-        (!hasHost() && !bar.value.startsWith(threadsFilter)) ||
+        (!allHosts().length && !bar.value.startsWith(threadsFilter)) ||
         event.isComposing ||
         event.key !== "Enter" ||
         event.altKey ||
@@ -1262,7 +1291,7 @@ function addDraftShortcuts(win) {
         return;
       }
       const text = bar.value.trim();
-      if (!hasHost()) {
+      if (!allHosts().length) {
         event.preventDefault();
         event.stopPropagation();
         return;
@@ -1433,7 +1462,7 @@ function localMatches(query, win) {
 
 export function isConversationQuery(context, win) {
   return (
-    ((windows.has(win) && (hasHost() || context.searchString.startsWith(threadsFilter))) ||
+    ((windows.has(win) && (allHosts().length || context.searchString.startsWith(threadsFilter))) ||
       (!context.searchString && suggestImport())) &&
     win &&
     !context.isPrivate &&
@@ -1470,7 +1499,7 @@ export function conversationActions(query, win) {
     return [];
   }
   const setup = !query.trim() && suggestImport() ? [importAction, connectAction] : [];
-  if (!hasHost() || !windows.has(win)) {
+  if (!allHosts().length || !windows.has(win)) {
     return setup;
   }
   const matches = localMatches(query, win);

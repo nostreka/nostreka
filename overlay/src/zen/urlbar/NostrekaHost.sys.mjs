@@ -34,6 +34,7 @@ export const host = {
   origin: "",
   environmentId: "",
   files: [],
+  home,
   project,
   filesPath: home && PathUtils.join(home, "files"),
 };

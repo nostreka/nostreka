@@ -215,3 +215,75 @@
     opacity: 0;
   }
 }
+
+zen-library [data-section="files"] .zen-library-tab-icon-image {
+  width: var(--zen-library-sprite-size);
+  background-image: url("chrome://browser/skin/zen-icons/folder.svg");
+  fill: var(--zen-accent-button-color);
+  animation: none !important;
+}
+
+nostreka-files {
+  & .zen-library-filter-options {
+    padding-block: 4px 12px;
+  }
+  & .nostreka-file {
+    display: flex;
+    align-items: center;
+    border-radius: var(--zen-library-radius);
+    &:hover,
+    &:focus-within {
+      background: var(--zen-library-pill-bg);
+    }
+  }
+  & .nostreka-file-open,
+  & .nostreka-file-more,
+  & .nostreka-file-links > button {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    text-align: start;
+    min-width: 0;
+    padding: 10px 8px;
+    border-radius: var(--zen-library-radius);
+  }
+  & .nostreka-file-open {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    & > span {
+      min-width: 0;
+    }
+    & small {
+      margin-top: 3px;
+      opacity: 0.7;
+    }
+  }
+  & .nostreka-file-open :is(strong, small),
+  & .nostreka-file-links > button {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & .nostreka-file img {
+    -moz-context-properties: fill;
+    fill: currentColor;
+    width: 16px;
+    height: 16px;
+  }
+  & .nostreka-file-more:is(:hover, [aria-expanded="true"]),
+  & .nostreka-file-links > button:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  & .nostreka-file-links {
+    margin: 0 0 8px 15px;
+    padding-inline-start: 10px;
+    border-inline-start: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    & > button {
+      width: 100%;
+      padding-block: 7px;
+    }
+  }
+}

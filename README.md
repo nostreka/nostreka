@@ -20,7 +20,7 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 - Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and send it to Codex in Supervised mode.
 - Ask the agent to use the browser. Its pages appear under the conversation in an isolated session. To [share a tab](HOST.md#browse-with-an-agent) you already have open, right-click the tab and choose **Share with agent**.
 - Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.
-- Open an interactive HTML result beside the source in Split View. Search by title for the latest version or open an earlier one from the message that produced it.
+- Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.
 
 ## Development status
 

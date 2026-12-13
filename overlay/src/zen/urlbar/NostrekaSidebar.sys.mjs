@@ -89,9 +89,22 @@ function clean(id, record, allowLocal = false) {
       !/url\(|[<>]|(?:file|resource|chrome|data|https?):/i.test(JSON.stringify(d.theme))
         ? d.theme
         : null;
+    const files = Array.isArray(d.nostrekaFiles)
+      ? d.nostrekaFiles.filter(
+          (key) =>
+            typeof key === "string" && /^[a-z0-9_-]{1,128}\/[a-z0-9_-]{1,256}-html$/i.test(key)
+        )
+      : [];
     return {
       kind,
-      data: { uuid: id, name: text(d.name), icon: icon(d.icon), theme, children: ids(d.children) },
+      data: {
+        uuid: id,
+        name: text(d.name),
+        icon: icon(d.icon),
+        theme,
+        children: ids(d.children),
+        ...(files.length ? { nostrekaFiles: [...new Set(files)] } : {}),
+      },
     };
   }
   if (kind === "folder" && workspaceUuid && !d.live) {
@@ -220,6 +233,9 @@ export function project(source, { references, importing = false }) {
       if (!importing) {
         for (const pref of preferences) d[pref] = Services.prefs.getBoolPref(pref, false);
       }
+    }
+    if (record.kind === "space" && !importing) {
+      record.data.nostrekaFiles = source.spaces.find((space) => space.uuid === id)?.nostrekaFiles;
     }
     const ref = references?.get(id);
     if (ref) record.data[ref.attachmentId ? "file" : "thread"] = ref;

@@ -1,5 +1,5 @@
 diff --git a/src/zen/sync/ZenSpacesSyncApplier.sys.mjs b/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
-index e35f351..e7a89d7 100644
+index e35f351..38d42fa 100644
 --- a/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
 +++ b/src/zen/sync/ZenSpacesSyncApplier.sys.mjs
 @@ -68,7 +68,7 @@ class nsZenSpacesSyncApplier {
@@ -64,17 +64,33 @@ index e35f351..e7a89d7 100644
      if (!spaces.length) {
        return;
      }
-@@ -331,6 +334,9 @@ class nsZenSpacesSyncApplier {
+@@ -331,6 +334,16 @@ class nsZenSpacesSyncApplier {
          // only propagate (and especially repaint) when its own fields did.
          const index = list.findIndex(s => s.uuid === data.uuid);
          const current = index === -1 ? null : list[index];
-+        if (connect && current) {
-+          fields.containerTabId = current.containerTabId ?? 0;
++        if (connect) {
++          fields.nostrekaFiles = data.nostrekaFiles ?? [];
++          if (current) {
++            fields.containerTabId = current.containerTabId ?? 0;
++          }
 +        }
++        const filesChanged =
++          connect &&
++          canonicalJSON(current?.nostrekaFiles ?? []) !==
++            canonicalJSON(fields.nostrekaFiles);
          const visualChanged =
            !current ||
            (current.name ?? "") !== fields.name ||
-@@ -372,7 +378,7 @@ class nsZenSpacesSyncApplier {
+@@ -349,7 +362,7 @@ class nsZenSpacesSyncApplier {
+         if (!current) {
+           list.push(fields);
+           changed = true;
+-        } else if (visualChanged || containerChanged) {
++        } else if (visualChanged || containerChanged || filesChanged) {
+           list[index] = { ...current, ...fields };
+           changed = true;
+         }
+@@ -372,7 +385,7 @@ class nsZenSpacesSyncApplier {
      }
    }
  
@@ -83,7 +99,7 @@ index e35f351..e7a89d7 100644
      for (const { key: uuid, record } of removals) {
        try {
          const spaces = win.gZenWorkspaces.getWorkspaces();
-@@ -383,7 +389,10 @@ class nsZenSpacesSyncApplier {
+@@ -383,7 +396,10 @@ class nsZenSpacesSyncApplier {
            // Never delete the last space; the local copy revives it remotely.
            continue;
          }
@@ -95,7 +111,7 @@ index e35f351..e7a89d7 100644
            continue;
          }
          await win.gZenWorkspaces.removeWorkspace(uuid);
-@@ -519,13 +528,19 @@ class nsZenSpacesSyncApplier {
+@@ -519,13 +535,19 @@ class nsZenSpacesSyncApplier {
      }
    }
  

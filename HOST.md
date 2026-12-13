@@ -8,7 +8,13 @@ Press Ctrl+T or ⌘T and then Enter to review an empty draft. A new draft shows 
 
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. Run `codex login` there if needed, then select **Check again** in the draft. Seszat uses the existing CLI sign-in. The host checks the launcher's PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. No message is sent until you choose Send.
 
-While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again. A result opens in a separate sandboxed page. Search by title for the latest saved version. The message that created a version always links to that version.
+While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again.
+
+## Find a saved result
+
+An interactive HTML result opens in a sandboxed page. Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.
+
+Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another Space adds a reference to the same document there. You can pin the tab in either Space.
 
 ## React to a message
 

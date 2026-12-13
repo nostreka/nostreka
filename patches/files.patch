@@ -1,0 +1,48 @@
+diff --git a/locales/en-US/browser/browser/zen-library.ftl b/locales/en-US/browser/browser/zen-library.ftl
+index f9f7496..7ba83c2 100644
+--- a/locales/en-US/browser/browser/zen-library.ftl
++++ b/locales/en-US/browser/browser/zen-library.ftl
+@@ -17,6 +17,10 @@ library-tab-remove-button =
+ library-tab-restore-button =
+     .title = Put this tab back
+ 
++library-files-section-title = Files
++library-files-search =
++    .placeholder = Search files…
++    .aria-label = Search files
+ library-history-section-title = History
+ library-downloads-section-title = Downloads
+ library-boosts-section-title = Boosts
+diff --git a/src/zen/library/ZenLibrary.mjs b/src/zen/library/ZenLibrary.mjs
+index 1d94375..fecd953 100644
+--- a/src/zen/library/ZenLibrary.mjs
++++ b/src/zen/library/ZenLibrary.mjs
+@@ -18,6 +18,7 @@ let lazy = {};
+ ChromeUtils.defineESModuleGetters(
+   lazy,
+   {
++    NostrekaFiles: "moz-src:///zen/library/sections/NostrekaFiles.mjs",
+     ZenLibraryHistorySection:
+       "moz-src:///zen/library/sections/ZenLibraryHistorySection.mjs",
+     ZenLibraryDownloadsSection:
+@@ -100,7 +101,7 @@ export class ZenLibrary extends MozLitElement {
+     super();
+     this.zenLibrarySections = {
+       ...(!window.gZenWorkspaces.privateWindowOrDisabled
+-        ? { "space-routing": lazy.ZenLibrarySpaceRoutingSection }
++        ? { files: lazy.NostrekaFiles, "space-routing": lazy.ZenLibrarySpaceRoutingSection }
+         : {}),
+       media: lazy.ZenLibraryMediaSection,
+       downloads: lazy.ZenLibraryDownloadsSection,
+diff --git a/src/zen/library/moz.build b/src/zen/library/moz.build
+index 25e2efd..5b84939 100644
+--- a/src/zen/library/moz.build
++++ b/src/zen/library/moz.build
+@@ -3,6 +3,7 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ MOZ_SRC_FILES += [
++  "sections/NostrekaFiles.mjs",
+   "sections/ZenLibraryBoostsSection.mjs",
+   "sections/ZenLibraryDownloadsSection.mjs",
+   "sections/ZenLibraryHistorySection.mjs",

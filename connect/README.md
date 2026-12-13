@@ -29,6 +29,8 @@ Connect synchronizes Spaces, regular folders, Essentials, pinned and ordinary we
 
 A conversation tab contains only its environment ID, thread ID and position in the strip. Each computer needs its own permission to open the thread. An unpaired host shows a placeholder. An unreachable host reconnects in place. The host must confirm settlement before another computer closes the tab.
 
+A Space remembers references to saved HTML results. Each reference contains a host ID and the ID of the first revision. An open result tab points to the specific revision it displays. File names, contents and the version list come from the original host using the receiving computer’s own session.
+
 Cookies, passwords, private windows, local files, browsing history, scroll positions, form contents, unsent drafts, container tabs and conversation sessions stay on their original computer. Connect skips loopback pages and URLs with embedded credentials.
 
 ## Trust and recovery

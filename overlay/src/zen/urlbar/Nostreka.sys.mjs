@@ -412,7 +412,7 @@ function receive(owner, message, context) {
       break;
     case "open-result":
       if (view.threadId && typeof message.attachmentId === "string") {
-        openResult(browser.ownerDocument.defaultView, message.attachmentId, owner, view).catch(
+        openResult(browser.ownerDocument.defaultView, message.attachmentId, owner, { view }).catch(
           unavailable
         );
       }
@@ -452,6 +452,7 @@ function disconnected(owner) {
   for (const win of windows) {
     tabs(win).forEach(mark);
     updateAddress(win);
+    win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
 
@@ -653,27 +654,84 @@ function authorizedFile(context, url, owner) {
   );
 }
 
+function fileKey(owner, file) {
+  return owner.environmentId + "/" + file.versions[0];
+}
+
+// The first attachment identifies a document even after it gains new revisions.
+// Only this reference belongs in a Space. The file stays on its original host.
+function fileInSpace(win, spaceId, owner, file) {
+  const space = win.gZenWorkspaces.getWorkspaceFromId(spaceId);
+  if (!space) return;
+  const keys = space.nostrekaFiles || [];
+  const key = fileKey(owner, file);
+  if (keys.includes(key)) return;
+  win.gZenWorkspaces.saveWorkspace({ ...space, nostrekaFiles: [...keys, key] });
+  sync.changed();
+}
+
+export function libraryFiles(win, all) {
+  if (!windows.has(win)) return [];
+  const current = new Set(win.gZenWorkspaces.getActiveWorkspace()?.nostrekaFiles);
+  const result = [];
+  for (const owner of allHosts()) {
+    for (const file of owner.files) {
+      const key = fileKey(owner, file);
+      if (!all && !current.has(key)) continue;
+      const thread = owner.threads.get(file.threadId);
+      result.push({
+        key,
+        title: file.title,
+        host: owner.name,
+        offline: !owner.ready,
+        versions: file.versions.length,
+        conversation: thread?.title,
+        open: (revision) =>
+          openResult(win, file.versions[revision ? revision - 1 : 0], owner, {
+            latest: !revision,
+          }).catch(unavailable),
+        openThread: () => openThread(win, owner, file.threadId).catch(unavailable),
+      });
+    }
+  }
+  return result.reverse();
+}
+
 async function refreshFiles(owner, reconnect = false) {
-  await readFiles(owner);
+  const files = await readFiles(owner);
   for (const win of windows) {
+    const byThread = new Map();
     for (const tab of tabs(win)) {
       const view = viewFor(tab);
-      if (view?.attachmentId && ownerOf(view) === owner)
-        restore(tab, reconnect ? owner : undefined);
+      if (ownerOf(view) !== owner) continue;
+      if (view?.threadId) byThread.set(view.threadId, tab.getAttribute("zen-workspace-id"));
+      if (view?.attachmentId) restore(tab, reconnect ? owner : undefined);
     }
+    for (const file of files) {
+      const id = byThread.get(file.threadId);
+      if (id) fileInSpace(win, id, owner, file);
+    }
+    win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
 
-async function openResult(win, id, owner, view) {
+async function openResult(win, id, owner, { view, latest = false } = {}) {
   const files = await readFiles(owner);
   const file = files.find(
     (item) => item.versions.includes(id) && (!view || view.threadId === item.threadId)
   );
-  const url = fileURL(owner, id);
-  if (!file || !url || !windows.has(win)) return unavailable();
+  if (!file || !windows.has(win)) return unavailable();
+  if (latest) id = file.versions.at(-1);
+  if (!fileURL(owner, id)) return unavailable();
+  const space = win.gZenWorkspaces.activeWorkspace;
+  fileInSpace(win, space, owner, file);
   const existing = tabs(win).find((tab) => {
     const other = viewFor(tab);
-    return other?.attachmentId === id && ownerOf(other) === owner;
+    return (
+      other?.attachmentId === id &&
+      ownerOf(other) === owner &&
+      (tab.hasAttribute("zen-essential") || tab.getAttribute("zen-workspace-id") === space)
+    );
   });
   if (existing) return focusTab(win, existing);
   const source =
@@ -1053,7 +1111,7 @@ function localMatches(query, win) {
             owner,
             command: (window) =>
               owner.ready
-                ? openResult(window, file.versions.at(-1), owner).catch(unavailable)
+                ? openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable)
                 : openConnect(window, true),
             extraPayload: {
               prettyName:
@@ -1156,6 +1214,15 @@ export function conversationActions(query, win) {
       },
       extraPayload: { prettyName: "Active, Settled & Archived" },
     });
+    const library = win.document.querySelector("zen-library")?.constructor;
+    if (library?.isAvailable && !win.gZenWorkspaces.privateWindowOrDisabled) {
+      actions.push({
+        label: "Files",
+        icon: "chrome://browser/skin/zen-icons/folder.svg",
+        command: () => library.toggle("files"),
+        extraPayload: { prettyName: win.gZenWorkspaces.getActiveWorkspace()?.name || "This Space" },
+      });
+    }
   }
   return actions.concat(setup, matches).slice(0, 6);
 }

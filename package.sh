@@ -3,6 +3,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+case "${1-}" in
+  ""|--mar) ;;
+  *) echo "Usage: ./package.sh [--mar]" >&2; exit 2 ;;
+esac
 zen=$(cat zen.rev)
 engine="$PWD/build/zen-$zen/engine"
 dist="$engine/obj-nostreka/dist/nostreka"
@@ -68,6 +72,9 @@ if [[ $key == darwin-* ]]; then
 else
   file="nostreka-$version-$key.tar.gz"
   tar -czf "$stage/$file" -C "$stage/image" nostreka
+fi
+if [[ ${1-} == --mar ]]; then
+  ./updates/make-mar.sh "$engine" "$stage/image/${resources%%/*}" "$out"
 fi
 mv "$stage/$file" "$out/$file"
 cd "$out"

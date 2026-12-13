@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.sys.mjs";
+import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
+import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
+import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { sharedReference } from "./Nostreka.sys.mjs";
+import { host, allHosts } from "./NostrekaHost.sys.mjs";
+
+ChromeUtils.registerWindowActor("NostrekaPage", {
+  parent: { esModuleURI: "resource:///modules/NostrekaBrowser.sys.mjs" },
+  child: { esModuleURI: "resource:///modules/NostrekaPageChild.sys.mjs" },
+  matches: ["http://*/*", "https://*/*"],
+  safeForUntrustedWebProcess: true,
+});
+
+// Only the parent process assigns tab ids. Neither sync nor session restore can
+// create a grant. A document can relinquish its own grant, never acquire one.
+const pages = new Map();
+const requests = new Map();
+const byTab = new WeakMap();
+const profiles = new Map();
+const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
+const isWeb = (uri) =>
+  uri &&
+  (uri.scheme === "http" || uri.scheme === "https") &&
+  !uri.userPass &&
+  !allHosts().some((o) => o.origin === uri.prePath);
+const tabsIn = (win) => win.gZenWorkspaces?.allStoredTabs || [];
+const threadOf = (tab) => {
+  const ref = tab && sharedReference(tab);
+  return ref && ref.environmentId === host.environmentId ? ref.threadId : undefined;
+};
+const live = (item) =>
+  host.ready &&
+  item?.parent.isConnected &&
+  !item.parent.closing &&
+  item.tab.isConnected &&
+  !item.tab.closing &&
+  pages.get(item.id) === item &&
+  threadOf(item.parent) === item.threadId &&
+  item.tab.userContextId === item.container;
+const failure = (tag = "PreviewAutomationControlInterruptedError") => {
+  throw Object.assign(new Error("Page unavailable"), { tag });
+};
+
+export class NostrekaPageParent extends JSWindowActorParent {
+  receiveMessage({ name, data }) {
+    if (name !== "TakeBack") return;
+    const item = pages.get(data?.id);
+    if (item?.actor === this) release(item);
+  }
+}
+
+function findParent(threadId) {
+  for (const win of BrowserWindowTracker.orderedWindows) {
+    if (win.closed || PrivateBrowsingUtils.isWindowPrivate(win)) continue;
+    const parent = tabsIn(win).find((tab) => !tab.closing && threadOf(tab) === threadId);
+    if (parent) return parent;
+  }
+  return null;
+}
+
+function newURL(input) {
+  let raw = input.url || input.target?.url;
+  if (input.target?.kind === "environment-port") {
+    const { port, path = "" } = input.target;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) failure();
+    raw = "http://127.0.0.1:" + port + "/" + path.replace(/^\/+/, "");
+  }
+  if (!raw) return null;
+  if (typeof raw !== "string" || /[\s\\]/.test(raw)) failure();
+  if (
+    /^[a-z][\w+.-]*:/i.test(raw) &&
+    !/^https?:\/\//i.test(raw) &&
+    !/^[\w.-]+:\d+(?:\/|$)/.test(raw)
+  )
+    failure();
+  if (!/^[a-z][\w+.-]*:\/\//i.test(raw))
+    raw = (/^(?:127\.|localhost[:/]|\[::1\])/.test(raw) ? "http://" : "https://") + raw;
+  const uri = Services.io.newURI(raw);
+  if (!isWeb(uri)) failure();
+  return uri;
+}
+
+function containerFor(threadId) {
+  let container = profiles.get(threadId);
+  // Never pick a container by name. An existing user container may have the same label.
+  if (!container || !ContextualIdentityService.getPublicIdentityFromId(container)) {
+    container = ContextualIdentityService.create(
+      "Agent · " + threadId.slice(0, 8),
+      "fingerprint",
+      "turquoise"
+    ).userContextId;
+    profiles.set(threadId, container);
+  }
+  return container;
+}
+
+function notice(tab, text, buttons) {
+  const doc = tab.ownerDocument;
+  const node = (tag) => doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const bar = node("div");
+  bar.className = "nostreka-agent-bar";
+  const label = node("span");
+  label.textContent = text;
+  label.title = text;
+  label.dir = "auto";
+  bar.append(label);
+  for (const [name, handler] of buttons) {
+    const button = node("button");
+    button.textContent = name;
+    button.addEventListener("click", handler);
+    bar.append(button);
+  }
+  tab.linkedBrowser.parentNode.before(bar);
+  return bar;
+}
+
+function release(item, closing = false) {
+  if (!pages.delete(item.id)) return;
+  const { tab, actor } = item;
+  byTab.delete(tab);
+  if (item.isolated && !closing && profiles.get(item.threadId) === item.container) {
+    // A user keeping this session must not silently share their next login.
+    profiles.delete(item.threadId);
+    for (const other of pages.values()) {
+      if (other.container === item.container) release(other);
+    }
+  }
+  item.bar.remove();
+  tab.removeAttribute("nostreka-access");
+  tab.removeAttribute("nostreka-child");
+  tab.removeAttribute("nostreka-collapsed");
+  tab.removeAttribute("aria-description");
+  try {
+    actor?.sendAsyncMessage("Stop", { id: item.id });
+  } catch {
+    /* The document has gone. */
+  }
+}
+
+function grant(parent, tab, control, isolated = false, session) {
+  const threadId = threadOf(parent);
+  if (!threadId || !host.ready || !tab.linkedPanel || byTab.has(tab) || requests.has(threadId))
+    failure();
+  const container = tab.userContextId;
+  const item = { id: uuid(), parent, tab, container, threadId, control, isolated, session };
+  const title = host.threads.get(threadId).title;
+  const text = (control ? "Controlled by " : "Visible to ") + title;
+  item.bar = notice(tab, text, [[isolated ? "Take over" : "Stop sharing", () => release(item)]]);
+  tab.setAttribute("nostreka-access", control ? "control" : "watch");
+  tab.setAttribute("aria-description", text);
+  byTab.set(tab, item);
+  pages.set(item.id, item);
+  return item;
+}
+
+function openChild(parent, request, uri, isolated, control) {
+  const { threadId, agentSessionId } = request;
+  if (!host.ready || threadOf(parent) !== threadId || !parent.isConnected || parent.closing)
+    failure();
+  const win = parent.ownerDocument.defaultView;
+  const gb = win.gBrowser;
+  const userContextId = isolated ? containerFor(threadId) : 0;
+  const triggeringPrincipal = Services.scriptSecurityManager.createNullPrincipal({ userContextId });
+  const space = parent.getAttribute("zen-workspace-id");
+  const tab = gb.addTab("about:blank", {
+    userContextId,
+    triggeringPrincipal,
+    zenWorkspaceId: space,
+    skipRoute: true,
+    inBackground: true,
+    skipAnimation: true,
+    ownerTab: parent,
+  });
+  if (!tab || tab.userContextId !== userContextId) {
+    if (tab) gb.removeTab(tab, { animate: false });
+    failure();
+  }
+  const sibling = Array.from(pages.values())
+    .reverse()
+    .find((p) => p.parent === parent && p.tab.hasAttribute("nostreka-child"));
+  if (!parent.pinned) gb.moveTabAfter(tab, sibling?.tab || parent);
+  const item = grant(parent, tab, control, isolated, agentSessionId);
+  tab.setAttribute("nostreka-child", "true");
+  if (uri) navigate(item, uri);
+  if (request.input.open !== false && gb.selectedTab === parent) gb.selectedTab = tab;
+  return item;
+}
+
+function navigate(item, uri) {
+  if (!uri || !live(item)) failure();
+  item.origin = uri.prePath;
+  item.navigating = true;
+  item.tab.linkedBrowser.loadURI(uri, {
+    triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({
+      userContextId: item.container,
+    }),
+    loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL,
+  });
+}
+
+function ask(parent, request, uri) {
+  const { threadId, timeoutMs } = request;
+  if (!uri || requests.has(threadId) || !parent.linkedPanel || parent.hasAttribute("pending"))
+    failure();
+  return new Promise((resolve) => {
+    const finish = (control) => {
+      if (!requests.delete(threadId)) return;
+      parent.removeAttribute("nostreka-request");
+      bar.remove();
+      clearTimeout(timer);
+      resolve(control);
+    };
+    const bar = notice(
+      parent,
+      `Open ${uri.prePath} in your profile for ${host.threads.get(threadId).title}?`,
+      [
+        ["Decline", () => finish(null)],
+        ["Let agent watch", () => finish(false)],
+        ["Give control", () => finish(true)],
+      ]
+    );
+    bar.querySelector("span").title = uri.spec;
+    bar.querySelectorAll("button")[1].title = "Read the visible page while you use it";
+    bar.lastChild.title = "Let the agent read and interact with this tab";
+    parent.setAttribute("nostreka-request", "true");
+    const timer = setTimeout(() => finish(null), Math.max(1, timeoutMs - 500));
+    requests.set(threadId, () => finish(null));
+  });
+}
+
+function visibleURL(item, uri) {
+  if (!isWeb(uri)) return null;
+  if (item.isolated) return uri.spec;
+  return uri.prePath === item.origin ? uri.prePath + uri.filePath : null;
+}
+
+function describe(item, session) {
+  const { tab, id, control } = item;
+  const browser = tab.linkedBrowser;
+  const uri = browser.currentURI;
+  const ownedByCaller = control && (!item.session || item.session === session);
+  return {
+    tabId: id,
+    url: visibleURL(item, uri),
+    owner: control ? "agent" : "human",
+    ownedByCaller,
+    visible:
+      tab.selected ||
+      (!!tab.splitView &&
+        !!tab.group &&
+        tab.group === tab.ownerDocument.defaultView.gBrowser.selectedTab.group),
+  };
+}
+
+function status(item, list, session) {
+  const browser = item?.tab.linkedBrowser;
+  const active = item && describe(item, session);
+  return {
+    available: true,
+    visible: active?.visible ?? false,
+    tabId: active?.tabId ?? null,
+    url: active?.url ?? null,
+    title: active?.url ? browser.contentTitle : null,
+    loading: !!(item?.navigating || browser?.webProgress?.isLoadingDocument),
+    ...(active && {
+      control: { owner: active.owner, ownedByCaller: active.ownedByCaller, generation: 1 },
+    }),
+    tabs: list.filter(live).map((row) => describe(row, session)),
+  };
+}
+// Each navigation starts with no document authority. Shared tabs are bound
+// to the chosen site. The actor also stops input on the first real user event.
+function bind(item) {
+  const browser = item.tab.linkedBrowser;
+  const current = browser.browsingContext?.currentWindowGlobal;
+  const principal = current?.documentPrincipal;
+  if (
+    !live(item) ||
+    item.navigating ||
+    !principal?.isContentPrincipal ||
+    current.isInProcess ||
+    principal.originAttributes.userContextId !== item.container ||
+    principal.originAttributes.privateBrowsingId ||
+    !isWeb(current.documentURI) ||
+    principal.originNoSuffix !== current.documentURI.prePath ||
+    (!item.isolated && item.origin !== principal.originNoSuffix)
+  )
+    failure();
+  const actor = current.getActor("NostrekaPage");
+  if (item.actor !== actor) {
+    item.actor = actor;
+    item.bound = actor.sendQuery("Grant", { id: item.id, control: item.control });
+  }
+  return item.bound;
+}
+
+async function snapshot(item, actor, input) {
+  const browser = item.tab.linkedBrowser;
+  const state = await actor.sendQuery("snapshot", { id: item.id });
+  if (!state || !live(item) || item.actor !== actor) failure();
+  const { width, height } = browser.getBoundingClientRect();
+  let screenshot = { width: Math.round(width), height: Math.round(height) };
+  if (input.pixelsRequired !== false) {
+    if (!item.isolated) failure();
+    const bitmap = await actor.manager.drawSnapshot(
+      null,
+      Math.min(1, 1280 / Math.max(1, width)),
+      "white"
+    );
+    try {
+      const canvas = browser.ownerDocument.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "canvas"
+      );
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      screenshot = {
+        width: canvas.width,
+        height: canvas.height,
+        mimeType: "image/png",
+        data: canvas.toDataURL("image/png").split(",")[1],
+      };
+    } finally {
+      bitmap.close();
+    }
+  }
+  if (!live(item) || item.actor !== actor || !actor.manager.isCurrentGlobal) failure();
+  return {
+    url: visibleURL(item, browser.currentURI),
+    title: browser.contentTitle || "",
+    loading: browser.webProgress.isLoadingDocument,
+    ...state,
+    screenshot,
+    consoleEntries: [],
+    networkEntries: [],
+    actionTimeline: [],
+  };
+}
+
+async function loaded(item, deadline) {
+  // A load starts asynchronously. Wait for onLocationChange even if Gecko
+  // has not yet marked this tab as loading, then let the document settle.
+  while (
+    live(item) &&
+    Date.now() < deadline &&
+    (item.navigating || item.tab.linkedBrowser.webProgress.isLoadingDocument)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 70));
+  }
+  if (!live(item)) failure();
+}
+
+export async function browserRequest(request) {
+  const { threadId, agentSessionId, tabId, tabIdExplicit, operation, input } = request;
+  const thread = host.threads.get(threadId);
+  const parent = findParent(threadId);
+  if (!host.ready || !thread || !parent || thread.settledAt || thread.archivedAt || !agentSessionId)
+    failure();
+  const list = Array.from(pages.values()).filter(
+    (p) => p.threadId === threadId && (!p.session || p.session === agentSessionId) && live(p)
+  );
+  let item = tabId ? list.find((p) => p.id === tabId) : list.at(-1);
+  if (!item && tabIdExplicit) failure("PreviewAutomationTabNotFoundError");
+  if (operation === "status") return status(item, list, agentSessionId);
+  const deadline = Date.now() + request.timeoutMs - 250;
+  if (operation === "open") {
+    if (input.profileId && !["agent", "shared"].includes(input.profileId)) failure();
+    const uri = newURL(input);
+    const shared = input.profileId === "shared";
+    if (!item || shared || !item.isolated || input.reuseExistingTab === false) {
+      if (list.length >= 12 || pages.size >= 36) failure();
+      const control = shared ? await ask(parent, request, uri) : true;
+      if (control === null) failure();
+      item = openChild(parent, request, uri, !shared, control);
+      list.push(item);
+    } else if (uri) navigate(item, uri);
+    if (uri) await loaded(item, Math.min(deadline, Date.now() + 12000));
+    return status(item, list, agentSessionId);
+  }
+  if (!item) failure("PreviewAutomationTabNotFoundError");
+  item.session ??= agentSessionId;
+  if (operation === "close" || operation === "navigate") {
+    if (!item.isolated || !item.control) failure();
+    if (operation === "close") {
+      item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab);
+      return {};
+    }
+    navigate(item, newURL(input));
+    if (input.readiness !== "none") await loaded(item, deadline);
+    return status(item, list, agentSessionId);
+  }
+  if (item.pending || (!item.control && operation !== "snapshot")) failure();
+  item.pending = true;
+  try {
+    await bind(item);
+    if (!live(item) || Date.now() > deadline) failure();
+    const actor = item.actor;
+    if (operation === "snapshot") return await snapshot(item, actor, input);
+    if (!["type", "click", "press", "select", "scroll"].includes(operation)) failure();
+    const result = await actor.sendQuery(operation, { id: item.id, input });
+    if (!live(item)) failure();
+    if (!result) failure("PreviewAutomationInvalidSelectorError");
+    return result;
+  } finally {
+    item.pending = false;
+  }
+}
+
+export function browserStopped() {
+  for (const cancel of requests.values()) cancel();
+  for (const entry of pages.values()) release(entry);
+}
+
+export function endBrowserAccess(threadId, settled = false) {
+  requests.get(threadId)?.();
+  for (const entry of pages.values()) {
+    if (entry.threadId !== threadId) continue;
+    if (!entry.isolated) release(entry);
+    else if (settled) {
+      entry.tab.ownerDocument.defaultView.gBrowser.removeTab(entry.tab, { animate: false });
+    }
+  }
+}
+
+export function detachBrowserTabs(tab) {
+  const threadId = threadOf(tab);
+  if (!threadId) return;
+  requests.get(threadId)?.();
+  for (const row of pages.values()) if (row.parent === tab) release(row);
+}
+
+function canShare(tab) {
+  const browser = tab?.linkedBrowser;
+  return (
+    !!tab?.linkedPanel &&
+    !tab.closing &&
+    !tab.hasAttribute("pending") &&
+    !byTab.has(tab) &&
+    !tab.hasAttribute("nostreka-view") &&
+    isWeb(browser.currentURI)
+  );
+}
+
+function offer(tab, parent, control) {
+  if (
+    !canShare(tab) ||
+    !parent.isConnected ||
+    tab.ownerDocument.defaultView !== parent.ownerDocument.defaultView
+  )
+    return;
+  const entry = grant(parent, tab, control);
+  entry.origin = tab.linkedBrowser.currentURI.prePath;
+  try {
+    bind(entry).catch(() => release(entry));
+  } catch {
+    release(entry);
+  }
+}
+
+function sharingMenu(win) {
+  const doc = win.document;
+  const context = doc.getElementById("tabContextMenu");
+  const menu = doc.createXULElement("menu");
+  menu.id = "nostreka-share-tab";
+  menu.label = "Share with agent";
+  const popup = doc.createXULElement("menupopup");
+  menu.append(popup);
+  const action = (parent, name, handler) => {
+    const el = doc.createXULElement("menuitem");
+    el.label = name;
+    el.addEventListener("command", handler);
+    parent.append(el);
+    return el;
+  };
+  const stop = action(context, "Stop sharing", () => {
+    const item = byTab.get(win.TabContextMenu.contextTab);
+    if (item) release(item);
+  });
+  stop.id = "nostreka-stop-sharing";
+  const collapse = action(context, "Hide agent tabs", () => {
+    const parent = win.TabContextMenu.contextTab;
+    const group = Array.from(pages.values()).filter(
+      (p) => p.parent === parent && p.tab.hasAttribute("nostreka-child")
+    );
+    const hide = group.some((p) => !p.tab.hasAttribute("nostreka-collapsed"));
+    if (hide && group.some((p) => p.tab.selected)) win.gBrowser.selectedTab = parent;
+    for (const entry of group) entry.tab.toggleAttribute("nostreka-collapsed", hide);
+  });
+  collapse.id = "nostreka-collapse-agent-tabs";
+  context.append(menu);
+  context.addEventListener("popupshowing", (event) => {
+    if (event.target !== context) return;
+    const tab = win.TabContextMenu.contextTab;
+    const item = byTab.get(tab);
+    stop.hidden = !item;
+    stop.label = item?.isolated ? "Take over" : "Stop sharing";
+    const children = Array.from(pages.values()).filter(
+      (p) => p.parent === tab && p.tab.hasAttribute("nostreka-child")
+    );
+    collapse.hidden = !children.length;
+    collapse.label = children.some((p) => !p.tab.hasAttribute("nostreka-collapsed"))
+      ? "Hide agent tabs"
+      : "Show agent tabs";
+    menu.hidden = true;
+    popup.replaceChildren();
+    if (!host.ready || !canShare(tab)) return;
+    for (const parent of tabsIn(win)) {
+      const thread = host.threads.get(threadOf(parent));
+      if (!thread || thread.settledAt || thread.archivedAt) continue;
+      const sub = doc.createXULElement("menu");
+      sub.label = thread.title;
+      const list = doc.createXULElement("menupopup");
+      sub.append(list);
+      action(list, "Let agent watch", () => offer(tab, parent, false));
+      action(list, "Give control", () => offer(tab, parent, true));
+      popup.append(sub);
+      menu.hidden = false;
+    }
+  });
+}
+
+export function initBrowser(win) {
+  sharingMenu(win);
+  const progress = {
+    onLocationChange(browser, webProgress, _, uri) {
+      if (!webProgress.isTopLevel) return;
+      const tab = win.gBrowser.getTabForBrowser(browser);
+      const item = byTab.get(tab);
+      if (!item || uri.spec === "about:blank") return;
+      if (!isWeb(uri) || !live(item) || (!item.isolated && item.origin !== uri.prePath)) {
+        release(item);
+        return;
+      }
+      item.navigating = false;
+      try {
+        bind(item).catch(() => {});
+      } catch {
+        /* The new document may not be ready yet. */
+      }
+    },
+  };
+  win.gBrowser.addTabsProgressListener(progress);
+  win.addEventListener("TabSelect", (event) => event.target.removeAttribute("nostreka-collapsed"));
+  win.addEventListener("TabClose", (event) => {
+    const tab = event.target;
+    const entry = byTab.get(tab);
+    if (entry) release(entry, true);
+    detachBrowserTabs(tab);
+    if (tab.userContextId && profiles.has(entry?.threadId)) {
+      const id = tab.userContextId;
+      if (
+        profiles.get(entry.threadId) === id &&
+        !BrowserWindowTracker.orderedWindows.some((w) =>
+          tabsIn(w).some((t) => t !== tab && !t.closing && t.userContextId === id)
+        )
+      ) {
+        profiles.delete(entry.threadId);
+        ContextualIdentityService.remove(id);
+      }
+    }
+  });
+  win.addEventListener(
+    "unload",
+    () => {
+      win.gBrowser.removeTabsProgressListener(progress);
+      for (const row of pages.values()) if (row.tab.ownerDocument.defaultView === win) release(row);
+    },
+    { once: true }
+  );
+}

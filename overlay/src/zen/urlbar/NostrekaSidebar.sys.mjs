@@ -194,6 +194,7 @@ export async function collect() {
   const tabs = source.tabs.filter((tab) => {
     if (tab.userContextId) return false;
     const live = win.document.getElementById(tab.zenSyncId);
+    if (live?.hasAttribute("nostreka-child")) return false;
     const ref = live && win.Nostreka.sharedReference(live);
     if (ref) references.set(tab.zenSyncId, ref);
     if (live && ref !== undefined) return Boolean(ref);

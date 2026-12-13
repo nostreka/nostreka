@@ -17,6 +17,13 @@ import {
 } from "./NostrekaHost.sys.mjs";
 
 import { sync } from "./NostrekaSync.sys.mjs";
+import {
+  initBrowser,
+  detachBrowserTabs,
+  browserRequest,
+  browserStopped,
+  endBrowserAccess,
+} from "./NostrekaBrowser.sys.mjs";
 
 const icon = "chrome://branding/content/icon32.png";
 const sessionKey = "nostreka-view";
@@ -89,6 +96,7 @@ function setBrowserHistory(tab, enabled) {
 }
 
 function forget(tab) {
+  detachBrowserTabs(tab);
   views.delete(tab);
   mirrored.delete(tab.id);
   SessionStore.deleteCustomTabValue(tab, sessionKey);
@@ -448,6 +456,7 @@ function disconnected(owner) {
 }
 
 function changed(owner, thread) {
+  if (owner === host && !busy(thread)) endBrowserAccess(thread.id);
   if (busy(thread)) {
     showWork(owner, thread);
   } else if (thread.settledAt || thread.archivedAt) {
@@ -689,6 +698,7 @@ export function keepVisible(tab) {
 
 function closeSettled(owner, thread, original, options) {
   if (!owner.ready || busy(thread)) return;
+  if (owner === host) endBrowserAccess(thread.id, true);
   for (const win of windows) {
     for (const other of tabs(win)) {
       const view = viewFor(other);
@@ -872,7 +882,16 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    startHost({ connected, disconnected, changed, authorized, authorizedFile });
+    startHost({
+      connected,
+      disconnected,
+      changed,
+      authorized,
+      authorizedFile,
+      browserRequest,
+      browserStopped,
+    });
+    initBrowser(win);
     win.addEventListener("TabSelect", () => {
       updateAddress(win);
       const tab = win.gBrowser.selectedTab;

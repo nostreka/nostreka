@@ -10,6 +10,18 @@ Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the host. R
 
 While a job is working or waiting for you, its tab stays visible. Close an idle conversation to settle it. Use **Threads** in the new tab field to open it again. A result opens in a separate sandboxed page. Search by title for the latest saved version. The message that created a version always links to that version.
 
+## Browse with an agent
+
+Ask a local agent to open a page. Its tab appears under the conversation. These tabs share an isolated cookie jar for that conversation. Use **Hide agent tabs** in the conversation’s tab menu to fold them away. Choosing **Take over** keeps the session open for you and ends the agent’s access to every tab using that isolated session. Settling the conversation closes the remaining agent tabs.
+
+To share a page where you are already signed in, right-click its tab, choose **Share with agent**, then choose the conversation. The agent can also ask to open a new page in your profile. Check the site and conversation before accepting.
+
+- **Let agent watch** gives the agent the visible text and interactive elements on that page. It can read sensitive information displayed there.
+- **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.
+- **Stop sharing** ends access. Access to a personal tab also ends on a change of origin, when the turn ends or when the browser loses its connection.
+
+The browser tools work on the top-level page. Screenshots are limited to isolated tabs. The host needs a connected local Nostreka window to use these tools. Pairing another computer does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
+
 ## Connect to another host
 
 Open **Tools → Connected computers → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.

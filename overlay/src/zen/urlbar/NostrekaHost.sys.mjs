@@ -373,6 +373,8 @@ export async function readFiles(owner = host) {
 class Session {
   #host;
   #access;
+  #browserProof;
+  #browserConnection;
   #resolve;
   #timeout;
   #socket;
@@ -412,7 +414,7 @@ class Session {
       if (!length || length > 65536) {
         return;
       }
-      const { access, origin, environmentId } = await stdout.readJSON(length);
+      const { access, origin, environmentId, browserProof } = await stdout.readJSON(length);
       if (
         this.#closed ||
         !access ||
@@ -423,6 +425,7 @@ class Session {
       }
       this.#host.origin = origin;
       this.#host.environmentId = environmentId;
+      this.#browserProof = browserProof;
       this.#listen(access);
       await stdout.readString();
     } finally {
@@ -444,7 +447,8 @@ class Session {
     }
     this.#closed = true;
     clearTimeout(this.#timeout);
-    this.#access = null;
+    this.#access = this.#browserProof = this.#browserConnection = null;
+    if (this.#host === host) this.#callbacks.browserStopped();
     this.#resolve?.();
     this.#host.ready = false;
     if (this.#listening) {
@@ -549,7 +553,7 @@ class Session {
       JSON.stringify({
         _tag: "Request",
         id,
-        tag: "orchestration." + method,
+        tag: method.startsWith("nostreka.") ? method : "orchestration." + method,
         payload,
         headers: [],
       })
@@ -568,6 +572,50 @@ class Session {
     });
   }
 
+  #browserEvent(reply) {
+    if (reply._tag === "Exit") {
+      if (this.#browserConnection) {
+        this.#browserConnection = null;
+        this.#callbacks.browserStopped();
+        // The broker ends a stream after a timeout. Resume with no inherited grants.
+        if (this.#host.ready)
+          this.#send("tabs", "nostreka.subscribeBrowserTabs", { proof: this.#browserProof });
+      }
+      return;
+    }
+    if (reply._tag !== "Chunk" || !this.#browserProof) return;
+    for (const event of reply.values) {
+      if (event.type === "connected") this.#browserConnection = event.connectionId;
+      if (event.type === "request" && event.connectionId === this.#browserConnection) {
+        this.#answerBrowser(event).catch(() => {});
+      }
+    }
+    if (!this.#closed) this.#socket.sendMsg(JSON.stringify({ _tag: "Ack", requestId: "tabs" }));
+  }
+
+  async #answerBrowser({ connectionId, request }) {
+    let response;
+    try {
+      const result = await this.#callbacks.browserRequest(request);
+      response = { ok: true, result };
+    } catch (error) {
+      response = {
+        ok: false,
+        error: {
+          _tag: error.tag || "PreviewAutomationExecutionError",
+          message: "This action is unavailable in Nostreka.",
+        },
+      };
+    }
+    if (this.#closed || this.#browserConnection !== connectionId) return;
+    await this.call("nostreka.respondBrowserTab", {
+      clientId: "nostreka",
+      connectionId,
+      requestId: request.requestId,
+      ...response,
+    });
+  }
+
   onStart() {
     // A snapshot on each connection avoids applying deltas from a different host.
     this.#send("shell", "subscribeShell", { omitIdleSubagents: true, acceptShellDeltas: true });
@@ -579,6 +627,7 @@ class Session {
     }
     const reply = JSON.parse(message);
     const id = reply.requestId;
+    if (id === "tabs") return this.#browserEvent(reply);
     if (id === "shell") {
       if (reply._tag === "Exit") {
         this.disconnect();
@@ -644,6 +693,8 @@ class Session {
         }
         this.#refreshArchive();
         clearTimeout(this.#timeout);
+        if (!this.#host.ready && this.#browserProof)
+          this.#send("tabs", "nostreka.subscribeBrowserTabs", { proof: this.#browserProof });
         this.#host.ready = true;
         this.#callbacks.connected(this.#host);
         notify();

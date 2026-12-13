@@ -49,7 +49,7 @@ def request(connection, path, *, body=None, headers=None):
     response = connection.getresponse()
     if response.status != 200:
         raise ConnectionError(f"Local service returned {response.status}")
-    return response.read(65536)
+    return response.read(65536), response.headers
 
 
 def verify(connection, secret):
@@ -58,10 +58,12 @@ def verify(connection, secret):
     # Never reconnect implicitly, especially between the proof and a privileged request.
     connection.auto_open = False
     challenge = secrets.token_hex(32)
-    proof = request(connection, "/.well-known/t3/desktop-readiness?challenge=" + challenge)
+    proof, headers = request(connection, "/.well-known/t3/desktop-readiness?challenge=" + challenge)
     expected = hmac.new(secret.encode(), f"t3-desktop-readiness:{challenge}".encode(), "sha256")
     if not hmac.compare_digest(proof, expected.hexdigest().encode()):
         raise RuntimeError("Port belongs to a different service")
+    # An application update can leave the previous host running a turn.
+    return headers.get("Nostreka-Browser") == "1"
 
 
 class LocalHost:
@@ -105,7 +107,7 @@ class LocalHost:
                 raise RuntimeError("Local service failed to start")
             try:
                 with closing(self.connect()) as connection:
-                    verify(connection, self.secret)
+                    self.browser = verify(connection, self.secret)
                     if self.runtime.exists() and json.loads(self.runtime.read_text())["pid"] == self.pid:
                         return self.identify(connection)
             except (OSError, http.client.HTTPException):
@@ -118,7 +120,8 @@ class LocalHost:
         origin = f"http://{HOST}:{self.port}"
         if runtime["origin"] != origin or runtime["pid"] != self.pid:
             raise RuntimeError("Unexpected local server process")
-        environment = json.loads(request(connection, "/.well-known/t3/environment"))
+        body, _ = request(connection, "/.well-known/t3/environment")
+        environment = json.loads(body)
         identity = (self.home / "userdata/environment-id").read_text().strip()
         if (environment["orchestrationProtocolVersion"] != 2 or not identity or
                 environment["environmentId"] != identity):
@@ -139,7 +142,7 @@ class LocalHost:
             else:
                 with closing(connection):
                     self.secret = config["secret"]
-                    verify(connection, self.secret)
+                    self.browser = verify(connection, self.secret)
                     self.pid = config["pid"]
                     return self.identify(connection)
         else:
@@ -246,7 +249,14 @@ class LocalHost:
                 with os.fdopen(1, "wb") as pipe:
                     if set(session["scopes"]) != set(SCOPES) or stopping or exited():
                         raise RuntimeError("Local session unavailable")
-                    payload = json.dumps({**host, "access": session["token"]}).encode()
+                    # The local process can host agent tabs. A paired browser with
+                    # the same conversation scopes cannot subscribe on its behalf.
+                    frame = {**host, "access": session["token"]}
+                    if self.browser:
+                        frame["browserProof"] = hmac.new(
+                            self.secret.encode(), ("nostreka-browser:" + session["sessionId"]).encode(),
+                            "sha256").hexdigest()
+                    payload = json.dumps(frame).encode()
                     pipe.write(len(payload).to_bytes(4, sys.byteorder) + payload)
                     pipe.flush()
                     while not stopping and not select.select([sys.stdin, pidfd], [], [], 0.5)[0]:

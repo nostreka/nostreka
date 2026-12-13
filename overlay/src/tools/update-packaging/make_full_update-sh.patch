@@ -1,0 +1,79 @@
+diff --git a/tools/update-packaging/make_full_update.sh b/tools/update-packaging/make_full_update.sh
+--- a/tools/update-packaging/make_full_update.sh
++++ b/tools/update-packaging/make_full_update.sh
+@@ -8,7 +8,7 @@
+ # Author: Darin Fisher
+ #
+ 
+-. $(dirname "$0")/common.sh
++. "$(dirname "$0")/common.sh"
+ 
+ # -----------------------------------------------------------------------------
+ 
+@@ -42,11 +42,9 @@
+ 
+ # -----------------------------------------------------------------------------
+ 
+-mar_command="$MAR -V ${MOZ_PRODUCT_VERSION:?} -H ${MAR_CHANNEL_ID:?}"
+-
+ archive="$1"
+ targetdir="$2"
+-appname="$3"
++appname="${3:-nostreka}"
+ 
+ if [ -z "$appname" ]; then
+   print_usage
+@@ -61,7 +59,7 @@
+ fi
+ workdir="$targetdir.work"
+ updatemanifestv3="$workdir/updatev3.manifest"
+-targetfiles="updatev3.manifest"
++targetfiles=("updatev3.manifest")
+ 
+ mkdir -p "$workdir"
+ 
+@@ -78,7 +76,13 @@
+   fi
+ fi
+ 
+-list_files files
++# The bundled host has literal dollar signs in filenames. Keep paths out of eval.
++find . -type f ! -name update.manifest ! -name updatev2.manifest \
++  ! -name updatev3.manifest -print0 > "$workdir/list" || exit 1
++files=()
++while IFS= read -r -d "" f; do
++  files+=("${f#./}")
++done < "$workdir/list"
+ 
+ popd
+ 
+@@ -104,10 +108,10 @@
+ 
+   dir=$(dirname "$f")
+   mkdir -p "$workdir/$dir"
+-  $XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force --stdout "$targetdir/$f" > "$workdir/$f"
++  $XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force --stdout "$targetdir/$f" > "$workdir/$f" || exit 1
+   copy_perm "$targetdir/$f" "$workdir/$f"
+ 
+-  targetfiles="$targetfiles \"$f\""
++  targetfiles+=("$f")
+ done
+ 
+ # Append remove instructions for any dead files.
+@@ -117,11 +121,12 @@
+ 
+ reorder_instructions "$updatemanifestv3" "$appname"
+ 
+-$XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force "$updatemanifestv3" && mv -f "$updatemanifestv3.xz" "$updatemanifestv3"
++$XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force "$updatemanifestv3" || exit 1
++mv -f "$updatemanifestv3.xz" "$updatemanifestv3" || exit 1
+ 
+-mar_command="$mar_command -C \"$workdir\" -c output.mar"
+-eval "$mar_command $targetfiles"
+-mv -f "$workdir/output.mar" "$archive"
++"$MAR" -V "${MOZ_PRODUCT_VERSION:?}" -H "${MAR_CHANNEL_ID:?}" \
++  -C "$workdir" -c output.mar "${targetfiles[@]}" || exit 1
++mv -f "$workdir/output.mar" "$archive" || exit 1
+ 
+ # cleanup
+ rm -fr "$workdir"

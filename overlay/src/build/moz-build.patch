@@ -1,0 +1,15 @@
+diff --git a/build/moz.build b/build/moz.build
+--- a/build/moz.build
++++ b/build/moz.build
+@@ -92,8 +92,9 @@
+         if CONFIG[var]:
+             appini_defines[var] = True
+ 
+-    appini_defines["MOZ_APPUPDATE_HOST"] = "aus5.mozilla.org"
+-    if CONFIG["MOZ_APPUPDATE_HOST"]:
++    if CONFIG["MOZ_UPDATER"]:
++        if not CONFIG["MOZ_APPUPDATE_HOST"] or CONFIG["MOZ_APPUPDATE_HOST"] == "updates.invalid":
++            error("An update-enabled Nostreka build requires a configured update host")
+         appini_defines["MOZ_APPUPDATE_HOST"] = CONFIG["MOZ_APPUPDATE_HOST"]
+ 
+     GeneratedFile(

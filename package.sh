@@ -4,7 +4,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 zen=$(cat zen.rev)
-dist="build/zen-$zen/engine/obj-nostreka/dist/nostreka"
+engine="$PWD/build/zen-$zen/engine"
+dist="$engine/obj-nostreka/dist/nostreka"
 out="$PWD/build/archives"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) key=linux-x64; resources=nostreka ;;
@@ -45,10 +46,17 @@ Zen revision: $zen
 T3 revision: $(cat seszat/t3.rev)
 EOF
 
+# Gecko creates this list before the host is bundled. Include obsolete host
+# assets in the next complete update, before signing the macOS bundle.
+(cd "$app" && python3 "$engine/config/createprecomplete.py")
+
 if [[ $key == darwin-* ]]; then
   file="nostreka-$version-$key.dmg"
   bundle="$stage/image/Nostreka.app"
-  for helper in "$bundle"/Contents/MacOS/*.app "$bundle"/Contents/Frameworks/*.framework; do
+  # The updater has its own nested framework in builds with MAR support.
+  for helper in "$bundle"/Contents/MacOS/updater.app/Contents/Frameworks/*.framework \
+    "$bundle"/Contents/MacOS/*.app "$bundle"/Contents/Frameworks/*.framework; do
+    [[ -e $helper ]] || continue
     codesign --force --sign - --timestamp=none "$helper"
   done
   codesign --force --sign - --timestamp=none "$bundle"

@@ -13,6 +13,7 @@ fi
 rustup show active-toolchain
 npm ci --no-fund --no-audit
 npm run download
+(cd .surfer/engine && sha512sum -c ../../nostreka/firefox.sha512)
 npm run import
 npm run build -- --jobs 6
 cd engine

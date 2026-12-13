@@ -20,7 +20,7 @@ Extract the tarball or copy the app from the disk image to a writable directory.
 
 ## Package the next build
 
-Build the new browser with the same environment variables and a later build ID. Rebuild Seszat if it changed. Install XZ, Python 3.9 or later and the NSS tools including `certutil` on the packaging machine. The signing certificate and key must be available to NSS in a SQL database.
+Build the new browser with the same environment variables and a later build ID. Rebuild Seszat if it changed. Install XZ, Python 3.9 or later and the NSS tools including `certutil` on the packaging machine. This development workflow uses a separate NSS SQL database with a disposable signing key. Gecko’s `signmar` runs without a password prompt. Keep the database private and remove it after the test.
 
 ```bash
 NOSTREKA_MAR_DATABASE=/path/to/nss-database \
@@ -28,7 +28,7 @@ NOSTREKA_MAR_NICKNAME=browser-updates \
 ./package.sh --mar
 ```
 
-Packaging checks the signing certificate against the build input and signs a complete Mozilla Archive (MAR) of the combined installation. It verifies the signature and checks that every installed file is present. The normal installer and its checksum are produced too. Nothing is uploaded.
+Packaging checks the update channel and the certificate embedded in the staged updater. It signs a complete Mozilla Archive (MAR) of the combined installation, verifies the signature and checks that every installed file is present. The normal installer and its checksum are produced too. Nothing is uploaded.
 
 Under `build/archives/updates/browser/<target>/nostreka/` you’ll find a versioned `.mar` and `update.xml`. The target is `Linux_x86_64-gcc3` or `Darwin_aarch64-gcc3`. Serve that directory at the corresponding HTTPS path, with `build/archives/` as the document root. Make the archive available before replacing the manifest. The manifest contains the archive URL, byte length and SHA-512 digest. HTTPS protects the manifest. The installed updater independently verifies the signature on the archive.
 

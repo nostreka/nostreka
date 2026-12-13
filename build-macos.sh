@@ -20,6 +20,7 @@ cd "build/zen-$(cat zen.rev)"
 rustup show active-toolchain
 npm ci --no-fund --no-audit
 npm run download
+(cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
 npm run import
 npm run build -- --jobs 10
 cd engine

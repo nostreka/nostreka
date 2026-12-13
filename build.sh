@@ -8,6 +8,16 @@ case "${1-}" in
   *) echo "Usage: ./build.sh [--prepare]" >&2; exit 2 ;;
 esac
 
+update_args=()
+if [[ -n ${NOSTREKA_UPDATE_HOST-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
+  [[ -n ${NOSTREKA_UPDATE_HOST-} && ${NOSTREKA_UPDATE_CERT-} == /* && -f $NOSTREKA_UPDATE_CERT ]] || {
+    echo "Set NOSTREKA_UPDATE_HOST and an absolute NOSTREKA_UPDATE_CERT file together." >&2
+    exit 1
+  }
+  update_args=(-e NOSTREKA_UPDATE_HOST -e NOSTREKA_UPDATE_CERT=/update.der
+    -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
+fi
+
 revision=$(cat zen.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 zen="$PWD/build/zen-$revision"
@@ -46,17 +56,8 @@ if [[ "${1-}" == --prepare ]]; then
 fi
 
 mkdir -p "build/home/.mozbuild-$revision"
-update_args=()
-if [[ -n ${NOSTREKA_UPDATE_HOST-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
-  [[ -n ${NOSTREKA_UPDATE_HOST-} && ${NOSTREKA_UPDATE_CERT-} == /* && -f $NOSTREKA_UPDATE_CERT ]] || {
-    echo "Set NOSTREKA_UPDATE_HOST and an absolute NOSTREKA_UPDATE_CERT file together." >&2
-    exit 1
-  }
-  update_args=(-e NOSTREKA_UPDATE_HOST -e NOSTREKA_UPDATE_CERT=/update.der
-    -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
-fi
 docker build -t nostreka-build:local - < Dockerfile
-browser_revision=$(git rev-parse --verify HEAD)
+browser_revision=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
 docker run --rm --init --user "$(id -u):$(id -g)" \
   "${update_args[@]}" \
   -e NOSTREKA_REVISION="$browser_revision" \

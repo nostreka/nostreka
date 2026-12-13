@@ -7,7 +7,9 @@ const file = process.env.NOSTREKA_UPDATE_CERT;
 const target = "engine/toolkit/mozapps/update/updater/nostreka.der";
 
 if (host || file) {
-  if (!host || !file || !/^[a-z0-9.-]+(:[0-9]{1,5})?$/i.test(host)) {
+  if (!host || !file || !/^[a-z0-9.-]+(:[0-9]{1,5})?$/i.test(host) ||
+      !URL.canParse(`https://${host}`) || new URL(`https://${host}`).port === "0" ||
+      /^updates\.invalid\.?(:|$)/i.test(host)) {
     throw new Error("Provide both NOSTREKA_UPDATE_HOST (host[:port]) and NOSTREKA_UPDATE_CERT (public DER file).");
   }
   const der = await readFile(file);

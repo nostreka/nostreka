@@ -32,7 +32,12 @@ def write_update(image, resources, target, archive, out):
 
     listing = subprocess.check_output([os.environ["MAR"], "-t", archive], text=True)
     entries = {line.split("\t", 2)[2] for line in listing.splitlines()[1:]}
-    expected = {str(f.relative_to(image)) for f in image.rglob("*") if f.is_file()}
+    expected = set()
+    for path_in_image in image.rglob("*"):
+        if path_in_image.is_symlink():
+            raise SystemExit(f"The updater cannot recreate a symlink: {path_in_image}")
+        if path_in_image.is_file():
+            expected.add(str(path_in_image.relative_to(image)))
     if entries != expected | {"updatev3.manifest"}:
         raise SystemExit("The signed MAR does not contain the complete installation")
 

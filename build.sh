@@ -27,6 +27,18 @@ for patch in "$PWD"/patches/*.patch; do
     git -C "$zen" apply "$patch"
   fi
 done
+
+# Surfer reverses each patch before importing it. Keep the old contents
+# available until its version has been removed from the generated engine.
+if [[ -d $zen/engine/.git ]]; then
+  while IFS= read -r -d '' patch; do
+    previous="$zen/${patch#overlay/}"
+    if [[ -f $previous ]] && ! cmp -s "$patch" "$previous" &&
+        git -C "$zen/engine" apply -R --check "$previous" 2>/dev/null; then
+      git -C "$zen/engine" apply -R "$previous"
+    fi
+  done < <(find overlay/src -name '*.patch' -type f -print0)
+fi
 cp -R overlay/. "$zen/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then

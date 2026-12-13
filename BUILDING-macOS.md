@@ -25,4 +25,4 @@ cd "build/zen-$(cat zen.rev)/engine"
 ./mach package
 ```
 
-This development build has automatic updates disabled. It has no Developer ID signature or notarization. See [distribution requirements](BUILDING.md#distribution) before sharing binaries.
+Automatic updates are off by default. To enable them, configure [signed browser updates](updates/README.md) and use the full build script. The application has no Developer ID signature or notarization. See [distribution requirements](BUILDING.md#distribution) before sharing binaries.

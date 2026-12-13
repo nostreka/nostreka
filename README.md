@@ -26,7 +26,7 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 
 **Pre-alpha · Linux x86-64 and Apple silicon · Source only**
 
-The browser uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. **Automatic security updates are disabled.** Use a separate test profile and rebuild for security fixes.
+The browser uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. **Automatic security updates are off by default.** Use a separate test profile and rebuild for security fixes. There is no public update service.
 
 Browsing requires no AI account. Local conversations use [Seszat](HOST.md), built from pinned T3 sources, and an existing Codex CLI sign-in. [Build instructions](BUILDING.md) cover the standalone browser, host and combined development package.
 

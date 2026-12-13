@@ -44,6 +44,8 @@ Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Li
 
 With a combined package, launching the browser also starts or reconnects to [Seszat](HOST.md). The browser profile and conversation history live outside the application. To update a test installation, quit all browser windows, unpack the new build separately and replace the old application at the same path. Avoid merging two sets of application files. A running host keeps executing its existing version until it next starts. Reopen the browser and check the version and profile in `about:support`.
 
+For [signed browser updates](updates/README.md), configure the update host and public signing certificate before building the first installation. The same channel updates the browser and the bundled host.
+
 ## Update Zen
 
 1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put the full commit ID in [zen.rev](zen.rev).
@@ -53,4 +55,4 @@ With a combined package, launching the browser also starts or reconnects to [Ses
 
 ## Distribution
 
-Development builds have automatic updates disabled. Before distributing an executable, provide the corresponding MPL-covered source, including the exact Firefox and Zen inputs and all modifications. Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md).
+The updater is disabled unless configured at build time. Before distributing an executable, provide the corresponding MPL-covered source, including the exact Firefox and Zen inputs and all modifications. Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md).

@@ -32,7 +32,7 @@ export function follow(host, threadId, focusId, update) {
   async function older() {
     const cursor = current?.historyCursor;
     if (!cursor) return false;
-    const page = await client.threads.getHistoryPage(threadId, { cursor });
+    const page = await client.threads.getHistoryPage(threadId, { cursor, throughEntryId: focus || undefined });
     signal.throwIfAborted();
     if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this conversation.");
     pages.set(cursor, page);
@@ -50,7 +50,8 @@ export function follow(host, threadId, focusId, update) {
       if (signal.aborted || !host.ready) return;
       const mapped = transcript(projection, environmentId);
       if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
-      const located = focus && mapped.messages.some(message => message.id === focus);
+      const located = focus && mapped.messages.some(message =>
+        message.id === focus && message.ref.threadId === threadId);
       update({ ...mapped, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();

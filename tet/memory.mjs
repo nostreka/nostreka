@@ -136,7 +136,9 @@ async function context(host, ref, canRead) {
     return { ref: at, files, text: row.text, role: row.role, createdAt: iso(row.createdAt),
       author: row.author || (row.role === 'assistant' ? 'Assistant' : 'User') };
   }
-  const nearby = rows => rows.filter(row => !row.streaming && canRead({ ...ref, messageId: row.messageId })).map(message);
+  // System wake prompts have no message item to open from a citation.
+  const nearby = rows => rows.filter(row => !row.streaming && (row.role !== 'user' || row.turnItemId != null) &&
+    canRead({ ...ref, messageId: row.messageId })).map(message);
   return passage(thread.title, host.name, message(target), nearby(before), nearby(after));
 }
 

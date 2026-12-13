@@ -180,8 +180,16 @@ const activities = new Map([
   ["thread_created", "New thread"], ["run_interrupt_request", "Stop requested"],
 ]);
 
+const notices = new Map([
+  ["command", "Background command"], ["monitor", "Monitor"], ["delegated_task", "Delegated task"],
+  ["system", "System notification"], ["background_task", "Background task"],
+]);
+
 function activity(item, checkpoints) {
   const { status } = item;
+  if (item.type === "notification") {
+    return { label: notices.get(item.source?.kind) ?? "Notification", status: item.outcome };
+  }
   if (item.type === "dynamic_tool") {
     const name = item.toolName?.replace(/^mcp__([\w-]+?)__/, "$1.").replace(" · ", ".");
     return { label: /^[\w.-]{1,160}$/.test(name ?? "") ? name : "Tool call", status };
@@ -255,6 +263,10 @@ export function transcript(projection, environmentId) {
   const itemized = new Set(projection.turnItems.filter(isMessage).map(item => item.messageId));
   for (const message of byId.values()) {
     if (seen.has(message.id) || itemized.has(message.id)) continue;
+    // Seszat replaces wake prompts with notifications. A queued agent message
+    // can also be cancelled without ever reaching the visible conversation.
+    if (message.notification || message.delegatedCompletion?.parentRunId != null ||
+        (message.role === "user" && message.createdBy === "agent" && message.senderThreadId)) continue;
     const row = viewMessage(message, environmentId);
     // Work timestamps can overlap several messages. Keep the original message order.
     let index = timeline.findLastIndex(other => !other.step && other.createdAt <= row.createdAt) + 1;
@@ -363,7 +375,7 @@ async function findFile(client, ref) {
     if (message) return message.files.find(file => file.id === fileId);
     if (!historyCursor || visited.has(historyCursor)) return;
     visited.add(historyCursor);
-    const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor });
+    const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor, throughEntryId: messageId });
     projection = { ...projection, messages: page.messages ?? [], visibleTurnItems: page.items,
       turnItems: page.items.map(row => row.item) };
     historyCursor = page.hasMoreHistory ? page.nextCursor : null;

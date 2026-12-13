@@ -17,7 +17,9 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Conversation host
 
-Install npm using Node.js 22 or newer and have Git, a C/C++ toolchain, Python 3 and Cargo on your path. These commands run on the build machine, outside the browser’s Docker image. The build downloads a private copy of Node.js 26.14.0 and pnpm 12.26.0 under `build/node-tools`.
+Install npm using Node.js 22 or newer and have Git, a C/C++ toolchain and Python 3.9 or later on your path. For a standalone package, install Cargo and Rust 1.95 or later. These commands run on the build machine, outside the browser’s Docker image. On Linux use a glibc system. Debian 12 (glibc 2.36) is the baseline for testing packages.
+
+The build installs Node.js 26.14.0 and pnpm 12.26.0 under `build/node-tools` from the [tool lockfile](seszat/tools/package-lock.json). It checks the Node executable against `bin/node` in the corresponding [official distribution](https://nodejs.org/dist/v26.14.0/).
 
 ```sh
 ./build-seszat.sh
@@ -35,11 +37,13 @@ After building the browser, run these two commands.
 ./package.sh
 ```
 
-The first command packages the local host, including Node.js and the native resource monitor. Run it again when the host changes. A browser-only update can reuse the existing host archive. The second command produces a Linux tarball or Mac disk image and a SHA-256 checksum under `build/archives/`.
+The first command packages the local host, including Node.js and the native resource monitor. The standalone host uses the T3 lockfile for runtime dependencies and leaves out the Claude and Cursor SDKs and drivers. This does not change any separately running conversation host.
+
+The second command checks the host archive against its inputs and produces a Linux tarball or Mac disk image and a SHA-256 checksum under `build/archives/`. Rebuild the host if the check fails. A browser-only update can reuse the existing host archive.
 
 Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. This checks local file integrity. It cannot authenticate a download. The Mac app is signed ad hoc and has no notarization.
 
-- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The host needs system `libatomic.so.1` and `/usr/bin/python3` with `os.pidfd_open`.
+- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The host needs system `libatomic.so.1` and `/usr/bin/python3` with `os.pidfd_open`. The optional Vulkan backend for transcription needs `libvulkan.so.1`. Build-machine libraries can affect native host components, so check the finished package on the oldest system you support.
 - On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The host uses `/usr/bin/python3` from the Command Line Tools.
 
 With a combined package, launching the browser also starts or reconnects to [Seszat](HOST.md). The browser profile and conversation history live outside the application. To update a test installation, quit all browser windows, unpack the new build separately and replace the old application at the same path. Avoid merging two sets of application files. A running host keeps executing its existing version until it next starts. Reopen the browser and check the version and profile in `about:support`.
@@ -49,10 +53,20 @@ For [signed browser updates](updates/README.md), configure the update host and p
 ## Update Zen
 
 1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put the full commit ID in [zen.rev](zen.rev).
-2. Review [the branding patch](patches/identity.patch) against the new `surfer.json`. Keep the intended Firefox release. Surfer can choose a newer release candidate for custom brands when both are present. Check the release number in the download log.
+2. Review [the branding patch](patches/identity.patch) against the new `surfer.json`. Surfer can choose a newer release candidate for custom brands when both are present. Update [the Firefox source checksum](overlay/nostreka/firefox.sha512) from Mozilla’s `SHA512SUMS` for the intended release.
 3. Run `./build.sh --prepare`. Resolve conflicts and check the overlay against the new tree. Rebuild the browser, then run `./package.sh` with the current host archive.
 4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pinned tabs, Spaces and Split View. Test replacing an older build at its original path and reconnecting to its existing host.
 
 ## Distribution
 
-The updater is disabled unless configured at build time. Before distributing an executable, provide the corresponding MPL-covered source, including the exact Firefox and Zen inputs and all modifications. Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md).
+Build from a clean release commit. After building both components, run `python3 sources.py` from the same commit. It writes `build/archives/nostreka-<commit>-source.tar` and a SHA-256 checksum. Check that the commit matches `SourceStamp` in the packaged `application.ini` and the archive name in `seszat/NOTICE`. Provide this archive alongside the binaries.
+
+The archive contains the committed files, including all patches, and an `upstream/` directory with the original Zen, Firefox and T3 sources and the LGPL library sources. The script reads Zen and T3 from the pinned Git objects, verifies the cached Firefox source and downloads the four library archives by checksum. It excludes local configuration, signing keys, build products and profiles.
+
+To build from an unpacked archive, set `NOSTREKA_REVISION` to the 40-character commit from its name before running the build commands above. The scripts use the network for Git checkouts, dependencies and toolchains. You can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/` after preparation.
+
+### Replacing a media library
+
+The web client imports `heic-to/csp`. Its source includes the build recipe for libheif and libde265. The host loads `@breezystack/lamejs` from disk. To use a modified library, build it from the supplied source, run `./build-seszat.sh --prepare` and use [pnpm patch](https://pnpm.io/cli/patch) in `build/seszat` to replace the package’s compiled files. Commit the patch to the generated workspace with `pnpm patch-commit`. Run `./build-seszat.sh --package` and `./package.sh` again from the Nostreka root. Keep the patch and lockfile changes with any distribution of your build.
+
+Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md) before sharing a build.

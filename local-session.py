@@ -309,6 +309,13 @@ class LocalHost:
                 self.revoke(client["sessionId"])
         return {"revoked": True}
 
+    @contextmanager
+    def client_lock(self):
+        # A concurrent scan must not see a session file until its monitor has locked it.
+        with open(self.home / "clients.lock", "a", opener=no_follow) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield lock
+
     def reap_clients(self):
         # A dead monitor (or a dead server during revoke) leaves only a session ID.
         # Live monitors keep their own file locked, including during normal revoke.
@@ -341,8 +348,9 @@ class LocalHost:
 
         session = self.issue("--scope", SCOPES[0], "--scope", SCOPES[1])
         path = self.clients / session["sessionId"]
-        with path.open("x") as client:
+        with self.client_lock() as registry, path.open("x") as client:
             fcntl.flock(client, fcntl.LOCK_EX)
+            registry.close()
             lock.close()
             try:
                 # EOF tells the browser to drop the grant before waiting for cleanup.
@@ -624,7 +632,8 @@ def main(managed=None, config_path=None):
                 host = service.identify(connection)
             return LocalTet(service, host).serve(tet_lock, pidfd)
     with open(home / "launch.lock", "r+" if attach_only else "a", opener=no_follow) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Connect can attach the host and Tet in parallel while startup stays exclusive.
+        fcntl.flock(lock, fcntl.LOCK_SH if mode == "--attach" else fcntl.LOCK_EX)
         if managed:
             # Setup reserves a UUID in hosting.json before the first engine
             # launch. Publish it exclusively, using the engine's on-disk format.
@@ -666,7 +675,8 @@ def main(managed=None, config_path=None):
         with process_exit(service.pid) as pidfd:
             if headless:
                 return serve(service, host, lock, pidfd, host_only)
-            service.reap_clients()
+            with service.client_lock():
+                service.reap_clients()
             if service.host_only and mode == "--attach" and not host_only:
                 raise RuntimeError("The running host has no Tet home")
             if host_only or service.host_only:

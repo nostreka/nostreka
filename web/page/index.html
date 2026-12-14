@@ -6,10 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="connect" content="">
+  <meta name="connect-api" content="2">
   <title>Nostreka AI</title>
   <link rel="icon" href="/nostreka.svg">
   <link rel="stylesheet" href="/view.css">
   <link rel="stylesheet" href="/web.css">
+  <link rel="modulepreload" href="/app.js">
   <script type="module" src="/web.js"></script>
 </head>
 <body>
@@ -25,11 +27,12 @@
   <div id="desk" hidden>
     <aside id="side" aria-label="Nostreka AI">
       <div id="shelf">
-        <div class="brand"><img src="/nostreka.svg" alt="" width="26" height="26">Nostreka AI</div>
+        <div class="brand"><span aria-hidden="true">ai</span></div>
         <label id="search">
           <input id="filter" type="search" aria-label="Search thread titles" placeholder="Search" autocomplete="off">
           <kbd></kbd>
         </label>
+        <div id="thread-head" class="row"><h2 class="grow"></h2></div>
         <div id="recent" role="navigation" aria-label="Threads"></div>
         <div id="session" class="row"></div>
       </div>

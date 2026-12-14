@@ -87,11 +87,11 @@ export function contactGrant(tet) {
       case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
       case "stopTet": return call({ targetRunId: params.targetRunId });
       case "sendTet": {
-        const { text, quote, source, preview, files, commandId, targetRunId } = params;
+        const { text, quote, source, preview, files, commandId, targetRunId, queue } = params;
         if (params.askMemory || params.visibleThreads?.length) return denied;
         const selected = origin && await archive(origin);
         if (origin && !selected) return denied;
-        return call({ text, quote, source, preview, files, commandId, targetRunId, origin: selected, visibleThreads: [] });
+        return call({ text, quote, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
       }
       default: return denied;
     }

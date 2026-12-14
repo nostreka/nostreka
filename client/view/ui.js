@@ -13,6 +13,10 @@ export function el(tag, className = "", ...children) {
 }
 
 const paths = {
+  terminal: "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2zM7 8l3 3-3 3m5 1h5",
+  account: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18q6-7 12 0",
+  moon: "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
+  sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
   add: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   send: "M12 19V5m-6 6 6-6 6 6",

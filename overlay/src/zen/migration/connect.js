@@ -287,7 +287,7 @@ window.addEventListener("DOMContentLoaded", () => {
     message("localMatch", local ? "Local pairing phrase · " + local.phrase : "");
     message("requestType", next.operator
       ? "Trust this operator to offer services. Choose what this computer can use. The operator gets no sidebar or device management access."
-      : next.web ? "Web browser · Choose Tet, a computer, or both. This browser can read conversations and run agents on each selected computer."
+      : next.web ? "Web access · All browsers signed in to this account can use the selected services, read conversations and run agents on selected computers."
         : "Browser · Choose what this device can access. Conversation access also lets it run agents.");
     message("webOrigin", next.webOrigin ? "Check this web address · " + next.webOrigin : "");
     get("toolsHint").hidden = !choices.some(item => item.service === "tools");
@@ -399,7 +399,7 @@ window.addEventListener("DOMContentLoaded", () => {
         row(`${label} · ${name}`, "Grant", () => {
           const warning = service === "tools" ? " Tet can start and manage its work on this host."
             : service === "host" ? " This allows reading conversations and running agents." : "";
-          if (window.confirm(`Grant ${label} · ${name} for ${device.name}?${warning}`)) {
+          if (window.confirm(`Grant ${label} · ${name} for ${device.web ? "all browsers signed in to this account" : device.name}?${warning}`)) {
             run(() => sync.grant(recipient, { host, service, device: target }));
           }
         });
@@ -433,7 +433,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const row = element("li");
       const details = [];
       if (device.here) details.push("This computer");
-      if (device.web) details.push("Web browser");
+      if (device.web) details.push("Web access · All browsers signed in to this account");
       if (device.operator) {
         details.push(device.services?.length ? device.services.map(s => s === "tools" ? "Tools" : serviceNames[s]).join(", ") : "Direct invitations");
         if (device.services?.length) details.push(device.online ? "Online" : "Offline");

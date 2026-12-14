@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
-import { checkReplyBudget, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
+import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { readAttachment, outgoing, validPoint } from "./transcript.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { follow } from "./thread.mjs";
@@ -177,7 +177,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       notifications: v.panel.notifications?.filter(visible),
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...choiceFor(v, host).view,
-      title: v.mode === "tet" ? "Tet" : v.prefix?.title || live.title || "New conversation",
+      loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
+      title: v.mode === "tet" ? "Tet" : v.prefix?.title || live.title || host?.threads.get(v.ref?.threadId)?.title || "New conversation",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
@@ -249,7 +250,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       if (v.contactOnly && v.stream) return;
       v.stream?.stop();
       v.contactOnly = true;
-      v.contactOffline = true;
+      v.contactOffline = undefined;
       v.environmentId = catalog.homeEnvironmentId;
       v.stream = followContact(home, v.spaceId, v.originRef ? undefined : v.focusId, page => {
         v.contactOffline = !page;
@@ -501,6 +502,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const text = asking ? input.question : input.text ?? "";
     const { source, quote, files = [], targetRunId } = input;
     const steering = targetRunId !== undefined;
+    const queue = input.queue === true;
+    if (queue && (steering || asking || !v.ref)) fail(409, "Cannot queue this message.");
     function checkTarget() {
       if (steering && (asking || !v.ref || !targetRunId || v.live.steerRunId !== targetRunId)) {
         fail(409, "This run ended. Your draft is still here.");
@@ -516,12 +519,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const currentHome = home;
     const archive = v.originRef?.source === "chatgpt";
     const modelSelection = steering ? undefined : choiceFor(v, host).selection;
-    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection, targetRunId });
+    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection, targetRunId, queue });
     const pending = v.pending?.fingerprint === fingerprint ? v.pending :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice };
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...((asking || contact) ? [access.signal] : [])]);
-    const special = !steering && !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
+    const special = !steering && !queue && !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
@@ -563,7 +566,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       let ref;
       if (contact || archive) {
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
-          text, quote, source, preview, modelSelection, targetRunId, files: attachments, origin: v.originRef,
+          text, quote, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
         }, signal);
         ref = result.ref;
@@ -573,7 +576,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (preview) context.push(["selection", "Preview feedback", preview]);
         if (asking || attachments.length) {
-          await checkReplyBudget(host, { threadId: v.ref?.threadId, projectId: view.projectId, modelSelection, signal });
+          await checkReplyModel(host, { threadId: v.ref?.threadId, projectId: view.projectId, modelSelection, signal });
           check();
         }
         if (asking) {
@@ -585,7 +588,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         message.attachments = await outgoing(attachments, host);
         check();
         await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection,
-          delivery: steering ? "steer" : "auto", targetRunId, signal });
+          delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
       }
       ensure(v);
       v.ref = ref;

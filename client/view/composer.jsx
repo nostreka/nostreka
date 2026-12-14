@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, CornerUpRight, FileText, MapPin, Plus, X } from "lucide-react";
+import { AppWindow, CornerUpRight, FileText, ListPlus, MapPin, Plus, X } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -151,9 +151,10 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const tet = state.mode === "tet";
   const busy = state.running || state.requests.length > 0;
   const steer = state.steerRunId;
+  const canQueue = state.running && !!state.threadId && !state.requests.length;
   const blocked = state.offline || sending || state.readOnly;
-  const disabled = blocked || choosing || !!adding ||
-    (!steer && (busy || (state.modelRequired && !state.currentModel?.available)));
+  const unavailable = state.modelRequired && !state.currentModel?.available;
+  const disabled = blocked || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
   const hasContext = !!(draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
@@ -189,9 +190,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
-  async function submit(text = draft.text) {
+  async function submit(text = draft.text, queue = canQueue && !steer) {
     if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
-    const payload = { ...draft, text, targetRunId: steer };
+    const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer };
     if (!include) delete payload.source;
     setError("");
     submitting.current = true;
@@ -269,9 +270,12 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
         edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
       <div className="compose-actions row">
         {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
-        {(!busy || (steer && !empty)) && <Tool className="primary" label={steer ? t("Steer", "Doprecyzuj") : t("Send", "Wyślij")}
+        {canQueue && steer && !empty && <Tool icon={ListPlus} label={t("Queue message", "Dodaj do kolejki")}
+          disabled={!!(disabled || problem || unavailable)} action={() => submit(draft.text, true)} />}
+        {(!busy || ((steer || canQueue) && !empty)) && <Tool className="primary"
+          label={steer ? t("Steer", "Doprecyzuj") : canQueue ? t("Queue message", "Dodaj do kolejki") : t("Send", "Wyślij")}
           disabled={!!(disabled || empty || problem)} action={submit}>
-          {steer ? <CornerUpRight aria-hidden="true" /> :
+          {steer ? <CornerUpRight aria-hidden="true" /> : canQueue ? <ListPlus aria-hidden="true" /> :
             <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5V2.5M3 6.5l4-4 4 4" /></svg>}
         </Tool>}
         {busy && (!state.contactOnly || steer) && <Tool className="stop" label={t("Stop", "Zatrzymaj")} disabled={state.offline}

@@ -25,12 +25,14 @@ function Brand({ row }) {
 }
 
 function limit(row) {
-  if (row.limited) return row.resetsAt ? "Limit resets " + date(row.resetsAt) : "Usage limit reached";
-  return row.available ? "" : t("Unavailable", "Niedostępny");
+  if (!row.available) return t("Unavailable", "Niedostępny");
+  if (!row.limited) return "";
+  return t("Reported limit", "Zgłoszony limit") +
+    (row.resetsAt ? t(" · Resets ", " · Odnowienie ") + date(row.resetsAt) : "");
 }
 
 function ModelRow({ row, selected, pick, favorite, star, provider }) {
-  const hint = !row.available ? limit(row) : provider && row.provider;
+  const hint = limit(row) || (provider && row.provider);
   const label = (favorite ? t("Remove from favorites", "Usuń z ulubionych") : t("Add to favorites", "Dodaj do ulubionych")) + " · " + row.model;
   return <div className="model-item row">
     <button className="model-row" disabled={!row.available} aria-pressed={selected}

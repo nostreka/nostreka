@@ -21,8 +21,8 @@ export function servePage(channel, device, host, tet, current = () => true) {
   const app = connect({ hosts: host ? [host] : [], tet: tet && contactGrant(tet) }, authorized, channel.close);
   serve(channel, (action, data, signal) => {
     if (!authorized(client)) return channel.close();
-    if (action === "navigation") return app.navigation();
-    if (action === "open") return app.open(client, data);
+    if (action === "navigation") return app.navigation(client);
+    if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal);
   }, app.dispose, lifetime);

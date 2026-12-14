@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { busy, checkReplyBudget, contextMessage, fail, liveRef, online, send } from "../shared/seszat.mjs";
+import { busy, checkReplyModel, contextMessage, fail, liveRef, online, send } from "../shared/seszat.mjs";
 import { outgoing } from "../client/transcript.mjs";
 import { available } from "./catalog.mjs";
 import { jobSummary, workResult } from "./jobs.mjs";
@@ -150,7 +150,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
     }
     if ((!automatic || !create) && (asking || files.length)) {
-      await checkReplyBudget(home, { threadId: create ? null : threadId, modelSelection, signal });
+      await checkReplyModel(home, { threadId: create ? null : threadId, modelSelection, signal });
       check();
     }
     if (asking) {
@@ -165,7 +165,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     check();
     try {
       await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-        delivery: targetRunId ? "steer" : "auto", targetRunId, signal });
+        delivery: targetRunId ? "steer" : params.queue ? "queue" : "auto", targetRunId, signal });
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;

@@ -11,10 +11,18 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const connect = document.querySelector('meta[name="connect"]').content;
 const isPortal = !!document.querySelector('meta[name="portal"]');
 const drafts = new Map();
+const opening = el("p", "empty muted", t("Loading…", "Wczytywanie…"));
+opening.role = "status";
+opening.hidden = true;
+document.querySelector("main").before(opening);
 let key = isPortal ? null : sessionStorage.getItem(slot);
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
+let lastThread;
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const root = document.documentElement;
+root.dataset.theme = localStorage.getItem("nostreka.theme") || "";
 
 function gate(title, detail, ...controls) {
   get("desk").hidden = true;
@@ -27,6 +35,7 @@ function gate(title, detail, ...controls) {
 function resetView() {
   clearTimeout(loginTimer);
   ++generation;
+  opening.hidden = true;
   view?.controller.abort();
   view = nav = current = null;
   publish({ type: "clear" });
@@ -34,7 +43,8 @@ function resetView() {
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
   get("shortcuts").replaceChildren();
-  get("session").replaceChildren();
+  lastThread = null;
+  browse(false);
   get("filter").value = "";
   get("desk").hidden = true;
 }
@@ -149,7 +159,25 @@ function browse(show) {
   get("desk").classList.toggle("browse", drawer);
   document.querySelector("main").inert = drawer;
   get("shortcuts").inert = drawer;
-  if (show) get("filter").select();
+  if (show) {
+    compact(false);
+    get("filter").select();
+  }
+}
+
+function compact(enabled) {
+  get("desk").classList.toggle("compact", enabled);
+  const control = get("collapse");
+  control.title = control.ariaLabel = enabled ? t("Expand sidebar", "Rozwiń panel") : t("Collapse sidebar", "Zwiń panel");
+}
+
+function age(date) {
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 60000));
+  if (!Number.isFinite(minutes)) return "";
+  if (minutes < 1) return t("now", "teraz");
+  if (minutes < 60) return minutes + t("m", " min");
+  if (minutes < 1440) return Math.floor(minutes / 60) + t("h", " godz.");
+  return Math.floor(minutes / 1440) + t("d", " d");
 }
 
 function recent() {
@@ -158,17 +186,19 @@ function recent() {
   const waiting = t("Waiting for you", "Czekają na Ciebie");
   const running = t("In progress", "W toku");
   const recent = t("Recent", "Ostatnie");
+  const summary = current.mode === "tet" && !narrow.matches && !filter && document.activeElement !== get("filter");
+  get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
   const archived = t("Archived", "Archiwum");
   const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
-  for (const row of nav.threads) {
+  for (const row of summary ? nav.threads.filter(row => !row.archived).slice(0, 6) : nav.threads) {
     const title = row.title || t("Untitled", "Bez tytułu");
     if (!title.toLocaleLowerCase().includes(filter)) continue;
-    groups.get(row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
+    groups.get(summary ? recent : row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
   }
   list.replaceChildren();
   for (const [label, rows] of groups) {
     if (!rows.length) continue;
-    list.append(el("h2", "", label));
+    if (!summary && (label !== recent || list.childElementCount)) list.append(el("h3", "", label));
     let offset = 0;
     function more() {
       for (const row of rows.slice(offset, offset + 40)) {
@@ -179,9 +209,11 @@ function recent() {
         if (originRef || nav.environments.length > 1) {
           title.append(el("small", "truncate", originRef ? "ChatGPT" : host?.name || ""));
         }
+        if (summary) b.append(icon("terminal"));
         b.append(title);
         b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
         if (row.waiting || row.running) b.append(el("span", row.waiting ? "dot waiting" : "dot"));
+        else if (!summary && row.date) b.append(el("time", "", age(row.date)));
         if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
             (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
         list.append(b);
@@ -199,8 +231,8 @@ function recent() {
 }
 
 function executorHelp() {
-  return t("On a trusted device, open Connect → Devices. Give this browser access to Conversations and agents on a computer.",
-    "Na zaufanym urządzeniu otwórz Connect → Urządzenia. Przyznaj tej przeglądarce dostęp do rozmów i agentów na wybranym komputerze.");
+  return t("On a trusted device, open Connect → Devices. Grant Web access to Conversations and agents on a computer for this account.",
+    "Na zaufanym urządzeniu otwórz Connect → Urządzenia. Przyznaj temu kontu dostęp przez WWW do rozmów i agentów na wybranym komputerze.");
 }
 
 function newConversation(spaceId) {
@@ -260,12 +292,20 @@ function renderNav(data) {
   actions.replaceChildren();
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
+    contact.title = "Tet";
     contact.prepend(Object.assign(el("img"), { src: "/tet-small.svg", alt: "", width: 25, height: 25 }));
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
     if (current.mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);
   }
-  const list = button(threads, () => browse(true), "", "threads");
+  const list = button(threads, () => {
+    if (!narrow.matches && current.mode === "tet" && lastThread && nav.threads.some(row =>
+      row.environmentId === lastThread.environmentId && row.threadId === lastThread.threadId)) {
+      return open({ ...lastThread });
+    }
+    browse(true);
+  }, "", "terminal");
+  list.title = threads;
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
@@ -275,14 +315,21 @@ function renderNav(data) {
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);
   }
-  actions.append(button(compose, () => newConversation(), "", "add"));
-  const unavailable = nav.environments.filter(host => !host.ready);
-  const label = unavailable.length ? unavailable.map(host => host.name).join(", ") + " offline" : location.host;
-  const status = el("small", "truncate grow", label);
-  status.title = label;
-  get("session").replaceChildren(status,
-    button(t("Disconnect", "Rozłącz"), leave));
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
   recent();
+}
+
+function theme() {
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : systemDark.matches;
+  const control = get("theme");
+  control.title = control.ariaLabel = dark ? t("Light mode", "Tryb jasny") : t("Dark mode", "Tryb ciemny");
+  control.replaceChildren(icon(dark ? "sun" : "moon"));
+  control.onclick = () => {
+    root.dataset.theme = dark ? "light" : "dark";
+    localStorage.setItem("nostreka.theme", root.dataset.theme);
+    theme();
+  };
 }
 
 function rememberThread({ threadId, environmentId }) {
@@ -315,6 +362,7 @@ function chatModesKey(environmentId) {
 
 async function open(route, reconnect = false) {
   const choice = ++generation;
+  opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
     nav = portal.navigation();
     const saved = localStorage.getItem(slot + ".defaultHost");
@@ -335,7 +383,17 @@ async function open(route, reconnect = false) {
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
   const saved = JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
-  const { value } = await post("open", { ...route, choice: saved.choice, chatModes });
+  // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
+  opening.hidden = !view || reconnect;
+  let value;
+  try {
+    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes }));
+  } catch (error) {
+    if (choice === generation) throw error;
+    return;
+  } finally {
+    if (choice === generation) opening.hidden = true;
+  }
   if (choice !== generation) {
     post("close", { id: value.id }).catch(() => {});
     return;
@@ -346,6 +404,7 @@ async function open(route, reconnect = false) {
     return open({ ...route, environmentId: value.state.environmentId }, reconnect);
   }
   const last = view;
+  if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   route.environmentId = value.state.environmentId;
@@ -359,7 +418,9 @@ async function open(route, reconnect = false) {
     await import("./app.js");
     opened = true;
   }
-  if (choice === generation) void observe(view);
+  if (choice !== generation) return;
+  void observe(view);
+  return true;
 }
 
 async function observe(active) {
@@ -374,10 +435,9 @@ async function observe(active) {
       offline = false;
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
-      if (error.status === 410) {
+      if (error.status === 410 && opening.hidden) {
         try {
-          await open(active.route, true);
-          return;
+          if (await open(active.route, true)) return;
         } catch (retry) {
           if (retry.status === 404 || retry.status === 403) {
             if (portal) return portal.unavailable(active);
@@ -509,13 +569,14 @@ bind(async (method, params) => {
     case "attach": return attach();
     case "attachFiles": return addFiles(params.files);
     case "send": {
+      const selected = generation;
       const files = [];
       for (const { name, mime, file } of params.files || []) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         files.push({ name, mime, base64: bytes.toBase64() });
       }
-      if (view !== active) return;
-      const sent = await call(method, { text: params.text, point: params.point, files, targetRunId: params.targetRunId });
+      if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
+      const sent = await call(method, { text: params.text, point: params.point, files, targetRunId: params.targetRunId, queue: params.queue });
       active.choice = null;
       rememberThread(sent);
       edit({ text: "" });
@@ -539,9 +600,9 @@ bind(async (method, params) => {
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "switchSpace": {
       const content = draft();
-      await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
+      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
         originRef: current.mode === "tet" ? undefined : view.route.originRef });
-      if (current.mode === "thread") {
+      if (switched && current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });
       }
@@ -566,6 +627,22 @@ bind(async (method, params) => {
 });
 
 get("filter").oninput = recent;
+get("filter").onfocus = recent;
+get("thread-head").append(tool(compose, "add", () => newConversation()));
+const account = t("Account", "Konto");
+const profile = button("", () => dialog(account,
+  ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
+  button(t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
+profile.id = "account";
+profile.title = account;
+profile.append(el("span", "truncate", account, el("small", "truncate")));
+const collapse = tool("", "panel", () => compact(!get("desk").classList.contains("compact")));
+collapse.id = "collapse";
+get("session").append(profile, Object.assign(el("button", "tool"), { id: "theme" }), collapse);
+compact(false);
+theme();
+systemDark.onchange = theme;
+get("search").before(Object.assign(tool(t("Search", "Szukaj"), "search", () => browse(true)), { id: "find" }));
 get("filter").placeholder = t("Search", "Szukaj");
 get("filter").ariaLabel = t("Search thread titles", "Szukaj w tytułach wątków");
 get("recent").ariaLabel = threads;
@@ -573,7 +650,7 @@ get("search").prepend(icon("search"));
 get("search").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 get("shelf").querySelector(".brand").append(tool(t("Close thread list", "Zamknij listę wątków"), "close", () => browse(false)));
 get("outside").onclick = () => browse(false);
-narrow.addEventListener("change", () => browse(false));
+narrow.addEventListener("change", () => { browse(false); if (nav && current) recent(); });
 window.addEventListener("keydown", event => {
   if (!nav || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -593,6 +670,10 @@ const proof = document.querySelector('meta[name="ticket"]');
 if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view,
+    forget() {
+      drafts.clear();
+      for (const name of Object.keys(sessionStorage)) if (name.startsWith(slot + ".")) sessionStorage.removeItem(name);
+    },
     restore(id) {
       slot = "nostreka.portal." + id;
       return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");

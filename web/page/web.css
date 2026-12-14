@@ -14,18 +14,24 @@
 #actions .command { border-radius:12px; padding:10px 8px 10px 16px; background:var(--fog); gap:8px }
 #actions .command button { min-height:32px; font-size:13px }
 #actions small { margin-top:2px }
-#desk { display:grid; grid-template-columns:clamp(244px,22vw,300px) minmax(0,1fr); height:100dvh }
+:root[data-theme=dark] { color-scheme:dark }
+:root[data-theme=light] { color-scheme:light }
+#desk { display:grid; grid-template-columns:256px minmax(0,1fr); height:100dvh }
+#desk > .empty:not([hidden]) + main { display:none }
+#desk > .empty { font:inherit; letter-spacing:0 }
 #desk:has(.previewing) :is(#side, #outside) { display:none }
 #desk:has(.previewing) main { grid-column:1 / -1 }
 #side { --rail:light-dark(var(--fog),#191e27); display:flex; flex-direction:column; padding:0 12px 12px; height:100dvh; border-right:1px solid var(--line); background:var(--rail) }
 #shelf { display:contents }
 #side .brand { height:60px; padding-inline:9px; flex:none }
-#side .brand button, #outside { display:none }
+#side .brand span { display:flex; align-items:center; gap:7px; padding-left:4px; font:800 27px/1 var(--heading); letter-spacing:-.06em }
+#side .brand span::before { content:""; width:18px; height:18px; border:5px solid var(--blue); box-sizing:border-box; transform:rotate(45deg) }
+#side .brand button, #outside, #find { display:none }
 #search { display:flex; align-items:center; gap:10px; height:36px; flex:none; margin-bottom:11px; padding:0 9px 0 11px; background:var(--raised); border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:13px; font-weight:450 }
 #search:focus-within { border-color:var(--blue) }
 #search svg { width:16px; height:16px }
 #search input { flex:1; padding:0; border:0; outline:0; color:var(--ink); background:transparent }
-#search kbd { font:inherit; font-size:10px; border-radius:6px; border:1px solid var(--line); padding-inline:5px }
+#search kbd { font:inherit }
 #search:focus-within kbd, #search:has(input:not(:placeholder-shown)) kbd { display:none }
 #shortcuts { display:flex; flex-wrap:nowrap; padding:0; border:0; flex:none; flex-direction:column; gap:2px }
 #side button { justify-content:start; text-align:left; font-size:13.5px; letter-spacing:-.016em; font-weight:510; padding:0 11px; gap:11px; min-height:36px; border-radius:10px }
@@ -36,20 +42,38 @@
 #side .badge { display:flex; align-items:center; gap:4px; background:var(--raised); margin-left:auto; border:1px solid var(--line); padding:0 5px; border-radius:12px; font-size:11px; color:var(--ink) }
 #side .dot, #side .badge::before { content:""; width:6px; height:6px; border-radius:50%; flex:none; background:var(--blue) }
 #side .waiting { background:var(--warning) }
-#recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1; margin-top:12px; border-top:1px solid var(--line) }
+#thread-head { order:1; margin-top:12px; border-top:1px solid var(--line); padding:4px 0 4px 10px }
+#thread-head h2 { font-weight:700; font-family:inherit; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em }
+#recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1 }
 #recent p { padding:15px 10px }
 #recent button { width:100%; min-height:33px; padding-block:5px; font-size:13px; font-weight:460 }
 #recent button small { font-size:11px; color:var(--muted); margin-top:2px }
-#recent h2 { font:550 12px/1.4 "Inter Variable",system-ui; color:var(--muted); padding:16px 10px 6px; letter-spacing:0 }
-#session { order:2; margin-top:9px; padding:10px 4px 0; border-top:1px solid var(--line) }
-#session small { margin-left:6px; font-size:12px }
-#session button { white-space:nowrap; font-size:12px }
+#recent button:has(svg) { color:var(--muted) }
+#recent time { font-size:11px; color:var(--muted) }
+#recent h3 { font:550 12px/1.4 "Inter Variable",system-ui; color:var(--muted); padding:12px 10px 6px; letter-spacing:0 }
+#recent h3:first-child { padding-top:0 }
+#session { order:2; margin-top:9px; padding-top:4px; border-top:1px solid var(--line); gap:0 }
+#session small { font-size:11px; color:var(--warning) }
+#side .tool { padding:0; justify-content:center }
+#collapse svg { transform:scaleX(-1) }
+#desk.compact #collapse svg { transform:none }
+@media (width >= 670px) {
+  #desk.compact { grid-template-columns:80px minmax(0,1fr) }
+  .compact :is(#recent, #search, #thread-head, #account span) { display:none }
+  #desk.compact .brand { justify-content:center; padding:0 }
+  #desk.compact .brand span { font-size:0; padding:0; gap:0 }
+  .compact #session { margin-top:auto; flex-direction:column }
+  #desk.compact #side button { width:100%; justify-content:center; gap:0; font-size:0 }
+  .compact #shortcuts .badge { position:absolute; top:3px; right:3px; padding:0; font-size:0 }
+  #desk.compact #find { display:flex; margin-bottom:11px }
+}
 .file-view { width:min(950px,95vw); max-width:none }
 .file-view iframe, .file-view pre, .file-view img { width:100%; max-height:72dvh; display:block; object-fit:contain; border:0 }
 .file-view iframe { height:70dvh; background:white }
 .file-view a { color:var(--blue); font-size:14px }
 @media(prefers-color-scheme:dark) { .brand img { outline:1px solid var(--line) } }
 @media (width < 670px) {
+  #collapse { display:none }
   #desk { display:flex; flex-direction:column }
   #desk main { height:auto; flex:1; min-height:0 }
   #side { order:1; flex:none; height:auto; border:0; padding:4px 4px max(4px,env(safe-area-inset-bottom)); border-top:1px solid var(--line) }

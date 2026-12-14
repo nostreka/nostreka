@@ -14,7 +14,7 @@ export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) 
 function decode(file) {
   const bytes = Uint8Array.fromBase64(file.base64);
   if (htmlType(file.mime)) return { html: new TextDecoder().decode(bytes) };
-  if (!imageType(file.mime)) throw new Error("Cannot preview this type of file.");
+  if (!imageType(file.mime)) throw new Error(t("Cannot preview this type of file.", "Ten typ pliku nie ma podglądu."));
   return { url: URL.createObjectURL(new Blob([bytes], { type: file.mime })) };
 }
 
@@ -37,7 +37,7 @@ function useFile(file, { inline, draft } = {}) {
         if (disposed && url) URL.revokeObjectURL(url);
         if (!disposed) setResult(data);
       } catch (error) {
-        if (!disposed) setResult({ error: error.message || "Preview unavailable." });
+        if (!disposed) setResult({ error: error.message || t("Preview unavailable.", "Podgląd niedostępny.") });
       }
     }
     if (inline) {
@@ -74,11 +74,11 @@ export function Attachment({ file, links, save }) {
       aria-label={(preview ? t("Preview ", "Podgląd ") : t("Open ", "Otwórz ")) + label}
       onClick={e => run(e.currentTarget, () => links.openFile(file))}>
       {picture ? <Thumbnail file={file} /> : <>
-        <Icon /><span className="truncate">{label}{file.missing && " · Unavailable"}</span>
+        <Icon /><span className="truncate">{label}{file.missing && t(" · Unavailable", " · Niedostępny")}</span>
         {!file.missing && (preview ? <Maximize2 /> : <ArrowUpRight />)}
       </>}
     </button>
-    {save && !file.missing && <Tool icon={Bookmark} label="Save this version to Files"
+    {save && !file.missing && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
       action={() => saveVersion(file, file.ref, links.messages())} />}
   </div>;
 }
@@ -98,7 +98,7 @@ function Page({ file, html, frame, resize, close, ready, offset }) {
       if (typeof link !== "string" || link.length > 8192 || !URL.canParse(link)) return;
       const url = new URL(link);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
-      confirm("Open link?", [el("p", "", url.href)], "Open", () => request("openLink", { url: url.href }));
+      confirm(t("Open link?", "Otworzyć link?"), [el("p", "", url.href)], t("Open", "Otwórz"), () => request("openLink", { url: url.href }));
     }
     window.addEventListener("message", update);
     return () => window.removeEventListener("message", update);
@@ -118,14 +118,14 @@ export function InlinePage({ file, links, save, writable }) {
   return <section className="inline-page" ref={node} aria-label={fileLabel(file)}>
     <div className="inline-frame" style={{ height: error ? "auto" : height }}>
       {html != null ? <Page file={file} html={html} frame={frame} resize={resize} /> :
-        <div className="preview-message" role="status">{error || "Loading " + fileLabel(file) + "…"}
-          {error && <button className="secondary" onClick={retry}>Retry</button>}</div>}
+        <div className="preview-message" role="status">{error || t("Loading ", "Wczytywanie ") + fileLabel(file) + "…"}
+          {error && <button className="secondary" onClick={retry}>{t("Retry", "Spróbuj ponownie")}</button>}</div>}
     </div>
     <div className="result-actions row">
-      <button onClick={() => links.openFile(file)}><Eye />Preview</button>
-      {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />Point out a change</button>}
+      <button onClick={() => links.openFile(file)}><Eye />{t("Preview", "Podgląd")}</button>
+      {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />{t("Point out a change", "Wskaż zmianę")}</button>}
       <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => request("openFile", { ref: file.ref })} />
-      {save && <Tool icon={Bookmark} label="Save this version to Files"
+      {save && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
         action={() => saveVersion(file, file.ref, links.messages())} />}
     </div>
   </section>;
@@ -148,10 +148,10 @@ function Canvas({ file, marking, point, mark, cancel, close }) {
   }, [marking, loaded]);
 
   if (error || broken) return <div className="preview-message">
-    <p>{error || "Couldn’t load this image."}</p>
-    <button className="secondary" onClick={() => { setBroken(false); retry(); }}>Retry</button>
+    <p>{error || t("Couldn’t load this image.", "Nie udało się wczytać obrazu.")}</p>
+    <button className="secondary" onClick={() => { setBroken(false); retry(); }}>{t("Retry", "Spróbuj ponownie")}</button>
   </div>;
-  if (!url && html == null) return <div className="preview-message" role="status">Opening preview…</div>;
+  if (!url && html == null) return <div className="preview-message" role="status">{t("Opening preview…", "Otwieranie podglądu…")}</div>;
   // Adapted from VisualResult (MIT, see seszat/T3-LICENSE).
   function pick(event) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -174,7 +174,7 @@ function Canvas({ file, marking, point, mark, cancel, close }) {
         scroll.current = y;
         canvas.current.style.setProperty("--scroll", y + "px");
       }} />}
-    {marking && loaded && <button className="mark-target" aria-label="Select a point for feedback"
+    {marking && loaded && <button className="mark-target" aria-label={t("Select a point for feedback", "Wskaż miejsce, które chcesz skomentować")}
       ref={target} onClick={pick} onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); cancel(); }
       }} />}
@@ -186,13 +186,13 @@ function Canvas({ file, marking, point, mark, cancel, close }) {
 
 export function Preview({ file, files, shown, change, point, mark, marking, setMarking, close, readOnly }) {
   const key = fileKey(file.ref);
-  return <section className="artifact" aria-label="Artifact preview" inert={!shown} aria-hidden={!shown}>
+  return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")} inert={!shown} aria-hidden={!shown}>
     <div className="row artifact-bar">
       {imageType(file.mime) ? <Image /> : <FileCode2 />}
       <label className="file-switch">
         <span className="truncate">{fileLabel(file)}</span>
         {files.length > 1 && <><ChevronDown />
-          <select aria-label="Choose an artifact or version" value={key} onChange={event => {
+          <select aria-label={t("Choose a file or version", "Wybierz plik lub wersję")} value={key} onChange={event => {
             change(event.target.value);
           }}>{files.map(f => <option key={fileKey(f.ref)} value={fileKey(f.ref)}>{fileLabel(f)}</option>)}</select>
         </>}

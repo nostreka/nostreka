@@ -31,7 +31,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
   const subtitle = tet ? offline ? "Offline" : state.loading ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
-    state.archived && "Archived"].filter(Boolean).join(" · ");
+    state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   return <header className="top row">
@@ -46,20 +46,20 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
       <div className="subtitle row">
         {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
         <span className="truncate" title={subtitle}>{subtitle}</span>
-        {space && <button title={space.name + (!tet && state.threadId ? " · Move to…" : " · Choose Space")}
+        {space && <button title={space.name + (!tet && state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
           disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!tet && details && !recordKind && (!state.readOnly || state.projectId) &&
-          <button title={state.project + " · Choose project"} disabled={offline || busy || state.readOnly}
+          <button title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
       </div>
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
-      {canDetail && <div className="views" role="group" aria-label="Conversation view">
+      {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
           <MessageSquare /><span>{chat}</span></button>
         <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
@@ -68,22 +68,25 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
       {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
     </>}
     {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
-      label={pinned ? "Return to small panel" : "Pin beside page"} action={() => request("pin", { pinned: !pinned })} />}
+      label={pinned ? t("Return to small panel", "Wróć do małego panelu") : t("Pin beside page", "Przypnij obok strony")} action={() => request("pin", { pinned: !pinned })} />}
     <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
-    {tet && state.platform !== "web" && <Tool icon={X} label="Close Tet" action={() => request("dismiss")} />}
+    {tet && state.platform !== "web" && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;
 }
 
 function Status({ state, details, isDocument, showRequest, focus }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
-  const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"), starting: "Starting…", preparing: "Preparing…",
-    waiting: "Waiting…" }[activity] || activity || t("Working…", "Pracuję…");
+  const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
+    starting: t("Starting…", "Uruchamianie…"), preparing: t("Preparing…", "Przygotowywanie…"),
+    waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
-      readOnly ? !error && <p className="muted">{isDocument ? "Read-only document" : "Read-only history"}</p> :
-        requests.length ? <button className="accent" onClick={showRequest}>{t("Waiting for your reply", "Czekam na odpowiedź")}</button> :
+      readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
+        requests.length ? showRequest && <button className="reply-prompt" onClick={showRequest}><MessageSquare />
+          {requests[0].kind === "approval" ? t("Go to request", "Przejdź do prośby") : t("Go to question", "Przejdź do pytania")}
+          </button> :
           running ? <p className="working">{label}</p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
@@ -101,11 +104,20 @@ function rowKey(item) {
 }
 
 function Conversation({ ref, state }) {
+  const container = useRef(null);
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const scroll = useRef(null);
   const composer = useRef(null);
   const focusComposer = () => composer.current?.focus();
   const pending = useRef(null);
+  const [requestVisible, setRequestVisible] = useState(false);
+  useLayoutEffect(() => {
+    if (!requests.length) return;
+    const observer = new IntersectionObserver(([entry]) => setRequestVisible(entry.intersectionRatio >= 0.99),
+      { root: scroll.current, threshold: 0.99 });
+    observer.observe(pending.current);
+    return () => observer.disconnect();
+  }, [requests.length]);
   const previous = useRef();
   const following = useRef(true);
   const position = useRef();
@@ -138,8 +150,21 @@ function Conversation({ ref, state }) {
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
-  const preview = !!selected && selection.shown;
-  const showPreview = (key, marker, marking = false) => setSelection({ key, marker, marking, shown: true });
+  const preview = !!selected && !!selection.shown;
+  const previewOrigin = useRef(null);
+  function showPreview(key, marker, marking = false) {
+    previewOrigin.current ??= document.activeElement;
+    setSelection({ key, marker, marking, shown: true });
+  }
+  useLayoutEffect(() => {
+    if (preview) container.current.querySelector(".return").focus({ preventScroll: true });
+    else if (previewOrigin.current) {
+      const origin = previewOrigin.current;
+      previewOrigin.current = null;
+      const target = origin.isConnected && origin !== document.body ? origin : container.current.querySelector(".view-preview");
+      target?.focus({ preventScroll: true });
+    }
+  }, [preview]);
   const hidePreview = () => setSelection({ key: selection.key });
   const current = useRef();
   current.current = { messages, artifacts };
@@ -162,7 +187,7 @@ function Conversation({ ref, state }) {
     openPoint(point) {
       const key = fileKey(point.ref);
       if (!current.current.artifacts.some(file => fileKey(file.ref) === key && canPreview(file))) {
-        throw new Error("Load the original message to preview this version.");
+        throw new Error(t("Load the original message to preview this version.", "Wczytaj oryginalną wiadomość, żeby otworzyć tę wersję."));
       }
       showPreview(key, point);
     },
@@ -186,7 +211,9 @@ function Conversation({ ref, state }) {
   function showRequest() {
     if (preview) flushSync(hidePreview);
     pending.current.scrollIntoView({ block: "start" });
-    pending.current.querySelector("input,textarea,button")?.focus({ preventScroll: true });
+    const field = pending.current.querySelector("input:enabled,textarea:enabled,button:enabled");
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "nearest" });
   }
   function toggle(id) {
     const next = new Set(open);
@@ -200,6 +227,25 @@ function Conversation({ ref, state }) {
     node?.scrollIntoView({ block: "center" });
     node?.focus({ preventScroll: true });
   }
+
+  useLayoutEffect(() => {
+    // A mobile keyboard can cover the layout viewport even when using dvh.
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const node = container.current;
+    function fit() {
+      const covered = viewport.scale === 1 && viewport.height < window.innerHeight - 1;
+      node.style.maxHeight = covered ? viewport.height + "px" : "";
+      node.style.top = covered ? viewport.offsetTop + "px" : "";
+    }
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -228,8 +274,10 @@ function Conversation({ ref, state }) {
     } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
       node.scrollTop += before.element.getBoundingClientRect().top - before.top;
     } else if (following.current && !isDocument) {
-      if (requests.some(r => !before?.requests.includes(r.id))) pending.current.scrollIntoView({ block: "start" });
-      else bottom();
+      if (requests.some(r => !before?.requests.includes(r.id))) {
+        pending.current.scrollIntoView({ block: "start" });
+        scrolled();
+      } else bottom();
     }
     previous.current = { first: rowKey(rows[0] ?? {}), requests: requests.map(r => r.id) };
   }, [state]);
@@ -248,10 +296,10 @@ function Conversation({ ref, state }) {
   const drop = makeWorkspaceFileDropHandlers({
     setDragActive: active => setDrag(active && !readOnly && !offline),
     addFiles: files => composer.current?.add(files),
-    addFolders: () => report(new Error("Choose individual files to attach.")),
+    addFolders: () => report(new Error(t("Choose individual files to attach.", "Wybierz pojedyncze pliki do załączenia."))),
   });
   const scene = preview ? " previewing" : showWork ? " detailed" : "";
-  return <div className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "")}
+  return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "")}
     onDragEnter={drop.onDragEnter} onDragOver={drop.onDragOver} onDragLeave={drop.onDragLeave}
     onDropCapture={e => {
       if (e.dataTransfer.types.includes("Files")) {
@@ -270,7 +318,7 @@ function Conversation({ ref, state }) {
     <div className="workspace-area">
       <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
         <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
-          aria-label={isDocument ? "Document" : "Conversation"}>
+          aria-label={isDocument ? t("Document", "Dokument") : t("Conversation", "Rozmowa")}>
           <div className="column">
             {state.hasOlder && <button className="older" disabled={offline}
               onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
@@ -280,10 +328,10 @@ function Conversation({ ref, state }) {
                 item.entries && !item.ref ?
                 <WorkLog key={item.id} group={item} offline={offline} open={open} toggle={toggle} /> :
                 <Message key={rowKey(item)} message={item} flags={flags} links={links}
-                  signature={signature + JSON.stringify(item)} focus={state.focusId === item.id} />)}
+                  signature={signature} focus={state.focusId === item.id} />)}
             </div>
             {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
-              isDocument ? "Empty document" : readOnly ? "No messages available." :
+              isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
               tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
             {updates && <div className="updates">
               <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
@@ -305,11 +353,11 @@ function Conversation({ ref, state }) {
         }} readOnly={readOnly} />}
     </div>
     <footer className="column">
-      <Status state={state} focus={focusComposer} details={detailed} isDocument={isDocument} showRequest={showRequest} />
+      <Status state={state} focus={focusComposer} details={detailed} isDocument={isDocument} showRequest={preview || !requestVisible ? showRequest : null} />
       {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint}
         preview={ref => showPreview(fileKey(ref))} />}
     </footer>
-    {drag && <div className="drop-target" role="status"><span>Drop files to attach</span></div>}
+    {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;
 }
 

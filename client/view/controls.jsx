@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { request, run } from "./ui.js";
+import { request, run, t } from "./ui.js";
 
 export function Tool({ label, icon: Icon, action, className = "", children, ...props }) {
   return <button type="button" className={"tool " + className} title={label} aria-label={label}
@@ -10,11 +10,11 @@ export function Tool({ label, icon: Icon, action, className = "", children, ...p
   </button>;
 }
 
-export function CopyText({ text, label = "Copy message" }) {
+export function CopyText({ text, label = t("Copy message", "Kopiuj wiadomość") }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef();
   useLayoutEffect(() => () => clearTimeout(timer.current), []);
-  return <Tool icon={copied ? Check : Copy} label={copied ? "Copied" : label} action={async () => {
+  return <Tool icon={copied ? Check : Copy} label={copied ? t("Copied", "Skopiowano") : label} action={async () => {
     await navigator.clipboard.writeText(text);
     setCopied(true);
     clearTimeout(timer.current);

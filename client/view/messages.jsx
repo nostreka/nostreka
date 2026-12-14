@@ -119,4 +119,11 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
     {peer && <AgentHeader message={message} expanded={expanded} toggleAgent={() => setExpanded(!expanded)} />}
     {(!peer || expanded) && <MessageBody message={message} flags={flags} links={links} group={group} />}
   </article>;
-}, (a, b) => a.links === b.links && a.focus === b.focus && a.signature === b.signature);
+}, (a, b) => {
+  if (a.links !== b.links || a.focus !== b.focus || a.signature !== b.signature) return false;
+  if (a.message === b.message) return true;
+  // Snapshots recreate rows. Compare long answers directly instead of serializing them on every token.
+  const { text, ...before } = a.message;
+  const { text: next, ...after } = b.message;
+  return text === next && JSON.stringify(before) === JSON.stringify(after);
+});

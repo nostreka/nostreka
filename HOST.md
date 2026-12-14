@@ -104,9 +104,9 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 ### Connect and shared hosts
 
-[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. An operator on the host computer can send invitations for personal hosts or one Tet home independently of sidebar sync. The browser still needs direct access to each service.
+[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Tools → Connected computers… → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Grant access to each host and Tet separately. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
 
-On a shared Seszat host, each person signs in with Clerk through Connect. The administrator manually [maps a verified Connect account ID](connect/OWNER.md#add-a-shared-seszat-host) to a person already admitted on that host. There is no separate host sign-in. Never share the host owner’s pairing key.
+To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
 ### Assign a managed browser
 
@@ -158,11 +158,13 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-`./nostreka-ai web` serves conversations and Tet from a running `serve` in a web browser. Use the same `NOSTREKA_HOME`, and add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
+If the [Connect web app](connect/README.md#open-a-personal-host-on-the-web) is enabled, open the Connect origin, sign in and approve this browser on a trusted manager. Grant access only to the hosts and Tet home you want to use. The browser finds approved services over encrypted channels.
+
+For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 
 Draft text stays in the web tab for the session. Files upload when you send. If you reload the page, remove unavailable attachments and choose those files again before sending.
 
-Each web browser needs separate approval on the host. A browser that requests access shows its ID and a command. Approval allows conversations and agent work for 24 hours. A request expires after ten minutes.
+The separate web app requires approval on the host for each browser. A browser that requests access shows its ID and a command. Approval allows conversations and agent work for 24 hours. A request expires after ten minutes.
 
 ```sh
 ./nostreka-ai web list
@@ -170,7 +172,7 @@ Each web browser needs separate approval on the host. A browser that requests ac
 ./nostreka-ai web revoke ID
 ```
 
-For private HTTPS access from other devices, [enroll an operator with a web address](connect/OWNER.md#open-the-web-app-from-connect) and run `./nostreka-ai web --connect DIR`. Then open the web address, choose **Open Connect**, sign in with Clerk and pick this computer. Approval through Connect, a sidebar or a host invitation never replaces web approval on the host.
+To give this separate web app a private HTTPS address, [enroll a directory-based operator](connect/OWNER.md#open-the-web-app-from-connect) and run `./nostreka-ai web --connect DIR`. Open the web address, choose **Open Connect**, sign in with Clerk and pick this computer. This mode still requires approval on the host.
 
 To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app never receives host credentials or control of browser tabs.
 

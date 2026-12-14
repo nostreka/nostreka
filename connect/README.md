@@ -1,48 +1,60 @@
 # Pair browser profiles with Connect
 
-Connect treats each Nostreka profile as a separate computer. Sign in with Clerk through Connect. Use the same Connect HTTPS address and account for all your profiles. Signing in alone grants no access. Pick names you can recognize and avoid sensitive details. Connect can see names and approval relationships. The browser encrypts the sidebar and service invitations.
+Each Nostreka profile has its own device key. Use the same Connect server and account on every device. Signing in identifies the account. A trusted device decides which services and encrypted data another device can use. Choose recognizable names without sensitive details. Connect sees device names, approvals and service connections.
 
 ## Connect the first profile
 
-1. Open **Tools → Connected computers → Connect**. Enter a name and the Connect server address, then choose **Continue** and **Sign in to Connect**.
-2. Check the address and account in the sign-in tab. Confirm only a request you started. Return to **Tools → Connected computers**.
-3. If asked **Trust this first computer?**, choose whether to **Share this sidebar**, then select **Trust this computer**. This profile can approve and remove devices either way. You can start sharing later with **Share this sidebar…**.
+1. Open **Tools → Connected computers… → Devices** and choose **Sign in to Nostreka**. For a self-hosted installation, choose **Use another server** and enter its HTTPS origin. Keep the existing server address on a paired profile.
+2. Check the address and account in the sign-in tab. Confirm only a request you started.
+3. Return to **Devices** and choose **Trust this computer**. If you expected an existing account and see a first-device prompt, stop and check the server and account.
+
+The first trusted profile can manage devices. Use **Sync** to choose what it shares. If a server manages enrollment, see [Start with a server instead](OWNER.md#start-with-a-server-instead).
 
 ## Add another profile
 
-Repeat steps 1 and 2 in the new profile. Leave **Waiting for approval** open. In a profile that can approve devices, open **Connected computers** and select the request. Compare **all four words and five digits** on both screens. Names can repeat. Stop if anything differs.
+Sign in on the new profile and leave **Waiting for approval** open. On a manager, open **Devices → Incoming request**. Compare all four words and five digits on both computers. If they match, select **I see the same words and digits**, choose access and select **Approve**. Requests expire after ten minutes.
 
-Confirm the match, select one or both options and choose **Approve**.
-
-- **Share sidebar** merges Spaces, folders, Essentials, tabs and layout settings. Closing a shared tab closes it elsewhere too. The new profile can also approve and remove devices. Only a profile sharing the sidebar can pass it on.
-- **Share this computer’s conversation host** lets the new profile read conversations and run agents on this computer’s online, personal Seszat host. Enter its reachable HTTPS address. Host access alone leaves the sidebar local and gives no device management rights.
-
-If a server manages enrollment, follow [the operator instructions](OWNER.md#start-with-a-server-instead). Requests expire after ten minutes. For an expired request, choose **Cancel** and start again.
+- **Manage devices** allows approvals and removals. Grant it only to computers you trust to give others access.
+- **Share sidebar** shares Spaces, Essentials, folders, pinned and ordinary tabs, and Split View. Closing a shared tab closes it elsewhere too.
+- **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Existing sidebar readers do not automatically receive either.
+- **Conversations and agents** lets this device read conversations and run agents on a particular host. **Tet** connects it to one Tet home. Neither requires sidebar sync.
 
 ## Use a host or Tet from another machine
 
-A profile that can approve devices can [trust a separate operator](OWNER.md#grant-access-to-an-existing-browser) on each machine. Each operator can send encrypted invitations for personal hosts, your own account on a shared Seszat host, or Tet. If the request lists a web address, verify it with the administrator before approving. You can receive several hosts and one Tet home. Trust only services you intend to use. The browser accepts their invitations automatically.
+On the computer offering a service, open **Hosts → This computer**. If necessary, choose **Install Nostreka AI**, then **Use this computer as a host** and **Link this host**. If you already have a Tet home, choose **Offer tools to Tet instead of hosting Tet here**. For a computer without a browser, a running Seszat installation or a separate Tet home, use [the operator commands](OWNER.md#grant-access-to-an-existing-browser).
 
-The profile needs a direct connection to each service. Connect does not relay conversations. For a shared host, the administrator [maps your verified Connect account to your Seszat person](OWNER.md#add-a-shared-seszat-host). You use the same Clerk sign-in through Connect. The shared host session expires after 30 days. Ask the administrator for a fresh invitation when it expires.
+Check the pairing words and digits. In **Devices → [device name] → Manage access**, grant each receiving device access to the hosts and Tet home it needs. **Allow Tet to run tasks here** lets the selected Tet home start and manage its own work on that computer. It does not grant another browser access to the host.
 
-Keep the receiving profile online. Invitations expire after ten minutes and personal host pairing keys after five. Check **Conversation hosts** for the host and choose where new conversations start. An offline host reconnects automatically. If pairing fails, check the address and permissions with the issuer before requesting fresh access. **Forget** removes a saved connection locally.
+Keep the operators running. The devices try a direct WebRTC connection and use an end-to-end encrypted relay when needed. Neither computer needs an inbound port or a VPN. A disconnected device reconnects to the original host. If a send was interrupted, check the conversation before sending again.
+
+**Add a host manually** creates an independent connection. Removing a Connect grant does not revoke a separate pairing.
+
+### Switch an assigned profile
+
+Link the original hosts and Tet home first. On a shared host, select the [same Seszat person](OWNER.md#add-a-shared-seszat-host). Keep the previous assignments in place. In **Hosts**, choose **Check Connect access**. The browser checks the full set of environments, the person on each host and the owner and environment of the Tet home. A missing or mismatched connection blocks the switch.
+
+Choose **Use Connect after restart**, then restart Nostreka yourself. The profile keeps its draft identities and verifies the approved connections again. Check your existing conversations and Tet before retiring any independent sessions. **Use previous assignments after restart** requires the original assignments and valid credentials.
 
 ## Open a personal host on the web
 
-An operator can offer a private web address for its host. Open that address, choose **Open Connect**, sign in with Clerk and select the computer. Only the Connect account that enrolled the operator can sign in. The first time, the page shows a request that must be [approved where the web service runs](../HOST.md#open-conversations-on-the-web). Approval lasts 24 hours.
+On a server with the Connect web app enabled, open its HTTPS origin and sign in. Approve this browser as a separate device on a manager. Grant access to each intended host. Choose **Conversations and Tet** for a host offering both. The page discovers approved online hosts automatically. Web approval grants no sidebar or device management rights.
 
-Sidebar sharing, host invitations, Tet access and web approval are independent grants. Revoking one leaves the others in place.
+Some installations use [a private web address](OWNER.md#open-the-web-app-from-connect) instead. They require separate approval on the host for 24 hours.
 
 ## What stays and what changes
 
-Shared web addresses include query strings and fragments. Review open tabs before merging. Cookies, passwords, private windows, container tabs, local files and unsent drafts stay local. Conversation and saved result tabs share references. Opening them requires access to the original host.
+Shared URLs include query strings and fragments. Review open tabs before merging. Cookies, passwords, private windows, container tabs, local files and unsent drafts stay local. Conversation and saved result tabs share references. Opening them requires access to the original host.
 
-While Connect is offline you can keep working. The browser merges sidebar changes on reconnect. Keep a working manager and a second trusted sidebar reader if you share a sidebar. Clerk sign-in alone cannot recover the encryption key.
+The browser can keep local changes offline and merge them when it reconnects. Access to a conversation still requires its host.
+
+## Recover a profile
+
+On a manager sharing the sidebar, choose **Sync → Create recovery key**. Store the key privately outside the profile. A new key replaces the previous one. Removing the device that created it also invalidates it.
+
+Sign in to the same account on a new profile and choose **Waiting for approval → Use a recovery key**. The single-use key restores sidebar access and device management. Additional data needs its current encryption keys. Host sessions and service grants must be authorized separately. Remove lost devices and create a fresh recovery key.
 
 ## Remove access
 
-Use **Remove** on a trusted manager or **Disconnect this computer** on the departing profile. Keep the last manager and last sidebar reader enrolled. Removing a reader rotates the key for future updates. Local tabs and previously downloaded data remain. Removing a profile also removes operators it approved.
+In **Devices → [device name] → Manage access**, choose **Revoke** for a service or **Remove device** to remove the device and the operators it approved. Keep a working manager and a sidebar reader. Removing a reader rotates the key for future updates. Already downloaded data remains on the device.
 
-A host or Tet session can still work while the granting machine is offline. Reconnect each granting browser and its host, wait for pending revocations to clear and [reconcile each operator](OWNER.md#revoke-access). For urgent removal, revoke access directly at the service. Check independently paired sessions separately.
-
-If access was removed, let cleanup finish, then choose **Disconnect this computer** before signing in again. If the profile cannot unlock Connect, reopen the browser before trying again. Keep the profile intact while revocations are pending.
+Connect closes revoked channels and refuses reconnection. An offline operator cleans up its sessions when it reconnects. Check independently paired sessions and [direct invitations](OWNER.md#revoke-access) separately. Keep the issuing installation intact until revocation finishes.

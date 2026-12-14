@@ -43,6 +43,8 @@ function resetView() {
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
   get("shortcuts").replaceChildren();
+  get("account").querySelector("small").textContent = "";
+  get("actions").replaceChildren();
   lastThread = null;
   browse(false);
   get("filter").value = "";
@@ -132,19 +134,21 @@ function draftKey(route) {
   const origin = route.mode === "tet" ? undefined : route.originRef;
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
     origin?.source, origin?.threadId ?? route.threadId ?? null,
-    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator] : []),
+    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator, route.grant] : []),
     ...(route.contact ? [route.contact] : [])]);
 }
 
 function draft() {
   const saved = drafts.get(view.draft);
-  if (saved) return saved;
+  if (saved) return saved.content;
+  if (portal) return { text: "" };
   const { files, point } = JSON.parse(sessionStorage.getItem(view.draft + ".context") || "{}");
   return { files, point, text: sessionStorage.getItem(view.draft) || "" };
 }
 
 function edit(next) {
-  drafts.set(view.draft, next);
+  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant });
+  if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
   if (next.point || next.files?.length || view.choice) {
@@ -381,7 +385,8 @@ async function open(route, reconnect = false) {
   if (portal) portal.target(route);
   else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
-  const saved = JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
+  const saved = portal ? drafts.get(draftKey(route)) ?? {} :
+    JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
   // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
   opening.hidden = !view || reconnect;
@@ -474,15 +479,18 @@ function attach() {
   pick.click();
 }
 
-function addFiles(incoming) {
-  const files = [...draft().files || []];
+function addFiles(incoming, restoreText) {
+  const next = draft();
+  const files = [...next.files || []];
+  if (restoreText !== undefined && (!opening.hidden || next.text || files.length || next.quote || next.source || next.point)) return false;
   for (const file of incoming) {
     if (file.size > 50 * 1024 * 1024) return report(new Error("Choose a file up to 50 MiB."));
     files.push({ id: crypto.randomUUID(), name: file.name, size: file.size,
       mime: file.type || "application/octet-stream", file });
   }
-  edit({ ...draft(), files });
+  edit({ ...next, text: restoreText ?? next.text, files });
   publish({ type: "draft", draft: draft() });
+  return true;
 }
 
 function showFile(file) {
@@ -567,7 +575,7 @@ bind(async (method, params) => {
       return;
     }
     case "attach": return attach();
-    case "attachFiles": return addFiles(params.files);
+    case "attachFiles": return addFiles(params.files, params.restoreText);
     case "send": {
       const selected = generation;
       const files = [];
@@ -659,6 +667,7 @@ window.addEventListener("keydown", event => {
   } else if (event.key === "Escape") browse(false);
 });
 window.addEventListener("pagehide", () => {
+  if (portal) drafts.clear();
   if (view) {
     view.controller.abort();
     post("close", { id: view.id }).catch(() => {});
@@ -668,11 +677,17 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 const proof = document.querySelector('meta[name="ticket"]');
 if (isPortal) {
+  // Portal drafts belong only to this verified tab session. Discard older stored copies.
+  for (const name of Object.keys(sessionStorage)) {
+    if (name.startsWith("nostreka.portal.") && name.includes(".draft.")) sessionStorage.removeItem(name);
+  }
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view,
-    forget() {
-      drafts.clear();
-      for (const name of Object.keys(sessionStorage)) if (name.startsWith(slot + ".")) sessionStorage.removeItem(name);
+    pause() { sessionStorage.removeItem(slot + ".route"); },
+    forget(grant) {
+      for (const [key, draft] of drafts) if (!grant || draft.grant === grant) drafts.delete(key);
+      if (lastThread?.grant === grant) lastThread = null;
+      if (!grant || view?.route.grant === grant) sessionStorage.removeItem(slot + ".route");
     },
     restore(id) {
       slot = "nostreka.portal." + id;

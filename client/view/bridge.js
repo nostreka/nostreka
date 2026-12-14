@@ -17,7 +17,7 @@ export async function call(method, params = {}) {
       if (active !== generation) throw new DOMException("View changed", "AbortError");
       files.push({ name: file.name, mime: file.type || "application/octet-stream", base64: bytes.toBase64() });
     }
-    params = { files };
+    params = { files, restoreText: params.restoreText };
   }
   const requestId = crypto.randomUUID();
   return new Promise((resolve, reject) => {

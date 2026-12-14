@@ -190,6 +190,24 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
+  async function restore({ text, files: attachments = [] }) {
+    if (blocked || adding || submitting.current) return;
+    const occupied = t("Clear the current draft first.", "Najpierw wyczyść bieżący szkic.");
+    if (draft.text || files.length || draft.quote || draft.source || draft.point) return setError(occupied);
+    setAdding(n => n + 1);
+    try {
+      const incoming = [];
+      for (const { ref } of attachments) {
+        const file = await request("previewFile", { ref });
+        incoming.push(new File([Uint8Array.fromBase64(file.base64)], file.name, { type: file.mime }));
+      }
+      const warning = fileError(incoming, web);
+      if (warning) return setError(warning);
+      // The user may have started a draft while the files were downloading.
+      if (!await request("attachFiles", { files: incoming, restoreText: text ?? "" })) return setError(occupied);
+      requestAnimationFrame(focus);
+    } finally { setAdding(n => n - 1); }
+  }
   async function submit(text = draft.text, queue = canQueue && !steer) {
     if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
     const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer };
@@ -213,7 +231,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   }
 
   useImperativeHandle(ref, () => ({
-    currentDraft: () => draft, replace, add, focus,
+    currentDraft: () => draft, replace, add, restore, focus,
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;

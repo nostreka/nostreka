@@ -146,6 +146,7 @@ function Conversation({ ref, state }) {
   const links = useMemo(() => ({
     environmentId: state.environmentId, host: state.host,
     messages: () => current.current.messages,
+    restore: message => composer.current?.restore(message),
     findFile(path) {
       const id = path.replace(/^attachment:(?:\/\/)?/, "");
       const file = current.current.artifacts.find(f => f.id === id);

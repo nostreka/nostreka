@@ -37,6 +37,8 @@ Drop files anywhere in the conversation, paste an image or use **Attach files** 
 
 While the agent is working, **Steer** sends instructions to the current turn. Choose **Queue message** to send them after that turn instead. Both actions accept attachments. If only **Queue message** is available, Enter queues the message.
 
+If a queued message fails when its turn starts, choose **Restore to draft** below your message. This copies the text and attachments into an empty draft. It leaves any newer draft untouched. Review the message and choose when to send it.
+
 For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
@@ -241,7 +243,7 @@ Set up [Web access](connect/README.md#open-a-personal-host-on-the-web) once for 
 
 Open the Connect portal and sign in with Clerk. You can now use **Tet** and **Threads** from any browser without pairing it or keeping the manager online. On a shared computer, open **Account** and choose **Sign out** when you finish.
 
-Each thread keeps its own draft in the web tab during the session. You can switch threads and return to the text and attachments. Files upload when you send. After a reload, remove unavailable attachments and choose the files again. Signing out clears drafts in the portal.
+The portal keeps each thread’s draft and attachments in tab memory. Files upload when you send. After the tab wakes up, your drafts return once Connect verifies the same account, session and access grants. Signing out, reloading or closing the tab clears the drafts. Revoking access to a service clears its drafts.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 

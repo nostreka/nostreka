@@ -36,7 +36,7 @@ function exchange(channel) {
   });
 }
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause }) {
   const hosts = new Map();
   const views = new Map();
   const controller = new AbortController();
@@ -44,14 +44,31 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   let client, saved, opening, timer, waitForHome;
   let revision = 0;
 
-  function stop() {
-    controller.abort();
+  function disconnect() {
+    ++revision;
     clearTimeout(timer);
     clearTimeout(waitForHome);
-    for (const host of hosts.values()) host.channel?.close();
+    waitForHome = opening = null;
+    const previous = [...hosts.values()];
     hosts.clear();
     views.clear();
     resetView();
+    for (const host of previous) {
+      host.request = null;
+      host.channel?.close();
+    }
+  }
+  function suspend() {
+    if (signal.aborted) return;
+    document.documentElement.hidden = true;
+    saved = active()?.route ?? saved;
+    pause();
+    disconnect();
+    if (!document.hidden) timer = setTimeout(watch, 0);
+  }
+  function stop() {
+    controller.abort();
+    disconnect();
   }
   function end() {
     if (signal.aborted) return;
@@ -108,6 +125,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
       route.environmentId = nav.homeId;
       route.contact = route.operator = nav.split;
+      route.grant = grants("tet")[0].route.grant;
       return;
     }
     route.environmentId ??= nav.defaultEnvironmentId;
@@ -115,10 +133,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const host = executor(route.environmentId);
     if (route.operator && route.operator !== host.route.host) throw offline();
     route.operator = host.route.host;
+    route.grant = host.route.grant;
   }
 
   async function post(action, data, signal) {
-    const { operator, contact, ...body } = data;
+    const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
     const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
@@ -174,11 +193,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return;
       }
       const initial = nav.home ? { mode: "tet" } : {};
-      opening = open(saved.operator ? saved : initial).catch(() => {
-        if (signal.aborted || active()) return;
+      const request = opening = open(saved.operator ? saved : initial).catch(() => {
+        if (opening !== request || signal.aborted || active()) return;
         gate("Conversation unavailable", "We’ll keep trying. Your draft stays on this device.",
           button("Open available conversations", () => { saved = {}; refresh(); }, "primary"), exit());
-      }).finally(() => { opening = null; });
+      }).finally(() => { if (opening === request) opening = null; });
     } else if (hosts.size) {
       gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
     } else {
@@ -196,6 +215,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
     hosts.delete(host.route.id);
+    forget(host.route.grant);
+    if (saved?.grant === host.route.grant) saved = {};
     host.request = null;
     host.channel?.close();
     if (selected(host)) {
@@ -222,6 +243,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function connect(host) {
     host.channel = connectRoute(host.route, {
       onopen(channel) {
+        if (hosts.get(host.route.id) !== host) return channel.close();
         host.request = exchange(channel);
         void readNavigation(host);
       },
@@ -231,8 +253,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         for (const [id, view] of views) {
           if (view.host === host) views.delete(id);
         }
-        if (signal.aborted || !hosts.has(host.route.id)) return;
-        if (code === 4003) revoke(host);
+        if (signal.aborted || hosts.get(host.route.id) !== host) return;
+        if (code === 4003) client.suspend();
         else if (code === 4009 && !active()) {
           gate("Already open", "Close the other tab to continue here.", retry(), exit());
         } else refresh();
@@ -243,7 +265,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function sync(routes) {
     const granted = routes.filter(r => r.service === "host" || r.service === "tet");
     for (const host of hosts.values()) {
-      if (!granted.some(r => r.id === host.route.id)) revoke(host, false);
+      if (!granted.some(r => r.id === host.route.id && r.grant === host.route.grant)) revoke(host, false);
     }
     for (const route of granted) {
       const host = hosts.get(route.id) ?? { route };
@@ -260,8 +282,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     try {
       const status = await client.status(signal);
       if (signal.aborted || current !== revision) return;
-      const routes = await client.routes(status).catch(end);
+      const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
+      if (client.expires <= Date.now()) return client.suspend();
       sync(routes);
       document.documentElement.hidden = document.hidden;
     } catch (error) {
@@ -284,12 +307,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const tabs = new BroadcastChannel("nostreka.sign-out");
       signal.addEventListener("abort", () => tabs.close(), { once: true });
       tabs.onmessage = end;
-      client = await device(token, signal, end);
+      client = await device(token, signal, end, suspend);
       if (signal.aborted) return;
       saved = restore(client.id);
       // Never reveal a suspended tab until both account and grants are current.
       document.addEventListener("visibilitychange", () => {
         document.documentElement.hidden = true;
+        ++revision;
+        clearTimeout(timer);
         if (!document.hidden) void watch();
       }, { signal });
       await watch();

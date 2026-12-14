@@ -87,6 +87,10 @@ function MessageBody({ message, flags, links, group }) {
       </>}
       {citations?.map((hit, i) => <Record key={i} identity={JSON.stringify(hit)} render={() => result(hit)} />)}
     </div>
+    {writable && message.failed && (text || files?.length > 0) &&
+      <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
+        {t("Restore to draft", "Przywróć do szkicu")}
+      </button>}
     {!streaming && <div className={"row meta" + (message.reaction || historical ? " marked" : "")}>
       {!message.agent && <small>{!group && message.author && !["You", "Assistant"].includes(message.author) &&
         message.author + " · "}<Timestamp time={message.createdAt} />

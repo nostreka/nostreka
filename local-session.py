@@ -208,7 +208,10 @@ class LocalHost:
         # repurpose it, or attach a browser to a private engine as a worker.
         if not config and (self.home / "userdata/environment-id").exists():
             saved = self.tet_folder / "config.json"
-            config["tetOnly"] = saved.exists() and json.loads(saved.read_text()).get("tetOnly", False)
+            if saved.exists():
+                config["tetOnly"] = json.loads(saved.read_text()).get("tetOnly", False)
+            elif not (self.managed and self.managed.get("initializing")):
+                config["tetOnly"] = False
         if config and config.get("tetOnly", False) is not tet_only:
             raise RuntimeError("Use the original host role or a separate data directory for --tet-only")
         self.tet_only = tet_only
@@ -622,6 +625,17 @@ def main(managed=None, config_path=None):
             return LocalTet(service, host).serve(tet_lock, pidfd)
     with open(home / "launch.lock", "r+" if attach_only else "a", opener=no_follow) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if managed:
+            # Setup reserves a UUID in hosting.json before the first engine
+            # launch. Publish it exclusively, using the engine's on-disk format.
+            marker = home / "userdata/environment-id"
+            if managed.get("initializing") and not marker.exists() and not any(marker.parent.iterdir()):
+                with tempfile.NamedTemporaryFile(mode="w", dir=home) as temp:
+                    temp.write(managed["environmentId"] + "\n")
+                    temp.flush()
+                    os.link(temp.name, marker)
+            if marker.read_text().strip() != managed["environmentId"]:
+                raise RuntimeError("Unexpected host identity")
         settings = home / "userdata/settings.json"
         if not attach_only and not settings.exists() and not (managed and managed["external"]):
             settings.write_text(json.dumps({
@@ -632,11 +646,10 @@ def main(managed=None, config_path=None):
         host = service.ensure("--attach" if attach_only else mode, host_only, tet_only)
         if managed:
             try:
-                if managed["environmentId"] is None:
-                    managed["environmentId"] = host["environmentId"]
-                    write_state(config_path, managed)
                 if host["environmentId"] != managed["environmentId"]:
                     raise RuntimeError("Unexpected host identity")
+                if managed.pop("initializing", False):
+                    write_state(config_path, managed)
             except BaseException:
                 service.shutdown()
                 raise

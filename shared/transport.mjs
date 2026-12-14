@@ -209,3 +209,16 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   }, 1000);
   return channel;
 }
+
+// Each tab generates its own non-persistent ECDH key. Bind this exchange to
+// both endpoints and one web service, separately from the native key boxes.
+export async function webSecret(privateKey, peer, { id, host, device, service }) {
+  const other = await crypto.subtle.importKey("raw", decode(peer), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: other }, privateKey, 256);
+  const material = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveBits"]);
+  const key = await crypto.subtle.deriveBits({
+    name: "HKDF", hash: "SHA-256", salt: decode(id),
+    info: utf8.encode(`nostreka/web/1/${host}/${device}/${service}`),
+  }, material, 256);
+  return encode(new Uint8Array(key));
+}

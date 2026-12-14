@@ -5,6 +5,13 @@ import { connectRoute } from "./transport.mjs";
 // the old channel, even if a new channel for the same service is already open.
 export function routes(open, down) {
   const active = new Map();
+  function remove(entry) {
+    active.delete(entry.route.id);
+    clearTimeout(entry.timer);
+    clearTimeout(entry.expiry);
+    entry.channel?.close();
+    down(entry.route, true);
+  }
   async function dial(entry) {
     const { route } = entry;
     const { RTCPeerConnection } = await import("werift");
@@ -12,6 +19,7 @@ export function routes(open, down) {
     const channel = entry.channel = connectRoute(route, {
       Peer: RTCPeerConnection,
       onopen() {
+        if (route.expires <= Date.now()) return channel.close();
         entry.retry = 500;
         return open(route, channel, () => entry.channel === channel);
       },
@@ -28,17 +36,20 @@ export function routes(open, down) {
   return list => {
     const wanted = new Map(list.map(r => [r.id, r]));
     for (const [id, entry] of active) {
-      if (wanted.has(id)) continue;
-      active.delete(id);
-      clearTimeout(entry.timer);
-      entry.channel?.close();
-      down(entry.route, true);
+      if (!wanted.has(id)) remove(entry);
     }
     for (const route of list) {
-      if (active.has(route.id)) continue;
-      const entry = { route, retry: 500 };
-      active.set(route.id, entry);
-      void dial(entry);
+      let entry = active.get(route.id);
+      if (!entry) {
+        entry = { route, retry: 500 };
+        active.set(route.id, entry);
+        void dial(entry);
+      }
+      if (route.expires) {
+        entry.route.expires = route.expires;
+        clearTimeout(entry.expiry);
+        entry.expiry = setTimeout(() => remove(entry), Math.max(0, route.expires - Date.now()));
+      }
     }
   };
 }

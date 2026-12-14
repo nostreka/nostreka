@@ -37,9 +37,11 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 ## Open a personal host on the web
 
-Open your Connect portal and sign in. On a trusted manager, compare all four words and five digits before approving the browser. You can also [start with a private terminal](OWNER.md#start-without-the-desktop-app). The web browser receives no sidebar or device management rights.
+During setup, open `/web-access` on your Connect portal and choose **Request web access**. Compare the four words and five digits with your trusted manager or [private terminal](OWNER.md#start-without-the-desktop-app). Approve only the intended services for **Web access**. Existing web approvals already count. Check them before upgrading because they apply to all browsers signed in to that account.
 
-Grant **Tet** to open the contact, its messages and attachments. A separate **Conversations and agents** grant on each work host opens that host’s threads. The grants are independent even when one computer provides both. To follow a link from Tet to a task, the browser needs its own grant on the original work host. A tools grant to Tet does not give the browser this access.
+Open the portal and sign in to the same account on any browser. The manager can be offline. Each tab gets temporary encrypted channels, without sidebar sync, device management or native access. Sign out on shared computers.
+
+Grant **Tet** to open the contact, its messages and attachments. A separate **Conversations and agents** grant on each work host opens that host’s threads. Following a task link from Tet requires web access on the original work host. A tools grant to Tet does not give the browser this access. Remove the last web grant for a service to disconnect all tabs from it.
 
 Some installations use [a private web address](OWNER.md#open-the-web-app-from-connect) instead. They require separate approval on the host for 24 hours.
 

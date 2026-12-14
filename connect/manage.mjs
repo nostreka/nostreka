@@ -106,8 +106,8 @@ async function manage() {
     const pending = devices.filter(d => d.pending && (d.web || (d.operator && d.services.length)));
     const operators = devices.filter(d => d.operator && !d.pending && d.approvedBy === client.id);
     if (!operators.length) console.log("Run nostreka-ai connect pair --origin " + origin + " on your server and sign in using its link.");
-    if (!pending.some(d => d.web)) console.log("Open " + origin + "/ in the browser you want to approve.");
-    pending.forEach((d, i) => console.log(i + 1, d.web ? "Web browser" : "Server", d.name, "·", d.phrase));
+    if (!pending.some(d => d.web)) console.log("For new web access, open " + origin + "/web-access and request access once for this account.");
+    pending.forEach((d, i) => console.log(i + 1, d.web ? "Account web access" : "Server", d.name, "·", d.phrase));
     const answer = await terminal.question("Request number, Enter to refresh, or q to quit: ");
     if (answer.trim() === "q") return;
     const device = pending[Number(answer) - 1];
@@ -120,20 +120,20 @@ async function manage() {
       }
       continue;
     }
-    if (!operators.length || !await confirm("Do the words and digits match this browser?")) continue;
+    if (!operators.length || !await confirm("Do the words and digits match the web access request for this account?")) continue;
     const services = [];
     for (const host of operators) {
       for (const service of host.services) {
         if (service !== "host" && service !== "tet") continue;
         const label = service === "tet" ? "Tet" : "Conversations and agents";
-        if (await confirm("Allow " + label + " on " + host.name + " (" + host.phrase + ")?")) {
+        if (await confirm("Allow all browsers signed in to this account to use " + label + " on " + host.name + " (" + host.phrase + ")?")) {
           services.push({ host: host.id, service });
         }
       }
     }
     if (!services.length) continue;
     await client.approve(device, { services });
-    console.log("Browser approved. Return to your conversation.");
+    console.log("Web access approved. Sign in to open your conversations.");
     return;
   }
 }

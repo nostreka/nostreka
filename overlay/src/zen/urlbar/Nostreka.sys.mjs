@@ -696,6 +696,7 @@ async function handle(entry, method, params) {
     case "send": {
       const message = edited(view, params, true);
       message.targetRunId = params.targetRunId;
+      message.queue = params.queue;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!valid(entry)) throw new Error("View changed");
       return call(method, message);

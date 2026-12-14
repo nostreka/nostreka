@@ -56,6 +56,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     throw new Error("Assign unique hosts and include Tet's home.");
   }
   const views = new Map();
+  const firstShell = Promise.withResolvers();
   const primary = tet?.homeEnvironmentId ?? hosts[0].environmentId;
   let catalog;
   let unread = 0;
@@ -91,7 +92,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       case "disconnected":
         if (disconnected) return disconnected();
         break;
-      case "snapshot": case "delta": break;
+      case "snapshot": firstShell.resolve(); break;
+      case "delta": break;
       case "catalog": catalog = data.catalog; break;
       case "homeOffline": catalog = null; break;
       case "inbox": unread = data.unread; break;
@@ -148,7 +150,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       navigation: seen === revision ? undefined : navigation() };
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice, chatModes }) {
+    focusId, section, projectId, choice, chatModes }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
         (environmentId && environmentId !== primary))) {
@@ -183,11 +185,31 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
         spaceId, originRef, focusId, section, projectId, choice, chatModes });
       v.state ??= initial;
+      // A quick projection fits in the opening reply. For a slow read, let the
+      // page show loading and continue with the normal long poll.
+      if (signal && mode === "thread" && threadId && !originRef && v.state.loading) {
+        await wait(v, signal, 250, () => !v.state.loading);
+      }
       return snapshot(v);
     } catch (error) {
       close(v);
       throw error;
     }
+  }
+  function wait(v, signal, timeout, ready = () => true) {
+    v.wake?.();
+    if (signal.aborted || !views.has(v.id)) return;
+    return new Promise(resolve => {
+      const timer = setTimeout(finish, timeout);
+      function finish() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        v.wake = null;
+        resolve();
+      }
+      v.wake = () => { if (!views.has(v.id) || ready()) finish(); };
+      signal.addEventListener("abort", finish, { once: true });
+    });
   }
   async function request(client, action, { id, after, seen, method, params = {} }, signal) {
     const v = views.get(id);
@@ -197,18 +219,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (action === "close") return close(v);
     if (action === "poll") {
       if (after === v.version && seen === revision && !signal.aborted) {
-        v.wake?.();
-        await new Promise(resolve => {
-          const timer = setTimeout(wake, 20_000);
-          function wake() {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", wake);
-            v.wake = null;
-            resolve();
-          }
-          v.wake = wake;
-          signal.addEventListener("abort", wake, { once: true });
-        });
+        await wait(v, signal, 20_000);
       }
       return snapshot(v, after, seen);
     }
@@ -219,9 +230,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (contactOnly) {
       if (!["send", "stop", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
       if (method === "send") {
-        const { text, files = [], point, targetRunId } = params;
+        const { text, files = [], point, targetRunId, queue } = params;
         if (!Array.isArray(files)) fail(400, "Invalid attachments.");
-        params = { text, files: files.map(upload), point, targetRunId };
+        params = { text, files: files.map(upload), point, targetRunId, queue };
       }
       if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
     }
@@ -273,12 +284,19 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const v of views.values()) if (!authorized(v.client) || Date.now() - v.touched > 90_000) close(v);
   }, 1500);
   function closeAll() {
+    firstShell.resolve();
     for (const v of views.values()) close(v);
     app.dispose();
     for (const id of [...pool.hosts.keys()]) pool.detach(id);
   }
   return {
-    open, request, navigation, resolve: app.resolve,
+    open, request, resolve: app.resolve,
+    async navigation(client) {
+      // An empty reply would leave the portal waiting for its next status poll.
+      if (!contactOnly) await firstShell.promise;
+      if (!authorized(client)) fail(401, "Access ended.");
+      return navigation();
+    },
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

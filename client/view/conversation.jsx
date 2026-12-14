@@ -28,7 +28,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const subtitle = tet ? offline ? "Offline" : state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
+  const subtitle = tet ? offline ? "Offline" : state.loading ? t("Connecting…", "Łączenie…") :
+    state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
     state.archived && "Archived"].filter(Boolean).join(" · ");
   const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
@@ -81,15 +82,14 @@ function Status({ state, details, isDocument, showRequest, focus }) {
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
-      readOnly ? <p className="muted">{isDocument ? "Read-only document" : "Read-only history"}</p> :
+      readOnly ? !error && <p className="muted">{isDocument ? "Read-only document" : "Read-only history"}</p> :
         requests.length ? <button className="accent" onClick={showRequest}>{t("Waiting for your reply", "Czekam na odpowiedź")}</button> :
           running ? <p className="working">{label}</p> :
-            state.modelRequired && !model?.available ? <p className="warning">
-              {model?.limited ? t("Model limit reached.", "Limit modelu został wyczerpany.") :
-                model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
+            !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
+              {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model in Pro.", "Wybierz model w widoku Pro.") :
                 t("No models available here.", "Brak dostępnych modeli w tym wątku.")}{" "}
-              {!model?.limited && (model || !state.modelOptions?.length) &&
+              {(model || !state.modelOptions?.length) &&
                 <button className="accent" onClick={e => run(e.currentTarget, () => providers(state, focus))}>{connectProvider}</button>}
             </p> : null}
   </div>;
@@ -131,7 +131,7 @@ function Conversation({ ref, state }) {
   }
   const rows = foldWork(allRows, open);
   const updates = libraryAvailable && !!(state.jobs?.length || state.notifications?.length);
-  const empty = !rows.length && !requests.length && !state.running && !updates;
+  const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
     spaceName: currentSpace(state)?.name };
   const signature = JSON.stringify(flags);
@@ -281,7 +281,8 @@ function Conversation({ ref, state }) {
                 <Message key={rowKey(item)} message={item} flags={flags} links={links}
                   signature={signature + JSON.stringify(item)} focus={state.focusId === item.id} />)}
             </div>
-            {empty && <div className="empty">{isDocument ? "Empty document" : readOnly ? "No messages available." :
+            {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
+              isDocument ? "Empty document" : readOnly ? "No messages available." :
               tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
             {updates && <div className="updates">
               <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}

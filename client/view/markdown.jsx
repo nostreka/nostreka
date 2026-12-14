@@ -80,6 +80,8 @@ const components = {
   table: ({ children }) => <div className="md-table" tabIndex={0}><table>{children}</table></div>,
 };
 const Block = memo(function Block({ source, partial }) {
+  // A single plain paragraph needs neither Markdown parsing nor syntax highlighting.
+  if (/^\p{L}[\p{L}\p{N} ,.!?…]*$/u.test(source) && !/www\./i.test(source)) return <p>{source}</p>;
   return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
     rehypePlugins={partial || source.length > 64 * 1024 ? [] : [highlight]}
     urlTransform={url => url}>{source}</ReactMarkdown>;

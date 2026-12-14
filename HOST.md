@@ -43,17 +43,21 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 Open **Tools → Connected computers… → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
-Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and the model beside the message field. A new draft uses your project or personal default. If neither is available, choose a model before sending. An existing conversation keeps its model until you change it. If that model reaches a limit, the draft stays open for you to retry or choose another.
+Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
-In **Chat**, choose **Fast**, **Normal** or **Pro**. To change the model and options for each mode, open the model picker in **Details** and select **Chat modes**. You can also pick any available model in Details. Your choice carries over to Chat and Preview.
+**Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-**Details** shows the work log for host conversations. Expand a step to see any recorded output or patch. A message from another agent starts folded. Select the summary to read it or the thread name to visit the source.
+In **Pro**, you can choose a model and its options directly. The work log shows each step and any recorded output or patch. Select a folded message from another agent to read it, or select the thread name to visit the source.
+
+A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
 Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 
-Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send. When the button says **Steer**, Enter sends your instructions to the agent working on the current turn.
+Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter for the main send action.
+
+While the agent is working, **Steer** sends instructions to the current turn. Choose **Queue message** to send them after that turn instead. Both actions accept attachments. If only **Queue message** is available, Enter queues the message.
 
 For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
@@ -63,7 +67,7 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Select **Conversations** below Essentials to find a thread by title, draft or message. The list follows the time of the last message. Select **+** beside the list to open a new draft.
+Select **Threads** below Essentials to find a thread by title, draft or message. The list follows the time of the last message. Select **+** beside the list to open a new draft.
 
 While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
 
@@ -269,11 +273,13 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-If the [Connect web app](connect/README.md#open-a-personal-host-on-the-web) is enabled, sign in to the account that has web access to the host or Tet home. For services already authorized for the web, signing in is enough, even in a fresh browser. The manager does not need to be online. Authorize only the services you want to use on the web.
+Set up [Web access](connect/README.md#open-a-personal-host-on-the-web) once for your account. Grant **Tet** for the assistant and **Conversations and agents** on each computer whose threads you want to open. Existing web approvals apply to every browser signed in to that account. Review them before upgrading.
+
+Open the Connect portal and sign in with Clerk. You can now use **Tet** and **Threads** from any browser without pairing it or keeping the manager online. On a shared computer, open **Account** and choose **Sign out** when you finish.
+
+Each thread keeps its own draft in the web tab during the session. You can switch threads and return to the text and attachments. Files upload when you send. After a reload, remove unavailable attachments and choose the files again. Signing out clears drafts in the portal.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
-
-Draft text stays in the web tab for the session. Files upload when you send. If you reload the page, remove unavailable attachments and choose those files again before sending.
 
 The separate web app requires approval on the host for each browser. A browser that requests access shows its ID and a command. Approval allows conversations and agent work for 24 hours. A request expires after ten minutes.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { check, device } from "./device.js";
+import { device } from "./device.js";
 import { connectRoute } from "./transport.mjs";
-import { button, el } from "./ui.js";
+import { button, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
@@ -36,12 +36,13 @@ function exchange(channel) {
   });
 }
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget }) {
   const hosts = new Map();
   const views = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let saved, opening, timer, waitForHome;
+  let client, saved, opening, timer, waitForHome;
+  let revision = 0;
 
   function stop() {
     controller.abort();
@@ -49,15 +50,22 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     clearTimeout(waitForHome);
     for (const host of hosts.values()) host.channel?.close();
     hosts.clear();
+    views.clear();
     resetView();
-    document.documentElement.hidden = false;
   }
-  function leave() {
+  function end() {
+    if (signal.aborted) return;
+    document.documentElement.hidden = true;
     stop();
-    sessionStorage.setItem("connect-sign-out", "1");
+    if (client) forget();
     location.replace("/login");
   }
-  const exit = () => button("Sign out", leave);
+  function leave() {
+    client?.logout();
+    sessionStorage.setItem("connect-sign-out", "1");
+    end();
+  }
+  const exit = () => button(t("Sign out", "Wyloguj się"), leave);
   const retry = () => button("Try again", () => location.reload(), "primary");
 
   function grants(service) {
@@ -174,7 +182,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     } else if (hosts.size) {
       gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
     } else {
-      gate("No access yet", "Give this browser access to Tet or a host in Connected computers or your manager terminal.", exit());
+      gate(t("No services connected", "Brak podłączonych usług"),
+        t("Use a trusted device to grant Web access to Tet or a computer for this account. For first-time setup, open /web-access.",
+          "Na zaufanym urządzeniu przyznaj temu kontu dostęp przez WWW do Teta lub komputera. Przy pierwszej konfiguracji otwórz /web-access."), exit());
     }
   }
 
@@ -183,15 +193,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return route?.operator === host.route.host && (route.mode === "tet" ? "tet" : "host") === host.route.service;
   }
 
-  function revoke(host) {
+  function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
     hosts.delete(host.route.id);
+    host.request = null;
     host.channel?.close();
     if (selected(host)) {
       saved = {};
       resetView();
     }
-    refresh();
+    if (notify) refresh();
   }
 
   async function readNavigation(host) {
@@ -232,7 +243,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function sync(routes) {
     const granted = routes.filter(r => r.service === "host" || r.service === "tet");
     for (const host of hosts.values()) {
-      if (!granted.some(r => r.id === host.route.id)) revoke(host);
+      if (!granted.some(r => r.id === host.route.id)) revoke(host, false);
     }
     for (const route of granted) {
       const host = hosts.get(route.id) ?? { route };
@@ -243,76 +254,52 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     refresh();
   }
 
-  async function watch(client) {
+  async function watch() {
+    clearTimeout(timer);
+    const current = ++revision;
     try {
       const status = await client.status(signal);
-      if (signal.aborted) return;
-      if (status.status === "connected") {
-        const routes = await client.routes(status);
-        if (!signal.aborted) sync(routes);
-      } else {
-        const first = status.status === "first";
-        gate(first ? "Set up a trusted device first" : "Approve this browser",
-          first ? "Use Connected computers in Nostreka or run the command below in a private owner terminal outside the work host account." :
-            "Compare these words and digits in Connected computers or your manager terminal before approving this browser.",
-          el("div", "command", el("code", "", first
-            ? "nostreka-ai connect manage --origin " + location.origin : client.signIn.phrase)),
-          el("small", "", "Waiting for approval…"), exit());
-      }
+      if (signal.aborted || current !== revision) return;
+      const routes = await client.routes(status).catch(end);
+      if (signal.aborted || current !== revision) return;
+      sync(routes);
+      document.documentElement.hidden = document.hidden;
     } catch (error) {
-      if (signal.aborted) return;
-      if (error.status === 401 || error.status === 403) {
-        stop();
-        return gate("Access ended", "Sign in again to check this browser’s access.", retry(), exit());
-      }
+      if (signal.aborted || current !== revision) return;
+      if (error.status === 401 || error.status === 403) return end();
       if (!active()) gate("Can’t reach Connect", "Check your connection. We’ll keep trying.", exit());
     }
-    if (!signal.aborted) timer = setTimeout(() => watch(client), hosts.size ? 5000 : 2000);
+    timer = setTimeout(watch, hosts.size ? 5000 : 2000);
   }
 
   async function start() {
     try {
-      if (!isSecureContext || !crypto.subtle || !globalThis.indexedDB) {
-        return gate("Secure storage unavailable", "Open this page over HTTPS and allow website data in your browser.");
+      if (!isSecureContext || !crypto.subtle) {
+        return gate("Secure connection required", "Open this page over HTTPS.");
       }
       const token = sessionStorage.getItem("connect-session");
       sessionStorage.removeItem("connect-session");
-      if (!token) return location.replace("/login");
+      if (!token) return end();
       window.addEventListener("pagehide", stop, { once: true });
       const tabs = new BroadcastChannel("nostreka.sign-out");
-      signal.addEventListener("abort", () => tabs.close());
-      tabs.onmessage = () => {
-        stop();
-        gate("Disconnected", "Sign in to continue your conversations.", button("Sign in", () => location.reload(), "primary"));
-      };
-      const client = await navigator.locks.request("nostreka.connect", { signal }, () => device(token, signal));
+      signal.addEventListener("abort", () => tabs.close(), { once: true });
+      tabs.onmessage = end;
+      client = await device(token, signal, end);
       if (signal.aborted) return;
       saved = restore(client.id);
-      // Safari can resume a suspended tab without a new page load. Keep the
-      // view covered until Connect confirms the session or Clerk renews it.
-      document.addEventListener("visibilitychange", async () => {
+      // Never reveal a suspended tab until both account and grants are current.
+      document.addEventListener("visibilitychange", () => {
         document.documentElement.hidden = true;
-        if (document.hidden) return;
-        try {
-          await check(client.id, token, signal);
-          if (!document.hidden) document.documentElement.hidden = false;
-        } catch {
-          if (signal.aborted) return;
-          stop();
-          location.replace("/login");
-        }
+        if (!document.hidden) void watch();
       }, { signal });
-      await watch(client);
+      await watch();
     } catch (error) {
       if (signal.aborted) return;
+      if (error.status === 401) return end();
       if (error.status === 403) {
         return gate("Access restricted", "Sign in with the account allowed to use this browser and server.", exit());
       }
-      if (error.status === 410) {
-        return gate("Approval ended", "Pair this browser again to open your conversations.",
-          button("Pair again", () => location.reload(), "primary"), exit());
-      }
-      gate("Couldn’t open Nostreka AI", "Check your connection and allow website data, then sign in again.", retry(), exit());
+      gate("Couldn’t open Nostreka AI", "Check your connection, then sign in again.", retry(), exit());
     }
   }
   return { start, post, target, leave, unavailable, navigation };

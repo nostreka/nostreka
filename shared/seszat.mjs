@@ -177,8 +177,7 @@ export function contextMessage(text, entries) {
   return records.length ? { text, context: { version: 1, records } } : { text };
 }
 
-// A user's model is independent of the policy for delegated work. Read only
-// the fresh budget windows here. The host checks admission again on launch.
+// Only fresh, published usage windows belong in the picker.
 export async function refreshLimits(host, signal) {
   if (!host.config?.environment.capabilities.threadModelRouting) return;
   const request = host.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal);
@@ -254,7 +253,7 @@ export function models(config, projectId = null, pools, runtimeMode = config?.se
         p.name === entry.subProvider && p.unavailableReason);
       const name = provider.displayName || provider.driver;
       const model = entry.name || entry.slug;
-      const info = { label: model + " · " + name, provider: name, model, available: !unavailable && !window,
+      const info = { label: model + " · " + name, provider: name, model, available: !unavailable,
         limited: !!window, resetsAt: window?.resetsAt };
       rows.push({ provider, entry, preferred: entry === preferred, info });
     }
@@ -284,16 +283,16 @@ function checkUsage(config, selection, pools) {
 
 // Check before uploading or searching memory, then recheck on send. A stale
 // choice must fail with the draft intact, never fall back to another model.
-export async function checkReplyBudget(host, { threadId, projectId = null, modelSelection, signal, thread }) {
+export async function checkReplyModel(host, { threadId, projectId = null, modelSelection, signal, thread }) {
   if (threadId && !thread) thread = (await host.client.threads.get(threadId)).thread;
   if (!modelSelection && !thread) fail(409, "Choose a model before sending.");
   if (modelSelection && thread?.lineage?.relationshipToParent === "subagent") {
     fail(409, "Delegated tasks keep their model.");
   }
-  await refreshLimits(host, signal);
-  const config = await host.client.getConfig();
-  checkUsage(config, modelSelection || thread.modelSelection, host.pools);
+  // Usage readings inform the picker. Only the provider can refuse a manual turn.
+  signal?.throwIfAborted();
   if (modelSelection) {
+    const config = await host.client.getConfig();
     const rows = models(config, thread ? thread.projectId : projectId, host.pools, thread?.runtimeMode);
     const row = rows.find(row => matches(row, modelSelection));
     if (!row?.info.available || !validOptions(row.entry, modelSelection)) {
@@ -338,7 +337,7 @@ export async function send(host, ref, message, {
   check();
   const { threads } = host.client;
   if (create) {
-    if (delivery === "steer") fail(409, "This run ended. Your draft is still here.");
+    if (delivery === "steer" || delivery === "queue") fail(409, "This run ended. Your draft is still here.");
     // Application agents use the person's host policy. Never select a
     // different provider from the client catalog for a missing route.
     if (applicationAgentId) {
@@ -347,7 +346,7 @@ export async function send(host, ref, message, {
       }
       modelSelection = undefined;
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
-    else await checkReplyBudget(host, { projectId, modelSelection, signal });
+    else await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
@@ -361,9 +360,7 @@ export async function send(host, ref, message, {
   if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
     fail(409, "This run ended. Your draft is still here.");
   }
-  if (modelSelection || (delivery === "auto" && !active)) {
-    await checkReplyBudget(host, { thread, modelSelection, signal });
-  }
+  if (modelSelection) await checkReplyModel(host, { thread, modelSelection, signal });
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
   if (thread.settledAt) { check(); await threads.unsettle(threadId); }
   check();

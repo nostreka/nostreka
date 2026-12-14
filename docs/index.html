@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nostreka — An open-source browser with AI agents in tabs</title>
+  <meta name="description" content="Nostreka is an open-source desktop browser built on Zen. Open AI conversations and interactive results beside web pages. Available for macOS and Linux.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="canonical" href="https://nostreka.com/">
+  <link rel="alternate" hreflang="en" href="https://nostreka.com/">
+  <link rel="alternate" hreflang="pl" href="https://nostreka.com/pl/">
+  <link rel="alternate" hreflang="x-default" href="https://nostreka.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Nostreka">
+  <meta property="og:url" content="https://nostreka.com/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="pl_PL">
+  <meta property="og:title" content="Nostreka — AI agents in your tabs">
+  <meta property="og:description" content="An open-source browser built on Zen. Select text, ask an agent and open the result beside the page.">
+  <meta property="og:image" content="https://nostreka.com/assets/cover.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Nostreka showing an island, a lighthouse and a sea level slider.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
+  <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Variable.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/demo.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <img class="logo" src="/assets/nostreka-light-small.svg" alt="Nostreka" width="144" height="27">
+    <nav aria-label="Main">
+      <a class="server-link" href="#ai">Nostreka AI</a>
+      <a class="external" href="https://github.com/nostreka/nostreka">GitHub <svg aria-hidden="true" class="icon out"><use href="/assets/icons.svg#out"/></svg></a>
+      <span class="languages">
+        <a href="/" lang="en" hreflang="en" aria-label="English" aria-current="page">EN</a>
+        <a href="/pl/" lang="pl" hreflang="pl" aria-label="Polski">PL</a>
+      </span>
+    </nav>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="headline">
+      <div>
+        <h1 id="headline">AI agents <em>in your tabs.</em></h1>
+        <p>Nostreka is an open-source browser built on Zen.<br> Select text, ask an agent and open the result beside the page.</p>
+      </div>
+      <div class="get">
+        <a class="primary" href="#download"><svg aria-hidden="true" class="icon download"><use href="/assets/icons.svg#download"/></svg> Download Nostreka</a>
+        <span>macOS <b>·</b> Linux <b>·</b> 0.1a2 alpha</span>
+      </div>
+    </section>
+
+    <figure id="demo" aria-label="Interactive browser demo">
+      <div class="browser" data-view="page">
+        <div class="toolbar" aria-hidden="true">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <div class="history"><svg aria-hidden="true" class="icon sidebar"><use href="/assets/icons.svg#sidebar"/></svg> <svg aria-hidden="true" class="icon back"><use href="/assets/icons.svg#back"/></svg> <svg aria-hidden="true" class="icon forward"><use href="/assets/icons.svg#forward"/></svg> <svg aria-hidden="true" class="icon reload"><use href="/assets/icons.svg#reload"/></svg></div>
+          <div class="url">
+            <span class="address"><svg aria-hidden="true" class="icon lock"><use href="/assets/icons.svg#lock"/></svg> fieldnotes.example<span>/islands</span></span>
+            <span class="thread-address"><svg aria-hidden="true" class="icon thread"><use href="/assets/icons.svg#thread"/></svg> Rising seas</span>
+            <span class="file-address"><svg aria-hidden="true" class="icon waves"><use href="/assets/icons.svg#waves"/></svg> Island model</span>
+          </div>
+          <div class="utilities"><svg aria-hidden="true" class="icon split"><use href="/assets/icons.svg#split"/></svg> <img src="/assets/tet-small.svg" alt="" width="21" height="21"> <svg aria-hidden="true" class="icon menu"><use href="/assets/icons.svg#menu"/></svg></div>
+        </div>
+        <div class="tabs" role="group" aria-label="Demo tabs">
+          <div class="space" aria-hidden="true"><svg aria-hidden="true" class="icon thread"><use href="/assets/icons.svg#thread"/></svg> Threads <svg aria-hidden="true" class="icon plus"><use href="/assets/icons.svg#plus"/></svg></div>
+          <button type="button" class="tab" id="thread-tab" aria-controls="thread" aria-pressed="false">
+            <img src="/assets/nostreka-small.svg" width="17" height="17" alt=""> Rising seas
+          </button>
+          <div class="rule"></div>
+          <div class="pair">
+            <button type="button" class="tab" id="page-tab" aria-controls="source" aria-pressed="true"><svg aria-hidden="true" class="icon peak"><use href="/assets/icons.svg#peak"/></svg> Field Notes</button>
+            <button type="button" class="tab" id="map-tab" aria-controls="model" aria-pressed="false"><svg aria-hidden="true" class="icon waves"><use href="/assets/icons.svg#waves"/></svg> Island model</button>
+          </div>
+          <div class="new" aria-hidden="true"><svg aria-hidden="true" class="icon plus"><use href="/assets/icons.svg#plus"/></svg> New Tab <small>⌘ T</small></div>
+          <div class="tray" aria-hidden="true"><svg aria-hidden="true" class="icon book"><use href="/assets/icons.svg#book"/></svg> <i></i><i></i><i></i> <svg aria-hidden="true" class="icon split"><use href="/assets/icons.svg#split"/></svg></div>
+        </div>
+        <article class="reader" id="source">
+          <div class="publication"><svg aria-hidden="true" class="icon peak"><use href="/assets/icons.svg#peak"/></svg> Field Notes</div>
+          <h2>One island<br> or two?</h2>
+          <div class="passage">
+            <p>The path to the lighthouse crosses a narrow strip of land.</p>
+            <p><mark id="excerpt">When the sea covers the isthmus, one island becomes two.</mark></p>
+          </div>
+          <button type="button" class="ask" id="ask" aria-controls="thread" aria-describedby="excerpt"><svg aria-hidden="true" class="icon thread"><use href="/assets/icons.svg#thread"/></svg> Ask about selection</button>
+        </article>
+        <section class="conversation" id="thread" aria-labelledby="thread-title" hidden>
+          <div class="thread-heading">
+            <h2 id="thread-title"><img src="/assets/nostreka-small.svg" width="21" height="21" alt=""> Rising seas</h2>
+            <button type="button" id="close" aria-label="Back to article"><svg aria-hidden="true" class="icon close"><use href="/assets/icons.svg#close"/></svg></button>
+          </div>
+          <div class="message">
+            <blockquote></blockquote>
+            <p class="question" id="question">Show me when the island splits in two. Add a slider so I can raise the sea level.</p>
+            <button type="button" class="submit" id="send" aria-describedby="question">Send <svg aria-hidden="true" class="icon send"><use href="/assets/icons.svg#send"/></svg></button>
+          </div>
+          <div id="reply" hidden>
+            <p class="joined">Raise the water in this model and watch the path to the lighthouse.</p>
+            <p class="flooded">At +12 m the path goes underwater. Lower the sea level to bring it back.</p>
+            <button type="button" id="show"><span class="joined">Show the split</span><span class="flooded">Join the islands</span> <svg aria-hidden="true" class="icon right"><use href="/assets/icons.svg#right"/></svg></button>
+          </div>
+          <small>Local demo. No message is sent.</small>
+        </section>
+        <section id="model" class="model" aria-label="Island model">
+          <div class="ocean" role="img" aria-label="A path across a narrow isthmus leads from forested peaks to a lighthouse." data-flooded="The path is underwater. The lighthouse now stands on a separate island.">
+            <img src="/assets/island.webp" width="960" height="960" alt="" fetchpriority="high">
+            <div class="tide"></div>
+          </div>
+          <div class="map-tools">
+            <output id="count" for="level" data-one="1 island" data-two="2 islands">1 island</output>
+            <button type="button" id="expand" aria-pressed="false" aria-label="Expand map"><svg aria-hidden="true" class="icon expand"><use href="/assets/icons.svg#expand"/></svg><svg aria-hidden="true" class="icon shrink"><use href="/assets/icons.svg#shrink"/></svg></button>
+          </div>
+          <div class="gauge">
+            <label for="level"><svg aria-hidden="true" class="icon waves"><use href="/assets/icons.svg#waves"/></svg> Sea level</label>
+            <input id="level" aria-describedby="demo-caption" type="range" min="0" max="20" value="0" step="1">
+            <span id="meters" aria-hidden="true">0 m</span>
+            <button type="button" id="reset" aria-label="Reset sea level"><svg aria-hidden="true" class="icon reset"><use href="/assets/icons.svg#reset"/></svg></button>
+          </div>
+        </section>
+      </div>
+      <figcaption id="demo-caption">
+        <span class="joined hint">Raise the sea level to split the island in two.</span>
+        <span class="flooded hint">Lower the sea below +12 m to join the islands again.</span>
+        <span class="draft-hint">Check the quote, then send the sample question.</span>
+        <span>Interactive demo · Runs locally</span>
+      </figcaption>
+    </figure>
+
+    <section class="downloads" id="download" aria-labelledby="download-title">
+      <div>
+        <h2 id="download-title">Download Nostreka</h2>
+        <p>Browse without an account. To use agents, connect to a computer running <a href="#ai">Nostreka AI</a>.</p>
+        <a class="external" href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.2">Alpha 0.1a2 · Release notes <svg aria-hidden="true" class="icon out"><use href="/assets/icons.svg#out"/></svg></a>
+      </div>
+      <div class="platforms">
+        <a href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.2/nostreka-0.1a2-darwin-arm64.dmg">
+          <strong>macOS</strong> <span>Apple silicon · .dmg</span> <svg aria-hidden="true" class="icon download"><use href="/assets/icons.svg#download"/></svg>
+        </a>
+        <a href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.2/nostreka-0.1a2-linux-x64.tar.gz">
+          <strong>Linux</strong> <span>x86-64 · .tar.gz</span> <svg aria-hidden="true" class="icon download"><use href="/assets/icons.svg#download"/></svg>
+        </a>
+      </div>
+    </section>
+    <section id="ai" class="server" aria-labelledby="server-title">
+      <div>
+        <h2 id="server-title">Nostreka AI</h2>
+        <p>Run the optional server on this computer or another one you own. Set up your AI provider there. The agent can keep working after you close the browser, as long as that computer stays awake.</p>
+      </div>
+      <div class="resources">
+        <a class="external" href="https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.2">Download Nostreka AI <svg aria-hidden="true" class="icon out"><use href="/assets/icons.svg#out"/></svg></a>
+        <a class="external" href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai">Setup guide <svg aria-hidden="true" class="icon out"><use href="/assets/icons.svg#out"/></svg></a>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <img class="logo" src="/assets/nostreka-light-small.svg" alt="Nostreka" width="106" height="20">
+    <a href="https://github.com/nostreka/nostreka">Source code</a>
+    <a href="https://github.com/nostreka/nostreka/blob/main/LICENSE">MPL 2.0</a>
+    <a href="https://github.com/zen-browser/desktop">Zen Browser</a>
+  </footer>
+</body>
+</html>

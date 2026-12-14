@@ -142,7 +142,7 @@ export function connect({ hosts, tet }, authorized) {
       navigation: seen === revision ? undefined : navigation() };
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice }) {
+    focusId, section, projectId, choice, chatModes }) {
     if (mode !== "thread" || originRef) environmentId = primary;
     if (!environmentId) environmentId = !pool.hosts.get(primary)?.denied ? primary :
       [...pool.hosts.values()].find(host => !host.denied)?.environmentId;
@@ -171,7 +171,7 @@ export function connect({ hosts, tet }, authorized) {
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        spaceId, originRef, focusId, section, projectId, choice });
+        spaceId, originRef, focusId, section, projectId, choice, chatModes });
       v.state ??= initial;
       return snapshot(v);
     } catch (error) {

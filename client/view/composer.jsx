@@ -55,11 +55,7 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
         if (view.composing || event.isComposing || event.keyCode === 229) return false;
         pasteAsText.current = isPasteAsTextShortcut(event, /Mac|iP(hone|ad)/.test(navigator.platform))
           ? performance.now() + 1000 : 0;
-        if (event.key !== "Enter") return false;
-        if (event.shiftKey || event.altKey) return editor.commands.splitBlock();
-        event.preventDefault();
-        submit();
-        return true;
+        return false;
       },
       handlePaste(view, event) {
         const data = event.clipboardData;
@@ -98,8 +94,18 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
     editor.chain().focus().insertContent(content(offered.text).content).run();
   }
   function shortcut(event) {
-    if (!offered || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-        event.nativeEvent.isComposing || event.keyCode === 229 || editor.view.composing || value(editor)) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+        editor.view.composing || !editor.isEditable || !editor.view.dom.contains(event.target)) return;
+    // ProseMirror can still hold the previous render's editorProps when Enter
+    // follows the first keystroke. Submit the editor's current document once.
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.shiftKey || event.altKey) editor.commands.splitBlock();
+      else if (!event.repeat) submit(value(editor));
+      return;
+    }
+    if (!offered || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || value(editor)) return;
     if (event.key === "Escape") setDismissed(offered.runId);
     else if (event.key === "Tab") accept();
     else return;
@@ -135,6 +141,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
   const [sending, setSending] = useState(false);
+  const submitting = useRef(false);
   const [choosing, setChoosing] = useState(false);
   const [adding, setAdding] = useState(0);
   const [error, setError] = useState("");
@@ -142,9 +149,12 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const web = state.platform === "web";
   const tet = state.mode === "tet";
   const busy = state.running || state.requests.length > 0;
+  const steer = state.steerRunId;
   const blocked = state.offline || sending || state.readOnly;
-  const disabled = blocked || busy || choosing || !!adding || (state.modelRequired && !state.currentModel?.available);
-  const empty = !(draft.text.trim() || draft.quote || files.length || (draft.source && include));
+  const disabled = blocked || choosing || !!adding ||
+    (!steer && (busy || (state.modelRequired && !state.currentModel?.available)));
+  const hasContext = !!(draft.quote || files.length || (draft.source && include));
+  const empty = !draft.text.trim() && !hasContext;
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
   const focus = useCallback(() => prompt.current?.focus(), []);
 
@@ -178,19 +188,23 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
-  async function submit() {
-    if (empty || disabled || problem) return;
-    const payload = { ...draft };
+  async function submit(text = draft.text) {
+    if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
+    const payload = { ...draft, text, targetRunId: steer };
     if (!include) delete payload.source;
     setError("");
+    submitting.current = true;
     setSending(true);
     try {
       await request("send", payload);
-      replace({ text: "" });
+      setVersion(v => v + 1);
+      setDraft({ text: "" });
+      setInclude(false);
       sent();
     } catch (reason) {
       if (reason.name !== "AbortError") setError(reason.message);
     } finally {
+      submitting.current = false;
       setSending(false);
       requestAnimationFrame(focus);
     }
@@ -201,7 +215,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;
-  const suggestion = !disabled && !draft.text && !files.length && !draft.quote && !draft.source && !point
+  const suggestion = !busy && !disabled && !draft.text && !files.length && !draft.quote && !draft.source && !point
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   // Measure the collapsed row even when the editor spans the full width.
@@ -219,7 +233,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
     for (const element of [node, sample, ...controls]) observer.observe(element);
     fit();
     return () => observer.disconnect();
-  }, [draft.text.includes("\n"), busy, !!state.modelOptions, state.modelLocked]);
+  }, [draft.text.includes("\n"), busy, !!steer && !empty, !!state.modelOptions, state.modelLocked]);
   const placeholder = tet ? "Message Tet…" : "Write a message…";
   return <>
     {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
@@ -253,8 +267,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
         <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
           edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
         {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
-        {busy ? <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} /> :
-          <Tool className="primary" icon={ArrowUp} label="Send" disabled={!!(disabled || empty || problem)} action={submit} />}
+        {busy && <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} />}
+        {(!busy || (steer && !empty)) && <Tool className="primary" icon={ArrowUp} label={steer ? "Steer" : "Send"}
+          disabled={!!(disabled || empty || problem)} action={submit} />}
       </div>
     </section>
   </>;

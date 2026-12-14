@@ -106,7 +106,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     online(hosts, home.environmentId);
     const { commandId, origin, text = "", quote, source, preview, files = [] } = params;
     if (typeof text !== "string" || !(text.trim() || files.length || quote)) fail(400, "Your message is empty.");
-    const asking = params.askMemory || (kind === "tet" && recalls(text));
+    const targetRunId = kind === "work" ? undefined : params.targetRunId;
+    const asking = params.askMemory || (!targetRunId && kind === "tet" && recalls(text));
     if (asking) memory.requireGeneration();
     const receipt = reserve(s, kind, commandId, origin);
     const { threadId, messageId } = receipt;
@@ -123,7 +124,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = !list.some(row => row.id === threadId);
     const automatic = kind === "tet" || kind === "work";
-    const modelSelection = automatic ? undefined : params.modelSelection;
+    const modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
     check();
     const context = [];
     let title;
@@ -149,7 +150,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home);
     check();
-    await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, signal });
+    await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection,
+      delivery: targetRunId ? "steer" : "auto", targetRunId, signal });
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;

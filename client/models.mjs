@@ -4,22 +4,36 @@ import { accepts, controls, matches, models, validOptions } from "../shared/sesz
 
 const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 const modelId = ({ provider, entry }) => key([provider.instanceId, entry.slug]);
-const levels = ["low", "medium", "high"];
+const levels = { Fast: "low", Normal: "medium", Pro: "high" };
 const drivers = new Set(["codex", "claudeAgent", "antigravity", "cursor", "openCode", "kiro",
   "openai", "anthropic", "openrouter", "ollama", "muse", "pi", "fx"]);
 
-function quickPicks(rows) {
-  const preferred = rows.filter(row => row.preferred);
-  const picks = [];
-  for (const driver of ["codex", "claudeAgent", "antigravity"]) {
-    const row = preferred.find(row => row.provider.driver === driver);
-    if (row) picks.push(row);
-  }
-  for (const row of preferred) {
-    if (picks.length === 3) break;
-    if (!picks.includes(row)) picks.push(row);
-  }
-  return picks;
+export function availableMode(model, effort) {
+  return !!model?.available && (model.efforts?.length ? model.efforts.some(o => o.id === effort) : effort === undefined);
+}
+
+function modesFor(rows, catalog, preferred, saved) {
+  const fallback = catalog[rows.findIndex(row => matches(row, preferred))];
+  const astra = catalog.filter((model, i) => rows[i].entry.slug === "gpt-6.3-astra" && model.driver === "codex");
+  return Object.entries(levels).map(([name, level]) => {
+    const custom = saved?.[name];
+    if (custom) {
+      const model = catalog.find(m => m.id === custom.id);
+      return { name, id: custom.id, effort: custom.effort, custom: true, available: availableMode(model, custom.effort) };
+    }
+    let model = astra.find(m => availableMode(m, level));
+    if (!model && (name === "Normal" || availableMode(fallback, level))) model = fallback;
+    const effort = model && !model.efforts?.length ? undefined : level;
+    return { name, id: model?.id, effort, available: availableMode(model, effort) };
+  });
+}
+
+export function modeChoice(view, name) {
+  const mode = view.chatModes?.find(m => m.name === name);
+  if (!mode?.available) return;
+  const model = view.modelOptions.find(row => row.id === mode.id);
+  return { id: mode.id, mode: name, options: mode.effort === undefined ? [] :
+    [{ id: model.effortId, value: mode.effort }] };
 }
 
 function applyOptions(entry, base, changes) {
@@ -37,27 +51,35 @@ function applyOptions(entry, base, changes) {
 
 // Only the broker needs provider instance IDs or raw option keys. A restored
 // draft carries the same opaque choices as a click in the picker.
-export function picker(host, { projectId, runtimeMode, inherited, choice, creating }) {
+export function picker(host, { projectId, runtimeMode, inherited, choice, creating, chatModes }) {
   const rows = models(host.config, projectId, host.pools, runtimeMode);
   const preferred = host.projectModels?.get(projectId) ?? host.config.settings.defaultModelSelection;
-  const base = creating ? preferred : inherited;
-  const shortcuts = quickPicks(rows);
   const modelOptions = rows.map(row => {
-    const quick = shortcuts.indexOf(row);
     const { shortName, subProvider, isLegacy, badge } = row.entry;
     const { driver, instanceId } = row.provider;
-    const info = { id: modelId(row), ...row.info, quick, shortName, subProvider, isLegacy, badge,
+    const effort = controls(row.entry).find(c => c.reasoning);
+    return { id: modelId(row), ...row.info, shortName, subProvider, isLegacy, badge,
+      effortId: effort && key(effort.id), efforts: effort?.options,
       providerId: key(instanceId), driver: drivers.has(driver) ? driver : undefined };
-    if (quick >= 0 && row.provider.driver === "codex") {
-      const effort = controls(row.entry).find(c => c.reasoning);
-      if (effort) info.quickEffort = { id: key(effort.id),
-        options: levels.flatMap(level => effort.options.filter(o => o.id === level)) };
-    }
-    return info;
   });
+  const view = { modelOptions, modelId: choice?.id || "", currentModel: null, modelRequired: true,
+    chatModes: modesFor(rows, modelOptions, preferred, chatModes) };
+  let base = creating ? preferred : inherited;
+  if (creating) {
+    const normal = modeChoice(view, "Normal");
+    if (normal) {
+      const row = rows[modelOptions.findIndex(o => o.id === normal.id)];
+      const defaults = matches(row, preferred) && validOptions(row.entry, preferred) ? preferred :
+        { instanceId: row.provider.instanceId, model: row.entry.slug };
+      base = applyOptions(row.entry, defaults, normal.options);
+    } else if (chatModes?.Normal) {
+      // A saved assignment can disappear when changing project or host catalog.
+      base = undefined;
+      if (!choice) view.currentModel = { model: "Model unavailable", available: false, controls: [] };
+    }
+  }
   const index = choice ? modelOptions.findIndex(o => o.id === choice.id) : rows.findIndex(row => matches(row, base));
   const row = rows[index];
-  const view = { modelOptions, modelId: choice?.id || "", currentModel: null, modelRequired: true };
   if (!row) {
     if (base || choice) {
       const model = choice ? "Model unavailable" : base.model;
@@ -77,5 +99,9 @@ export function picker(host, { projectId, runtimeMode, inherited, choice, creati
   const effort = settings.find(c => c.reasoning);
   view.currentModel = { ...modelOptions[index], available: row.info.available && !!selection, controls: settings,
     effort: effort?.value, effortLabel: effort?.options.find(o => o.id === effort.value)?.label };
+  if (selection) {
+    const matching = view.chatModes.filter(m => m.id === view.currentModel.id && m.effort === effort?.value);
+    view.chatMode = matching.find(m => m.name === (choice?.mode ?? "Normal"))?.name ?? matching[0]?.name;
+  }
   return { view, selection: creating || choice ? selection : undefined };
 }

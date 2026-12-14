@@ -2,496 +2,752 @@
 "use strict";
 
 const Hosts = ChromeUtils.importESModule("resource:///modules/NostrekaHost.sys.mjs");
-const { sync, statusTopic } = ChromeUtils.importESModule(
-  "resource:///modules/NostrekaSync.sys.mjs"
-);
+const { sync, statusTopic } = ChromeUtils.importESModule("resource:///modules/NostrekaSync.sys.mjs");
 
-window.addEventListener(
-  "DOMContentLoaded",
-  () => {
-    const get = (id) => document.getElementById(id);
-    const controller = new AbortController();
-    // SubDialog's scrollHeight never shrinks after a tall setup step.
-    let height;
-    const size = new ResizeObserver(([entry]) => {
-      const next = Math.ceil(entry.contentRect.height);
-      if (height && next !== height) window.resizeBy(0, next - height);
-      height = next;
-    });
-    size.observe(document.querySelector("main"));
-    const messages = {
-      connecting: "Connecting…",
-      ready: "Connected.",
-      offline: "Can’t reach Connect. We’ll retry automatically.",
-      locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
-      denied: "Access was removed. Disconnect before signing in again.",
-      full: "The sidebar is too large for this Connect server.",
-      off: "",
-    };
-    let step = "sign-in";
-    let request;
-    let devicesKey;
-    let requestsKey;
-    let busy = false;
-    let error = "";
-    let pollError = "";
-    let timer;
-    let polling;
-    let checkController;
+const get = id => document.getElementById(id);
+const collections = { bookmarks: "Bookmarks", history: "Browsing history" };
+const serviceNames = { host: "Conversations and agents", tet: "Tet", tools: "Allow Tet to run tasks here" };
+const webAccess = "Conversations and Tet";
 
-    function message(id, value, isError = false) {
-      const node = get(id);
-      node.classList.toggle("error", isError);
-      if (node.textContent !== value) node.textContent = value;
-    }
-    function renderDevices() {
-      const devices = sync.devices;
-      const key = JSON.stringify(devices);
-      if (devicesKey === key) return;
-      devicesKey = key;
-      const list = get("devices");
-      list.replaceChildren();
-      for (const device of devices) {
-        const row = element("li");
-        const label = element("div");
-        const details = [];
-        if (device.here) details.push("This computer");
-        if (device.operator) details.push("Server");
-        if (device.webOrigin) details.push(device.webOrigin);
-        if (device.sidebar) details.push("Shared sidebar");
-        if (device.shared) details.push("Access to this host");
-        label.append(element("bdi", device.name));
-        if (details.length) label.append(element("p", details.join(" · ")));
-        row.append(label);
-        if (!device.here && device.canRemove) {
-          const remove = element("button", "Remove");
-          remove.type = "button";
-          remove.setAttribute("aria-label", "Remove " + device.name);
-          remove.addEventListener("click", () => {
-            if (
-              window.confirm(
-                "Remove " +
-                  device.name +
-                  " from Connect? Downloaded data stays on it." +
-                  (device.shared ? " This also revokes access to this host." : "")
-              )
-            ) {
-              run(remove, () => sync.remove(device.id));
-            }
-          });
-          row.append(remove);
-        }
-        list.append(row);
-      }
-    }
+function element(tag, value) {
+  const item = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  if (value) item.textContent = value;
+  return item;
+}
 
-    function resetApproval() {
-      get("matches").checked = false;
-      get("shareSidebar").checked = false;
-      get("shareHost").checked = false;
-      get("shareOrigin").value = "";
-      message("approveStatus", "");
-    }
-    function renderRequests() {
-      const pending = sync.connected && sync.canApprove ? sync.pending : [];
-      const select = get("request");
-      const next = pending.find((item) => item.id === select.value) || pending[0];
-      const key = JSON.stringify(pending);
-      if (key !== requestsKey) {
-        requestsKey = key;
-        select.replaceChildren();
-        for (const [index, item] of pending.entries()) {
-          const label = pending.length > 1 ? `${index + 1}. ${item.name}` : item.name;
-          const option = element("option", label);
-          option.value = item.id;
-          select.append(option);
-        }
-        if (next) select.value = next.id;
-      }
-      get("add").hidden = !next;
-      // A checked phrase and the grants belong to exactly one request.
-      if (
-        next?.id !== request?.id ||
-        next?.phrase !== request?.phrase ||
-        next?.name !== request?.name ||
-        next?.webOrigin !== request?.webOrigin ||
-        next?.operator !== request?.operator
-      ) {
-        resetApproval();
-        request = next && { ...next };
-        message("matchPhrase", next?.phrase || "");
-      }
-      if (!next) return;
-      const operator = !!next.operator;
-      const host = !operator && Hosts.host.enabled && Hosts.host.ready;
-      get("operatorWarning").hidden = !operator;
-      get("webOrigin").hidden = !operator || !next.webOrigin;
-      message("webOrigin", next.webOrigin ? "Web address in Connect · " + next.webOrigin : "");
-      get("includeHost").hidden = operator || !Hosts.host.enabled;
-      get("shareHost").disabled = !host;
-      if (!host) get("shareHost").checked = false;
-      get("includeSidebar").hidden = operator || !sync.sidebar;
-      if (operator || !sync.sidebar) get("shareSidebar").checked = false;
-      get("unavailable").hidden = operator || sync.sidebar || host;
-      get("hostOffer").hidden = !get("shareHost").checked;
-      const chosen = operator || get("shareSidebar").checked || get("shareHost").checked;
-      get("approve").disabled = busy || !next.phrase || !get("matches").checked || !chosen;
-    }
+function message(id, value, isError = false) {
+  const node = get(id);
+  node.classList.toggle("error", isError);
+  if (node.textContent !== value) node.textContent = value;
+}
 
-    function update() {
-      const joining = !sync.connected && sync.signIn;
-      get("setup").hidden = !!joining || sync.connected;
-      get("joining").hidden = !joining;
-      get("linked").hidden = !sync.connected;
-      get("next").disabled = busy || sync.status === "locked";
-      if (!joining) {
-        step = "sign-in";
-        get("startSidebar").checked = false;
-      }
-      get("signIn").hidden = get("openSignIn").hidden = step !== "sign-in";
-      get("first").hidden = get("start").hidden = step !== "first";
-      get("pending").hidden = step !== "pending";
-      message("phrase", step === "pending" ? joining.phrase : "");
-      message("pendingId", step === "pending" ? joining.id : "");
+function button(label, action) {
+  const control = element("button", label);
+  control.type = "button";
+  control.addEventListener("click", action);
+  return control;
+}
+
+function option(label, value) {
+  const item = element("option", label);
+  item.value = value;
+  return item;
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  const controller = new AbortController();
+  // SubDialog’s scrollHeight never shrinks after a tall setup step.
+  let height;
+  const size = new ResizeObserver(([entry]) => {
+    const next = Math.ceil(entry.contentRect.height);
+    if (height && next !== height) window.resizeBy(0, next - height);
+    height = next;
+  });
+  size.observe(document.querySelector("main"));
+  const messages = {
+    connecting: "Connecting…",
+    offline: "Can’t reach Connect. We’ll retry automatically.",
+    locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
+    denied: "Access was removed. Disconnect before signing in again.",
+    full: "The shared data is too large for this Connect server.",
+  };
+  let step = "sign-in";
+  let recovery = false;
+  let busy = false;
+  let error = "";
+  let pollError = "";
+  let timer;
+  let polling;
+  let checkController;
+  const signedIn = () => sync.connected && sync.status !== "denied";
+
+  async function refresh() {
+    try {
       if (sync.connected) {
-        message("address", sync.origin);
-        get("identity").hidden = !sync.canApprove;
-        message("ownPhrase", sync.identity?.phrase || "");
-        message("ownId", sync.identity?.id || "");
-        renderDevices();
-        get("enableSidebar").hidden = !sync.canApprove || sync.sidebar;
-        get("disconnect").disabled = !sync.canDisconnect;
-        message(
-          "revocations",
-          sync.pendingRevocations
-            ? `Pending host revocations (${sync.pendingRevocations}). We’ll retry when the host is online.`
-            : ""
-        );
+        await sync.refresh();
+      } else {
+        checkController = new AbortController();
+        const result = await sync.check(checkController.signal);
+        if (checkController.signal.aborted) return;
+        step = result.status;
+        recovery = result.recovery;
       }
-      renderRequests();
-      const warning =
-        error ||
-        pollError ||
-        (sync.pairingError
-          ? "The host didn’t connect. Check its address and access in Connect."
-          : "");
-      const status =
-        sync.status === "ready" && sync.sidebar ? "Sidebar up to date." : messages[sync.status];
-      message("status", warning || status, !!warning);
+      pollError = "";
+    } catch (e) {
+      if (checkController?.signal.aborted) return;
+      pollError = e.status === 410 ? "This request expired. Cancel and start again."
+        : "Couldn’t check Connect. Retrying…";
+    } finally {
+      checkController = null;
     }
+  }
 
-    async function refresh() {
-      try {
-        if (sync.connected) {
-          await sync.refresh();
-        } else {
-          checkController = new AbortController();
-          const result = await sync.check(checkController.signal);
-          if (!checkController.signal.aborted) step = result.status;
-        }
-        pollError = "";
-      } catch (e) {
-        if (checkController?.signal.aborted) return;
-        pollError =
-          e.status === 410
-            ? "This request expired. Start again."
-            : "Couldn’t check Connect. Retrying…";
-      } finally {
-        checkController = null;
-      }
+  async function poll() {
+    if (controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    polling = refresh();
+    await polling;
+    polling = null;
+    if (!controller.signal.aborted && !busy) {
+      update();
+      timer = setTimeout(poll, 2000);
     }
-    // Let a refresh finish before applying a decision to its request.
-    async function poll() {
-      if (controller.signal.aborted || busy || polling) return;
-      if (!sync.connected && !sync.signIn) return;
-      polling = refresh();
-      await polling;
-      polling = null;
-      if (!controller.signal.aborted && !busy) {
+  }
+
+  async function run(action, progress = "Saving…", failure) {
+    if (busy) return;
+    clearTimeout(timer);
+    busy = get("panels").inert = true;
+    error = pollError = "";
+    message("status", progress);
+    try {
+      // Finish the in-flight roster read before applying the user’s choice.
+      if (polling) await polling;
+      if (!controller.signal.aborted) await action();
+    } catch (e) {
+      error = failure || {
+        400: "Check the address and try again.",
+        401: "Sign in again to continue.",
+        403: "Connect denied access. Check this computer’s permissions.",
+        409: "Access changed. Check the request and try again.",
+        410: "This request expired. Start again.",
+        413: messages.full,
+        429: "Too many attempts. Please wait before trying again.",
+      }[e.status] || "Couldn’t save the change. Check your connection and try again.";
+    } finally {
+      if (!controller.signal.aborted) {
+        busy = get("panels").inert = false;
         update();
-        timer = setTimeout(poll, 2000);
+        poll();
       }
     }
-    async function run(button, action) {
-      if (busy) return;
-      clearTimeout(timer);
-      busy = true;
-      button.disabled = true;
-      error = pollError = "";
-      try {
-        if (polling) await polling;
-        if (!controller.signal.aborted) await action();
-      } catch (e) {
-        error = {
-          400: "Check the address and try again.",
-          401: "Sign in again to continue.",
-          403: "Connect denied access.",
-          409: "This request changed. Check the connection and try again.",
-          410: "This request expired. Start again.",
-          413: messages.full,
-        }[e.status] || "Couldn’t reach Connect. Check the address and try again.";
-      } finally {
-        busy = false;
-        if (!controller.signal.aborted) {
-          button.disabled = false;
-          update();
-          poll();
-        }
-      }
-    }
+  }
 
-    get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
-    get("server").value = Services.prefs.getStringPref("nostreka.connect.origin", "");
-    get("next").addEventListener("click", () => {
-      const server = get("server").value.trim();
-      const name = get("name").value.trim();
-      if (!name || !server) {
-        return message("status", "Enter a computer name and server address.", true);
-      }
-      run(get("next"), async () => {
-        await sync.begin(server, name, controller.signal);
-        if (controller.signal.aborted) return;
-        update();
-        get("openSignIn").focus();
-      });
-    });
-    get("openSignIn").addEventListener("click", async () => {
-      if (busy || step !== "sign-in") return;
-      error = "";
-      try {
-        await sync.openSignIn(window);
-      } catch {
-        if (controller.signal.aborted) return;
-        error = "Couldn’t open sign-in. Please try again.";
-        update();
-      }
-    });
-    get("cancelJoin").addEventListener("click", () => {
-      if (busy) return;
-      checkController?.abort();
-      run(get("cancelJoin"), () => {
-        if (!sync.connected) return sync.cancel();
-      });
-    });
-    get("start").addEventListener("click", () => {
-      const sidebar = get("startSidebar").checked;
-      run(get("start"), () => {
-        if (step === "first" && sync.signIn) return sync.start(sidebar);
-      });
-    });
+  function openTab(kind) {
+    if (controller.signal.aborted) return;
+    window.arguments[0].open = kind;
+    window.close();
+  }
 
-    get("request").addEventListener("change", renderRequests);
-    for (const id of ["matches", "shareSidebar", "shareHost"]) {
-      get(id).addEventListener("change", () => {
-        message("approveStatus", "");
-        renderRequests();
-      });
-    }
-    get("approve").addEventListener("click", () => {
-      const selected = request;
-      const sidebar = get("shareSidebar").checked;
-      const share = get("shareHost").checked;
-      const address = share ? get("shareOrigin").value.trim() : "";
-      if (share) {
-        const url = URL.parse(address);
-        if (
-          url?.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          url.pathname !== "/" ||
-          url.search ||
-          url.hash
-        ) {
-          message("approveStatus", "Enter this host’s HTTPS address.", true);
-          get("shareOrigin").focus();
-          return;
-        }
-      }
-      run(get("approve"), async () => {
-        renderRequests();
-        if (
-          !selected?.phrase ||
-          selected !== request ||
-          !get("matches").checked ||
-          (!selected.operator && !sidebar && !share) ||
-          sidebar !== get("shareSidebar").checked ||
-          share !== get("shareHost").checked ||
-          (share && address !== get("shareOrigin").value.trim())
-        ) {
-          return;
-        }
-        message("approveStatus", "Approving…");
-        try {
-          await sync.approve(selected.id, { sidebar, address, trustOperator: !!selected.operator });
-          if (selected === request) resetApproval();
-        } catch {
-          if (selected !== request) return;
-          message(
-            "approveStatus",
-            share
-              ? "Couldn’t approve. Check this host’s address and connection."
-              : "Couldn’t approve. Check the request and try again.",
-            true
-          );
-        }
-      });
-    });
-    get("enableSidebar").addEventListener("click", () => {
-      if (!busy && window.confirm("Share this sidebar? Your Spaces, tabs and Essentials will sync with computers you approve for sidebar access. Closing a shared tab closes it on all of them.")) {
-        run(get("enableSidebar"), () => sync.start(true));
-      }
-    });
-    get("disconnect").addEventListener("click", () => {
-      if (window.confirm("Disconnect this computer from Connect? Your local tabs will stay here.")) {
-        run(get("disconnect"), () => sync.disconnect());
-      }
-    });
-    function showHosts(active) {
-      get("computers").hidden = active;
-      get("hosts").hidden = !active;
-      get("connectTab").setAttribute("aria-pressed", String(!active));
-      get("hostsTab").setAttribute("aria-pressed", String(active));
-      if (active) refreshHosts();
-    }
-    function element(tag, value) {
-      const item = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
-      if (value) item.textContent = value;
-      return item;
-    }
+  const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
+  get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
+  message("defaultOrigin", origin);
+  if (!origin) {
+    get("custom").querySelector("summary").hidden = true;
+    get("custom").open = true;
+    get("defaultOrigin").hidden = true;
+  } else get("custom").addEventListener("toggle", () => {
+    get("defaultOrigin").hidden = get("custom").open;
+    if (get("custom").open) get("server").focus();
+  });
+  get("next").addEventListener("click", () => {
+    const server = get("custom").open ? get("server").value.trim() : origin;
+    const name = get("name").value.trim();
+    if (!name || !server) return message("status", "Enter a computer name and server address.", true);
+    run(async () => {
+      await sync.begin(server, name, controller.signal);
+      if (sync.signIn) openTab("signIn");
+    }, "Starting sign-in…");
+  });
+  get("openSignIn").addEventListener("click", () => {
+    if (step === "sign-in" && sync.signIn) openTab("signIn");
+  });
+  get("cancelJoin").addEventListener("click", () => {
+    checkController?.abort();
+    run(() => sync.cancel());
+  });
+  get("start").addEventListener("click", () => run(() => {
+    if (step === "first" && sync.signIn && !pollError) return sync.start(false);
+  }));
+  get("restore").addEventListener("click", () => {
+    const key = get("key").value.trim();
+    if (!key) return get("key").focus();
+    get("key").value = "";
+    run(() => {
+      if (step === "pending" && sync.signIn && recovery) return sync.recover(key);
+    }, "Recovering access…", "Couldn’t recover access. Check the key and account, then try again.");
+  });
 
-    function refreshHosts() {
-      renderRequests();
-      get("enableLocal").hidden = !Hosts.localAvailable || Hosts.host.enabled || !get("pairHost").hidden;
-      const list = get("servers");
-      list.replaceChildren();
-      for (const owner of Hosts.allHosts()) {
-        const row = element("li");
-        const block = element("div");
-        const label = element("label");
-        const radio = element("input");
-        radio.type = "radio";
-        radio.name = "defaultHost";
-        radio.checked = owner === Hosts.defaultHost();
-        radio.addEventListener("change", () => Hosts.selectHost(owner));
-        label.append(radio, owner.name);
-        const description =
-          owner.setup || (owner.denied ? (Hosts.managed || owner.account ? "Access denied" : "Pair again") : owner.ready ? "Online" : "Offline");
-        block.append(
-          label,
-          element("p", description + (owner !== Hosts.host ? " · " + owner.origin : ""))
-        );
-        if (owner !== Hosts.host && owner.ready && radio.checked && owner.projects.size > 1) {
-          const pick = element("select");
-          pick.setAttribute("aria-label", "Project for new conversations");
-          const current = Hosts.projectFor(owner);
-          if (!current) pick.append(element("option", "Choose a project…"));
-          for (const p of owner.projects.values()) {
-            if (p.archivedAt) continue;
-            const option = element("option", p.title);
-            option.value = p.id;
-            option.selected = p.id === current?.id;
-            pick.append(option);
+  function renderEnrollment() {
+    const joining = sync.signIn;
+    get("setup").hidden = !!joining || sync.connected;
+    get("joining").hidden = !joining;
+    get("linked").hidden = !sync.connected;
+    get("next").disabled = sync.status === "locked";
+    if (!joining) {
+      step = "sign-in";
+      recovery = false;
+    }
+    get("signIn").hidden = get("openSignIn").hidden = step !== "sign-in";
+    get("first").hidden = get("start").hidden = step !== "first";
+    get("pending").hidden = step !== "pending";
+    get("recover").hidden = !recovery || step !== "pending";
+    if (get("recover").hidden) {
+      get("recover").open = false;
+      get("key").value = "";
+    }
+    message("phrase", step === "pending" ? joining.phrase : "");
+    message("pendingId", step === "pending" ? joining.id : "");
+    message("address", sync.origin || "");
+    message("sidebarHint", sync.pendingSidebar ? "Sidebar access granted. Open Sync to review what to share." : "");
+    get("identity").hidden = !sync.canApprove;
+    message("ownPhrase", sync.identity?.phrase || "");
+    message("ownId", sync.identity?.id || "");
+    get("disconnect").disabled = !sync.canDisconnect;
+    const pending = sync.pendingRevocations + sync.services.filter(r => r.pending).length;
+    message("revocations", pending ? `Pending revocations (${pending}). Keep the issuing hosts online until cleanup finishes.` : "");
+  }
+
+  get("disconnect").addEventListener("click", () => {
+    if (window.confirm("Disconnect this computer and remove the operators it approved? Downloaded data stays here.")) {
+      run(() => sync.disconnect());
+    }
+  });
+
+  function operators() {
+    return sync.devices.filter(d => d.operator && d.approvedBy === sync.identity.id);
+  }
+
+  function deviceName(id) {
+    const devices = sync.devices;
+    const device = devices.find(d => d.id === id);
+    if (!device) return "Device " + id.slice(0, 8);
+    return devices.some(d => d.id !== id && d.name === device.name)
+      ? `${device.name} · ${id.slice(0, 8)}` : device.name;
+  }
+
+  // An operator offers services to this manager. A browser receives services
+  // from operators this manager approved. Tools always go to another Tet home.
+  function offers(device) {
+    const result = [];
+    const trusted = operators();
+    for (const host of device.operator ? [device] : trusted) {
+      const services = host.services || [];
+      const name = device.operator ? host.name : deviceName(host.id);
+      if (device.web) {
+        if (services.includes("host") && services.includes("tet")) {
+          result.push({ host: host.id, service: "host", label: webAccess, name });
+        }
+        continue;
+      }
+      for (const service of ["host", "tet"]) {
+        if (services.includes(service)) {
+          result.push({ host: host.id, service, label: serviceNames[service], name });
+        }
+      }
+      if (device.operator && services.length === 2 && services.includes("host") && services.includes("tools")) {
+        for (const home of trusted) {
+          if (home.id !== host.id && home.services?.includes("tet")) {
+            result.push({ host: host.id, service: "tools", device: home.id, label: serviceNames.tools, name: deviceName(home.id) });
           }
-          pick.addEventListener("change", () => Hosts.selectHost(owner, pick.value));
-          block.append(pick);
         }
-        row.append(block);
-        if (owner.setup) {
-          const retry = element("button", "Check again");
-          retry.type = "button";
-          retry.addEventListener("click", () => Hosts.connect(owner));
-          row.append(retry);
-        }
-        if (!Hosts.managed && owner !== Hosts.host) {
-          const button = element("button", "Forget");
-          button.type = "button";
-          button.addEventListener("click", async () => {
-            if (
-              window.confirm(
-                "Forget " +
-                  owner.name +
-                  " on this computer? Its conversations and running agents stay on that host."
-              )
-            ) {
-              try {
-                await Hosts.removeHost(owner);
-              } catch {
-                get("hostStatus").textContent = "Couldn’t remove the saved host.";
-              }
-            }
-          });
-          row.append(button);
-        }
-        list.append(row);
       }
     }
+    return result;
+  }
 
-    function pairing(visible) {
-      get("pairHost").hidden = !visible;
-      get("newHost").hidden = visible;
-      get("servers").hidden = visible;
-      refreshHosts();
-      get("hostStatus").textContent = "";
-      get("credential").value = "";
-      if (visible) get("endpoint").focus();
+  let request;
+  let requestsKey;
+  let approvalKey;
+  function renderRequests() {
+    const pending = signedIn() && sync.canApprove ? sync.pending : [];
+    const select = get("request");
+    const next = pending.find(item => item.id === select.value) || pending[0];
+    const key = JSON.stringify(pending.map(d => [d.id, d.name]));
+    if (key !== requestsKey) {
+      requestsKey = key;
+      select.replaceChildren(...pending.map((d, i) => option(pending.length > 1 ? `${i + 1}. ${d.name}` : d.name, d.id)));
+      if (next) select.value = next.id;
     }
+    get("add").hidden = !next;
+    const choices = next ? offers(next) : [];
+    // The confirmation also covers the request type, address and exact services.
+    const decision = JSON.stringify([next, choices]);
+    if (decision !== approvalKey) {
+      approvalKey = decision;
+      request = next;
+      for (const input of get("add").querySelectorAll("input")) input.checked = false;
+      get("shareOrigin").value = "";
+      get("includeHost").open = false;
+      message("approveStatus", "");
+      message("matchPhrase", next?.phrase || "");
+      get("offers").replaceChildren();
+      for (const choice of choices) {
+        const label = element("label");
+        label.className = "choice";
+        const input = element("input");
+        input.type = "checkbox";
+        input.value = JSON.stringify({ host: choice.host, service: choice.service, device: choice.device });
+        label.append(input, choice.label + " · ", element("bdi", choice.name));
+        get("offers").append(label);
+      }
+    }
+    if (!next) return;
+    const browser = !next.operator && !next.web;
+    const local = sync.localPair?.id === next.id ? sync.localPair : null;
+    message("localMatch", local ? "Local pairing phrase · " + local.phrase : "");
+    message("requestType", next.operator
+      ? "Trust this operator to offer services. Choose what this computer can use. The operator gets no sidebar or device management access."
+      : next.web ? "Web browser · Access is limited to conversations and Tet on the same host."
+        : "Browser · Choose what this device can access. Conversation access also lets it run agents.");
+    message("webOrigin", next.webOrigin ? "Check this web address · " + next.webOrigin : "");
+    get("toolsHint").hidden = !choices.some(item => item.service === "tools");
+    get("noOffers").hidden = !next.web || choices.length > 0;
+    get("permissions").hidden = !browser;
+    get("includeHost").hidden = !browser || !Hosts.host.enabled || !Hosts.host.ready;
+    if (get("includeHost").hidden || !get("includeHost").open) get("shareHost").checked = false;
+    get("hostOffer").hidden = !get("shareHost").checked;
+    get("includeSidebar").hidden = !browser || !sync.sharing;
+    if (get("includeSidebar").hidden) get("shareSidebar").checked = false;
+    get("includeCollections").hidden = !get("shareSidebar").checked;
+    for (const name of Object.keys(collections)) {
+      const box = get(name === "bookmarks" ? "shareBookmarks" : "shareHistory");
+      box.disabled = !get("shareSidebar").checked || !sync.access(name, next.id).canGrant;
+      if (box.disabled) box.checked = false;
+    }
+    const chosen = next.operator || get("shareSidebar").checked || get("manager").checked ||
+      get("shareHost").checked || get("offers").querySelector(":checked");
+    get("approve").disabled = !next.phrase || !get("matches").checked || !chosen || !!pollError ||
+      (!!local && (!next.operator || local.phrase !== next.phrase));
+  }
 
-    get("connectTab").addEventListener("click", () => showHosts(false));
-    get("hostsTab").addEventListener("click", () => showHosts(true));
-    get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
-    get("newHost").hidden = Hosts.managed;
-    get("newHost").addEventListener("click", () => pairing(true));
-    get("cancelHost").addEventListener("click", () => pairing(false));
-    get("pairNow").addEventListener("click", async () => {
-      const status = get("hostStatus");
-      const key = get("credential").value.trim();
-      if (!key || !get("endpoint").value.trim()) {
-        status.textContent = "Enter the HTTPS address and pairing key.";
+  get("add").addEventListener("change", renderRequests);
+  get("includeHost").addEventListener("toggle", renderRequests);
+  get("approve").addEventListener("click", () => {
+    const selected = request;
+    const checked = Array.from(get("add").querySelectorAll("input:checked"));
+    const address = get("shareHost").checked ? get("shareOrigin").value.trim() : "";
+    if (get("shareHost").checked) {
+      const url = URL.parse(address);
+      if (url?.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+        message("approveStatus", "Enter this host’s HTTPS address without a path.", true);
+        get("shareOrigin").focus();
         return;
       }
-      get("pairNow").disabled = true;
-      get("cancelHost").disabled = true;
-      status.textContent = "Checking host…";
+    }
+    run(async () => {
+      renderRequests();
+      if (!selected || selected !== request || get("approve").disabled || checked.some(box => !box.checked)) return;
+      const services = [];
+      for (const input of get("offers").querySelectorAll(":checked")) {
+        const choice = JSON.parse(input.value);
+        services.push(choice);
+        if (selected.web) services.push({ host: choice.host, service: "tet" });
+      }
+      await sync.approve(selected.id, {
+        phrase: selected.phrase, trustOperator: !!selected.operator, services,
+        sidebar: get("shareSidebar").checked, manager: get("manager").checked,
+        bookmarks: get("shareBookmarks").checked, history: get("shareHistory").checked,
+        address: get("shareHost").checked ? address : "",
+      });
+    }, "Approving…", "Couldn’t approve. Check the request, permissions and host connection.");
+  });
+
+  function manage(device) {
+    const panel = element("details");
+    panel.dataset.id = device.id;
+    panel.append(element("summary", "Manage access"));
+    function row(name, label, action) {
+      const item = element("div");
+      item.className = "row";
+      item.append(element("bdi", name));
+      if (action) {
+        const control = button(label, action);
+        control.setAttribute("aria-label", `${label} · ${name} · ${device.name}`);
+        item.append(control);
+      } else item.append(element("p", label));
+      panel.append(item);
+    }
+    if (device.sidebar && !device.here && !device.operator && !device.web) {
+      for (const [name, title] of Object.entries(collections)) {
+        const { granted, canGrant } = sync.access(name, device.id);
+        if (granted && device.manager) {
+          row(title, "Granted · Remove this manager to revoke access");
+        } else if (canGrant) {
+          row(title, granted ? "Revoke" : "Grant", () => {
+            if (window.confirm(granted
+              ? `Revoke ${title} for ${device.name}? Downloaded data stays on the device.`
+              : `Give ${device.name} access to ${title}? They must also turn it on in Sync.`)) {
+              run(() => sync.setCollection(name, device.id, !granted));
+            }
+          });
+        } else if (granted) row(title, "Granted");
+      }
+    }
+    const routes = sync.services.filter(r => device.operator
+      ? r.host === device.id && r.service === "tools" : r.device === device.id);
+    for (const route of routes) {
+      // Web grants form one pair. If a revoke was interrupted, retry the active side.
+      if (device.web) {
+        const pair = routes.filter(r => r.host === route.host);
+        if ((pair.find(r => !r.pending) || pair[0]) !== route) continue;
+      }
+      const partial = device.web && !route.pending &&
+        !routes.some(r => r.host === route.host && !r.pending && r.service !== route.service);
+      const title = partial ? "Incomplete web access · " + serviceNames[route.service] :
+        device.web ? webAccess : serviceNames[route.service];
+      const peer = deviceName(device.operator ? route.device : route.host);
+      const name = `${title} · ${peer}`;
+      if (route.pending) row(name, "Revocation pending");
+      else row(name, "Revoke", () => {
+        if (window.confirm(`Revoke ${name} for ${device.name}? Independent pairings stay connected.`)) {
+          run(() => sync.revoke(route.id));
+        }
+      });
+    }
+    // The recipient only accepts routes signed by itself or its approver.
+    if (device.here || device.approvedBy === sync.identity.id) {
+      for (const { host, service, device: target, label, name } of offers(device)) {
+        if (device.operator && service !== "tools") continue;
+        const recipient = target || device.id;
+        if (routes.some(r => r.host === host && r.device === recipient && (device.web || r.service === service))) continue;
+        row(`${label} · ${name}`, "Grant", () => {
+          const warning = service === "tools" ? " Tet can start and manage its work on this host."
+            : service === "host" ? " This allows reading conversations and running agents." : "";
+          if (window.confirm(`Grant ${label} · ${name} for ${device.name}?${warning}`)) {
+            run(() => sync.grant(recipient, { host, service, device: target }));
+          }
+        });
+      }
+    }
+    if (!device.here) {
+      const remove = button("Remove device", () => {
+        if (window.confirm(`Remove ${device.name} and the operators it approved? Downloaded data stays on the device.` +
+          (device.shared ? " This also revokes its direct invitation to this host." : ""))) {
+          run(() => sync.remove(device.id));
+        }
+      });
+      remove.disabled = !device.canRemove;
+      panel.append(remove);
+      if (!device.canRemove) panel.append(element("p", "Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access."));
+    }
+    return panel;
+  }
+
+  let devicesKey;
+  function renderDevices() {
+    const devices = signedIn() ? sync.devices : [];
+    const key = JSON.stringify([devices, sync.services, sync.sharing, sync.canApprove,
+      devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]);
+    if (key === devicesKey) return;
+    devicesKey = key;
+    const list = get("devices");
+    const open = new Set(Array.from(list.querySelectorAll("details[open]"), node => node.dataset.id));
+    list.replaceChildren();
+    for (const device of devices) {
+      const row = element("li");
+      const details = [];
+      if (device.here) details.push("This computer");
+      if (device.web) details.push("Web browser");
+      if (device.operator) {
+        details.push(device.services?.length ? device.services.map(s => s === "tools" ? "Tools" : serviceNames[s]).join(", ") : "Direct invitations");
+        if (device.services?.length) details.push(device.online ? "Online" : "Offline");
+      }
+      if (device.manager) details.push("Manage devices");
+      if (device.sidebar) details.push("Share sidebar");
+      if (device.shared) details.push("Direct access to this host");
+      row.append(element("bdi", deviceName(device.id)));
+      if (details.length) row.append(element("p", details.join(" · ")));
+      if (sync.canApprove) {
+        const access = manage(device);
+        access.open = open.has(device.id);
+        if (access.childElementCount > 1) row.append(access);
+      }
+      list.append(row);
+    }
+  }
+
+  function clearKey() {
+    get("issued").hidden = true;
+    get("create").hidden = false;
+    message("newKey", "");
+  }
+  function renderSync() {
+    const active = signedIn();
+    const allowed = active && sync.canShare && (sync.sidebar || sync.canApprove);
+    get("syncSettings").hidden = !active;
+    message("syncHint", !active ? "Sign in and get approval in Devices to start sharing."
+      : !sync.canShare ? "Sharing is unavailable until your assigned hosts and Tet home are verified in Hosts and you restart with Connect."
+      : !allowed ? "This computer doesn’t have sidebar access."
+      : sync.pendingSidebar ? "Access granted. Review open tabs before merging your sidebar."
+      : sync.sharing ? "Pausing the sidebar also pauses bookmarks and history."
+      : "Turn on Share sidebar before choosing any additional data.");
+    get("sidebar").disabled = !allowed;
+    get("sidebar").checked = sync.sharing;
+    const unavailable = [];
+    for (const [name, label] of Object.entries(collections)) {
+      const { enabled, granted, canGrant } = sync.access(name);
+      get(name).checked = sync.sharing && enabled;
+      get(name).disabled = !allowed || !sync.sharing || !(granted || canGrant);
+      if (sync.sharing && !granted && !canGrant) unavailable.push(label);
+    }
+    message("grantHint", unavailable.length ? `Ask a manager for access to ${unavailable.join(" and ")} in Devices → Manage access.` : "");
+    const missing = sync.recoveryMissing.map(name => collections[name]);
+    message("missing", missing.length ? `Recovery didn’t include ${missing.join(" and ")}. Ask another manager for access.` : "");
+    get("recovery").hidden = !allowed || !sync.canApprove || !sync.sharing;
+    get("renew").hidden = !sync.renewRecovery;
+    if (get("recovery").hidden) clearKey();
+  }
+  for (const name of ["sidebar", ...Object.keys(collections)]) {
+    get(name).addEventListener("change", () => {
+      const enabled = get(name).checked;
+      const label = name === "sidebar" ? "Share sidebar" : collections[name];
+      if (enabled && !window.confirm(`Turn on ${label}? ${get(name + "Warning").textContent}`)) return renderSync();
+      run(() => {
+        if (!signedIn() || !sync.canShare || pollError) return;
+        if (name === "sidebar") return enabled ? sync.start(true) : sync.pause();
+        if (sync.sharing) return sync.enableCollection(name, enabled);
+      });
+    });
+  }
+  get("saved").addEventListener("click", clearKey);
+  get("create").addEventListener("click", () => {
+    if (sync.recovery && !window.confirm("Replace your recovery key? The previous key will stop working.")) return;
+    run(async () => {
+      const text = await sync.createRecoveryKey();
+      if (controller.signal.aborted) return;
+      message("newKey", text);
+      get("create").hidden = true;
+      get("issued").hidden = false;
+      get("issued").scrollIntoView({ block: "nearest" });
+    }, "Creating recovery key…");
+  });
+
+  let checkFailed = false;
+  function renderAssignments() {
+    get("assignments").hidden = !Hosts.canSwitch;
+    if (!Hosts.canSwitch) return;
+    const switching = Hosts.switching();
+    const managed = !Hosts.usingConnect;
+    const verified = signedIn() && !checkFailed && sync.checkedHosts;
+    get("undo").hidden = !switching;
+    get("previous").hidden = switching || managed;
+    get("check").hidden = switching || !managed;
+    get("check").disabled = !signedIn();
+    get("switch").hidden = switching || !managed || !verified;
+    get("switch").disabled = !!pollError || sync.status !== "ready";
+    message("assignmentHint", switching
+      ? `Restart Nostreka to use ${managed ? "Connect" : "your previous assignments"}.`
+      : !managed ? "Using Connect. To switch back, keep your previous assignments and credentials in place."
+      : !signedIn() ? "Sign in and get approval in Devices before checking access."
+      : verified ? "Verified against your current assignments. Restart manually after switching."
+      : "Link every assigned host and Tet home first. The check compares environments and identities without changing your assignments.");
+    const list = get("verified");
+    list.replaceChildren();
+    if (verified && managed) {
+      for (const host of verified) list.append(element("li", "Verified host · " + host.name));
+      if (sync.checkedHome) list.append(element("li", "Verified Tet home"));
+    }
+  }
+  get("check").addEventListener("click", () => run(async () => {
+    checkFailed = true;
+    await sync.checkAccess();
+    checkFailed = false;
+  }, "Checking hosts, people and Tet home…",
+  "Couldn’t verify access. Check that every assigned host and Tet home is online and matches the original account."));
+  get("switch").addEventListener("click", () => run(() => {
+    if (signedIn() && !checkFailed && sync.checkedHosts && sync.status === "ready" && !pollError) return sync.switchAfterRestart(true);
+  }, "Verifying access before switching…", "Access changed or a host is offline. Check Connect access again."));
+  get("previous").addEventListener("click", () => run(() => sync.switchAfterRestart(false)));
+  get("undo").addEventListener("click", () => run(() => sync.switchAfterRestart(Hosts.usingConnect)));
+
+  function renderLocalHost() {
+    get("local").hidden = Hosts.managed;
+    if (Hosts.managed) return;
+    const { enabled, ready } = Hosts.host;
+    const pair = signedIn() && sync.localPair;
+    get("install").hidden = Hosts.localAvailable;
+    get("enableLocal").hidden = !Hosts.localAvailable || enabled;
+    get("linkHost").hidden = !enabled || !ready || !signedIn() || !sync.canApprove || !!pair;
+    get("localPair").hidden = !pair;
+    message("localPhrase", pair?.phrase || "");
+    if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
+      get("localName").value = sync.name;
+    }
+    message("localHint", !Hosts.localAvailable ? (Hosts.canInstallLocalHost
+      ? "Choose the Nostreka AI archive that came with this browser release."
+      : "Open the installation instructions, then return here.")
+      : !enabled ? "Nostreka AI is installed. Enable it to run conversations and agents on this computer."
+      : !ready ? "Waiting for the local host. Check its status below."
+      : !signedIn() ? "Sign in under Devices to link this host with Connect."
+      : !sync.canApprove ? "Link this host from a profile that can manage devices."
+      : pair ? "" : "Link your local host to Connect, then grant other devices access in Devices.");
+  }
+  function refreshLocal() {
+    Hosts.refreshLocalHost();
+    renderLocalHost();
+  }
+  get("install").addEventListener("click", () => {
+    if (!Hosts.canInstallLocalHost) return openTab("install");
+    run(async () => {
       try {
-        await Hosts.addHost(get("endpoint").value, get("hostName").value, key);
+        const installed = await Hosts.installLocalHost(window);
+        if (installed && !controller.signal.aborted) refreshLocal();
+      } catch (e) {
+        // Only the installer’s local, user-facing diagnostics belong here.
+        error = /^(Choose the Nostreka AI archive|To install Apple’s Command Line Tools|To run conversations on this computer, install Python)/.test(e.message)
+          ? e.message : "Couldn’t install Nostreka AI on this computer.";
+      }
+    }, "Installing Nostreka AI…");
+  });
+  get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
+  get("link").addEventListener("click", () => {
+    const name = get("localName").value.trim();
+    if (!name) return get("localName").focus();
+    const hostOnly = get("hostOnly").checked;
+    run(async () => {
+      await sync.startLocalPair(name, hostOnly);
+      if (sync.localPair) openTab("localPair");
+    }, "Starting host pairing…", "Couldn’t start pairing. Check that the host is online and isn’t already linked.");
+  });
+  get("openLocal").addEventListener("click", () => {
+    if (sync.localPair) openTab("localPair");
+  });
+  get("cancelLocal").addEventListener("click", () => run(() => sync.cancelLocalPair()));
+
+  let homesKey;
+  function renderHomes() {
+    const homes = !Hosts.managed && signedIn() && !sync.hasHomePin
+      ? sync.services.filter(r => r.device === sync.identity.id && r.service === "tet" && !r.pending) : [];
+    get("homeChoice").hidden = !homes.length;
+    get("destinations").hidden = !get("servers").childElementCount && !homes.length;
+    const key = JSON.stringify([homes, sync.tetRouteId, homes.map(r => deviceName(r.host))]);
+    if (key !== homesKey) {
+      homesKey = key;
+      const pick = get("home");
+      pick.replaceChildren(option("Choose a Tet home…", ""), ...homes.map(r => option(deviceName(r.host), r.id)));
+      pick.value = sync.tetRouteId || "";
+    }
+    get("chooseHome").disabled = !get("home").value || get("home").value === sync.tetRouteId;
+  }
+  get("home").addEventListener("change", renderHomes);
+  get("chooseHome").addEventListener("click", () => {
+    const id = get("home").value;
+    run(() => sync.chooseHome(id));
+  });
+
+  function renderServers() {
+    const list = get("servers");
+    list.replaceChildren();
+    for (const owner of Hosts.allHosts()) {
+      const row = element("li");
+      const block = element("div");
+      const label = element("label");
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "defaultHost";
+      radio.checked = owner === Hosts.defaultHost();
+      radio.addEventListener("change", () => Hosts.selectHost(owner));
+      label.append(radio, element("bdi", owner.name));
+      const description = owner.setup || (owner.denied
+        ? (Hosts.managed || owner.account || owner.routeId ? "Access denied" : "Pair again")
+        : owner.ready ? "Online" : "Offline");
+      const source = owner.routeId ? " · Connect" : owner !== Hosts.host ? " · " + owner.origin : "";
+      block.append(label, element("p", description + source));
+      if (owner !== Hosts.host && owner.ready && radio.checked && owner.projects.size > 1) {
+        const pick = element("select");
+        pick.setAttribute("aria-label", "Project for new conversations");
+        const current = Hosts.projectFor(owner);
+        if (!current) pick.append(option("Choose a project…", ""));
+        for (const p of owner.projects.values()) {
+          if (p.archivedAt) continue;
+          const item = option(p.title, p.id);
+          item.selected = p.id === current?.id;
+          pick.append(item);
+        }
+        pick.addEventListener("change", () => Hosts.selectHost(owner, pick.value));
+        block.append(pick);
+      }
+      row.append(block);
+      if (owner.setup) row.append(button("Check again", () => Hosts.connect(owner)));
+      if (!Hosts.managed && owner !== Hosts.host && !owner.routeId) {
+        row.append(button("Forget", () => {
+          if (window.confirm(`Forget ${owner.name} on this computer? Its conversations and running agents stay on that host.`)) {
+            run(() => Hosts.removeHost(owner), "Removing host…", "Couldn’t remove the saved host.");
+          }
+        }));
+      }
+      list.append(row);
+    }
+    get("destinations").hidden = !list.childElementCount && get("homeChoice").hidden;
+  }
+
+  function pairing(visible) {
+    get("pairHost").hidden = !visible;
+    get("newHost").hidden = visible || Hosts.managed;
+    get("credential").value = "";
+    if (visible) get("endpoint").focus();
+  }
+  get("newHost").addEventListener("click", () => pairing(true));
+  get("cancelHost").addEventListener("click", () => pairing(false));
+  get("pairNow").addEventListener("click", () => {
+    const key = get("credential").value.trim();
+    const address = get("endpoint").value.trim();
+    if (!key || !address) return message("status", "Enter the HTTPS address and pairing key.", true);
+    run(async () => {
+      try {
+        await Hosts.addHost(address, get("hostName").value, key);
         pairing(false);
-        get("endpoint").value = "";
-        get("hostName").value = "";
-        refreshHosts();
-      } catch (error) {
-        status.textContent =
-          error.status === 401 || error.status === 403
-            ? "The host declined this key. Request a new one."
-            : "Couldn’t connect. Check the HTTPS address, key and host permissions.";
-      } finally {
-        get("pairNow").disabled = false;
-        get("cancelHost").disabled = false;
+        get("endpoint").value = get("hostName").value = "";
+      } catch (e) {
+        error = e.status === 401 || e.status === 403 ? "The host declined this key. Request a new one."
+          : "Couldn’t connect. Check the HTTPS address, key and host permissions.";
       }
-    });
-    get("credential").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        get("pairNow").click();
-      }
-    });
-    Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
-    refreshHosts();
-    showHosts(window.arguments?.[0]?.hosts === true);
-    Services.obs.addObserver(update, statusTopic);
-    window.addEventListener(
-      "unload",
-      () => {
-        size.disconnect();
-        clearTimeout(timer);
-        checkController?.abort();
-        controller.abort();
-        Services.obs.removeObserver(refreshHosts, Hosts.hostsTopic);
-        Services.obs.removeObserver(update, statusTopic);
-      },
-      { once: true }
-    );
+    }, "Checking host…");
+  });
+  get("credential").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      get("pairNow").click();
+    }
+  });
+
+  function update() {
+    renderEnrollment();
+    renderRequests();
+    renderDevices();
+    renderSync();
+    renderAssignments();
+    renderLocalHost();
+    renderHomes();
+    const warning = error || pollError || (sync.pairingError || sync.routeError
+      ? "A host couldn’t connect. Check its address and access in Connect." : "");
+    if (!busy) message("status", warning || messages[sync.status] || "", !!warning);
+  }
+  function refreshHosts() {
+    renderServers();
+    renderLocalHost();
+    renderRequests();
+  }
+  function show(panel) {
+    if (busy) return;
+    for (const tab of document.querySelectorAll("nav button")) {
+      const id = tab.getAttribute("aria-controls");
+      get(id).hidden = id !== panel;
+      tab.setAttribute("aria-pressed", String(id === panel));
+    }
+    error = "";
+    if (panel !== "sync") clearKey();
+    if (panel === "hosts") refreshLocal();
+    get("panels").scrollTop = 0;
     update();
-    poll();
-  },
-  { once: true }
-);
+  }
+  for (const tab of document.querySelectorAll("nav button")) {
+    tab.addEventListener("click", () => show(tab.getAttribute("aria-controls")));
+  }
+  Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
+  Services.obs.addObserver(update, statusTopic);
+  window.addEventListener("focus", refreshLocal);
+  window.addEventListener("unload", () => {
+    size.disconnect();
+    clearTimeout(timer);
+    checkController?.abort();
+    controller.abort();
+    Services.obs.removeObserver(refreshHosts, Hosts.hostsTopic);
+    Services.obs.removeObserver(update, statusTopic);
+  }, { once: true });
+  pairing(false);
+  refreshLocal();
+  renderServers();
+  show(window.arguments[0].hosts ? "hosts" : "computers");
+  poll();
+}, { once: true });

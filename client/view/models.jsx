@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Cpu, Lock, Search, Star, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, Star, Zap } from "lucide-react";
 import { rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
@@ -45,25 +45,46 @@ function ModelRow({ row, selected, pick, favorite, star, provider }) {
   </div>;
 }
 
-function QuickModels({ state, choose }) {
-  const current = state.currentModel;
-  const rows = state.modelOptions.filter(row => row.quick >= 0).sort((a, b) => a.quick - b.quick);
-  return <div className="model-rows quick-models" data-nav="">
-    {current && !rows.some(row => row.id === current.id) &&
-      <small>Selected in Details · {current.model} {current.effortLabel}</small>}
-    {rows.map(row => {
-      const selected = row.id === current?.id;
-      const control = row.quickEffort;
-      return <div key={row.id}>
-        <ModelRow row={row} selected={selected} pick={() => choose(row.id)} />
-        {!!control?.options?.length && <div role="group" aria-label="Reasoning effort" className="quick-effort row">
-          {control.options.map(option => <button key={option.id} disabled={!row.available} data-effort=""
-            aria-pressed={selected && option.id === current.effort}
-            onClick={() => choose(row.id, { id: control.id, value: option.id })}>{option.label}</button>)}
-        </div>}
+function ChatModes({ state, choose }) {
+  return <div className="model-rows" data-nav="">
+    {state.chatModes.map(({ name, available }) =>
+      <button key={name} className="model-row" disabled={!available} aria-pressed={state.chatMode === name}
+        onClick={() => choose({ mode: name })}>
+        {name}{!available ? <small>Unavailable</small> : state.chatMode === name && <Check />}
+      </button>)}
+  </div>;
+}
+
+function ModeSettings({ state, choose }) {
+  const rows = state.modelOptions;
+  return <div className="mode-settings">
+    {state.chatModes.map(({ name, id, effort, custom }) => {
+      const model = rows.find(row => row.id === id);
+      const options = model?.efforts;
+      function assign(nextId, level) {
+        return choose({ setMode: name, id: nextId, effort: level });
+      }
+      function changeModel(event) {
+        const next = rows.find(row => row.id === event.target.value);
+        const levels = next.efforts;
+        assign(next.id, levels?.find(o => o.id === effort)?.id ?? levels?.find(o => o.isDefault)?.id ?? levels?.[0]?.id);
+      }
+      return <div className="mode-assignment" key={name}>
+        <span>{name}</span>
+        <select aria-label={name + " model"} value={model?.id ?? ""} onChange={changeModel}>
+          {!model && <option value="" disabled>Unavailable</option>}
+          {rows.map(row => <option key={row.id} disabled={!row.available} value={row.id}>{row.label}</option>)}
+        </select>
+        <select aria-label={name + " effort"} disabled={!model?.available || !options?.length}
+          value={effort ?? ""} onChange={e => assign(id, e.target.value)}>
+          {!options?.some(o => o.id === effort) && <option value={effort ?? ""} disabled>
+            {effort ? "Unavailable" : "Default"}</option>}
+          {options?.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+        <button aria-label={"Reset " + name} title={"Reset " + name} disabled={!custom}
+          onClick={() => assign("")}><RotateCcw /></button>
       </div>;
     })}
-    {!rows.length && <small>No models available</small>}
   </div>;
 }
 
@@ -182,6 +203,8 @@ function FullModels({ state, choose, focusEffort }) {
 
 function Picker({ state, details, start, choose, dismiss }) {
   const box = useRef(null);
+  const [settings, setSettings] = useState(false);
+  const pick = (id, option) => choose({ id, option });
   const mode = modes[state.workspace?.runtimeMode];
   function focusEffort() {
     const popup = box.current;
@@ -202,8 +225,8 @@ function Picker({ state, details, start, choose, dismiss }) {
     observer.observe(popup.closest(".composer"));
     window.addEventListener("resize", fit);
     if (start !== "effort" || !focusEffort()) {
-      (popup.querySelector("input[type=search]") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
-        popup.querySelector("button:enabled"))?.focus();
+      (popup.querySelector("input[type=search], select:enabled") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
+        popup.querySelector("button:enabled") || popup).focus();
       popup.querySelector(".model-row[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
     }
     const outside = e => { if (!popup.parentElement?.contains(e.target)) dismiss(); };
@@ -215,7 +238,7 @@ function Picker({ state, details, start, choose, dismiss }) {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
     };
-  }, [start, details]);
+  }, [start, details, settings]);
 
   function keydown(event) {
     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
@@ -249,16 +272,20 @@ function Picker({ state, details, start, choose, dismiss }) {
       input.focus();
     }
   }
-  return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" aria-label="Choose model"
-    ref={box} onKeyDown={keydown}>
-    {details ? <FullModels state={state} choose={choose} focusEffort={focusEffort} /> :
-      <QuickModels state={state} choose={choose} />}
-    <div className="model-bar row">
-      {details && <Speed current={state.currentModel} choose={choose} />}
-      {state.modelId && <button className="reset-model" onClick={() => choose("")}>
-        {state.threadId ? "Use thread model" : "Reset selection"}</button>}
-      {details && mode && <span className="runtime row"><Lock />{mode}</span>}
-    </div>
+  return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
+    aria-label={!details ? "Choose mode" : settings ? "Chat modes" : "Choose model"} ref={box} onKeyDown={keydown}>
+    {!details ? <ChatModes state={state} choose={choose} /> : settings ? <ModeSettings state={state} choose={choose} /> :
+      <FullModels state={state} choose={pick} focusEffort={focusEffort} />}
+    {details && <div className="model-bar row">
+      <button onClick={() => setSettings(!settings)}>
+        {settings ? <><ChevronLeft />Models</> : <><Settings2 />Chat modes</>}</button>
+      {!settings && <>
+        <Speed current={state.currentModel} choose={pick} />
+        {state.modelId && <button className="reset-model" onClick={() => pick("")}>
+          {state.threadId ? "Use thread model" : "Reset selection"}</button>}
+        {mode && <span className="runtime row"><Lock />{mode}</span>}
+      </>}
+    </div>}
   </section>;
 }
 
@@ -276,30 +303,31 @@ export function Models({ state, details, disabled, choosing, focus }) {
       const key = event.key.toLowerCase();
       if (key !== "m" && key !== "e") return;
       event.preventDefault();
-      const next = key === "e" ? "effort" : "model";
+      const next = details && key === "e" ? "effort" : "model";
       if (open === next) dismiss(true);
       else setOpen(next);
     }
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
-  }, [open, available, focus]);
+  }, [open, available, focus, details]);
   if (hidden) return null;
-  const effort = current?.effortLabel || current?.effort;
-  const name = current ? short(current) : "Choose model";
+  const effort = details && (current?.effortLabel || current?.effort);
+  const name = details ? current ? short(current) : "Choose model" : state.chatMode || "Choose mode";
   const speed = current?.controls?.find(c => c.speed);
   const tier = speed?.type === "boolean" ? speed.value ? "Fast" : "Standard" :
     speed?.options.find(o => o.id === speed.value)?.label;
-  const title = [current?.label || name, effort, details && tier, current && limit(current)].filter(Boolean).join(" · ");
+  const title = details ? [current?.label || name, effort, tier, current && limit(current)].filter(Boolean).join(" · ") :
+    state.chatMode ? "Choose mode · " + name : name;
   function dismiss(back) {
     setOpen("");
     if (back) focus();
   }
-  async function choose(id, option) {
+  async function choose(params) {
     if (pending.current) return false;
     pending.current = true;
     choosing(true);
     try {
-      await request("chooseModel", { id, option });
+      await request("chooseModel", params);
       if (!details) dismiss(true);
       return true;
     } catch (error) {
@@ -309,10 +337,11 @@ export function Models({ state, details, disabled, choosing, focus }) {
   }
   return <div className="models">
     <button className={"model-trigger" + (current && !current.available ? " warning" : "")}
-      disabled={disabled} title={title} aria-label={current ? "Choose model · " + title : name} aria-haspopup="dialog"
-      aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+      disabled={disabled} title={title} aria-label={details && current ? "Choose model · " + title : title} aria-haspopup="dialog"
+      aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E"
       onClick={() => setOpen(open ? "" : "model")}>
-      <Brand row={current} /><span className="truncate">{name}</span>{effort && <span className="effort">{effort}</span>}
+      {details && <Brand row={current} />}<span className="truncate">{name}</span>
+      {effort && <span className="effort">{effort}</span>}{!details && <ChevronDown />}
     </button>
     {open && available && <Picker state={state} details={details} start={open} choose={choose} dismiss={dismiss} />}
   </div>;

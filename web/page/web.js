@@ -258,16 +258,26 @@ function update(data, opening) {
   if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
+function chatModesKey(environmentId) {
+  return slot + ".chatModes." + environmentId;
+}
+
 async function open(route, reconnect = false) {
   const choice = ++generation;
   if (portal) portal.target(route);
   else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
   const saved = JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
-  const { value } = await post("open", { ...route, choice: saved.choice });
+  const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
+  const { value } = await post("open", { ...route, choice: saved.choice, chatModes });
   if (choice !== generation) {
     post("close", { id: value.id }).catch(() => {});
     return;
+  }
+  // A standalone session learns its default host from the first open.
+  if (!route.environmentId && value.state.mode === "thread" && localStorage.getItem(chatModesKey(value.state.environmentId))) {
+    post("close", { id: value.id }).catch(() => {});
+    return open({ ...route, environmentId: value.state.environmentId }, reconnect);
   }
   const last = view;
   last?.controller.abort();
@@ -416,6 +426,14 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
+      if (params.setMode) {
+        const choice = await call(method, params);
+        const name = chatModesKey(current.environmentId);
+        const modes = JSON.parse(localStorage.getItem(name) || "{}");
+        modes[params.setMode] = choice[params.setMode];
+        localStorage.setItem(name, JSON.stringify(modes));
+        return;
+      }
       active.choice = await call(method, params);
       edit(draft());
       return;
@@ -429,7 +447,7 @@ bind(async (method, params) => {
         files.push({ name, mime, base64: bytes.toBase64() });
       }
       if (view !== active) return;
-      const sent = await call(method, { text: params.text, point: params.point, files });
+      const sent = await call(method, { text: params.text, point: params.point, files, targetRunId: params.targetRunId });
       active.choice = null;
       rememberThread(sent);
       edit({ text: "" });

@@ -5,7 +5,7 @@ import { checkReplyBudget, contextMessage, fail, granted, liveRef, online, refre
 import { readAttachment, outgoing, validPoint } from "./transcript.mjs";
 import { connectHome } from "./home.mjs";
 import { follow } from "./thread.mjs";
-import { picker } from "./models.mjs";
+import { availableMode, modeChoice, picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", sources: [], archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
@@ -142,7 +142,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (!host?.ready || !granted(host) || (!creating && (!v.live.modelSelection || !readable(v.ref)))) {
       return { view: { modelRequired: true } };
     }
-    return picker(host, { choice, creating, inherited: v.live.modelSelection,
+    return picker(host, { choice, creating, chatModes: v.chatModes, inherited: v.live.modelSelection,
       projectId: creating ? v.projectId ?? null : v.live.projectId, runtimeMode: v.live.workspace?.runtimeMode });
   }
   function state(v) {
@@ -371,11 +371,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
+    v.chatModes = spec.chatModes;
     if (v.mode === "thread" && choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
       if (choice.options.some(o => typeof o?.id !== "string" || !["string", "boolean"].includes(typeof o.value))) {
         fail(400, "Invalid model options.");
       }
-      v.choice = { id: choice.id, options: choice.options.map(({ id, value }) => ({ id, value })) };
+      v.choice = { id: choice.id, mode: choice.mode, options: choice.options.map(({ id, value }) => ({ id, value })) };
     }
     views.set(id, v);
     if (v.mode === "thread") loadLimits(hosts.get(environmentId));
@@ -448,32 +449,40 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const view = state(v);
     if (v.sending || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
     const text = asking ? input.question : input.text ?? "";
-    const { source, quote, files = [] } = input;
+    const { source, quote, files = [], targetRunId } = input;
+    const steering = targetRunId !== undefined;
+    function checkTarget() {
+      if (steering && (asking || !v.ref || !targetRunId || v.live.steerRunId !== targetRunId)) {
+        fail(409, "This run ended. Your draft is still here.");
+      }
+    }
+    checkTarget();
     const preview = feedback(v, input.point);
     if (typeof text !== "string" || !(text.trim() || quote || source || files.length)) fail(400, "Write a message first.");
     const host = online(hosts, v.environmentId);
     const spaceId = currentSpace(v);
     const contact = v.mode === "tet";
     const archive = v.originRef?.source === "chatgpt";
-    const { selection: modelSelection } = choiceFor(v, host);
-    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection });
+    const modelSelection = steering ? undefined : choiceFor(v, host).selection;
+    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection, targetRunId });
     const pending = v.pending?.fingerprint === fingerprint ? v.pending :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice };
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...((asking || contact) ? [access.signal] : [])]);
-    const special = !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
+    const special = !steering && !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
       return native("ack", { id: v.id, clearDraft: true });
     }
-    if ((view.modelRequired || v.choice) && !view.currentModel?.available) {
+    if (!steering && (view.modelRequired || v.choice) && !view.currentModel?.available) {
       push(v);
       fail(409, "Choose an available model before sending.");
     }
     const check = () => {
       ensure(v);
       signal.throwIfAborted();
+      checkTarget();
       if (spaceId !== currentSpace(v) || host !== online(hosts, v.environmentId)) {
         fail(409, "The conversation changed. Review your message.");
       }
@@ -502,7 +511,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       let ref;
       if (contact || archive) {
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
-          text, quote, source, preview, modelSelection, files: attachments, origin: v.originRef, commandId: pending.commandId, askMemory: asking,
+          text, quote, source, preview, modelSelection, targetRunId, files: attachments, origin: v.originRef,
+          commandId: pending.commandId, askMemory: asking,
         }, signal);
         ref = result.ref;
       } else {
@@ -522,7 +532,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const message = contextMessage(text, context);
         message.attachments = await outgoing(attachments, host);
         check();
-        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, signal });
+        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection,
+          delivery: steering ? "steer" : "auto", targetRunId, signal });
       }
       ensure(v);
       v.ref = ref;
@@ -583,10 +594,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const host = online(hosts, v.environmentId);
         if (v.sending || v.live.modelLocked || readOnly(v) || v.mode !== "thread" ||
             (needsHome(v) && (!catalog || homeOffline))) fail(409, "Cannot change the model here.");
-        const { id, option } = params;
-        const options = v.choice?.id === id ? v.choice.options.filter(o => o.id !== option?.id) : [];
-        if (option) options.push({ id: option.id, value: option.value });
-        const choice = id === "" ? null : { id, options };
+        const { id, option, mode, setMode, effort } = params;
+        if (setMode) {
+          const { view } = choiceFor(v, host);
+          const model = view.modelOptions?.find(row => row.id === id);
+          if (!view.chatModes?.some(m => m.name === setMode) || (id !== "" && !availableMode(model, effort))) {
+            fail(409, "This mode is unavailable.");
+          }
+          v.chatModes = { ...v.chatModes };
+          if (id === "") delete v.chatModes[setMode];
+          else v.chatModes[setMode] = { id, effort };
+          push(v);
+          return v.chatModes;
+        }
+        let choice = null;
+        if (mode) {
+          choice = modeChoice(choiceFor(v, host).view, mode);
+          if (!choice) fail(409, "This mode is unavailable.");
+        } else if (id !== "") {
+          const options = v.choice && v.choice.id === id ? v.choice.options.filter(o => o.id !== option?.id) : [];
+          if (option) options.push({ id: option.id, value: option.value });
+          choice = { id, options };
+        }
         if (choice && !choiceFor(v, host, choice).view.currentModel?.available) {
           push(v);
           fail(409, "This model or option is unavailable.");

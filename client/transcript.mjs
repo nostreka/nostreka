@@ -369,13 +369,14 @@ export function transcript(projection, environmentId) {
     }
   }
 
-  const run = runs.find(run => active.has(run.status) && run.status !== "queued") ??
-    runs.find(run => run.status === "queued");
+  const run = runs.findLast(r => r.threadId === thread.id && active.has(r.status) && r.status !== "queued") ??
+    runs.find(r => r.threadId === thread.id && r.status === "queued");
   const archived = thread.archivedAt != null;
   const readOnly = (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,
     workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode },
     activity: run?.resourceWaitReason ?? run?.status, model: thread.modelSelection.model,
     modelSelection: thread.modelSelection, modelLocked: thread.lineage?.relationshipToParent === "subagent",

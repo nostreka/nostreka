@@ -25,7 +25,7 @@ import {
 
 import { installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations } from "./NostrekaConversations.sys.mjs";
-import { sync } from "./NostrekaSync.sys.mjs";
+import { statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import {
   initBrowser,
   detachBrowserTabs,
@@ -50,7 +50,7 @@ const panelViews = new WeakMap();
 const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
-  if (!view) return;
+  if (!view || view.shared) return;
   // A local draft made before the first handshake cannot move to a remote host.
   const owner = view.environmentId ? hostFor(view.environmentId) : host.enabled && host;
   if (owner && view.account === owner.account) return owner;
@@ -121,6 +121,7 @@ function remember(tab, view) {
       fileRef: view.fileRef,
       inspecting: view.inspecting,
       account: view.account,
+      shared: view.shared,
     })
   );
   mark(tab);
@@ -159,7 +160,8 @@ export function sharedDestination() {
 export function sharedReference(tab) {
   const view = viewFor(tab);
   if (!view) return undefined;
-  if ((view.account || hostFor(view.environmentId)?.account) && !ownerOf(view)) return null;
+  const owner = hostFor(view.environmentId);
+  if (!view.shared && owner && view.account !== owner.account) return null;
   if (view.mode === "spaces" || view.item || view.originRef || (view.fileRef && !view.fileRef.fileId?.endsWith("-html"))) return null;
   if (view.attachmentId)
     return { environmentId: view.environmentId, attachmentId: view.attachmentId };
@@ -190,7 +192,9 @@ export function bindReference(id, ref) {
   for (const win of windows) {
     const tab = win.document.getElementById(id);
     if (!win.gBrowser.isTab(tab)) continue;
-    if (!viewFor(tab)) remember(tab, { ...ref });
+    if (!viewFor(tab) && !SessionStore.getCustomTabValue(tab, sessionKey)) {
+      remember(tab, { ...ref, shared: true, account: undefined });
+    }
     restore(tab);
   }
 }
@@ -555,6 +559,11 @@ function load(browser, view) {
   });
 }
 
+function modelPref(view, name) {
+  return "nostreka." + name + "." + encodeURIComponent(view.account || "local") + "." +
+    encodeURIComponent(view.environmentId);
+}
+
 function ready(entry) {
   const { view, win } = entry;
   const owner = ownerOf(view);
@@ -577,6 +586,7 @@ function ready(entry) {
   const pending = view.sealedPending && readLocal(view.sealedPending);
   const pinned = mode === "tet" && panels.get(win)?.pinned;
   return broker("open", { id, environmentId, threadId, mode, spaceId, projectId, pinned,
+    chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
     if (!valid(entry)) throw new Error("This view changed");
     delete view.focusId;
@@ -653,8 +663,7 @@ async function handle(entry, method, params) {
       return;
     case "modelFavorites": {
       if (!tab || view.mode === "tet") break;
-      const pref = "nostreka.modelFavorites." + encodeURIComponent(view.account || "local") + "." +
-        encodeURIComponent(view.environmentId);
+      const pref = modelPref(view, "modelFavorites");
       const ids = new Set(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
       if (/^[A-Za-z0-9_-]{43}$/.test(params.id) && typeof params.favorite === "boolean") {
         if (params.favorite) ids.add(params.id);
@@ -666,11 +675,19 @@ async function handle(entry, method, params) {
     case "chooseModel": {
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
+      if (params.setMode) {
+        const pref = modelPref(view, "chatModes");
+        const modes = JSON.parse(Services.prefs.getStringPref(pref, "{}"));
+        modes[params.setMode] = choice[params.setMode];
+        Services.prefs.setStringPref(pref, JSON.stringify(modes));
+        return;
+      }
       saveDraft(entry, { ...draft(view), choice });
       return;
     }
     case "send": {
       const message = edited(view, params, true);
+      message.targetRunId = params.targetRunId;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!valid(entry)) throw new Error("View changed");
       return call(method, message);
@@ -758,6 +775,7 @@ function receive(_, message, context) {
 }
 
 function listening() {
+  sync.changed();
   bridge?.stopListening();
   bridge = new WebChannel("nostreka", Services.io.newURI(viewOrigin));
   bridge.listen(receive);
@@ -1123,6 +1141,17 @@ function restore(tab, reconnect) {
     view = { account: undefined, ...JSON.parse(saved) };
     remember(tab, view);
   }
+  // Only an incoming reference can wait for its first identity. A draft
+  // created on this computer must keep the original account, even offline.
+  if (view.shared && !view.sealedDraft && !view.sealedPending) {
+    const target = hostFor(view.environmentId);
+    if (target?.ready && (target.threads.has(view.threadId) ||
+        target.files.some(file => file.versions.includes(view.attachmentId)))) {
+      delete view.shared;
+      view.account = target.account;
+      remember(tab, view);
+    }
+  }
   const owner = ownerOf(view);
   if (owner && !view.environmentId && owner.environmentId) {
     view.environmentId = owner.environmentId;
@@ -1297,7 +1326,7 @@ async function refreshFiles(owner, reconnect = false) {
     const byThread = new Map();
     for (const tab of tabs(win)) {
       const view = viewFor(tab);
-      if (ownerOf(view) !== owner) continue;
+      if (ownerOf(view) !== owner && !(view?.shared && view.environmentId === owner.environmentId)) continue;
       if (view?.threadId) byThread.set(view.threadId, tab.getAttribute("zen-workspace-id"));
       if (view?.attachmentId) restore(tab, reconnect ? owner : undefined);
     }
@@ -1513,21 +1542,28 @@ async function openConnect(win, hosts = false) {
   }
   const args = { hosts };
   await win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", args);
-  if (!args.signIn || !sync.signIn || win.closed) return;
+  if (!args.open || win.closed) return;
+  const install = args.open === "install";
+  const link = args.open === "signIn" ? sync.signIn : args.open === "localPair" ? sync.localPair : null;
+  if (!install && (!link || link.url !== sync.origin + "/sign-in#" + link.id)) return;
+  const url = install ? "https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" : link.url;
   // Wait for the modal to restore focus before selecting the sign-in tab.
-  const tab = win.gBrowser.addTab(sync.signIn.url, {
+  const tab = win.gBrowser.addTab(url, {
     triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
     inBackground: false, skipAnimation: true,
   });
-  tab.setAttribute("nostreka-sign-in", "true");
+  if (!install) {
+    tab.setAttribute("nostreka-sign-in", "true");
+    setBrowserHistory(tab, false);
+  }
   await focusTab(win, tab);
 }
 
 const connectAction = {
-  label: "Connect another computer",
+  label: "Sign in to Nostreka",
   icon: "chrome://browser/skin/device-desktop.svg",
-  command: openConnect,
-  extraPayload: { prettyName: "Share tabs and Spaces" },
+  command: win => openConnect(win),
+  extraPayload: { prettyName: "Connect your devices" },
 };
 
 function addSetupMenu(win) {
@@ -1540,6 +1576,22 @@ function addSetupMenu(win) {
   computers.setAttribute("label", "Connected computers…");
   computers.addEventListener("command", () => openConnect(win));
   win.document.getElementById("menu_openDownloads")?.after(item, computers);
+
+  const button = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+  button.id = "nostreka-sign-in";
+  button.type = "button";
+  button.setAttribute("skipintoolbarset", "true");
+  button.title = connectAction.label;
+  button.setAttribute("aria-label", button.title);
+  const label = win.document.createElementNS(button.namespaceURI, "span");
+  label.textContent = button.title;
+  button.append(label);
+  button.addEventListener("click", () => openConnect(win));
+  win.document.getElementById("zen-sidebar-foot-buttons")?.before(button);
+  const update = () => { button.hidden = sync.connected && sync.status !== "denied"; };
+  Services.obs.addObserver(update, statusTopic);
+  win.addEventListener("unload", () => Services.obs.removeObserver(update, statusTopic), { once: true });
+  update();
 }
 
 export function initWindow(win) {
@@ -1550,8 +1602,7 @@ export function initWindow(win) {
     if (win.closed) {
       return;
     }
-    addSetupMenu(win);
-    sync.init(win);
+    sync.init(win).then(() => { if (!win.closed) addSetupMenu(win); });
     windows.add(win);
     const progress = {
       onLocationChange(browser, webProgress, request, uri) {
@@ -1610,6 +1661,7 @@ export function initWindow(win) {
       onError: unavailable,
     });
     startHost({
+      initialRoutes: () => sync.initialRoutes(),
       connected,
       disconnected,
       listening,
@@ -1858,7 +1910,7 @@ function localMatches(query, win) {
 export function isConversationQuery(context, win) {
   return (
     ((windows.has(win) && (allHosts().length || context.searchString.startsWith(threadsFilter))) ||
-      (!context.searchString && suggestImport())) &&
+      (!context.searchString && !sync.connected)) &&
     win &&
     !context.isPrivate &&
     !context.searchMode &&
@@ -1893,7 +1945,7 @@ export function conversationActions(query, win) {
   if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
     return [];
   }
-  const setup = !query.trim() && suggestImport() ? [importAction, connectAction] : [];
+  const setup = !query.trim() && !sync.connected ? [...(suggestImport() ? [importAction] : []), connectAction] : [];
   if (!allHosts().length || !windows.has(win)) {
     return setup;
   }

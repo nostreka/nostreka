@@ -62,8 +62,8 @@ export function connect({ hosts, tet }, authorized) {
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
   const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload, native: async () => {} });
   try {
-    for (const { environmentId, name, url, auth, person } of hosts) {
-      pool.register({ environmentId, name, url, auth, person, personal: !person });
+    for (const { environmentId, name, url, auth, person, local } of hosts) {
+      pool.register({ environmentId, name, url, auth, person, personal: !person, local });
     }
     if (tet) app.setHome(tet);
   } catch {

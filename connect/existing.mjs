@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { attachSeszat, revoke } from "../shared/host-grant.mjs";
+import { attachSeszat, revoke, runtimeOrigin } from "../shared/host-grant.mjs";
 
 // Keep the credential in this process only. The random labels let the next
 // operator retire its own sessions after a crash without touching other users.
@@ -19,7 +19,9 @@ export function existingSessions(db, saved) {
   return {
     online() {
       try {
-        const { pid, ownerId } = runtime();
+        const record = runtime();
+        runtimeOrigin(record);
+        const { pid, ownerId } = record;
         process.kill(pid, 0);
         if (ownerId === server && ownerId) return true;
         server = ownerId;

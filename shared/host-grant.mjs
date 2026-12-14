@@ -39,6 +39,14 @@ async function verify(origin, environmentId) {
   }
 }
 
+export function runtimeOrigin({ origin, port }) {
+  const url = new URL(endpoint(origin, true));
+  if (!Number.isInteger(port) || origin !== `http://${url.hostname}:${port}`) {
+    throw new Error("Expected a local Seszat server.");
+  }
+  return origin;
+}
+
 async function host(home, tag) {
   if (!isAbsolute(home) || typeof tag !== "string" || !/^[0-9a-f]{32}$/.test(tag)) {
     throw new Error("Expected an absolute operator home and random device tag.");
@@ -52,10 +60,8 @@ async function host(home, tag) {
   }
   const environmentId = (await readFile(join(dir, "environment-id"), "utf8")).trim();
   const runtime = JSON.parse(await readFile(join(dir, "server-runtime.json"), "utf8"));
-  if (!environmentId || !runtime.ownerId || !Number.isInteger(runtime.port) ||
-      runtime.origin !== "http://127.0.0.1:" + runtime.port) {
-    throw new Error("Expected a local Seszat server.");
-  }
+  const local = runtimeOrigin(runtime);
+  if (!environmentId || !runtime.ownerId) throw new Error("Missing Seszat identity.");
 
   // The stock revoke CLI contacts the runtime port. Reject stale records using
   // the server's own ownership check before trusting that port.
@@ -66,8 +72,8 @@ async function host(home, tag) {
   } catch (error) {
     if (error.errcode !== 5) throw error; // SQLITE_BUSY while the host holds its exclusive lock
   }
-  await verify(runtime.origin, environmentId);
-  return { environmentId, local: runtime.origin, ownerId: runtime.ownerId, label: "Connect " + tag };
+  await verify(local, environmentId);
+  return { environmentId, local, ownerId: runtime.ownerId, label: "Connect " + tag };
 }
 
 // An existing Seszat installation owns its server and identity. Check the
@@ -91,7 +97,7 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
   const name = credentials.name;
   if (person) {
     const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId);
-    return { name, environmentId, url: local, auth: { type: "bearer", token: session.token },
+    return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token },
       person: { subject: session.subject, expiresAt: session.expiresAt } };
   }
   // A namespaced subject denotes a person even on a single-user server.
@@ -101,7 +107,7 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
     await auth(home, "session", "revoke", session.sessionId);
     throw new Error("Unexpected Seszat session.");
   }
-  return { name, environmentId, url: local, auth: { type: "bearer", token: session.token }, personal: true };
+  return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token }, personal: true };
 }
 
 async function singleOwner(home, local, environmentId) {
@@ -153,9 +159,9 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
       prefix === "peer:" || prefix === "mcp-approval:") {
     throw new Error("Expected a verified Connect account and a configured Seszat person.");
   }
-  origin = endpoint(origin);
   if (typeof name !== "string" || !name.trim()) throw new Error("Missing host name.");
   const { local, environmentId, ownerId } = await host(home, tag);
+  origin = endpoint(origin, origin === local);
   if (origin !== local) await verify(origin, environmentId);
 
   const label = "Connect person " + tag;

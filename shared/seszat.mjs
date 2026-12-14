@@ -5,17 +5,22 @@ import {
   resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
 } from "@seszat/contracts";
 import { randomUUID } from "node:crypto";
+import { networkInterfaces } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 
 export function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
 
-export function endpoint(value) {
+// A running local Seszat may bind its own interface instead of loopback.
+// Only the operator can opt into this check. Never resolve a supplied name.
+export function endpoint(value, local = false) {
   const url = new URL(value);
+  const onMachine = ["127.0.0.1", "[::1]"].includes(url.hostname) ||
+    (local === true && Object.values(networkInterfaces()).flat().some(({ address, family }) =>
+      url.hostname === (family === "IPv6" ? `[${address}]` : address)));
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/" ||
-      (url.protocol !== "https:" &&
-       !(url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname)))) {
+      (url.protocol !== "https:" && !(url.protocol === "http:" && onMachine))) {
     fail(400, "A trusted HTTPS host or a local service is required.");
   }
   return url.origin;
@@ -50,11 +55,11 @@ export async function requirePerson({ client, person, url, auth }, fetch, signal
 
 // Keep one authenticated subscription per environment. Neither a changed environment
 // ID nor rejected credentials may turn an offline connection into another host.
-export function connectHost({ environmentId, name, url, auth, fetch = globalThis.fetch, webSocketConstructor, person, personal }, onChange) {
+export function connectHost({ environmentId, name, url, auth, fetch = globalThis.fetch, webSocketConstructor, person, personal, local }, onChange) {
   if (!environmentId || !name || !auth?.token || auth.type !== "bearer") {
     fail(400, "Missing host identity or session.");
   }
-  url = endpoint(url);
+  url = endpoint(url, local);
   // Signed attachment URLs use the same path to the host as the SDK.
   const hostFetch = (input, init) => fetch(input, { ...init, redirect: "error" });
   const client = createSeszatClient({

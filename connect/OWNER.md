@@ -36,6 +36,50 @@ For a shared installation, select the existing person by roster subject. Verify 
 
 Pairing starts the operator. After reboot, run `./nostreka-ai connect listen --seszat` under the same account and with the same `NOSTREKA_HOME`, for example as a supervised service. It waits for the original installation to return after a server restart. Each active grant has its own scoped Seszat session. The operator keeps its token in memory and records a random label so it can retire that session after a crash. It never needs a copy of the previous browser session.
 
+### Start the Seszat operator at login
+
+This is optional for `pair --seszat`. The operator can start before Seszat and waits for it to come online. A local `serve` or a separate Tet home already starts its own Connect support.
+
+Run `./nostreka-ai install` first. Use the absolute command path it prints in place of the example below. Keep the `ai` symlink in the path so the next start uses the installed release. The examples assume the default data directory. If you paired with a custom `NOSTREKA_HOME`, set that same absolute path in the service environment.
+
+**Linux.** Save `~/.config/systemd/user/nostreka-connect.service` under the account that paired the host.
+
+```ini
+[Unit]
+Description=Nostreka Connect for Seszat
+
+[Service]
+ExecStart="/home/alex/.local/share/nostreka/ai/nostreka-ai" connect listen --seszat
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target
+```
+
+Run `systemd-analyze --user verify ~/.config/systemd/user/nostreka-connect.service`, then `systemctl --user daemon-reload` and `systemctl --user enable nostreka-connect.service`. At the next login check `systemctl --user status nostreka-connect.service`.
+
+**macOS.** Save `~/Library/LaunchAgents/org.nostreka.connect.plist` under the account that paired the host.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.nostreka.connect</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/alex/.local/share/nostreka/ai/nostreka-ai</string>
+    <string>connect</string><string>listen</string><string>--seszat</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
+```
+
+Run `plutil -lint ~/Library/LaunchAgents/org.nostreka.connect.plist`. Log out and back in to load it. Check `launchctl list org.nostreka.connect`.
+
 ### Disconnect a paired service
 
 Revoke the intended grant in **Devices**. Keep the operator and host online until cleanup finishes. To unlink a whole operator, use `./nostreka-ai connect unpair` for a local host, `./nostreka-ai connect unpair --seszat` for a separate installation or `./nostreka-ai connect unpair --tet /srv/home/config.json` for a standalone Tet home. Independent pairings and assigned sessions remain in place.

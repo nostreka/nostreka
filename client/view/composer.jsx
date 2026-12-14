@@ -12,7 +12,7 @@ import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrou
 import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileLabel } from "./content.js";
-import { notice, report, request, t } from "./ui.js";
+import { flash, report, request, t } from "./ui.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
@@ -235,9 +235,11 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
   async function restore(message, withdrawOnly = false) {
     const { id, queuedRunId, text, files: attachments = [], reply, quote, quoteSource, point } = message;
     if (blocked || adding || submitting.current) return;
+    if (queuedRunId) flash();
     const occupied = t("Clear the current draft first.", "Najpierw wyczyść bieżący szkic.");
     if (!withdrawOnly && (draft.text || files.length || draft.reply || draft.quote || draft.source || draft.point))
       return setError(occupied);
+    setError("");
     setAdding(n => n + 1);
     try {
       const incoming = [];
@@ -256,7 +258,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
           return setError(t("Withdrawal not confirmed. Check the conversation before sending again.",
             "Brak potwierdzenia wycofania. Sprawdź rozmowę przed ponownym wysłaniem."));
         }
-        if (withdrawOnly) return notice(t("Message withdrawn.", "Wiadomość wycofana."));
+        if (withdrawOnly) return flash(t("Message withdrawn.", "Wiadomość wycofana."));
       }
       // A newer draft wins even when it arrived during the cancellation.
       const restore = { text: text ?? "", reply, quote, source: quoteSource, point };
@@ -265,13 +267,13 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
         restored = await request("attachFiles", { files: incoming, restore });
       } catch (reason) {
         if (!queuedRunId || reason.name === "AbortError") throw reason;
-        return setError(t("Message withdrawn. Couldn’t restore the draft. Try restoring it from the conversation.",
-          "Wiadomość wycofana. Nie udało się odtworzyć szkicu. Spróbuj przywrócić go z rozmowy."));
+        return setError(t("Message withdrawn. Couldn’t restore the draft.",
+          "Wiadomość wycofana. Nie udało się odtworzyć szkicu."));
       }
       if (!restored) return setError(queuedRunId ?
         t("Withdrawn. Your current draft was kept.", "Wycofano. Bieżący szkic pozostał bez zmian.") : occupied);
-      if (queuedRunId) notice(t("Message withdrawn. Send it again after editing.",
-        "Wiadomość wycofana. Po edycji wyślij ją ponownie."));
+      if (queuedRunId) flash(t("Message withdrawn and ready to edit.",
+        "Wiadomość wycofana. Możesz ją edytować."));
       requestAnimationFrame(focus);
     } finally { setAdding(n => n - 1); }
   }

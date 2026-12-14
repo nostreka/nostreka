@@ -10,9 +10,14 @@ const time = date => Date.parse(date?.toJSON?.() ?? date) || 0;
 // messages, and inherited messages belong to the original thread.
 function reading({ thread, runs }, messages, cursor, page) {
   const visited = time(thread.lastVisitedAt);
-  const completed = runs.findLast(r => r.threadId === thread.id && r.completedAt);
   const last = messages.findLast(m => m.ref.threadId === thread.id && m.role === "assistant" && !m.streaming);
-  const through = Math.max(time(completed?.completedAt), time(last?.createdAt));
+  let through = time(last?.createdAt);
+  // A later queue entry can be withdrawn before the active turn finishes.
+  for (const run of runs) {
+    if (run.threadId !== thread.id || !run.completedAt) continue;
+    if (run.status === "cancelled" && !run.startedAt && !run.workStartedAt) continue;
+    through = Math.max(through, time(run.completedAt));
+  }
   if (through <= visited) return;
   const first = messages.find(m => m.ref.threadId === thread.id);
   if (!first) return cursor ? { earlier: page + 1 } : undefined;

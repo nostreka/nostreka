@@ -76,10 +76,20 @@ export function date(iso) {
   return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+let noticeTimer;
 export function notice(message, ...actions) {
+  clearTimeout(noticeTimer);
+  noticeTimer = undefined;
   const bar = document.querySelector("#notice");
   bar.replaceChildren();
   if (message) bar.append(el("span", "", message), ...actions, tool("Dismiss", "close", () => notice()));
+}
+
+export function flash(message) {
+  if (message) {
+    notice(message);
+    noticeTimer = setTimeout(notice, 3500);
+  } else if (noticeTimer) notice();
 }
 
 export function report(error) {

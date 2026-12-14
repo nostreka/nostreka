@@ -360,7 +360,8 @@ export function transcript(projection, environmentId, subject) {
 
   // Some records (including system messages and a fresh stream event) have no turn item.
   // The SDK hides queued turn items, including steers that fell back to the queue.
-  // Keep the original message available for editing and for attachment reads.
+  // Keep queued messages available for editing. A cancellation can still be
+  // in the live stream after snapshots have dropped the message and its files.
   const pending = new Map(runs.filter(r => (r.status === "queued" || r.status === "cancelled") &&
     ownQueuedMessage(r, byId.get(r.userMessageId), subject)).map(r => [r.userMessageId, r]));
   const itemized = new Set(projection.turnItems.filter(isMessage).map(item => item.messageId));
@@ -393,12 +394,12 @@ export function transcript(projection, environmentId, subject) {
       }
       group.entries.push(row.step);
     } else {
+      const queued = row.ref.threadId === thread.id && pending.get(row.id);
+      if (queued?.status === "cancelled") continue;
       for (const group of groups) group.before = row.ref;
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
-      const queued = row.ref.threadId === thread.id && pending.get(row.id);
-      if (queued?.status === "queued") row.queuedRunId = queued.id;
-      if (queued?.status === "cancelled") row.withdrawn = true;
+      if (queued) row.queuedRunId = queued.id;
       messages.push(row);
     }
   }

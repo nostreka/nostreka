@@ -100,8 +100,7 @@ function MessageBody({ message, flags, links, group }) {
         </button>
       </>}
     </div>}
-    {message.withdrawn && <small>{t("Withdrawn", "Wycofano")}</small>}
-    {writable && (message.withdrawn || message.failed) && (text || files?.length > 0 || message.reply || quote || message.quoteSource) &&
+    {writable && message.failed && (text || files?.length > 0 || message.reply || quote || message.quoteSource) &&
       <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
         {t("Restore to draft", "Przywróć do szkicu")}
       </button>}
@@ -130,7 +129,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const peer = message.agent && !message.historical;
   const kind = flags.isDocument ? "document-part" : group ? "participant" : peer ? "peer" : message.role;
   return <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}
-    data-reply={!message.historical && !message.queuedRunId && !message.withdrawn &&
+    data-reply={!message.historical && !message.queuedRunId &&
       message.ref?.threadId === flags.threadId ? "" : undefined}>
     {peer && <AgentHeader message={message} expanded={expanded} toggleAgent={() => setExpanded(!expanded)} />}
     {(!peer || expanded) && <MessageBody message={message} flags={flags} links={links} group={group} />}

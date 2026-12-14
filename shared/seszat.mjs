@@ -337,6 +337,7 @@ export async function send(host, ref, message, {
   check();
   const { threads } = host.client;
   if (create) {
+    if (delivery === "steer") fail(409, "This run ended. Your draft is still here.");
     if (automatic) modelSelection = await automaticModel(host, projectId, signal);
     else await checkReplyBudget(host, { projectId, modelSelection, signal });
     check();
@@ -346,8 +347,12 @@ export async function send(host, ref, message, {
       initialMessage: { ...message, messageId },
     });
   }
-  const { thread } = await threads.get(threadId);
-  if (modelSelection || (delivery === "auto" && !thread.activeRunId)) {
+  const { thread, runs } = await threads.get(threadId);
+  const active = runs.findLast(r => r.threadId === threadId && (r.status === "running" || r.status === "waiting"));
+  if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
+    fail(409, "This run ended. Your draft is still here.");
+  }
+  if (modelSelection || (delivery === "auto" && !active)) {
     await checkReplyBudget(host, { thread, modelSelection, signal });
   }
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }

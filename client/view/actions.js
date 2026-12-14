@@ -2,13 +2,29 @@
 import { button, confirm, dialog, el, field, request } from "./ui.js";
 import { chooseSpace } from "./spaces.js";
 
-function task(title, label, method, ref) {
+function task(title, label, method, ref, hosts = []) {
   const input = field(method === "askMemory" ? "What should I look up?" : "Instructions", true);
   input.rows = 4;
-  confirm(title, [input], label, async () => {
+  const fields = [input];
+  let target;
+  if (hosts.length > 1) {
+    target = el("select");
+    for (const [index, host] of hosts.entries()) {
+      const option = el("option", "", host.name, index === 0 && " · Tet’s home", !host.ready && " · Offline");
+      option.value = host.environmentId;
+      option.disabled = !host.ready;
+      target.append(option);
+    }
+    target.selectedIndex = 0;
+    fields.push(el("label", "", "Run on", target));
+  }
+  confirm(title, fields, label, async () => {
     const text = input.value.trim();
     if (!text) throw new Error("Write a message first.");
-    await request(method, method === "askMemory" ? { question: text } : { ref, text });
+    if (target && !hosts[target.selectedIndex]?.ready) throw new Error("Choose an available computer.");
+    const params = method === "askMemory" ? { question: text } : { ref, text };
+    if (target?.selectedIndex > 0) params.targetEnvironmentId = target.value;
+    await request(method, params);
   });
 }
 
@@ -39,7 +55,7 @@ export function menu(state) {
     if (state.feeds?.length) add("Watches", "watch", () => request("openSpaces", { spaceId, section: "watches" }));
     if (!state.offline && !state.readOnly) {
       if (!active && state.threadId) add("Ask memory", "search", () => task("Ask memory", "Search", "askMemory"));
-      if (tet) add("Start a task in a thread", "add", () => task("New task", "Start task", "startWork"));
+      if (tet) add("Start a task in a thread", "add", () => task("New task", "Start task", "startWork", null, state.workHosts));
       if (tet || !state.threadId || !active) {
         add(tet || !state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
       }

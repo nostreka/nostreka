@@ -23,7 +23,19 @@ const root = env.get("NOSTREKA_SESZAT")
   : PathUtils.join(data, "nostreka", "ai");
 const binary = env.get("NOSTREKA_SESZAT") || PathUtils.join(root, "seszat");
 const helper = env.get("NOSTREKA_SESSION") || PathUtils.join(root, "local-session.py");
-export const managed = Boolean(config);
+// A launch override always wins. The current broker never changes modes.
+const switchPref = "nostreka.useConnectHosts";
+export const canSwitch = !!config && !env.get("NOSTREKA_CONFIG");
+export const usingConnect = canSwitch && Services.prefs.getBoolPref(switchPref, false);
+export const managed = !!config && !usingConnect;
+export function chooseAfterRestart(useConnect) {
+  if (!canSwitch) throw new Error("Hosts are configured externally.");
+  if (useConnect) Services.prefs.setBoolPref(switchPref, true);
+  else Services.prefs.clearUserPref(switchPref);
+}
+export function switching() {
+  return canSwitch && Services.prefs.getBoolPref(switchPref, false) !== usingConnect;
+}
 const useDefaultProject = !env.get("NOSTREKA_PROJECT");
 const project = useDefaultProject
   ? PathUtils.join(data, "nostreka", "Conversations")
@@ -62,6 +74,10 @@ export let catalog;
 export let unread = 0;
 const credentials = new WeakMap();
 let connectedHome;
+let selectedHome;
+let verified;
+let reserved = [];
+const pinned = id => verified?.hosts.some(h => h.environmentId === id);
 const registry = PathUtils.join(PathUtils.profileDir, "nostreka-hosts.json");
 const defaultKey = "nostreka.defaultHost";
 const required = ["orchestration:read", "orchestration:operate"];
@@ -139,7 +155,7 @@ export function readLocal(ciphertext) {
 
 async function saveRemotes(list) {
   if (managed) throw new Error();
-  const rows = list.map((owner) => ({
+  const rows = list.filter(owner => !owner.routeId).map((owner) => ({
     origin: owner.origin,
     environmentId: owner.environmentId,
     name: owner.name,
@@ -150,7 +166,7 @@ async function saveRemotes(list) {
     grant: owner.grant,
     issuedBy: owner.issuedBy,
   }));
-  await IOUtils.writeJSON(registry, { hosts: protectLocal(rows),
+  await IOUtils.writeJSON(registry, { hosts: protectLocal([...reserved, ...rows]),
     ...(connectedHome ? { tet: protectLocal(connectedHome) } : {}),
   }, { tmpPath: registry + ".tmp" });
   await IOUtils.setPermissions(registry, 0o600);
@@ -298,7 +314,7 @@ async function installHost(entry, deviceId, issuedBy) {
   const origin = httpsOrigin(entry.origin);
   const environmentId = await identify(origin, entry.environmentId);
   const existing = remotes.get(environmentId);
-  if (host.environmentId === environmentId || (existing && existing.origin !== origin) ||
+  if (pinned(environmentId) || host.environmentId === environmentId || existing?.routeId || (existing && existing.origin !== origin) ||
       (existing?.person && !session) ||
       (deviceId && existing && (existing.deviceId !== deviceId || existing.issuedBy !== issuedBy)) ||
       allHosts().some(owner => owner.origin === origin && owner !== existing)) {
@@ -339,7 +355,7 @@ async function forget(owner) {
 }
 
 export async function removeHost(owner) {
-  if (!owner || remotes.get(owner.environmentId) !== owner) throw new Error("Unknown host");
+  if (!owner || owner.routeId || remotes.get(owner.environmentId) !== owner) throw new Error("Unknown host");
   await saveRemotes(Array.from(remotes.values()).filter((h) => h !== owner));
   if (owner === defaultHost()) Services.prefs.clearUserPref(defaultKey);
   await forget(owner);
@@ -370,6 +386,7 @@ export async function receiveGrants(deviceId, offer, issuedBy) {
   }
   for (const entry of hosts) await installHost(entry, deviceId, issuedBy);
   if (!tet) return;
+  if (selectedHome) throw new Error("Tet already has a home.");
   const url = httpsOrigin(tet.url);
   if (!tet.owner || !tet.homeEnvironmentId || !/^[\w-]{32,128}$/.test(tet.token) ||
       !/^[a-f0-9]{32}$/.test(tet.tag) || (connectedHome &&
@@ -392,12 +409,13 @@ export async function receiveGrants(deviceId, offer, issuedBy) {
 
 export async function dropGrants(deviceId, issuedBy) {
   if (managed) return;
+  if (!loaded && !await IOUtils.exists(registry)) return;
   if (!loaded) throw new Error("Host registry is still loading");
   await loaded;
   const matches = entry => entry?.deviceId === deviceId && (!issuedBy || entry.issuedBy === issuedBy);
   if (matches(connectedHome)) {
     connectedHome = undefined;
-    if (viewOrigin) await broker("connectHome", {});
+    if (viewOrigin && !selectedHome) await broker("connectHome", {});
   }
   for (const owner of [...remotes.values()]) {
     if (matches(owner)) await removeHost(owner);
@@ -406,14 +424,26 @@ export async function dropGrants(deviceId, issuedBy) {
 }
 
 async function loadRemotes() {
+  const initial = await callbacks.initialRoutes();
+  verified = initial.verified;
+  selectedHome = verified?.tet?.routeId ?? initial.tetRouteId;
+  // Pin the original identities before any independent host can register,
+  // even when the directory is offline on this first start.
+  if (usingConnect && !verified) throw new Error("Missing verified host assignments.");
+  if (verified || selectedHome) await broker("routes", initial);
   if (!(await IOUtils.exists(registry))) return;
   const saved = await IOUtils.readJSON(registry);
   connectedHome = saved.tet ? readLocal(saved.tet) : null;
-  if (connectedHome) await broker("connectHome", { tet: connectedHome });
+  if (connectedHome && !selectedHome) await broker("connectHome", { tet: connectedHome });
+  reserved = [];
   for (const row of readLocal(saved.hosts)) {
+    if (pinned(row.environmentId)) {
+      reserved.push(row);
+      continue;
+    }
     const owner = remote(row);
     remotes.set(owner.environmentId, owner);
-    connect(owner);
+    await connect(owner);
   }
   notify();
 }
@@ -462,6 +492,16 @@ export function broker(method, args = {}) {
   });
 }
 
+// An assigned host, including one still connecting, owns its environment.
+// Wait for the encrypted registry before offering a network route to it.
+export async function connectRoutes(args) {
+  if (managed || !loaded) return;
+  if (usingConnect && !args.verified && args.routes.length) throw new Error("Verify the host assignments.");
+  await loaded;
+  selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
+  await broker("routes", args);
+}
+
 async function native(frame) {
   if (frame.action === "browserRequest") {
     try {
@@ -503,13 +543,15 @@ function receive(frame) {
     else waiter?.resolve(frame.value);
     return;
   }
-  const { event, environmentId } = frame;
+  const { event, environmentId, routeId } = frame;
   let owner = hostFor(environmentId);
+  if (routeId && (managed || (owner && owner.routeId !== routeId))) return;
+  if (!routeId && owner?.routeId && (event === "removed" || event === "disconnected")) return;
   switch (event) {
     case "registered":
-      if (managed && (!owner || owner.account !== frame.account)) {
+      if ((managed || routeId) && (!owner || owner.account !== frame.account)) {
         if (owner) disconnected(owner, true);
-        owner = { name: frame.name, environmentId, origin: frame.url, account: frame.account,
+        owner = { name: frame.name, environmentId, origin: frame.url, account: frame.account, routeId,
           files: [], ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
@@ -562,7 +604,7 @@ function receive(frame) {
       break;
     case "removed":
       disconnected(owner, true);
-      if (managed) remotes.delete(environmentId);
+      if (managed || routeId) remotes.delete(environmentId);
       notify();
       break;
     case "catalog": {
@@ -613,7 +655,7 @@ export function enableLocalHost() {
 }
 
 async function start() {
-  if (localAvailable && !host.enabled && (await IOUtils.exists(PathUtils.join(home, "userdata", "environment-id")) ||
+  if (!usingConnect && localAvailable && !host.enabled && (await IOUtils.exists(PathUtils.join(home, "userdata", "environment-id")) ||
       await IOUtils.exists(PathUtils.join(home, "service.json")))) {
     host.enabled = true;
     notify();
@@ -696,13 +738,13 @@ export async function connect(owner) {
     if (host.setup || stopped) return;
     if (useDefaultProject) await IOUtils.makeDirectory(project, { permissions: 0o700 });
     monitor = await Subprocess.call({
-      command: "/usr/bin/python3", arguments: ["-I", helper, ...(connectedHome ? ["--host-only"] : []), home, binary, project],
+      command: "/usr/bin/python3", arguments: ["-I", helper, ...(connectedHome || selectedHome ? ["--host-only"] : []), home, binary, project],
     });
     const length = await monitor.stdout.readUint32();
     if (!length || length > 65536) throw new Error("Unexpected host");
     const { access, origin, environmentId, browserProof, tet } = await monitor.stdout.readJSON(length);
     if (!access || !environmentId || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid local session");
-    if (remotes.has(environmentId)) {
+    if (pinned(environmentId) || remotes.has(environmentId)) {
       host.setup = "This host is already connected remotely.";
       return;
     }

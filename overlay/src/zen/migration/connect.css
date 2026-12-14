@@ -98,79 +98,6 @@ main button {
   margin: 0;
   white-space: nowrap;
 }
-#next,
-#disconnect {
-  margin-top: 16px;
-}
-#devices,
-#servers {
-  padding: 0;
-  margin: 16px 0 0;
-  list-style: none;
-}
-li {
-  padding-block: 9px;
-  min-height: 2em;
-  border-bottom: 1px solid var(--border-color-deemphasized);
-}
-li:first-child {
-  border-top: 1px solid var(--border-color-deemphasized);
-}
-#devices li > div {
-  flex: 1;
-  font-weight: 600;
-}
-#devices p {
-  margin-top: 2px;
-  font-weight: normal;
-}
-#devices li > div,
-#pendingId,
-#ownId,
-#address {
-  overflow-wrap: anywhere;
-}
-#identity {
-  margin-top: 12px;
-}
-summary {
-  cursor: pointer;
-}
-#pendingId,
-#ownId {
-  user-select: all;
-}
-.phrase {
-  display: block;
-  font: 600 1.12em monospace;
-  margin: 12px 0;
-  padding: 10px;
-  border: 1px solid var(--border-color, currentColor);
-  border-radius: var(--border-radius-small, 5px);
-  text-align: center;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-#approveStatus {
-  flex: 1;
-  margin: 0;
-}
-#add {
-  margin-bottom: 16px;
-}
-#add label[for="request"] {
-  margin-top: 0;
-}
-#hostOffer {
-  margin-inline-start: 1.8em;
-}
-#hostOffer label {
-  margin-top: 8px;
-}
-#revocations:not(:empty) {
-  color: inherit;
-  margin-top: 12px;
-}
 #status {
   margin: 12px 0;
   color: inherit;
@@ -183,29 +110,160 @@ summary {
   color: var(--text-color-error, currentColor);
 }
 
-nav {
-  display: flex;
-  gap: 0.35em;
-  margin: 14px 0;
-  padding: 3px;
-  background: var(--background-color-box-info, color-mix(in srgb, currentColor 6%, transparent));
-  border-radius: 8px;
+#connect main {
+  color-scheme: light dark;
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
-nav button {
+#connect [hidden],
+#connect p:empty,
+#includeSidebar[hidden] + p {
+  display: none;
+}
+#connect nav {
+  display: flex;
+  gap: 4px;
+  margin-block: 14px 10px;
+  padding: 3px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: var(--border-radius-medium, 8px);
+}
+#connect nav button {
   flex: 1;
-  white-space: normal;
   background-color: transparent;
-  font-size: 0.94em;
   font-weight: 500;
 }
-nav button[aria-pressed="true"] {
+#connect nav button:hover {
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+#connect nav button[aria-pressed="true"] {
   background-color: var(--background-color-box, Canvas);
   box-shadow: 0 1px 3px #0002;
+  font-weight: 650;
+}
+#connect button {
+  min-width: 0;
+  white-space: normal;
+}
+#connect :is(button, summary, select, input):focus-visible {
+  outline: var(--focus-outline, 2px solid AccentColor);
+  outline-offset: 1px;
+}
+#panels {
+  overflow: auto;
+  max-height: 31em;
+  margin-inline: -5px;
+  padding: 6px 5px 12px;
+  scroll-padding: 8px;
+}
+#panels :is(section, details, div) > button,
+#connect details {
+  margin-block-start: 12px;
+}
+#panels .row > button {
+  margin: 0;
+}
+#connect summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+#connect summary:hover {
+  text-decoration: underline;
+}
+#connect :is(#add, #assignments, #local):not([hidden]) {
+  border-block-end: 1px solid var(--border-color-deemphasized);
+  margin-block-end: 16px;
+  padding-block-end: 16px;
+}
+#connect :is(#recovery, #pairHost) {
+  margin-block-start: 18px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--border-color-deemphasized);
+}
+#connect :is(#status, #requestType, #assignmentHint, #syncHint) {
+  white-space: pre-line;
+}
+#connect :is(#renew, #missing, #revocations, #grantHint, #webOrigin, #issued p) {
+  margin-block-start: 12px;
+  color: inherit;
+}
+#connect .choice:has(input:disabled) {
+  color: var(--text-color-deemphasized);
+}
+#includeCollections,
+#hostOffer {
+  margin-inline-start: 1.8em;
+}
+#offers:not(:empty),
+#permissions:not([hidden]) {
+  border-block-start: 1px solid var(--border-color-deemphasized);
+  margin-block-start: 12px;
+}
+#offers .choice {
+  flex-wrap: wrap;
+}
+#approveStatus {
+  flex: 1;
+  margin: 0;
+}
+#pendingId,
+#ownId,
+.phrase {
+  display: block;
+  user-select: all;
+  margin-block-start: 10px;
+}
+.phrase {
+  padding: 12px 10px;
+  border-radius: var(--border-radius-medium, 8px);
+  background-color: color-mix(in srgb, AccentColor 9%, transparent);
+  border: 1px solid color-mix(in srgb, AccentColor 35%, transparent);
+  text-align: center;
+  font: 600 1.12em/1.5 monospace;
+  white-space: pre-wrap;
+}
+#newKey {
+  font-size: 1em;
+  text-align: start;
+}
+#connect ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+#connect li {
+  padding-block: 10px;
+  min-height: 2em;
+  border-block-end: 1px solid var(--border-color-deemphasized);
+}
+#connect li:first-child {
+  border-block-start: 1px solid var(--border-color-deemphasized);
+}
+#devices li {
+  display: block;
+}
+#devices li > bdi {
+  font-weight: 650;
+}
+#devices li p {
+  margin-block-start: 2px;
+}
+#devices details {
+  margin-block-start: 6px;
+}
+#devices details[open] {
+  margin-block-end: 4px;
+}
+#devices .row {
+  margin-block-start: 8px;
+}
+#devices .row > bdi {
+  flex: 1 1 12em;
 }
 #servers li > div {
   min-width: 0;
   flex: 1;
-  overflow-wrap: anywhere;
 }
 #servers label {
   margin: 0;
@@ -222,11 +280,11 @@ nav button[aria-pressed="true"] {
 #servers input {
   margin: 0;
 }
-#enableLocal,
-#newHost {
-  margin-top: 16px;
+#servers p {
+  white-space: pre-line;
 }
-#hostStatus:not(:empty) {
-  margin: 12px 0;
-  color: inherit;
+@media (forced-colors: active) {
+  #connect nav button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
 }

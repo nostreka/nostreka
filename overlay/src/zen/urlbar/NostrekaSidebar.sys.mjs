@@ -9,6 +9,7 @@ import {
   ZenSpacesSyncModel,
   canonicalJSON,
 } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
+import { destination, order } from "./NostrekaSharing.sys.mjs";
 import { allHosts } from "./NostrekaHost.sys.mjs";
 import { ZenSpacesSyncApplier } from "resource:///modules/zen/ZenSpacesSyncApplier.sys.mjs";
 
@@ -37,24 +38,6 @@ function reference(value) {
   if (typeof threadId === "string" && /^[a-z0-9_:%-]{1,512}$/i.test(threadId))
     return { environmentId, threadId };
   return null;
-}
-
-function destination(value, allowLocal) {
-  try {
-    const url = new URL(value);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.searchParams.get("nostreka") === "1" ||
-      url.pathname.startsWith("/api/nostreka/files/") ||
-      (!allowLocal && /^(?:127\.|localhost$|\[::1\]$)/i.test(url.hostname))
-    )
-      return null;
-    return url.href;
-  } catch {
-    return null;
-  }
 }
 
 // Space and folder icons can be emoji or Zen's built-in SVGs. No personal file paths.
@@ -250,20 +233,6 @@ export function project(source, { references, importing = false }) {
   }
   if (!result.layout?.data.spaces.length) throw new Error("Missing Spaces");
   return reconcile(result);
-}
-
-// Keep records added elsewhere in the gap where they arrived. A deliberate
-// move among known siblings wins over an older order of those same siblings.
-function order(base, local, latest) {
-  const result = [...local];
-  const known = new Set(base || []);
-  let after = 0;
-  for (const id of latest || []) {
-    const index = result.indexOf(id);
-    if (index >= 0) after = index + 1;
-    else if (!known.has(id)) result.splice(after++, 0, id);
-  }
-  return result;
 }
 
 export function merge(previous, local, received) {

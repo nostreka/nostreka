@@ -25,7 +25,7 @@ function Header({ state, details, select, canDetail, preview, toggle }) {
   const tet = mode === "tet";
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
   const subtitle = tet ? offline ? "Offline" : state.requests.length ? "Waiting for you" :
-    state.running ? "Working…" : "Online" : [source || host, (state.modelLocked || state.readOnly) && state.model,
+    state.running ? "Working…" : "Online" : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
     state.archived && "Archived"].filter(Boolean).join(" · ");
   const space = state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
@@ -66,7 +66,7 @@ function Header({ state, details, select, canDetail, preview, toggle }) {
   </header>;
 }
 
-function Status({ state, isDocument, showRequest }) {
+function Status({ state, details, isDocument, showRequest }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
   const label = { running: "Working…", queued: "Queued…", starting: "Starting…", preparing: "Preparing…",
@@ -78,7 +78,8 @@ function Status({ state, isDocument, showRequest }) {
         requests.length ? <button className="accent" onClick={showRequest}>Waiting for your reply</button> :
           running ? <p className="working">{label}</p> :
             model && !model.available ?
-              <p className="warning">{model.limited ? "Model limit reached." : "Model unavailable."} Choose another model.</p> : null}
+              <p className="warning">{details ? (model.limited ? "Model limit reached. Choose another model." :
+                "Model unavailable. Choose another model.") : "This mode is unavailable. Choose another mode."}</p> : null}
   </div>;
 }
 
@@ -289,7 +290,7 @@ function Conversation({ ref, state }) {
         }} readOnly={readOnly} />}
     </div>
     <footer className="column">
-      <Status state={state} isDocument={isDocument} showRequest={showRequest} />
+      <Status state={state} details={detailed} isDocument={isDocument} showRequest={showRequest} />
       {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint}
         preview={ref => showPreview(fileKey(ref))} />}
     </footer>

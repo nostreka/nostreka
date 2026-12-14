@@ -8,10 +8,15 @@ const styles = `
   --zen-main-browser-background: var(--nostreka-sky) !important;
   --zen-main-browser-background-toolbar: var(--nostreka-sky) !important;
 }
-:root[zen-default-theme="true"]:not([privatebrowsingmode]) #navigator-toolbox {
-  color-scheme: dark;
+:root[zen-default-theme="true"]:not([privatebrowsingmode]) :is(#navigator-toolbox, zen-workspace) {
+  color-scheme: dark !important;
   color: #f4f6fd;
   --toolbox-textcolor: #f4f6fd !important;
+  --toolbox-text-color-current: #f4f6fd !important;
+  --tab-text-color: #edf1fc !important;
+  --tab-text-color-hover: #fff !important;
+  --tab-text-color-selected: #fff !important;
+  --zen-tabs-dimmed-text-color: #c9d2e7;
   --toolbar-color: #f4f6fd !important;
   --toolbar-text-color: #f4f6fd !important;
   --toolbar-field-color: #f4f6fd !important;
@@ -62,7 +67,7 @@ const styles = `
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
 #nostreka-conversations {
-  position: relative; z-index: 2; display: flex; flex: none; align-items: center; margin: 4px 0 9px;
+  display: flex; flex: none; align-items: center; margin: 5px var(--zen-toolbox-padding) 0;
   min-height: 39px; border-radius: 10px; color: var(--toolbox-textcolor, inherit);
   background: color-mix(in srgb, currentColor 5%, transparent);
 }
@@ -72,12 +77,25 @@ const styles = `
   flex: 1; justify-content: start; gap: 9px; padding: 10px; font-size: 13px; font-weight: 595; letter-spacing: -.01em;
 }
 #nostreka-conversations button:first-child svg { width: 18px; height: 18px; }
+#nostreka-conversations button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 :root[zen-default-theme=true] #nostreka-conversations button:first-child svg { color: #c4d7ff; }
 #nostreka-conversations button:last-child { width: 28px; height: 28px; margin-inline-end: 6px; flex: none; }
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations button:last-child,
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations button span,
 :root:is([inDOMFullscreen],[customizing]) :is(#nostreka-conversations, #nostreka-recent) { display:none; }
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations button:first-child { padding-inline: 0; justify-content: center; }
+#nostreka-sign-in {
+  -moz-window-dragging: no-drag; display: flex; flex: none; align-items: center; justify-content: center;
+  min-width: 0; gap: 8px; padding: 8px; margin: 4px 0; background: transparent;
+  border: none; border-radius: 8px; color: inherit; font: 500 13px/1.35 system-ui, sans-serif; cursor: pointer;
+}
+#nostreka-sign-in::before {
+  content: ""; display: block; width: 16px; height: 16px; background: currentColor;
+  mask: url("chrome://browser/skin/device-desktop.svg") center/contain no-repeat;
+}
+#nostreka-sign-in:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+#nostreka-sign-in[hidden], :root:not([zen-sidebar-expanded=true]) #nostreka-sign-in span,
+:root:is([inDOMFullscreen],[customizing]) #nostreka-sign-in { display: none; }
 #nostreka-recent {
   --ink: light-dark(#202630,#edf0f5); --dim: light-dark(#616b7c,#a6b0c1);
   --line: light-dark(#e4e6ec,#303744); --pale: light-dark(#f6f7fa,#20252f);
@@ -175,9 +193,9 @@ function calendar(locale, polish) {
 
 export function installConversations(win, { locale, space, spaces, entries, search, create, onError }) {
   const doc = win.document;
-  const essentials = doc.getElementById("zen-essentials");
+  const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
-  if (!essentials || !area) return;
+  if (!workspaces || !area) return;
   const pl = /^pl\b|-PL$/i.test(locale);
   const title = pl ? "Rozmowy" : "Conversations";
   const compose = pl ? "Nowa rozmowa" : "New conversation";
@@ -215,7 +233,15 @@ export function installConversations(win, { locale, space, spaces, entries, sear
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
-  essentials.after(door);
+  // Zen absolutely positions Essentials and reserves their height inside
+  // each workspace. The active indicator is the first row below that inset.
+  function place() {
+    const indicator = workspaces.activeWorkspaceElement?.indicator;
+    if (indicator && door.nextElementSibling !== indicator) indicator.before(door);
+  }
+  place();
+  workspaces.addChangeListeners(place);
+  win.addEventListener("ZenWorkspacesUIUpdate", place);
 
   const input = element("input");
   input.type = "search";
@@ -414,7 +440,10 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     if (!shade.hidden && !door.contains(e.target) && !sheet.contains(e.target)) hide(false);
   }, true);
   win.addEventListener("TabSelect", () => hide(false));
-  win.addEventListener("unload", () => hide(false), { once: true });
+  win.addEventListener("unload", () => {
+    workspaces.removeChangeListeners(place);
+    hide(false);
+  }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
     if (shade.hidden || update) return;
     update = win.setTimeout(() => {

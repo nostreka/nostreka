@@ -29,8 +29,26 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   let peer, data, attempt, negotiation, retry, forceRelay = false, sequence = 0, incoming = 0;
   let parts = [], size = 0, path = "relay", last = Date.now();
   const window = new Map(), buffered = new Map();
+  const bindHost = !offerer && route.web && !route.withTet || undefined;
+  let supportsBinding = false, binding;
   const channel = {
     onmessage: null, onclose: null,
+    async bindHost(tag) {
+      if (offerer || !ready || closed || binding) throw new Error("Cannot verify the web host.");
+      const home = route.service === "tet";
+      // Earlier relays can still serve standalone conversations. A separate
+      // home must have a positive binding before it handles any request.
+      if (!supportsBinding && !home) return;
+      if (!supportsBinding) throw new Error("This relay cannot verify the web host.");
+      binding = Promise.withResolvers();
+      const timer = setTimeout(close, 8000);
+      try {
+        socket.send(route.service + ":" + tag);
+        const id = await binding.promise;
+        if (!/^[\w-]{43}$/.test(id) || (home ? id === route.id : id !== route.id)) throw new Error("Wrong web host.");
+        return id;
+      } finally { clearTimeout(timer); }
+    },
     get path() { return path; },
     close: () => close(),
     relayOnly(value) {
@@ -62,6 +80,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   function close(code) {
     if (closed) return;
     closed = true;
+    binding?.resolve("");
     clearInterval(check);
     window.clear(); buffered.clear(); parts = [];
     dropPeer();
@@ -154,6 +173,10 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   }
   async function accept(raw, direct) {
     if (!decrypt) {
+      if (bindHost && typeof raw === "string" && raw.startsWith("bind:")) {
+        supportsBinding = true;
+        raw = raw.slice(5);
+      }
       if (typeof raw !== "string" || !/^[\w-]{43}$/.test(raw) || raw === nonce) throw new Error();
       [encrypt, decrypt] = await keys(route, nonce, raw);
       last = Date.now();
@@ -195,8 +218,11 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   function receive(raw, direct) {
     stream = stream.then(() => accept(raw, direct)).catch(() => close());
   }
-  socket.onmessage = event => receive(event.data, false);
-  socket.onopen = () => socket.send(JSON.stringify({ id: route.id, token: route.token, nonce, withTet: route.withTet }));
+  socket.onmessage = event => {
+    if (binding && typeof event.data === "string") binding.resolve(event.data);
+    else receive(event.data, false);
+  };
+  socket.onopen = () => socket.send(JSON.stringify({ id: route.id, token: route.token, nonce, withTet: route.withTet, bindHost }));
   socket.onclose = event => close(event.code);
   socket.onerror = () => close();
   const check = setInterval(() => {

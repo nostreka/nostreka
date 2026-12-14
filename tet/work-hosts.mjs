@@ -5,13 +5,17 @@ import { workClient } from "../connect/work.mjs";
 import { serveRemote } from "../shared/remote.mjs";
 import { routes } from "../shared/routes.mjs";
 import { fail } from "../shared/seszat.mjs";
+import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
 export function workHosts(file, home, changed, tet) {
   const targets = new Map();
   const update = routes(async (route, channel, current) => {
-    if (route.side === "host") return serveRemote(channel, { tet });
+    if (route.side === "host") {
+      if (route.web) return serveContact(channel, route.device, home, tet);
+      return serveRemote(channel, { tet });
+    }
     const request = workClient(channel);
     const { environmentId, name } = await request("hello");
     if (!current()) return;
@@ -36,7 +40,7 @@ export function workHosts(file, home, changed, tet) {
       if (tet && tet.owner !== saved.owner) return update([]);
       const { list, pending } = await grants(saved, client, stop.signal);
       if (stop.signal.aborted) return;
-      update(list.filter(r => r.side === "device" ? r.service === "tools" : tet && r.service === "tet" && !r.web));
+      update(list.filter(r => r.side === "device" ? r.service === "tools" : tet && r.service === "tet"));
       if (tet) for (const route of pending) await client.retire(route.id);
     } catch (error) {
       if ([401, 403].includes(error.status)) update([]);

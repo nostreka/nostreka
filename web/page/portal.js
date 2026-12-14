@@ -41,11 +41,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const views = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let saved, opening, timer;
+  let saved, opening, timer, waitForHome;
 
   function stop() {
     controller.abort();
     clearTimeout(timer);
+    clearTimeout(waitForHome);
     for (const host of hosts.values()) host.channel?.close();
     hosts.clear();
     resetView();
@@ -61,39 +62,78 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function navigation() {
     const environments = [], threads = [];
-    let homeId, unread;
+    const homes = [];
     for (const host of hosts.values()) {
-      if (!host.nav) continue;
+      if (!host.nav || host.route.service !== "host") continue;
       for (const row of host.nav.environments) {
         environments.push(host.request ? row : { ...row, ready: false });
       }
       threads.push(...host.nav.threads);
-      if (host.tet && host.nav.home && !homeId) {
-        homeId = host.nav.homeId;
-        unread = host.nav.unread;
-      }
+      if (host.request && host.tet && host.nav.home) homes.push(host);
     }
-    return { environments, threads, home: !!homeId, homeId, unread };
+    for (const home of hosts.values()) {
+      if (home.route.service !== "tet" || !home.request || !home.nav) continue;
+      if ([...hosts.values()].some(h => h.route.id === home.nav.hostRoute && h.request &&
+          h.nav?.environments?.some(e => e.ready && e.environmentId === home.nav.homeId))) homes.push(home);
+    }
+    const home = homes.length === 1 ? homes[0] : null;
+    const split = home?.route.service === "tet" ? home.route.host : undefined;
+    const homeId = home?.nav?.homeId;
+    const linked = split && new Set(home.nav.contacts.map(c => c.threadId));
+    return { environments, home: !!home, homeId, split, unread: home?.nav?.unread,
+      threads: linked ? threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)) : threads };
   }
 
   function target(route) {
     const nav = navigation();
     const home = route.mode === "tet" || route.mode === "spaces" || route.originRef;
-    if (home && (!nav.homeId || route.environmentId && route.environmentId !== nav.homeId)) {
+    if (home && (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
+        (route.contact && route.contact !== nav.split) || (nav.split && (route.mode !== "tet" || route.originRef)))) {
       throw failure(503, "Tet’s home is offline.");
     }
+    if (home && nav.split) route.contact = nav.split;
     route.environmentId ??= home ? nav.homeId : nav.environments.find(row => row.ready)?.environmentId;
-    const matches = [...hosts.values()].filter(h => h.nav?.environments.some(e => e.environmentId === route.environmentId));
+    const matches = [...hosts.values()].filter(h => h.nav?.environments?.some(e => e.environmentId === route.environmentId));
     const host = matches[0];
     if (matches.length !== 1 || !host.request || (route.operator && route.operator !== host.route.host)) throw offline();
     route.operator = host.route.host;
   }
 
   async function post(action, data, signal) {
-    const { operator, ...body } = data;
-    const view = views.get(data.id);
+    const { operator, contact, ...body } = data;
+    let view = views.get(data.id);
     const host = action === "open" ? hosts.get(operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
+    const home = action === "open" ? hosts.get(contact) : view?.home;
+    const spaceId = view?.spaceId ?? body.spaceId ?? "personal";
+    if (home || contact) {
+      if (!home?.request || home.nav?.hostRoute !== host.route.id) throw ended();
+      if (action === "open") {
+        body.mode = "thread";
+        // Space assignments live on the home. The host opens only the live thread.
+        delete body.spaceId;
+        body.threadId = home.nav.contacts.find(c => c.spaceId === spaceId)?.threadId;
+      }
+      if (action === "call" && data.method === "send") {
+        if (data.params.targetRunId !== undefined && data.params.targetRunId !== view.steerRunId) {
+          throw failure(409, "This run ended. Your draft is still here.");
+        }
+        const { point, ...params } = data.params;
+        const preview = point && await host.request("call", { id: view.id, method: "feedback",
+          params: { point, version: view.version } }, signal);
+        if (views.get(data.id) !== view) throw ended();
+        const value = await home.request("call", { method: "send", params: { ...params, preview, spaceId,
+          commandId: crypto.randomUUID() } }, signal);
+        if (value.environmentId !== home.nav?.homeId || views.get(data.id) !== view) throw ended();
+        if (!view.threadId) {
+          home.nav.contacts = home.nav.contacts.filter(c => c.spaceId !== spaceId);
+          home.nav.contacts.push({ spaceId, threadId: value.threadId });
+          // Closing the empty view wakes its observer to read the new thread.
+          void host.request("close", { id: view.id }).catch(() => {});
+        }
+        return { value };
+      }
+    }
     if (view) body.id = view.id;
     if (action === "close") views.delete(data.id);
     const request = host.request;
@@ -104,11 +144,19 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
       throw error;
     }
-    if (host.request !== request) throw ended();
+    if (host.request !== request || (home && !home.request)) throw ended();
     if (action === "open") {
       const id = crypto.randomUUID();
-      views.set(id, { host, id: value.id });
+      view = { host, id: value.id, home, spaceId, threadId: body.threadId };
+      views.set(id, view);
       value.id = id;
+    }
+    if (home && (action === "open" || action === "poll") && value.state) {
+      view.steerRunId = value.state.steerRunId;
+      view.version = value.version;
+      Object.assign(value.state, { mode: "tet", title: "Tet", spaceId, spaces: home.nav.spaces,
+        readOnly: value.state.readOnly || !home.nav.spaces.some(s => s.id === spaceId && !s.archived),
+        modelRequired: false, currentModel: null });
     }
     if ((action === "open" || action === "poll") && value.navigation) {
       host.nav = value.navigation;
@@ -131,6 +179,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (opening) return;
     const available = nav.environments.find(row => row.ready);
     if (available) {
+      // The separate home cannot connect until its host session is verified.
+      // Give it a chance to open first, without blocking other computers.
+      if (!nav.home && !saved.operator && waitForHome !== null && [...hosts.values()].some(h => h.tet)) {
+        waitForHome ??= setTimeout(() => { waitForHome = null; refresh(); }, 2000);
+        return;
+      }
       const route = saved.operator ? saved : nav.home ? { mode: "tet" } : { environmentId: available.environmentId };
       opening = open(route).catch(error => {
         if (signal.aborted || active()) return;
@@ -138,7 +192,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         gate("Conversation unavailable", "We’ll keep trying. Your draft stays on this device.",
           button("Open available conversations", () => open({ environmentId: available.environmentId }), "primary"), exit());
       }).finally(() => { opening = null; });
-    } else if (hosts.size) {
+    } else if ([...hosts.values()].some(h => h.route.service === "host")) {
       gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
     } else {
       gate("No access yet", "On a trusted device, open Connected computers and give this browser access to a host.", exit());
@@ -149,8 +203,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (hosts.get(host.route.host) !== host) return;
     hosts.delete(host.route.host);
     host.channel?.close();
-    if (active()?.route.operator === host.route.host) {
-      saved = active().route;
+    if (active()?.route.operator === host.route.host || active()?.route.contact === host.route.host) {
+      saved = {};
       resetView();
     }
     refresh();
@@ -164,6 +218,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const nav = await request("navigation", {});
       if (request !== host.request) return;
       host.nav = nav;
+      if (host.route.service === "host") {
+        for (const home of hosts.values()) if (home.route.service === "tet" && !home.channel) connect(home);
+      }
       refresh();
     } catch (error) {
       if (error.status === 401 || error.status === 403) revoke(host);
@@ -178,7 +235,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       },
       onclose(code) {
         host.channel = host.request = null;
-        for (const [id, view] of views) if (view.host === host) views.delete(id);
+        if (host.route.service === "tet") host.nav = null;
+        for (const [id, view] of views) {
+          if (view.host === host || view.home === host) views.delete(id);
+          if (view.home === host) void view.host.request?.("close", { id: view.id }).catch(() => {});
+        }
         if (signal.aborted || !hosts.has(host.route.host)) return;
         if (code === 4003) revoke(host);
         else if (code === 4009 && !active()) {
@@ -189,7 +250,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function sync(routes) {
-    const granted = routes.filter(r => r.service === "host");
+    const granted = routes.filter(r => r.service === "host" ||
+      (r.service === "tet" && !routes.some(h => h.service === "host" && h.host === r.host)));
     const tet = id => routes.find(r => r.service === "tet" && r.host === id)?.id;
     for (const host of hosts.values()) {
       if (!granted.some(r => r.id === host.route.id) || host.tet !== tet(host.route.host)) revoke(host);
@@ -197,8 +259,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     for (const route of granted) {
       const host = hosts.get(route.host) ?? { route, tet: tet(route.host) };
       hosts.set(route.host, host);
-      if (!host.channel) connect(host);
-      else if (active()?.route.operator !== route.host) void readNavigation(host);
+      if (!host.channel) {
+        if (route.service === "host" || [...hosts.values()].some(h => h.request && h.nav?.environments)) connect(host);
+      } else if (active()?.route.operator !== route.host) void readNavigation(host);
     }
     refresh();
   }
@@ -265,7 +328,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     } catch (error) {
       if (signal.aborted) return;
       if (error.status === 403) {
-        return gate("Different account", "Sign in with the account that approved this browser.", exit());
+        return gate("Access restricted", "Sign in with the account allowed to use this browser and server.", exit());
       }
       if (error.status === 410) {
         return gate("Approval ended", "Pair this browser again to open your conversations.",

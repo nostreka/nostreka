@@ -581,6 +581,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         thread();
         return detail;
       }
+      case "feedback": return feedback(v, params.point);
       case "previewFile": {
         const { ref } = visibleFile(v, params.ref);
         const revision = accessRevision;

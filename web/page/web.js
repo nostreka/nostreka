@@ -118,7 +118,8 @@ async function signIn(begin, ticket) {
 function draftKey(route) {
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
     route.originRef?.source, route.originRef?.threadId ?? route.threadId ?? null,
-    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator] : [])]);
+    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator] : []),
+    ...(route.contact ? [route.contact] : [])]);
 }
 
 function draft() {
@@ -223,7 +224,8 @@ function renderNav(data) {
     const library = button("History and files", () => open({ mode: "spaces" }), "", "search");
     if (current.mode === "tet") contact.ariaCurrent = "page";
     if (current.mode === "spaces") library.ariaCurrent = "page";
-    actions.append(contact, library);
+    actions.append(contact);
+    if (!nav.split) actions.append(library);
   }
   const unavailable = nav.environments.filter(host => !host.ready);
   const label = unavailable.length ? unavailable.map(host => host.name).join(", ") + " offline" : location.host;

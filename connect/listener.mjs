@@ -9,7 +9,7 @@ import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { existingSessions } from "./existing.mjs";
 import { routes } from "../shared/routes.mjs";
 import { serveRemote } from "../shared/remote.mjs";
-import { servePage } from "../web/channel.mjs";
+import { servePage, webIdentity } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { binding, bindingPath, grants } from "./pair.mjs";
 import { serveWork } from "./work.mjs";
@@ -33,8 +33,11 @@ async function serve(home, saved, existing, route, channel, current) {
       if (!current()) return link?.close();
       if (route.service === "tools") {
         serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, { ...host, client: probe, ready: true });
-      } else if (route.web) servePage(channel, route.device, host, route.withTet ? tet : null);
-      else serveRemote(channel, route.service === "tet" ? { tet } : { host });
+      } else if (route.web) {
+        if (!route.withTet) await channel.bindHost(webIdentity(route.device, host));
+        if (!current()) return link?.close();
+        servePage(channel, route.device, host, route.withTet ? tet : null);
+      } else serveRemote(channel, route.service === "tet" ? { tet } : { host });
     } finally {
       if (route.service !== "tools" || !channel.onmessage) void probe.close();
     }

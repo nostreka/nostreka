@@ -41,7 +41,7 @@ export async function attach(home, hostOnly, environmentId, ended) {
   } finally { clearTimeout(timer); }
 }
 
-function upload({ name, mime, base64, path }) {
+export function upload({ name, mime, base64, path }) {
   if (path !== undefined || typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}]/u.test(name) ||
       typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime) ||
       typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
@@ -49,7 +49,7 @@ function upload({ name, mime, base64, path }) {
   return { name, mime, base64 };
 }
 
-export function connect({ hosts, tet }, authorized) {
+export function connect({ hosts, tet }, authorized, disconnected) {
   if (!Array.isArray(hosts) || !hosts.length || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
       (tet && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
     throw new Error("Assign unique hosts and include Tet's home.");
@@ -87,7 +87,10 @@ export function connect({ hosts, tet }, authorized) {
       return;
     }
     switch (type) {
-      case "snapshot": case "delta": case "disconnected": break;
+      case "disconnected":
+        if (disconnected) return disconnected();
+        break;
+      case "snapshot": case "delta": break;
       case "catalog": catalog = data.catalog; break;
       case "homeOffline": catalog = null; break;
       case "inbox": unread = data.unread; break;
@@ -207,6 +210,13 @@ export function connect({ hosts, tet }, authorized) {
     const host = pool.hosts.get(environmentId);
     const call = (name, data) => app.call(id, name, data);
     switch (method) {
+      case "feedback": {
+        if (!host?.ready || readOnly || params.version !== v.version) fail(409, "Check the preview again.");
+        const preview = await call(method, params);
+        check(v);
+        if (params.version !== v.version) fail(409, "Check the preview again.");
+        return preview;
+      }
       case "project": {
         const { projectId } = params;
         const row = host.threads.get(threadId);

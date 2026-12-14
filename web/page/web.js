@@ -142,8 +142,8 @@ function draft() {
   const saved = drafts.get(view.draft);
   if (saved) return saved.content;
   if (portal) return { text: "" };
-  const { files, point } = JSON.parse(sessionStorage.getItem(view.draft + ".context") || "{}");
-  return { files, point, text: sessionStorage.getItem(view.draft) || "" };
+  const { files, point, reply, quote, source } = JSON.parse(sessionStorage.getItem(view.draft + ".context") || "{}");
+  return { files, point, reply, quote, source, text: sessionStorage.getItem(view.draft) || "" };
 }
 
 function edit(next) {
@@ -151,10 +151,12 @@ function edit(next) {
   if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
-  if (next.point || next.files?.length || view.choice) {
+  if (next.point || next.reply || next.quote || next.source || next.files?.length || view.choice) {
     // Keep File objects in this page only. A reload must not silently send without them.
     const files = next.files?.map(({ id, name, mime }) => ({ id, name, mime, missing: true }));
-    sessionStorage.setItem(view.draft + ".context", JSON.stringify({ point: next.point, files, choice: view.choice }));
+    sessionStorage.setItem(view.draft + ".context", JSON.stringify({
+      point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice,
+    }));
   } else sessionStorage.removeItem(view.draft + ".context");
 }
 
@@ -479,16 +481,16 @@ function attach() {
   pick.click();
 }
 
-function addFiles(incoming, restoreText) {
+function addFiles(incoming, restore) {
   const next = draft();
   const files = [...next.files || []];
-  if (restoreText !== undefined && (!opening.hidden || next.text || files.length || next.quote || next.source || next.point)) return false;
+  if (restore && (!opening.hidden || next.text || files.length || next.reply || next.quote || next.source || next.point)) return false;
   for (const file of incoming) {
     if (file.size > 50 * 1024 * 1024) return report(new Error("Choose a file up to 50 MiB."));
     files.push({ id: crypto.randomUUID(), name: file.name, size: file.size,
       mime: file.type || "application/octet-stream", file });
   }
-  edit({ ...next, text: restoreText ?? next.text, files });
+  edit({ ...next, ...restore, files });
   publish({ type: "draft", draft: draft() });
   return true;
 }
@@ -575,7 +577,7 @@ bind(async (method, params) => {
       return;
     }
     case "attach": return attach();
-    case "attachFiles": return addFiles(params.files, params.restoreText);
+    case "attachFiles": return addFiles(params.files, params.restore);
     case "send": {
       const selected = generation;
       const files = [];
@@ -584,7 +586,8 @@ bind(async (method, params) => {
         files.push({ name, mime, base64: bytes.toBase64() });
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
-      const sent = await call(method, { text: params.text, point: params.point, files, targetRunId: params.targetRunId, queue: params.queue });
+      const { text, point, reply, quote, source, targetRunId, queue } = params;
+      const sent = await call(method, { text, point, reply, quote, source, files, targetRunId, queue });
       active.choice = null;
       rememberThread(sent);
       edit({ text: "" });

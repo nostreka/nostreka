@@ -13,6 +13,7 @@ import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { Record, Tool } from "./controls.jsx";
 import { Message } from "./messages.jsx";
+import { ReplySelection } from "./replies.jsx";
 import { TurnDivider, WorkLog, Workspace } from "./work.jsx";
 import { Composer } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
@@ -133,7 +134,7 @@ function Conversation({ ref, state }) {
   const updates = libraryAvailable && !!(state.jobs?.length || state.notifications?.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    spaceName: currentSpace(state)?.name };
+    threadId: state.threadId, spaceName: currentSpace(state)?.name };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
@@ -146,7 +147,8 @@ function Conversation({ ref, state }) {
   const links = useMemo(() => ({
     environmentId: state.environmentId, host: state.host,
     messages: () => current.current.messages,
-    restore: message => composer.current?.restore(message),
+    restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
+    jump: messageId => request("focusMessage", { messageId }),
     findFile(path) {
       const id = path.replace(/^attachment:(?:\/\/)?/, "");
       const file = current.current.artifacts.find(f => f.id === id);
@@ -294,6 +296,7 @@ function Conversation({ ref, state }) {
             </fieldset>
           </div>
         </div>
+        {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
         {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
       </div>
       {showWork && <Workspace state={state} select={showChange} />}
@@ -306,7 +309,7 @@ function Conversation({ ref, state }) {
     </div>
     <footer className="column">
       <Status state={state} focus={focusComposer} details={detailed} isDocument={isDocument} showRequest={showRequest} />
-      {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint}
+      {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint} jump={links.jump}
         preview={ref => showPreview(fileKey(ref))} />}
     </footer>
     {drag && <div className="drop-target" role="status"><span>Drop files to attach</span></div>}

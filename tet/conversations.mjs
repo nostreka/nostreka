@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, liveRef, online, send } from "../shared/seszat.mjs";
-import { outgoing } from "../client/transcript.mjs";
+import { outgoing, replySelection } from "../client/transcript.mjs";
 import { available } from "./catalog.mjs";
 import { jobSummary, workResult } from "./jobs.mjs";
 
@@ -110,8 +110,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   async function post(s, kind, params, signal, assistant) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
+    const reply = kind === "work" ? undefined : replySelection(params.reply);
+    if (params.reply != null && !reply) fail(400, "Select a message to reply to.");
     let { text = "" } = params;
-    if (typeof text !== "string" || !(text.trim() || files.length || quote)) fail(400, "Your message is empty.");
+    if (typeof text !== "string" || !(text.trim() || files.length || quote || reply)) fail(400, "Your message is empty.");
     if (kind === "tet") text = text.trim();
     const targetRunId = kind === "work" ? undefined : params.targetRunId;
     const asking = params.askMemory;
@@ -158,6 +160,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       check();
       context.push(["memory", "Answer and sources", memoryContext(result)]);
     }
+    if (reply) context.push(["selection", "Reply", reply]);
     if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     if (preview) context.push(["selection", "Preview feedback", preview]);
     const message = contextMessage(text, context);

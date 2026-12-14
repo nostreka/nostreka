@@ -190,6 +190,7 @@ export function createHome(path, config, changed = () => {}) {
         agreement: p.agreement, confirmed: p.confirmed });
       case "resume": return watches.resume(p.id, s);
       case "helper": return watches.helpers.enable(s, p.enabled);
+      case "cancelQueuedTet": return readContact(method, space, p, signal);
       case "sendTet": return conversation.submit(s, "tet", p, signal, assistant);
       case "continueArchive":
         requireWorker();

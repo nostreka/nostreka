@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
-import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
+import { expandTranscript, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { available } from "./catalog.mjs";
 
@@ -33,7 +33,7 @@ export function createContactReader({ home, lib, conversation }) {
     const projection = await expandTranscript(client, { ...state.projection,
       visibleTurnItems: state.projection.visibleTurnItems.filter(row => row.sourceThreadId === threadId) });
     check();
-    const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(projection, environmentId);
+    const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(projection, environmentId, home.person?.subject);
     for (const message of messages) message.canReact = false;
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
     return { ref, title, messages, workLog, requests: [], lastMessageAt: messages.at(-1)?.createdAt,
@@ -106,6 +106,25 @@ export function createContactReader({ home, lib, conversation }) {
       }
       await client.threads.interruptRun(threadId, targetRunId);
       return { stopped: true };
+    }
+    if (method === "cancelQueuedTet") {
+      const { targetRunId, messageId } = params;
+      if (typeof targetRunId !== "string" || !targetRunId.trim() || targetRunId.includes("\0") ||
+          typeof messageId !== "string" || !messageId.trim() || messageId.includes("\0")) {
+        fail(400, "Select a queued message to cancel.");
+      }
+      const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+      check();
+      if (lib.spaces().find(row => row.id === s)?.archived) fail(409, "Restore this Space to make changes.");
+      const run = projection.runs.find(r => r.threadId === threadId && r.id === targetRunId);
+      const message = projection.messages.find(m => m.id === messageId);
+      if (projection.thread.id !== threadId || projection.thread.deletedAt || projection.thread.archivedAt ||
+          projection.thread.handoff?.state === "departing" || projection.thread.handoff?.state === "departed" ||
+          run?.status !== "queued" || run.completedAt || !ownQueuedMessage(run, message, home.person?.subject)) {
+        fail(409, "This message is no longer queued.");
+      }
+      await client.threads.cancelQueuedRun(threadId, targetRunId);
+      return { cancelled: true };
     }
 
     const { after, through, older } = params;

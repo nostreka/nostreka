@@ -134,12 +134,18 @@ export function validPoint(point) {
     width > 0 && height > 0 && x >= 0 && y >= 0 && x <= width && y <= height && offsetY >= 0;
 }
 
+export function replySelection(value) {
+  const { messageId, text } = value ?? {};
+  if (typeof messageId === "string" && messageId.trim() && !messageId.includes("\0") &&
+      typeof text === "string" && text.trim()) return { messageId, text };
+}
+
 function visibleContent({ role, text, context }) {
   if (context?.guest) return { text: context.guest.text };
   if (role !== "user" || !context) return { text };
   const quotes = [];
   const citations = [];
-  let memory, point;
+  let memory, point, reply, quoteSource;
   // Remove only the links appended by contextMessage. Keep any links the person typed.
   for (const { kind, label, contextId, payload, citation: response } of context.records.toReversed()) {
     if (kind === "response") quotes.unshift(response.text);
@@ -149,12 +155,16 @@ function visibleContent({ role, text, context }) {
     else if (text === link) text = "";
     else continue;
     if (kind === "selection") {
+      if (label === "Reply") {
+        reply = replySelection(payload);
+        continue;
+      }
       if (validPoint(payload?.point) && typeof payload.point.label === "string") {
         point = payload.point;
         continue;
       }
-      const quote = [payload?.text, payload?.source].filter(s => typeof s === "string" && s).join("\n");
-      if (quote) quotes.unshift(quote);
+      if (typeof payload?.source === "string") quoteSource = payload.source;
+      if (typeof payload?.text === "string" && payload.text) quotes.unshift(payload.text);
     }
     if (kind === "memory" && Array.isArray(payload?.citations)) {
       citations.unshift(...payload.citations.map(citation).filter(Boolean));
@@ -163,7 +173,8 @@ function visibleContent({ role, text, context }) {
       }
     }
   }
-  return { text, quote: quotes.join("\n") || undefined, point, memory, citations: citations.length ? citations : undefined };
+  return { text, quote: quotes.join("\n") || undefined, quoteSource, reply, point, memory,
+    citations: citations.length ? citations : undefined };
 }
 
 function viewMessage(message, environmentId, item, currentThreadId) {
@@ -274,7 +285,16 @@ function turnFolds({ thread, runs, visibleTurnItems }, byId) {
   return folds;
 }
 
-export function transcript(projection, environmentId) {
+export function ownQueuedMessage(run, message, subject) {
+  return run && !run.startedAt && !run.workStartedAt && !run.delegatedTaskId &&
+    message && message.id === run.userMessageId && message.threadId === run.threadId &&
+    (message.runId == null || message.runId === run.id) &&
+    message.role === "user" && message.createdBy === "user" && message.senderSubject === subject &&
+    !message.context?.guest && !message.scheduledTaskId && !message.notification && !message.delegatedCompletion &&
+    !message.senderThreadId && !message.linkedSender && !message.workflowScript;
+}
+
+export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
@@ -339,9 +359,13 @@ export function transcript(projection, environmentId) {
   }
 
   // Some records (including system messages and a fresh stream event) have no turn item.
+  // The SDK hides queued turn items, including steers that fell back to the queue.
+  // Keep the original message available for editing and for attachment reads.
+  const pending = new Map(runs.filter(r => (r.status === "queued" || r.status === "cancelled") &&
+    ownQueuedMessage(r, byId.get(r.userMessageId), subject)).map(r => [r.userMessageId, r]));
   const itemized = new Set(projection.turnItems.filter(isMessage).map(item => item.messageId));
   for (const message of byId.values()) {
-    if (seen.has(message.id) || itemized.has(message.id)) continue;
+    if (seen.has(message.id) || (itemized.has(message.id) && !pending.has(message.id))) continue;
     // Seszat replaces wake prompts with notifications. A queued agent message
     // can also be cancelled without ever reaching the visible conversation.
     if (message.notification || message.delegatedCompletion?.parentRunId != null ||
@@ -372,6 +396,9 @@ export function transcript(projection, environmentId) {
       for (const group of groups) group.before = row.ref;
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
+      const queued = row.ref.threadId === thread.id && pending.get(row.id);
+      if (queued?.status === "queued") row.queuedRunId = queued.id;
+      if (queued?.status === "cancelled") row.withdrawn = true;
       messages.push(row);
     }
   }

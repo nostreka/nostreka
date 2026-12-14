@@ -468,8 +468,8 @@ function draft(view) {
 }
 
 function publicDraft(view) {
-  const { text, quote, source, files, point } = draft(view);
-  return { text, quote, source, point, files: files?.map(({ id, name, mime, missing, version, size }) =>
+  const { text, quote, reply, source, files, point } = draft(view);
+  return { text, quote, reply, source, point, files: files?.map(({ id, name, mime, missing, version, size }) =>
     ({ id, name, mime, missing, version, size })) };
 }
 
@@ -480,7 +480,7 @@ function edited(view, params, sending) {
     if (!file) throw new Error("Unrecognized attachment");
     return file;
   });
-  const result = { text: String(params.text || ""), files, point: params.point, choice: old.choice };
+  const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice };
   if (params.quote && old.quote) result.quote = String(params.quote);
   if (params.source && params.source === old.source) result.source = old.source;
   if (!sending && !params.source && old.source && params.quote) result.source = old.source;
@@ -508,7 +508,7 @@ async function selectedFile(file) {
 function saveDraft(entry, next, replace = false) {
   const { view } = entry;
   const before = draft(view);
-  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.point || next.choice
+  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice
     ? protectLocal(next) : undefined;
   persist(entry);
   discardFiles(before.files, next.files);
@@ -615,7 +615,7 @@ async function attach(entry) {
   saveDraft(entry, next, true);
 }
 
-async function attachFiles(entry, files, restoreText) {
+async function attachFiles(entry, files, restore) {
   const added = [];
   try {
     if (entry.view.sending || files.length > 100) throw new Error();
@@ -630,12 +630,16 @@ async function attachFiles(entry, files, restoreText) {
     }
     if (!valid(entry) || entry.view.sending) throw new Error();
     const next = draft(entry.view);
-    if (typeof restoreText === "string") {
-      if (next.text || next.files?.length || next.quote || next.source || next.point) {
+    if (restore) {
+      if (next.text || next.files?.length || next.quote || next.reply || next.source || next.point) {
         discardFiles(added);
         return false;
       }
-      next.text = restoreText;
+      next.text = String(restore.text ?? "");
+      next.reply = restore.reply;
+      next.quote = restore.quote;
+      next.source = restore.source;
+      next.point = restore.point;
     }
     (next.files ??= []).push(...added);
     saveDraft(entry, next, true);
@@ -710,7 +714,7 @@ async function handle(entry, method, params) {
       return call(method, message);
     }
     case "attach": return attach(entry);
-    case "attachFiles": return attachFiles(entry, params.files, params.restoreText);
+    case "attachFiles": return attachFiles(entry, params.files, params.restore);
     case "previewDraft": {
       const file = draft(view).files?.find(f => f.id === params.id);
       if (!file || file.missing || !file.mime?.startsWith("image/")) break;
@@ -759,7 +763,7 @@ async function handle(entry, method, params) {
       return;
     }
     case "checkProviders": case "previewFile": case "workDetail":
-    case "stop": case "respond": case "react": case "older": case "watch": case "pause":
+    case "stop": case "cancelQueued": case "focusMessage": case "respond": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":

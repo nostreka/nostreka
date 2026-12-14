@@ -228,11 +228,11 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const host = pool.hosts.get(environmentId);
     const call = (name, data) => app.call(id, name, data);
     if (contactOnly) {
-      if (!["send", "stop", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
+      if (!["send", "stop", "cancelQueued", "focusMessage", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
       if (method === "send") {
-        const { text, files = [], point, targetRunId, queue } = params;
+        const { text, files = [], point, reply, quote, source, targetRunId, queue } = params;
         if (!Array.isArray(files)) fail(400, "Invalid attachments.");
-        params = { text, files: files.map(upload), point, targetRunId, queue };
+        params = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
       }
       if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
     }
@@ -271,7 +271,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
-      case "reference": case "respond": case "stop": case "older": case "workDetail": case "previewFile":
+      case "reference": case "respond": case "stop": case "cancelQueued": case "focusMessage": case "older": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":

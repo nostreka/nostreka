@@ -77,6 +77,7 @@ export function followContact(home, spaceId, focusId, update, denied) {
   let controller, first, hasOlder;
   function stop() { controller?.abort(); }
   async function watch(through, older = false) {
+    let target = !older && through;
     stop();
     controller = new AbortController();
     const { signal } = controller;
@@ -88,6 +89,11 @@ export function followContact(home, spaceId, focusId, update, denied) {
         after = page.version;
         if (!page.messages) continue;
         first = page.messages[0]?.id;
+        if (target) {
+          if (page.messages.some(row => row.id === target)) page.focusId = target;
+          else page.error = "The linked message is no longer available.";
+          target = undefined;
+        }
         hasOlder = page.hasOlder;
         through = first;
         older = false;

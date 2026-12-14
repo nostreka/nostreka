@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git libatomic1 python3 && rm -rf /var/lib/apt/lists/*
+
+# The release archive already contains Node, the SDK and the engine.
+ARG AI_SHA256
+RUN --mount=type=bind,source=nostreka-ai-linux-x64.tar.gz,target=/tmp/ai.tar.gz \
+    test "$(dpkg --print-architecture)" = amd64 && \
+    test "$(sha256sum /tmp/ai.tar.gz)" = "$AI_SHA256  /tmp/ai.tar.gz" && \
+    tar -xzf /tmp/ai.tar.gz --no-same-owner -C /opt && \
+    test "$(cat /opt/nostreka-ai/platform)" = linux-x64 && \
+    install -d -o 1000 -g 1000 -m 700 /data && \
+    install -d -o 1000 -g 1000 /work
+
+ENV HOME=/data NOSTREKA_HOME=/data/host CODEX_HOME=/data/.codex \
+    PATH=/opt/nostreka-ai:/opt/provider/bin:$PATH
+USER 1000:1000
+WORKDIR /work
+ENTRYPOINT ["/opt/nostreka-ai/nostreka-ai"]
+CMD ["--help"]

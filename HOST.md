@@ -185,6 +185,20 @@ Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the ho
 
 Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Each home keeps its installation key in the private database. Keep that database when replacing a session for the same person on the same host.
 
+### Operator-managed container on Linux x64
+
+Put the verified release archive `nostreka-ai-linux-x64.tar.gz` in `build/archives/`. Replace `EXPECTED_SHA256` with its digest from the verified release manifest.
+
+```sh
+docker build --platform linux/amd64 -f Dockerfile.ai --build-arg AI_SHA256=EXPECTED_SHA256 -t nostreka-ai:local build/archives
+docker run --rm --init --read-only --tmpfs /tmp --mount type=volume,source=nostreka-ai-data,target=/data \
+  nostreka-ai:local serve --tet-only /work
+```
+
+The entry point is the same `nostreka-ai` CLI. Choose the appropriate `serve` command above. Keep one writer per volume. Persist `/data` (home, host state and provider settings) and mount work directories separately for agents. The process runs as UID/GID 1000. Allow writes to the state and temporary directories. The operator manages startup and image replacement after work finishes. Skip `setup` and `update` inside the container.
+
+Supply provider tools separately, for example a read-only mount with `/opt/provider/bin/codex`. For a custom proxy, configure `/data/.codex/config.toml` and `/data/host/userdata/settings.json` as below. Use an address reachable from the container. Loopback refers to the container itself. Inject credentials at runtime only. The local launcher clears `SESZAT_*`, `T3CODE_*` and `VITE_DEV_SERVER_URL`. Use a separate variable for Codex’s `env_key`. The text generator needs its own protected settings. Environment variables can be visible to child processes and the container operator.
+
 ### Tet as a personal assistant
 
 The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.

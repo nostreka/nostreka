@@ -44,7 +44,7 @@ export function serveRemote(channel, { host, tet }) {
   if (host) {
     const { environmentId, name, auth, person } = host;
     if (!environmentId || !name || auth?.type !== "bearer" || !auth.token) throw new Error("Missing host grant.");
-    target = endpoint(host.url);
+    target = endpoint(host.url, host.local);
     token = auth.token;
     hello = { host: { environmentId, name, person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {

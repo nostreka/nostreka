@@ -38,7 +38,7 @@ const words = ("amber apple arch arrow ash atlas autumn bay beach bell bird bloo
   "gold grape hill ice iris jade lake leaf light lime maple mist moon moss night oak " +
   "ocean olive orange peach pearl pine plum rain reed river rock rose snow star sun wave").split(" ");
 
-function phrase(id) {
+export function phrase(id) {
   const bytes = decode(id);
   const number = ((bytes[4] << 8) | bytes[5]).toString().padStart(5, "0");
   return [...Array.from(bytes.slice(0, 4), b => words[b & 63]), number].join(" ");

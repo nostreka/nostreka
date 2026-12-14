@@ -152,9 +152,10 @@ function titleHit(host, shell) {
 }
 
 export function createMemory({ lib, hosts, home }) {
+  const unavailable = 'Tet cannot answer from memory right now. Use Search history or check access to the home host’s text generator.';
   function requireGeneration() {
     if (home.config?.environment?.capabilities?.ephemeralGeneration !== true) {
-      fail('This host cannot answer memory questions. Use Search history instead.', 503);
+      fail(unavailable, 503);
     }
   }
 
@@ -334,7 +335,7 @@ export function createMemory({ lib, hosts, home }) {
         return result;
       } catch {
         signal?.throwIfAborted();
-        fail('Temporary memory search is unavailable.', 503);
+        fail(unavailable, 503);
       }
     }
     const { output } = await run(`${plan}\n${JSON.stringify({ question })}`, querySchema);

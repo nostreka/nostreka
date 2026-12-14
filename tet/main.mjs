@@ -17,6 +17,15 @@ async function main(path) {
   if (bind !== "127.0.0.1" && (socket || bind !== "0.0.0.0")) {
     fail(400, "Use a private socket, loopback or a private HTTPS proxy for Tet.");
   }
+  const addresses = [socket ? { path: socket } : { port, host: bind }];
+  const listen = process.env.NOSTREKA_TET_LISTEN;
+  if (listen !== undefined) {
+    const match = /^(127\.0\.0\.1|0\.0\.0\.0):([1-9]\d{0,4})$/.exec(listen);
+    if (!socket || config.tetOnly !== true || !match || Number(match[2]) > 65535) {
+      fail(400, "NOSTREKA_TET_LISTEN requires --tet-only and a private listener address.");
+    }
+    addresses.push({ host: match[1], port: Number(match[2]) });
+  }
   const grants = devices.map(key => grantDigest(config, "Bearer " + key));
   let revision = randomUUID();
   const waiting = new Set();
@@ -24,17 +33,27 @@ async function main(path) {
     revision = randomUUID();
     for (const resolve of waiting) resolve();
   }
-  async function changes(after, signal) {
+  async function changes(after, signal, timeout = 25000) {
     if (after !== revision) return;
     let wake;
     const event = new Promise(resolve => { wake = resolve; waiting.add(resolve); });
     const timer = new AbortController();
     try {
-      await Promise.race([event, delay(25000, undefined, { signal: AbortSignal.any([signal, timer.signal]) })]);
+      await Promise.race([event, delay(timeout, undefined, { signal: AbortSignal.any([signal, timer.signal]) })]);
     } finally {
       waiting.delete(wake);
       timer.abort();
     }
+  }
+
+  async function call(method, spaceId, params, signal) {
+    if (method === "changes") return changes(params.after, signal);
+    const before = revision;
+    const value = await home.call(method, spaceId, params, signal);
+    if (method !== "contact" || value.ref !== null || params.after !== value.version) return value;
+    await changes(before, signal, 20000);
+    if (revision === before) return { version: value.version };
+    return home.call(method, spaceId, params, signal);
   }
 
   const database = join(dirname(path), "tet.sqlite");
@@ -45,9 +64,7 @@ async function main(path) {
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
       async request({ method, spaceId, params = {} }, signal) {
         try {
-          let value;
-          if (method === "changes") await changes(params.after, signal);
-          else value = await home.call(method, spaceId, params, signal);
+          const value = await call(method, spaceId, params, signal);
           return { status: 200, data: { value, revision } };
         } catch (error) {
           const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
@@ -58,7 +75,7 @@ async function main(path) {
   }
   const home = createHome(database, config, changed);
   const connectGrants = config.connect === true ? openDevices(path) : null;
-  const server = createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, async (request, response) => {
+  async function handle(request, response) {
     if (request.method === "GET" && request.url === "/healthz") {
       response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       return response.end('{"ok":true}');
@@ -105,9 +122,7 @@ async function main(path) {
       }
       const { method, spaceId = "personal", params = {} } = JSON.parse(Buffer.concat(chunks).toString());
       if (revoked()) return;
-      let value;
-      if (method === "changes") await changes(params.after, signal);
-      else value = await home.call(method, spaceId, params, signal);
+      const value = await call(method, spaceId, params, signal);
       if (!revoked()) response.end(JSON.stringify({ value, revision }));
     } catch (error) {
       // Upstream errors can include prompts or signed URLs. Only send our own errors.
@@ -118,13 +133,16 @@ async function main(path) {
     } finally {
       clearInterval(timer);
     }
-  });
-  server.listen(socket ? { path: socket } : { port, host: bind });
-  await once(server, "listening");
+  }
+  const servers = addresses.map(address =>
+    createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, handle).listen(address));
+  await Promise.all(servers.map(server => once(server, "listening")));
   home.start();
   async function close() {
-    server.close();
-    server.closeAllConnections();
+    for (const server of servers) {
+      server.close();
+      server.closeAllConnections();
+    }
     changed();
     await home.close();
     connectGrants?.close();

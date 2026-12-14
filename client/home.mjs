@@ -31,7 +31,7 @@ export function connectHome(spec, onChange) {
   const stopped = new AbortController();
 
   async function request(method, spaceId, params, signal) {
-    const deadline = AbortSignal.timeout(method === "changes" ? 35000 : 180000);
+    const deadline = AbortSignal.timeout(method === "changes" || method === "contact" ? 35000 : 180000);
     const combined = AbortSignal.any([stopped.signal, deadline, ...(signal ? [signal] : [])]);
     const { status, data } = await post({ method, spaceId, params }, combined);
     if (status !== 200) fail(status, data.error || "Tet is unavailable.");
@@ -69,4 +69,42 @@ export function connectHome(spec, onChange) {
     },
     close: () => stopped.abort(),
   };
+}
+
+// A Tet grant covers one contact per Space. Poll that contact even before
+// its first message, without opening a session on the home's engine.
+export function followContact(home, spaceId, focusId, update, denied) {
+  let controller, first, hasOlder;
+  function stop() { controller?.abort(); }
+  async function watch(through, older = false) {
+    stop();
+    controller = new AbortController();
+    const { signal } = controller;
+    let after;
+    while (!signal.aborted) {
+      try {
+        const page = await home.call("contact", spaceId, { after, through, older }, signal);
+        if (signal.aborted) return;
+        after = page.version;
+        if (!page.messages) continue;
+        first = page.messages[0]?.id;
+        hasOlder = page.hasOlder;
+        through = first;
+        older = false;
+        update(page);
+      } catch (error) {
+        if (signal.aborted) return;
+        if ([401, 403, 404].includes(error.status)) return denied();
+        update(null);
+        after = undefined;
+        await delay(3500, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+  void watch(focusId);
+  return { stop, focus: id => void watch(id), older() {
+    if (!hasOlder || !first) return false;
+    void watch(first, true);
+    return true;
+  } };
 }

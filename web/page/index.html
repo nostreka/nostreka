@@ -23,13 +23,17 @@
     </div>
   </section>
   <div id="desk" hidden>
-    <div id="mobile" class="row"></div>
-    <aside id="side" aria-label="Conversations">
-      <div class="brand"><img src="/nostreka.svg" alt="" width="26" height="26">Nostreka AI</div>
-      <div id="shortcuts"></div>
-      <input id="filter" type="search" aria-label="Find a conversation" placeholder="Find a conversation" autocomplete="off">
-      <div id="recent" role="navigation" aria-label="Recent conversations"></div>
-      <div id="session" class="row"></div>
+    <aside id="side" aria-label="Nostreka AI">
+      <div id="shelf">
+        <div class="brand"><img src="/nostreka.svg" alt="" width="26" height="26">Nostreka AI</div>
+        <label id="search">
+          <input id="filter" type="search" aria-label="Search thread titles" placeholder="Search" autocomplete="off">
+          <kbd></kbd>
+        </label>
+        <div id="recent" role="navigation" aria-label="Threads"></div>
+        <div id="session" class="row"></div>
+      </div>
+      <nav id="shortcuts" aria-label="Navigation"></nav>
     </aside>
     <button id="outside" aria-label="Close conversation list"></button>
     <main></main>

@@ -39,6 +39,10 @@ function listen(home, external) {
 }
 
 async function begin(home, name, origin, hostOnly, target = {}) {
+  if (!target.owner) {
+    const { requireWorkHost } = await import("../shared/host-grant.mjs");
+    await requireWorkHost(target.home ?? home);
+  }
   const file = target.file ?? bindingPath(home);
   const previous = binding(file);
   if (previous) {

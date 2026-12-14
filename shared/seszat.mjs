@@ -327,6 +327,7 @@ async function automaticModel(host, projectId, signal) {
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
+  applicationAgentId,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
@@ -338,12 +339,20 @@ export async function send(host, ref, message, {
   const { threads } = host.client;
   if (create) {
     if (delivery === "steer") fail(409, "This run ended. Your draft is still here.");
-    if (automatic) modelSelection = await automaticModel(host, projectId, signal);
+    // Application agents use the person's host policy. Never select a
+    // different provider from the client catalog for a missing route.
+    if (applicationAgentId) {
+      if (!host.config?.environment.capabilities.threadModelRouting) {
+        fail(503, "Automatic model selection is unavailable on this host. Your draft is still here.");
+      }
+      modelSelection = undefined;
+    } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
     else await checkReplyBudget(host, { projectId, modelSelection, signal });
     check();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
       modelSelection,
+      ...(applicationAgentId && { applicationAgentId }),
       initialMessage: { ...message, messageId },
     });
   }

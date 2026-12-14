@@ -13,6 +13,24 @@ const cli = fileURLToPath(import.meta.resolve("@seszat/server/dist/bin.mjs"));
 const run = promisify(execFile);
 const scopes = ["orchestration:read", "orchestration:operate"];
 
+// A dedicated home exposes Tet only, including when a caller selected the
+// underlying directory as an existing Seszat installation.
+export async function requireWorkHost(home) {
+  for (const file of ["service.json", "userdata/secrets/tet/config.json"]) {
+    let state;
+    try {
+      state = await readFile(join(home, file), "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    try {
+      if (!JSON.parse(state).tetOnly) return;
+    } catch { /* Do not quote the private launcher state. */ }
+    throw new Error("This host serves Tet only. Pair the Tet contact instead.");
+  }
+}
+
 async function auth(home, group, action, ...args) {
   const json = action !== "revoke";
   try {
@@ -47,11 +65,12 @@ export function runtimeOrigin({ origin, port }) {
   return origin;
 }
 
-async function host(home, tag) {
+async function host(home, tag, revoking = false) {
   if (!isAbsolute(home) || typeof tag !== "string" || !/^[0-9a-f]{32}$/.test(tag)) {
     throw new Error("Expected an absolute operator home and random device tag.");
   }
   const dir = join(home, "userdata");
+  if (!revoking) await requireWorkHost(home);
   for (const path of [home, dir]) {
     const info = await lstat(path);
     if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022)) {
@@ -200,7 +219,7 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
 }
 
 export async function revoke({ home, tag }) {
-  const { label } = await host(home, tag);
+  const { label } = await host(home, tag, true);
   // Spend unredeemed offers first, then look for sessions. The server persists
   // the grant label over the exchanging client's label and across restarts.
   for (const link of await auth(home, "pairing", "list")) {

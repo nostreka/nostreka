@@ -12,19 +12,15 @@ export function availableMode(model, effort) {
   return !!model?.available && (model.efforts?.length ? model.efforts.some(o => o.id === effort) : effort === undefined);
 }
 
-function modesFor(rows, catalog, preferred, saved) {
-  const fallback = catalog[rows.findIndex(row => matches(row, preferred))];
-  const astra = catalog.filter((model, i) => rows[i].entry.slug === "gpt-6.3-astra" && model.driver === "codex");
+function modesFor(catalog, preferred, saved) {
   return Object.entries(levels).map(([name, level]) => {
     const custom = saved?.[name];
     if (custom) {
       const model = catalog.find(m => m.id === custom.id);
       return { name, id: custom.id, effort: custom.effort, custom: true, available: availableMode(model, custom.effort) };
     }
-    let model = astra.find(m => availableMode(m, level));
-    if (!model && (name === "Normal" || availableMode(fallback, level))) model = fallback;
-    const effort = model && !model.efforts?.length ? undefined : level;
-    return { name, id: model?.id, effort, available: availableMode(model, effort) };
+    const effort = name === "Normal" && !preferred?.efforts?.length ? undefined : level;
+    return { name, id: preferred?.id, effort, available: availableMode(preferred, effort) };
   });
 }
 
@@ -62,16 +58,22 @@ export function picker(host, { projectId, runtimeMode, inherited, choice, creati
       effortId: effort && key(effort.id), efforts: effort?.options,
       providerId: key(instanceId), driver: drivers.has(driver) ? driver : undefined };
   });
+  // A second instance can offer the same model through a different account.
+  // Count configured providers before filtering out failed or offline routes.
+  const enabled = host.config.providers.filter(p => p.enabled && p.installed);
+  const initial = creating ? preferred : inherited;
+  const selectedIndex = initial ? rows.findIndex(row => matches(row, initial)) :
+    creating && enabled.length === 1 ? rows.findIndex(row => row.preferred) : -1;
   const view = { modelOptions, modelId: choice?.id || "", currentModel: null, modelRequired: true,
-    chatModes: modesFor(rows, modelOptions, preferred, chatModes) };
-  let base = creating ? preferred : inherited;
+    chatModes: modesFor(modelOptions, modelOptions[selectedIndex], chatModes) };
+  let base = initial;
   if (creating) {
     const normal = modeChoice(view, "Normal");
     if (normal) {
       const row = rows[modelOptions.findIndex(o => o.id === normal.id)];
-      const defaults = matches(row, preferred) && validOptions(row.entry, preferred) ? preferred :
+      const defaults = matches(row, preferred) ? preferred :
         { instanceId: row.provider.instanceId, model: row.entry.slug };
-      base = applyOptions(row.entry, defaults, normal.options);
+      base = validOptions(row.entry, defaults) ? applyOptions(row.entry, defaults, normal.options) : defaults;
     } else if (chatModes?.Normal) {
       // A saved assignment can disappear when changing project or host catalog.
       base = undefined;

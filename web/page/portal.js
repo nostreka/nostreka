@@ -60,103 +60,86 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const exit = () => button("Sign out", leave);
   const retry = () => button("Try again", () => location.reload(), "primary");
 
+  function grants(service) {
+    return [...hosts.values()].filter(h => h.route.service === service);
+  }
+
   function navigation() {
+    const executors = grants("host");
+    const homes = grants("tet");
+    const home = homes.length === 1 && homes[0].nav ? homes[0] : null;
+    const homeId = home?.nav.homeId;
+    const contacts = home?.nav.contacts ?? [];
+    const linked = new Set(contacts.map(c => c.ref.threadId));
     const environments = [], threads = [];
-    const homes = [];
-    for (const host of hosts.values()) {
-      if (!host.nav || host.route.service !== "host") continue;
+    for (const host of executors) {
+      if (!host.nav) continue;
       for (const row of host.nav.environments) {
         environments.push(host.request ? row : { ...row, ready: false });
       }
-      threads.push(...host.nav.threads);
-      if (host.request && host.tet && host.nav.home) homes.push(host);
+      threads.push(...host.nav.threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)));
     }
-    for (const home of hosts.values()) {
-      if (home.route.service !== "tet" || !home.request || !home.nav) continue;
-      if ([...hosts.values()].some(h => h.route.id === home.nav.hostRoute && h.request &&
-          h.nav?.environments?.some(e => e.ready && e.environmentId === home.nav.homeId))) homes.push(home);
-    }
-    const home = homes.length === 1 ? homes[0] : null;
-    const split = home?.route.service === "tet" ? home.route.host : undefined;
-    const homeId = home?.nav?.homeId;
-    const linked = split && new Set(home.nav.contacts.map(c => c.threadId));
-    return { environments, home: !!home, homeId, split, unread: home?.nav?.unread,
-      threads: linked ? threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)) : threads };
+    return { environments, threads, home: !!home, homeId, contacts, split: home?.route.host, unread: home?.nav.unread,
+      defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
+  }
+
+  function executor(environmentId) {
+    const matches = grants("host").filter(h => h.nav?.environments.some(e => e.environmentId === environmentId));
+    if (matches.length !== 1) throw failure(403, "Host access is unavailable.");
+    if (!matches[0].request) throw offline();
+    return matches[0];
   }
 
   function target(route) {
     const nav = navigation();
-    const home = route.mode === "tet" || route.mode === "spaces" || route.originRef;
-    if (home && (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
-        (route.contact && route.contact !== nav.split) || (nav.split && (route.mode !== "tet" || route.originRef)))) {
-      throw failure(503, "Tet’s home is offline.");
+    if (route.mode === "spaces" || (route.originRef && (route.mode !== "tet" || route.originRef.source !== "tet"))) {
+      throw failure(403, "Only the Tet contact is available.");
     }
-    if (home && nav.split) route.contact = nav.split;
-    route.environmentId ??= home ? nav.homeId : nav.environments.find(row => row.ready)?.environmentId;
-    const matches = [...hosts.values()].filter(h => h.nav?.environments?.some(e => e.environmentId === route.environmentId));
-    const host = matches[0];
-    if (matches.length !== 1 || !host.request || (route.operator && route.operator !== host.route.host)) throw offline();
+    if (route.mode === "tet") {
+      if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
+          (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
+      route.environmentId = nav.homeId;
+      route.contact = route.operator = nav.split;
+      return;
+    }
+    route.environmentId ??= nav.defaultEnvironmentId;
+    if (!route.environmentId) throw offline();
+    const host = executor(route.environmentId);
+    if (route.operator && route.operator !== host.route.host) throw offline();
     route.operator = host.route.host;
   }
 
   async function post(action, data, signal) {
     const { operator, contact, ...body } = data;
-    let view = views.get(data.id);
-    const host = action === "open" ? hosts.get(operator) : view?.host;
+    const view = views.get(data.id);
+    const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
-    const home = action === "open" ? hosts.get(contact) : view?.home;
-    const spaceId = view?.spaceId ?? body.spaceId ?? "personal";
-    if (home || contact) {
-      if (!home?.request || home.nav?.hostRoute !== host.route.id) throw ended();
-      if (action === "open") {
-        body.mode = "thread";
-        // Space assignments live on the home. The host opens only the live thread.
-        delete body.spaceId;
-        body.threadId = home.nav.contacts.find(c => c.spaceId === spaceId)?.threadId;
-      }
-      if (action === "call" && data.method === "send") {
-        if (data.params.targetRunId !== undefined && data.params.targetRunId !== view.steerRunId) {
-          throw failure(409, "This run ended. Your draft is still here.");
-        }
-        const { point, ...params } = data.params;
-        const preview = point && await host.request("call", { id: view.id, method: "feedback",
-          params: { point, version: view.version } }, signal);
-        if (views.get(data.id) !== view) throw ended();
-        const value = await home.request("call", { method: "send", params: { ...params, preview, spaceId,
-          commandId: crypto.randomUUID() } }, signal);
-        if (value.environmentId !== home.nav?.homeId || views.get(data.id) !== view) throw ended();
-        if (!view.threadId) {
-          home.nav.contacts = home.nav.contacts.filter(c => c.spaceId !== spaceId);
-          home.nav.contacts.push({ spaceId, threadId: value.threadId });
-          // Closing the empty view wakes its observer to read the new thread.
-          void host.request("close", { id: view.id }).catch(() => {});
-        }
-        return { value };
-      }
-    }
     if (view) body.id = view.id;
     if (action === "close") views.delete(data.id);
     const request = host.request;
+    const ref = action === "call" && body.method === "reference" && body.params.ref;
+    const link = ref?.source === "seszat" && ref.fileId === undefined;
     let value;
     try {
-      value = await request(action, body, signal);
+      // Old links retain the original Seszat IDs. The home checks only its contact and archive.
+      if (!link || host.route.service === "tet") value = await request(action, body, signal);
     } catch (error) {
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
-      throw error;
+      if (!link || error.status !== 404) throw error;
     }
-    if (host.request !== request || (home && !home.request)) throw ended();
+    if (link && !value) {
+      if (views.get(data.id) !== view) throw ended();
+      const owner = executor(ref.environmentId);
+      const resolve = owner.request;
+      value = await resolve("resolve", { ref }, signal);
+      if (owner.request !== resolve) throw ended();
+    }
+    if (link && views.get(data.id) !== view) throw ended();
+    if (host.request !== request) throw ended();
     if (action === "open") {
       const id = crypto.randomUUID();
-      view = { host, id: value.id, home, spaceId, threadId: body.threadId };
-      views.set(id, view);
+      views.set(id, { host, id: value.id });
       value.id = id;
-    }
-    if (home && (action === "open" || action === "poll") && value.state) {
-      view.steerRunId = value.state.steerRunId;
-      view.version = value.version;
-      Object.assign(value.state, { mode: "tet", title: "Tet", spaceId, spaces: home.nav.spaces,
-        readOnly: value.state.readOnly || !home.nav.spaces.some(s => s.id === spaceId && !s.archived),
-        modelRequired: false, currentModel: null });
     }
     if ((action === "open" || action === "poll") && value.navigation) {
       host.nav = value.navigation;
@@ -177,33 +160,34 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     if (active()) return renderNav(nav);
     if (opening) return;
-    const available = nav.environments.find(row => row.ready);
-    if (available) {
-      // The separate home cannot connect until its host session is verified.
-      // Give it a chance to open first, without blocking other computers.
-      if (!nav.home && !saved.operator && waitForHome !== null && [...hosts.values()].some(h => h.tet)) {
+    if (nav.home || nav.environments.some(row => row.ready)) {
+      if (!nav.home && !saved.operator && waitForHome !== null && grants("tet").length) {
         waitForHome ??= setTimeout(() => { waitForHome = null; refresh(); }, 2000);
         return;
       }
-      const route = saved.operator ? saved : nav.home ? { mode: "tet" } : { environmentId: available.environmentId };
-      opening = open(route).catch(error => {
+      const initial = nav.home ? { mode: "tet" } : {};
+      opening = open(saved.operator ? saved : initial).catch(() => {
         if (signal.aborted || active()) return;
-        if ([403, 404].includes(error.status)) saved = {};
         gate("Conversation unavailable", "We’ll keep trying. Your draft stays on this device.",
-          button("Open available conversations", () => open({ environmentId: available.environmentId }), "primary"), exit());
+          button("Open available conversations", () => { saved = {}; refresh(); }, "primary"), exit());
       }).finally(() => { opening = null; });
-    } else if ([...hosts.values()].some(h => h.route.service === "host")) {
+    } else if (hosts.size) {
       gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
     } else {
-      gate("No access yet", "On a trusted device, open Connected computers and give this browser access to a host.", exit());
+      gate("No access yet", "Give this browser access to Tet or a host in Connected computers or your manager terminal.", exit());
     }
   }
 
+  function selected(host) {
+    const route = active()?.route;
+    return route?.operator === host.route.host && (route.mode === "tet" ? "tet" : "host") === host.route.service;
+  }
+
   function revoke(host) {
-    if (hosts.get(host.route.host) !== host) return;
-    hosts.delete(host.route.host);
+    if (hosts.get(host.route.id) !== host) return;
+    hosts.delete(host.route.id);
     host.channel?.close();
-    if (active()?.route.operator === host.route.host || active()?.route.contact === host.route.host) {
+    if (selected(host)) {
       saved = {};
       resetView();
     }
@@ -218,9 +202,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const nav = await request("navigation", {});
       if (request !== host.request) return;
       host.nav = nav;
-      if (host.route.service === "host") {
-        for (const home of hosts.values()) if (home.route.service === "tet" && !home.channel) connect(home);
-      }
       refresh();
     } catch (error) {
       if (error.status === 401 || error.status === 403) revoke(host);
@@ -237,10 +218,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         host.channel = host.request = null;
         if (host.route.service === "tet") host.nav = null;
         for (const [id, view] of views) {
-          if (view.host === host || view.home === host) views.delete(id);
-          if (view.home === host) void view.host.request?.("close", { id: view.id }).catch(() => {});
+          if (view.host === host) views.delete(id);
         }
-        if (signal.aborted || !hosts.has(host.route.host)) return;
+        if (signal.aborted || !hosts.has(host.route.id)) return;
         if (code === 4003) revoke(host);
         else if (code === 4009 && !active()) {
           gate("Already open", "Close the other tab to continue here.", retry(), exit());
@@ -250,18 +230,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function sync(routes) {
-    const granted = routes.filter(r => r.service === "host" ||
-      (r.service === "tet" && !routes.some(h => h.service === "host" && h.host === r.host)));
-    const tet = id => routes.find(r => r.service === "tet" && r.host === id)?.id;
+    const granted = routes.filter(r => r.service === "host" || r.service === "tet");
     for (const host of hosts.values()) {
-      if (!granted.some(r => r.id === host.route.id) || host.tet !== tet(host.route.host)) revoke(host);
+      if (!granted.some(r => r.id === host.route.id)) revoke(host);
     }
     for (const route of granted) {
-      const host = hosts.get(route.host) ?? { route, tet: tet(route.host) };
-      hosts.set(route.host, host);
-      if (!host.channel) {
-        if (route.service === "host" || [...hosts.values()].some(h => h.request && h.nav?.environments)) connect(host);
-      } else if (active()?.route.operator !== route.host) void readNavigation(host);
+      const host = hosts.get(route.id) ?? { route };
+      hosts.set(route.id, host);
+      if (!host.channel) connect(host);
+      else if (!selected(host)) void readNavigation(host);
     }
     refresh();
   }
@@ -276,9 +253,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       } else {
         const first = status.status === "first";
         gate(first ? "Set up a trusted device first" : "Approve this browser",
-          first ? "Sign in to Nostreka on your computer, then return here." :
-            "On a trusted device, open Connected computers. Compare this phrase before approving the browser.",
-          el("div", "command", el("code", "", client.signIn.phrase)),
+          first ? "Use Connected computers in Nostreka or run the command below in a private owner terminal outside the work host account." :
+            "Compare these words and digits in Connected computers or your manager terminal before approving this browser.",
+          el("div", "command", el("code", "", first
+            ? "nostreka-ai connect manage --origin " + location.origin : client.signIn.phrase)),
           el("small", "", "Waiting for approval…"), exit());
       }
     } catch (error) {
@@ -337,5 +315,5 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       gate("Couldn’t open Nostreka AI", "Check your connection and allow website data, then sign in again.", retry(), exit());
     }
   }
-  return { start, post, target, leave, unavailable };
+  return { start, post, target, leave, unavailable, navigation };
 }

@@ -128,7 +128,7 @@ class LocalHost:
 
     def save(self):
         write_state(self.state, {"port": self.port, "pid": self.pid, "secret": self.secret,
-                                 "hostOnly": self.host_only})
+                                 "hostOnly": self.host_only, "tetOnly": self.tet_only})
 
     def shutdown(self):
         terminate(self.process)
@@ -194,13 +194,21 @@ class LocalHost:
             raise RuntimeError("Unexpected local environment")
         return {"origin": origin, "environmentId": identity}
 
-    def ensure(self, mode, host_only):
+    def ensure(self, mode, host_only, tet_only):
         try:
             config = json.loads(self.state.read_text())
         except (FileNotFoundError, ValueError):
             config = {}
         if not isinstance(config, dict):
             config = {}
+        # A previous execution host may already have outstanding grants. Never
+        # repurpose it, or attach a browser to a private engine as a worker.
+        if not config and (self.home / "userdata/environment-id").exists():
+            saved = self.tet_folder / "config.json"
+            config["tetOnly"] = saved.exists() and json.loads(saved.read_text()).get("tetOnly", False)
+        if config and config.get("tetOnly", False) is not tet_only:
+            raise RuntimeError("Use the original host role or a separate data directory for --tet-only")
+        self.tet_only = tet_only
         self.port = config.get("port")
         self.host_only = config.get("hostOnly", False)
         valid_port = type(self.port) is int and 0 < self.port <= 65535
@@ -473,7 +481,10 @@ class LocalTet:
                 }])
             config["hosts"][0].update(url=self.host["origin"], personal=True)
             self.service.check_tet_grant(config)
-            config.update(connect=True, connectFile=str(self.folder.parent / "connect.json"),
+            # A private engine pairs only the contact, like a standalone home.
+            if not self.service.tet_only:
+                config["connectFile"] = str(self.folder.parent / "connect.json")
+            config.update(connect=True, tetOnly=self.service.tet_only,
                           socket=self.socket_path(), hostPid=self.service.pid, pid=None)
             write_state(self.config, config)
             child = subprocess.Popen([root / "node", root / "tet/main.mjs", self.config],
@@ -525,6 +536,9 @@ def main():
     host_only = mode in (None, "--headless", "--attach") and args[:1] == ["--host-only"]
     if host_only:
         args.pop(0)
+    tet_only = headless and not host_only and args[:1] == ["--tet-only"]
+    if tet_only:
+        args.pop(0)
     if mode == "--tet":
         tet_lock = int(args.pop(0))
     elif not headless and not all(client_pipe(fd, attach_only) for fd in (0, 1)):
@@ -558,6 +572,7 @@ def main():
     if mode == "--tet":
         state = json.loads(service.state.read_text())
         service.pid, service.port, service.secret = state["pid"], state["port"], state["secret"]
+        service.tet_only = state.get("tetOnly", False)
         with process_exit(service.pid) as pidfd:
             with closing(service.connect()) as connection:
                 verify(connection, service.secret)
@@ -572,8 +587,8 @@ def main():
                 "sidebarAutoSettleAfterDays": None,
                 "sidebarAutoSettleOnMerge": False,
             }))
-        host = service.ensure(mode, host_only)
-        if mode in (None, "--headless") and (home / "userdata/secrets/connect.json").is_file():
+        host = service.ensure(mode, host_only, tet_only)
+        if not tet_only and mode in (None, "--headless") and (home / "userdata/secrets/connect.json").is_file():
             root = binary.parent
             subprocess.Popen([root / "node", root / "connect/listener.mjs", home],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

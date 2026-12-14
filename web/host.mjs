@@ -50,8 +50,9 @@ export function upload({ name, mime, base64, path }) {
 }
 
 export function connect({ hosts, tet }, authorized, disconnected) {
-  if (!Array.isArray(hosts) || !hosts.length || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
-      (tet && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
+  const contactOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
+  if (!Array.isArray(hosts) || (!contactOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
+      (tet && !contactOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
     throw new Error("Assign unique hosts and include Tet's home.");
   }
   const views = new Map();
@@ -65,7 +66,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const { environmentId, name, url, auth, person, local } of hosts) {
       pool.register({ environmentId, name, url, auth, person, personal: !person, local });
     }
-    if (tet) app.setHome(tet);
+    if (tet) app.setHome(contactOnly ? { ...tet, contactOnly: true } : tet);
   } catch {
     closeAll();
     throw new Error("Check the web host assignments and Tet connection.");
@@ -102,6 +103,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   function navigation() {
     const threads = [];
     const environments = [];
+    if (contactOnly) return { environments, threads, home: true, homeId: primary, unread,
+      contacts: (catalog?.contacts || []).map(({ spaceId, ref }) => ({ spaceId, ref })) };
     const history = pool.hosts.get(primary)?.denied ? [] : catalog?.history ?? [];
     for (const host of pool.hosts.values()) {
       if (host.denied) continue;
@@ -129,7 +132,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         waiting: live?.pendingRuntimeRequest, running: live && busy(live), spaceId: row.spaceId, archived: true });
     }
     const home = !!catalog && !pool.hosts.get(primary)?.denied;
-    return { environments, threads, home, homeId: home ? primary : undefined, unread };
+    return { environments, threads, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary, unread };
   }
   function check(v) {
     if (!authorized(v.client)) {
@@ -146,12 +149,16 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
     focusId, section, projectId, choice, chatModes }) {
+    if (!authorized(client)) fail(401, "Access ended.");
+    if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
+        (environmentId && environmentId !== primary))) {
+      fail(403, "Only the Tet contact is available.");
+    }
     if (mode !== "thread" || originRef) environmentId = primary;
-    if (!environmentId) environmentId = !pool.hosts.get(primary)?.denied ? primary :
-      [...pool.hosts.values()].find(host => !host.denied)?.environmentId;
+    environmentId ??= primary;
     const host = pool.hosts.get(environmentId);
-    if (!host || host.denied) fail(403, "Host access ended.");
-    if (!host.ready && (threadId || projectId)) fail(503, "This host is offline.");
+    if (!contactOnly && (!host || host.denied)) fail(403, "Host access ended.");
+    if (!host?.ready && (threadId || projectId)) fail(503, "This host is offline.");
     if (!["thread", "tet", "spaces"].includes(mode) ||
         (threadId && !host.threads.has(threadId)) ||
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
@@ -165,7 +172,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       originRef = catalog?.history.find(row => row.live?.environmentId === environmentId &&
         row.live.threadId === threadId)?.ref;
     }
-    if (mode !== "thread" && !catalog) fail(503, "Tet is offline.");
+    if (mode !== "thread" && !catalog && !contactOnly) fail(503, "Tet is offline.");
     if (originRef?.source === "tet" && mode !== "tet") fail(400, "Open this conversation with Tet.");
     if (originRef && !catalog) fail(503, "History is offline.");
     if (views.size >= 64) fail(429, "Close an unused page first.");
@@ -209,6 +216,15 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, data) => app.call(id, name, data);
+    if (contactOnly) {
+      if (!["send", "stop", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
+      if (method === "send") {
+        const { text, files = [], point, targetRunId } = params;
+        if (!Array.isArray(files)) fail(400, "Invalid attachments.");
+        params = { text, files: files.map(upload), point, targetRunId };
+      }
+      if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
+    }
     switch (method) {
       case "feedback": {
         if (!host?.ready || readOnly || params.version !== v.version) fail(409, "Check the preview again.");
@@ -233,7 +249,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { ref } = params;
         const target = await call("reference", { ref });
         check(v);
-        return app.file({ ref, spaceId: target.spaceId });
+        return app.file({ ref: target.ref, spaceId: target.spaceId });
       }
       case "openSaved":
         return app.file({ item: { id: params.id, versionId: params.versionId }, spaceId });
@@ -245,7 +261,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         return { threadId, environmentId };
       }
       case "reference": case "respond": case "stop": case "older": case "workDetail": case "previewFile":
-      case "chooseModel": case "react": case "search": case "library": case "startWork":
+      case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
@@ -262,7 +278,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const id of [...pool.hosts.keys()]) pool.detach(id);
   }
   return {
-    open, request, navigation,
+    open, request, navigation, resolve: app.resolve,
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

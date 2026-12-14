@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { call } from "./bridge.js";
 
+const pl = /^pl\b|-PL$/i.test(navigator.language);
+if (pl) document.documentElement.lang = "pl";
+export const t = (english, polish) => pl ? polish : english;
+
 export function el(tag, className = "", ...children) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -16,6 +20,7 @@ const paths = {
   refresh: "M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3",
   stop: "M6 6h12v12H6z",
   panel: "M3 4h18v16H3zM14 4v16",
+  threads: "M11 5h8a2 2 0 0 1 2 2v13l-4-4H9a2 2 0 0 1-2-2v-2M3 3h12v8H7l-4 4z",
   attach: "M20 11 11 20a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8",
   tab: "M3 5h18v14H3zM3 9h18M6 7h3",
   spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",

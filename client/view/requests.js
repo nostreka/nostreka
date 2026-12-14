@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, el, field, request } from "./ui.js";
+import { button, el, field, request, t } from "./ui.js";
 
 function question(item, group) {
   const optional = item.required === false || (item.multiSelect && item.required !== true);
-  const box = el("fieldset", "stack", el("legend", "", item.question, optional && " (optional)"));
-  const answer = field("Your answer", true, item.initialAnswer);
+  const box = el("fieldset", "stack", el("legend", "", item.question, optional && t(" (optional)", " (opcjonalnie)")));
+  const answer = field(t("Your answer", "Twoja odpowiedź"), true, item.initialAnswer);
   for (const option of item.options || []) {
     const choice = el("input");
     choice.type = item.multiSelect ? "checkbox" : "radio";
@@ -24,7 +24,7 @@ function question(item, group) {
   function read() {
     const values = Array.from(box.querySelectorAll("input:checked"), input => input.value);
     if (answer.isConnected && answer.value.trim()) values.push(answer.value.trim());
-    if (!values.length && !optional) throw new Error("Please answer each required question.");
+    if (!values.length && !optional) throw new Error(t("Please answer each required question.", "Odpowiedz na wszystkie wymagane pytania."));
     if (values.length && values.length < item.minSelections) throw new Error("Choose at least " + item.minSelections + " options.");
     return item.multiSelect ? values : values[0] ?? "";
   }
@@ -45,7 +45,7 @@ export function pendingRequest(item) {
     }
   };
   if (item.kind === "approval") {
-    const feedback = field("Feedback if you decline (optional)", true);
+    const feedback = field(t("Feedback if you decline (optional)", "Powód odmowy (opcjonalnie)"), true);
     if (item.supportsFeedback !== false && item.options?.some(o => o.decision === "decline")) controls.append(feedback);
     const choices = el("div", "row wrap");
     for (const option of item.options || []) {
@@ -58,13 +58,13 @@ export function pendingRequest(item) {
     controls.append(choices);
   } else if (item.questions?.length) {
     const fields = item.questions.map((q, i) => question(q, item.id + "-" + i));
-    controls.append(...fields.map(q => q.box), button("Send answer", () => {
+    controls.append(...fields.map(q => q.box), button(t("Send answer", "Wyślij odpowiedź"), () => {
       const answers = Object.fromEntries(item.questions.map((q, i) => [q.id, fields[i].read()]));
       return send({ answers });
     }, "primary"));
   } else {
-    const reply = field("Your answer", true);
-    controls.append(reply, button("Send answer", () => {
+    const reply = field(t("Your answer", "Twoja odpowiedź"), true);
+    controls.append(reply, button(t("Send answer", "Wyślij odpowiedź"), () => {
       if (!reply.value.trim()) throw new Error("Enter your answer.");
       return send({ feedback: reply.value.trim() });
     }, "primary"));

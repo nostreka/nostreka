@@ -6,7 +6,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.2
+release=1.2.4
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -40,12 +40,14 @@ input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
 if [[ $mode == --upstream ]]; then
-  revision=04fdcc6dc49c9104c2be36f2a2dd5ead669d737e
+  revision=4a62c0b4cccd1558395e5d2f68fbe3acc469508b
   source_archive=seszat-$release-source.tar.gz
   temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
   trap 'rm -rf -- "$temp"' EXIT
   (
     cd "$temp"
+    # npm pack preserves restrictive file modes in the release checksums.
+    umask 022
     curl --fail --location --retry 2 -o "$source_archive" \
       "https://codeload.github.com/nostreka/seszat/tar.gz/$revision"
     grep -F "  $source_archive" "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -

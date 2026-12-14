@@ -16,13 +16,14 @@ case "$command" in
       exec "$root/node" "$root/tet/main.mjs" "$2"
     fi
     options=(--headless)
-    if [[ ${1-} == --host-only ]]; then options+=(--host-only); shift; fi
+    if [[ ${1-} == --host-only || ${1-} == --tet-only ]]; then options+=("$1"); shift; fi
     if [[ $# == 1 && -d $1 ]]; then
       exec /usr/bin/python3 -I "$root/local-session.py" "${options[@]}" "$NOSTREKA_HOME" "$root/seszat" "$1"
     fi
     ;;
   web) exec "$root/node" "$root/web/main.mjs" "$@" ;;
   connect)
+    if [[ ${1-} == manage ]]; then shift; exec "$root/node" "$root/connect/manage.mjs" "$@"; fi
     if [[ ${1-} == pair || ${1-} == unpair ]]; then exec "$root/node" "$root/connect/pair.mjs" "$@"; fi
     if [[ ${1-} == listen && ${2-} == --seszat && $# == 2 ]]; then
       exec "$root/node" "$root/connect/listener.mjs" "$NOSTREKA_HOME" --seszat
@@ -31,10 +32,11 @@ case "$command" in
 esac
 cat <<'HELP'
 Usage: nostreka-ai install
-       nostreka-ai serve [--host-only] PROJECT
+       nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
        nostreka-ai web list | approve ID | revoke ID
+       nostreka-ai connect manage --origin ORIGIN
        nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG]
        nostreka-ai connect unpair [--seszat | --tet CONFIG]
        nostreka-ai connect listen --seszat

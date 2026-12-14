@@ -3,16 +3,12 @@ import { randomUUID } from "node:crypto";
 import { busy, checkReplyBudget, contextMessage, fail, liveRef, online, send } from "../shared/seszat.mjs";
 import { outgoing } from "../client/transcript.mjs";
 import { available } from "./catalog.mjs";
-import { conversationGuidance } from "./watches.mjs";
+import { jobSummary, workResult } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
   return { answer, gaps, citations: citations.map(({ ref, author, createdAt, sourceLabel, title }) =>
     ({ ref, author, createdAt, sourceLabel, title })) };
-}
-
-function recalls(text) {
-  return /(?:remember|recall|what did we|earlier|last time|previously|we decide|our decision|pamięta|przypom|ustalili|zdecydowa|rozmawiali|poprzedni|ostatnio|wcześniej|jak było|o czym|gdzie skończyli)/iu.test(text);
 }
 
 export function createConversations(db, { lib, catalog, hosts, home, memory, changed }) {
@@ -36,6 +32,18 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   function legacy(s) {
     return lib.threads(s).filter(entry => entry.spaceId === s && entry.ref.source === "tet");
   }
+  const contactTitle = s => "Tet · " + lib.spaces().find(space => space.id === s).name;
+  const hasPost = threadId => !!sql.get`SELECT 1 FROM tet_posts
+    WHERE kind='tet' AND threadId=${threadId} AND delivered=1 LIMIT 1`;
+
+  function reserveContact(s) {
+    const ref = contact(s) ?? liveRef(home.environmentId);
+    sql.run`INSERT OR IGNORE INTO tet_contacts VALUES (${s},${ref.threadId})`;
+    for (const entry of legacy(s)) lib.linkContinuation(entry.ref, ref);
+    lib.assign(ref, s);
+    return ref;
+  }
+
   function history(s, { ref, before }) {
     let older = [];
     if (!ref || ref.source === "tet") {
@@ -67,16 +75,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (kind === "archive") available(lib.continuation(origin)?.threadId === post.threadId);
       return post;
     }
-    const next = liveRef(home.environmentId);
-    let ref = next;
-    if (kind === "tet") {
-      ref = contact(s) ?? next;
-      sql.run`INSERT OR IGNORE INTO tet_contacts VALUES (${s},${ref.threadId})`;
-      for (const entry of legacy(s)) lib.linkContinuation(entry.ref, ref);
-    } else if (kind === "archive") {
-      ref = lib.linkContinuation(origin, next);
+    let ref;
+    if (kind === "tet") ref = reserveContact(s);
+    else {
+      ref = liveRef(home.environmentId);
+      if (kind === "archive") ref = lib.linkContinuation(origin, ref);
+      lib.assign(ref, s);
     }
-    lib.assign(ref, s);
     post = { commandId, threadId: ref.threadId, messageId: randomUUID() };
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
       VALUES (${commandId},${s},${kind},${ref.threadId},${post.messageId})`;
@@ -102,12 +107,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal) {
+  async function post(s, kind, params, signal, assistant) {
     online(hosts, home.environmentId);
-    const { commandId, origin, text = "", quote, source, preview, files = [] } = params;
+    const { commandId, origin, quote, source, preview, files = [] } = params;
+    let { text = "" } = params;
     if (typeof text !== "string" || !(text.trim() || files.length || quote)) fail(400, "Your message is empty.");
+    if (kind === "tet") text = text.trim();
     const targetRunId = kind === "work" ? undefined : params.targetRunId;
-    const asking = params.askMemory || (!targetRunId && kind === "tet" && recalls(text));
+    const asking = params.askMemory;
     if (asking) memory.requireGeneration();
     const receipt = reserve(s, kind, commandId, origin);
     const { threadId, messageId } = receipt;
@@ -128,11 +135,17 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     check();
     const context = [];
     let title;
+    let applicationAgentId;
     if (kind === "tet") {
-      title = "Tet · " + lib.spaces().find(space => space.id === s).name;
-      context.push(["tet", "Tet", { guidance: conversationGuidance }]);
+      title = contactTitle(s);
+      const turn = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list);
+      applicationAgentId = turn.agentId;
+      context.push(["tet", "Tet", turn.context]);
+      check();
     }
-    if ((create && kind !== "work") || origin?.messageId) {
+    // A reminder may already have opened the thread without a user turn.
+    const first = kind === "tet" ? !hasPost(threadId) : kind === "archive" && create;
+    if (first || origin?.messageId) {
       const prefix = prior(s, origin);
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
     }
@@ -150,9 +163,16 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home);
     check();
-    await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection,
-      delivery: targetRunId ? "steer" : "auto", targetRunId, signal });
+    try {
+      await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
+        delivery: targetRunId ? "steer" : "auto", targetRunId, signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!applicationAgentId || error.status) throw error;
+      fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
+    }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
+    if (kind === "tet") assistant.afterMessage(s, { ...ref, messageId });
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;
     }
@@ -163,14 +183,39 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   // Never run two first launches for the same contact. A job only holds its own
   // queue until Seszat accepts the message, not until the agent finishes work.
   const sending = new Map();
-  function submit(s, kind, params, signal) {
-    const key = JSON.stringify([s, kind, params.origin?.threadId]);
-    const run = () => post(s, kind, params, signal);
+  function enqueue(s, kind, origin, run) {
+    const key = JSON.stringify([s, kind, kind === "archive" ? origin?.threadId : null]);
     const delivery = (sending.get(key) ?? Promise.resolve()).then(run, run);
     sending.set(key, delivery);
     const clear = () => { if (sending.get(key) === delivery) sending.delete(key); };
     delivery.then(clear, clear);
     return delivery;
+  }
+
+  function submit(s, kind, params, signal, assistant) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant));
+  }
+
+  function deliver(s, applicationAgentId, signal, notify) {
+    return enqueue(s, "tet", null, async () => {
+      signal.throwIfAborted();
+      online(hosts, home.environmentId);
+      available(lib.spaces().some(space => space.id === s && !space.archived));
+      const existing = contact(s);
+      if (existing && hasPost(existing.threadId)) return notify(existing);
+
+      // Reuse the reserved ID after a restart or a lost create acknowledgement.
+      const ref = reserveContact(s);
+      const { threads } = home.client;
+      const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
+      if (!list.some(row => row.id === ref.threadId)) {
+        signal.throwIfAborted();
+        online(hosts, home.environmentId);
+        await threads.create({ threadId: ref.threadId, commandId: ref.threadId,
+          title: contactTitle(s), applicationAgentId });
+      }
+      return notify(ref);
+    });
   }
 
   async function jobs(s) {
@@ -185,38 +230,34 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
         if (lib.spaceOf(ref) !== s) continue;
         const thread = threads.find(item => item.id === row.threadId);
         if (!thread) continue;
-        let runId = row.runId;
-        if (!runId) {
-          // The first panel read may come after someone has started another run.
-          const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND threadId=${row.threadId}`;
-          if (!post) continue;
-          const context = await host.client.threads.readMessageContext({
-            threadId: row.threadId, messageId: post.messageId, before: 0, after: 0,
-          }).catch(() => null);
-          if (!host.ready || lib.spaceOf(ref) !== s) continue;
-          runId = context?.target.runId ?? null;
-          if (runId) sql.run`UPDATE tet_work SET runId=${runId} WHERE environmentId=${row.environmentId}
-            AND threadId=${row.threadId} AND runId IS NULL`;
-        }
-        const running = Boolean(runId && runId === thread.activeRunId);
-        jobs.push({ ref, title: thread.title, status: thread.pendingRuntimeRequest ? "Waiting for you" :
-          running ? "Working" : thread.status, running, runId });
+        // A later turn in the same thread can have a different pending request.
+        const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND threadId=${row.threadId}`;
+        if (!post) continue;
+        const result = row.runId && row.runId === thread.latestRunId && !thread.activeRunId &&
+          ["completed", "failed", "cancelled"].includes(thread.status)
+          ? { runId: row.runId, status: thread.status }
+          : await workResult(host, { ...ref, messageId: post.messageId, statusOnly: true });
+        if (!host.ready || lib.spaceOf(ref) !== s || (row.runId && result.runId && result.runId !== row.runId)) continue;
+        if (!row.runId && result.runId) sql.run`UPDATE tet_work SET runId=${result.runId} WHERE environmentId=${row.environmentId}
+          AND threadId=${row.threadId} AND runId IS NULL`;
+        jobs.push({ ref, title: thread.title, ...jobSummary(result) });
       }
     }
     return jobs;
   }
 
-  async function control(s, { ref, text }, stop) {
+  async function control(s, { ref, text, commandId, runId }, stop) {
+    if (commandId != null && (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId))) fail(400, "Invalid command ID.");
     const host = catalog.requireAccess(s, ref);
     const job = (await jobs(s)).find(job => job.ref.environmentId === ref.environmentId &&
       job.ref.threadId === ref.threadId);
-    available(job?.running && job.runId && lib.spaceOf(ref) === s);
-    if (stop) await host.client.threads.interruptRun(ref.threadId, job.runId);
+    available(job?.running && job.runId && (!runId || job.runId === runId) && lib.spaceOf(ref) === s);
+    if (stop) await host.client.threads.interruptRun(ref.threadId, job.runId, commandId ? { commandId } : undefined);
     else {
       if (typeof text !== "string" || !text.trim()) fail(400, "Write a direction.");
-      await send(host, ref, { text }, { delivery: "steer", targetRunId: job.runId });
+      await send(host, ref, { text }, { delivery: "steer", targetRunId: job.runId, commandId });
     }
     changed();
   }
-  return { contact, isContact, history, submit, jobs, control };
+  return { contact, isContact, history, submit, deliver, jobs, control };
 }

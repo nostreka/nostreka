@@ -6,10 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createSeszatClient } from "@seszat/sdk";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { requireWorkHost } from "../shared/host-grant.mjs";
 import { existingSessions } from "./existing.mjs";
 import { routes } from "../shared/routes.mjs";
 import { serveRemote } from "../shared/remote.mjs";
-import { servePage, webIdentity } from "../web/channel.mjs";
+import { servePage } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { binding, bindingPath, grants } from "./pair.mjs";
 import { serveWork } from "./work.mjs";
@@ -34,9 +35,8 @@ async function serve(home, saved, existing, route, channel, current) {
       if (route.service === "tools") {
         serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, { ...host, client: probe, ready: true });
       } else if (route.web) {
-        if (!route.withTet) await channel.bindHost(webIdentity(route.device, host));
-        if (!current()) return link?.close();
-        servePage(channel, route.device, host, route.withTet ? tet : null);
+        if (route.service === "tet") servePage(channel, route.device, null, tet);
+        else servePage(channel, route.device, host);
       } else serveRemote(channel, route.service === "tet" ? { tet } : { host });
     } finally {
       if (route.service !== "tools" || !channel.onmessage) void probe.close();
@@ -54,6 +54,7 @@ async function main(home, external) {
   const saved = binding(path);
   if (!saved) return;
   if (!!saved.home !== external) throw new Error("Wrong host binding.");
+  await requireWorkHost(saved.home ?? home);
   using lock = new DatabaseSync(path + ".lock", { timeout: 0 });
   lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   const client = await Connect.restore(saved.credentials);
@@ -77,10 +78,7 @@ async function main(home, external) {
         }
         const { list, pending } = await grants(saved, client, stop.signal);
         const allowed = saved.hostOnly ? ["host", "tools"] : ["host", "tet"];
-        const serving = list.filter(r => r.side === "host" && allowed.includes(r.service) && (!r.web || r.service === "host"));
-        for (const r of serving) if (r.web) {
-          r.withTet = list.find(t => t.service === "tet" && t.device === r.device && t.web)?.id;
-        }
+        const serving = list.filter(r => r.side === "host" && allowed.includes(r.service));
         await existing?.reconcile(serving);
         update(serving);
         for (const r of pending) await client.retire(r.id);

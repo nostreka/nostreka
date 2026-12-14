@@ -102,10 +102,11 @@
               <html:div id="webHome" hidden="hidden">
                 <html:label for="webTet">Tet (optional)</html:label>
                 <html:select id="webTet"/>
-                <html:p>For a separate Tet home, also choose the host that runs its conversations.</html:p>
+                <html:p>Tet can work on its own. Choose a computer above to also use threads there.</html:p>
               </html:div>
               <html:p id="toolsHint">Choose a Tet home only if it should be able to start and manage tasks on this host.</html:p>
-              <html:p id="noOffers" hidden="hidden">Link a host that offers Conversations and agents before approving a web browser.</html:p>
+              <html:p id="noOffers" hidden="hidden">Link a Tet home or a computer that offers Conversations and agents first.</html:p>
+              <html:p id="homeConflict" hidden="hidden">Choose one Tet home for all devices and tools.</html:p>
               <html:div class="row">
                 <html:button id="approve" type="button" class="primary" disabled="disabled">Approve</html:button>
                 <html:p id="approveStatus" role="status"/>
@@ -165,6 +166,17 @@
             <html:p id="localHint"/>
             <html:button type="button" id="install">Install Nostreka AI</html:button>
             <html:button type="button" id="enableLocal">Use this computer as a host</html:button>
+            <html:details id="providers" hidden="hidden">
+              <html:summary id="providerTitle"/>
+              <html:ul id="providerList"/>
+              <html:p id="providerLogin"/>
+              <html:p id="providerProxy"/>
+              <html:div class="row">
+                <html:button type="button" id="refreshProviders"/>
+                <html:p id="providerStatus" role="status"/>
+              </html:div>
+              <html:p id="providerModel"/>
+            </html:details>
             <html:section id="linkHost">
               <html:label for="localName">Host name</html:label>
               <html:input type="text" id="localName" maxlength="60" autocomplete="off"/>

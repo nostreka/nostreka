@@ -235,7 +235,7 @@ window.addEventListener("DOMContentLoaded", () => {
         }
       }
     }
-    return result;
+    return result.filter(entry => sync.canGrantServices([entry]));
   }
 
   let request;
@@ -279,7 +279,7 @@ window.addEventListener("DOMContentLoaded", () => {
         get("offers").append(label);
       }
       get("webTet").replaceChildren(option("No access to Tet", ""), ...homes);
-      get("webHome").hidden = !homes.length || !get("offers").childElementCount;
+      get("webHome").hidden = !homes.length;
     }
     if (!next) return;
     const browser = !next.operator && !next.web;
@@ -287,12 +287,12 @@ window.addEventListener("DOMContentLoaded", () => {
     message("localMatch", local ? "Local pairing phrase · " + local.phrase : "");
     message("requestType", next.operator
       ? "Trust this operator to offer services. Choose what this computer can use. The operator gets no sidebar or device management access."
-      : next.web ? "Web browser · Choose at least one host. This browser can read conversations and run agents on each selected host."
+      : next.web ? "Web browser · Choose Tet, a computer, or both. This browser can read conversations and run agents on each selected computer."
         : "Browser · Choose what this device can access. Conversation access also lets it run agents.");
     message("webOrigin", next.webOrigin ? "Check this web address · " + next.webOrigin : "");
     get("toolsHint").hidden = !choices.some(item => item.service === "tools");
-    get("noOffers").hidden = !next.web || !!get("offers").childElementCount;
-    get("webTet").disabled = !next.web || !get("offers").querySelector(":checked");
+    get("noOffers").hidden = !next.web || !!choices.length;
+    get("webTet").disabled = !next.web || get("webHome").hidden;
     if (get("webTet").disabled) get("webTet").value = "";
     get("permissions").hidden = !browser;
     get("includeHost").hidden = !browser || !Hosts.host.enabled || !Hosts.host.ready;
@@ -307,8 +307,11 @@ window.addEventListener("DOMContentLoaded", () => {
       if (box.disabled) box.checked = false;
     }
     const chosen = next.operator || get("shareSidebar").checked || get("manager").checked ||
-      get("shareHost").checked || get("offers").querySelector(":checked");
-    get("approve").disabled = !next.phrase || !get("matches").checked || !chosen || !!pollError ||
+      get("shareHost").checked || get("offers").querySelector(":checked") || get("webTet").value;
+    const selected = Array.from(get("offers").querySelectorAll(":checked"), input => JSON.parse(input.value));
+    const conflicting = !sync.canGrantServices(selected);
+    get("homeConflict").hidden = !conflicting;
+    get("approve").disabled = conflicting || !next.phrase || !get("matches").checked || !chosen || !!pollError ||
       (!!local && (!next.operator || local.phrase !== next.phrase));
   }
 
@@ -375,11 +378,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     const routes = sync.services.filter(r => device.operator
       ? r.host === device.id && r.service === "tools" : r.device === device.id);
-    const hasHost = routes.some(r => !r.pending && r.service === "host");
     const hasTet = routes.some(r => !r.pending && r.service === "tet");
-    if (device.web && hasTet && !hasHost) {
-      panel.append(element("p", "To use Tet, grant access to the host that runs its conversations."));
-    }
     for (const route of routes) {
       const peer = deviceName(device.operator ? route.device : route.host);
       const name = `${serviceNames[route.service]} · ${peer}`;
@@ -394,7 +393,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (device.here || device.approvedBy === sync.identity.id) {
       for (const { host, service, device: target, label, name } of offers(device)) {
         if (device.operator && service !== "tools") continue;
-        if (device.web && service === "tet" && (!hasHost || hasTet)) continue;
+        if (device.web && service === "tet" && hasTet) continue;
         const recipient = target || device.id;
         if (routes.some(r => r.host === host && r.device === recipient && r.service === service)) continue;
         row(`${label} · ${name}`, "Grant", () => {
@@ -547,8 +546,87 @@ window.addEventListener("DOMContentLoaded", () => {
   get("previous").addEventListener("click", () => run(() => sync.switchAfterRestart(false)));
   get("undo").addEventListener("click", () => run(() => sync.switchAfterRestart(Hosts.usingConnect)));
 
+  const pl = /^pl\b|-PL$/i.test(navigator.language);
+  const t = (english, polish) => pl ? polish : english;
+  if (pl) {
+    document.documentElement.setAttribute("title", "Połączone komputery");
+    document.querySelector("h1").textContent = "Połączone komputery";
+    document.querySelector("nav").setAttribute("aria-label", "Ustawienia połączeń");
+    document.querySelector('[aria-controls="computers"]').textContent = "Urządzenia";
+    document.querySelector('[aria-controls="sync"]').textContent = "Synchronizacja";
+    document.querySelector('[aria-controls="hosts"]').textContent = "Komputery";
+    get("local").querySelector("h2").textContent = "Ten komputer";
+    get("assignments").querySelector("h2").textContent = "Przypisane komputery";
+    get("destinations").querySelector("h2").textContent = "Komputery do rozmów";
+    get("destinations").querySelector("p").textContent =
+      "Wybierz komputer dla nowych wątków. Dotychczasowe pozostaną na swoich komputerach.";
+    message("install", "Zainstaluj Nostreka AI");
+    message("enableLocal", "Używaj tego komputera do rozmów");
+    message("newHost", "Dodaj komputer ręcznie");
+    get("connect").setAttribute("buttonlabelcancel", "Zamknij");
+  }
+  const providers = get("providers");
+  providers.lang = pl ? "pl" : "en";
+  message("providerTitle", t("Connect a provider", "Połącz dostawcę"));
+  get("providerLogin").append(t("In a terminal on this computer, run ", "W terminalu na tym komputerze uruchom "),
+    element("code", "codex login"), t(" and finish signing in.", " i dokończ logowanie."));
+  message("providerModel", t("You can change the model and provider in Pro.",
+    "Model i dostawcę możesz zmienić w widoku Pro."));
+  message("refreshProviders", t("Check again", "Sprawdź ponownie"));
+  const states = {
+    ready: t("Ready", "Gotowy"),
+    login: t("Sign in required", "Wymaga logowania"),
+    disabled: t("Disabled", "Wyłączony"),
+    missing: t("Not installed", "Niezainstalowany"),
+    unavailable: t("Unavailable", "Niedostępny"),
+    warning: t("Needs attention", "Wymaga uwagi"),
+    error: t("Error", "Błąd"),
+  };
+  let providerRead = 0;
+  async function readProviders(refresh) {
+    const read = ++providerRead;
+    const list = get("providerList");
+    list.replaceChildren();
+    get("providerLogin").hidden = true;
+    get("providerProxy").hidden = true;
+    if (!providers.open || providers.hidden) return;
+    get("refreshProviders").disabled = true;
+    message("providerStatus", t("Checking…", "Sprawdzam…"));
+    const rows = await Hosts.broker("localProviders", { refresh }).catch(() => null);
+    if (read !== providerRead || controller.signal.aborted || providers.hidden || !providers.open) return;
+    get("refreshProviders").disabled = false;
+    if (!rows) {
+      message("providerStatus", t("Couldn’t check providers. Try again.", "Nie udało się sprawdzić dostawców. Spróbuj ponownie."));
+      return;
+    }
+    const setup = !rows.some(row => row.state === "ready");
+    const login = setup && rows.some(row => row.codexLogin);
+    const connectionError = setup && rows.some(row => row.origin && row.state !== "disabled");
+    get("providerLogin").hidden = !login;
+    get("providerProxy").hidden = !connectionError && !login && !!rows.length;
+    message("providerProxy", connectionError ?
+      t("Check the provider address and connection on this computer, then check again.",
+        "Sprawdź adres dostawcy i połączenie na tym komputerze, a potem ponów sprawdzanie.") :
+      t("For your own CLIProxyAPI, set model_provider in Codex’s config.toml. Keep credentials on this computer.",
+        "Jeśli używasz własnego CLIProxyAPI, ustaw model_provider w pliku config.toml Codexa. Klucze zostaw na tym komputerze."));
+    for (const { name, origin, state } of rows) {
+      const row = element("li");
+      const block = element("div");
+      block.append(element("bdi", name || t("Provider", "Dostawca")), " · " + states[state]);
+      if (origin) block.append(element("p", origin));
+      row.append(block);
+      list.append(row);
+    }
+    message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
+      : refresh ? t("Status updated.", "Status odświeżony.") : "");
+  }
+  providers.addEventListener("toggle", () => readProviders(false));
+  get("refreshProviders").addEventListener("click", () => readProviders(true));
+
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
+    providers.hidden = Hosts.managed || !Hosts.host.enabled || !Hosts.host.ready;
+    if (providers.hidden) providers.open = false;
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
     const pair = signedIn() && sync.localPair;
@@ -561,13 +639,13 @@ window.addEventListener("DOMContentLoaded", () => {
       get("localName").value = sync.name;
     }
     message("localHint", !Hosts.localAvailable ? (Hosts.canInstallLocalHost
-      ? "Choose the Nostreka AI archive that came with this browser release."
-      : "Open the installation instructions, then return here.")
-      : !enabled ? "Nostreka AI is installed. Enable it to run conversations and agents on this computer."
-      : !ready ? "Waiting for the local host. Check its status below."
-      : !signedIn() ? "Sign in under Devices to link this host with Connect."
-      : !sync.canApprove ? "Link this host from a profile that can manage devices."
-      : pair ? "" : "Link your local host to Connect, then grant other devices access in Devices.");
+      ? t("Choose the Nostreka AI archive that came with this browser release.", "Wybierz archiwum Nostreka AI dołączone do tej wersji przeglądarki.")
+      : t("Open the installation instructions, then return here.", "Otwórz instrukcję instalacji i wróć tutaj."))
+      : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
+      : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
+      : !signedIn() ? t("Sign in under Devices to link this host with Connect.", "Aby połączyć ten komputer z Connect, zaloguj się w zakładce Urządzenia.")
+      : !sync.canApprove ? t("Link this host from a profile that can manage devices.", "Połącz ten komputer z profilu, który może zarządzać urządzeniami.")
+      : pair ? "" : t("Link your local host to Connect, then grant access in Devices.", "Połącz ten komputer z Connect i przyznaj dostęp w zakładce Urządzenia."));
   }
   function refreshLocal() {
     Hosts.refreshLocalHost();
@@ -746,5 +824,9 @@ window.addEventListener("DOMContentLoaded", () => {
   refreshLocal();
   renderServers();
   show(window.arguments[0].hosts ? "hosts" : "computers");
+  if (window.arguments[0].providers && !providers.hidden) {
+    providers.open = true;
+    get("providerTitle").focus();
+  }
   poll();
 }, { once: true });

@@ -17,7 +17,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash, curl, tar, Node.js 24.13.1 or later, npm 11 and pnpm 12.14.0 outside the browser build container. Build the [public Seszat source](https://github.com/nostreka/seszat/tree/04fdcc6dc49c9104c2be36f2a2dd5ead669d737e) once for both the browser client and the optional host.
+Use Bash, curl, tar, Node.js 24.13.1 or later, npm 11 and pnpm 12.14.0 outside the browser build container. Build the [public Seszat source](https://github.com/nostreka/seszat/tree/4a62c0b4cccd1558395e5d2f68fbe3acc469508b) once for both the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream

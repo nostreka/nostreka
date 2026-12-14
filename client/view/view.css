@@ -18,7 +18,7 @@
   --fog: light-dark(#f3f6fb, #202837);
   --accent: #245aea;
   --blue: light-dark(var(--accent), #90b3ff);
-  --tint: light-dark(#eef3fe, #253755);
+  --tint: light-dark(#e4edff, #1c3259);
   --blue-ink: light-dark(#111f37, #e4edff);
   --warning: light-dark(#915100, #ffd599);
   --danger: light-dark(#ad253d, #ff94a0);
@@ -125,7 +125,7 @@ main { display: flex; flex-direction: column; height: 100dvh; }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 article { scroll-margin-block: 24px; }
 article.user { align-self: end; width: fit-content; max-width: 80%; }
-.user .body { padding: 12px; border-radius: 20px 20px 5px 20px; color: #fff; background: var(--accent); }
+.user .body { padding: 12px; border-radius: 19px 19px 5px 19px; color: #fff; background: var(--accent); }
 .system { color: var(--muted); font-size: 14px; }
 .target { outline: 2px solid var(--blue); outline-offset: 5px; border-radius: 10px; }
 .body { display: grid; gap: 10px; }

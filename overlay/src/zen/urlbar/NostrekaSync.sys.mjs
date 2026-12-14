@@ -18,9 +18,13 @@ const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 
 function validWebAccess(services) {
-  return services.some(s => s.service === "host") &&
+  return services.length > 0 &&
     services.every(s => s.service === "host" || s.service === "tet") &&
     services.filter(s => s.service === "tet").length <= 1;
+}
+
+function homeOperator(route) {
+  return route.service === "tet" ? route.host : route.service === "tools" ? route.device : null;
 }
 
 class SidebarSync {
@@ -45,6 +49,10 @@ class SidebarSync {
   recovery = false;
   get localPair() { return this.#local?.pair; }
   get services() { return this.#routes; }
+  canGrantServices(choices) {
+    const active = this.#routes.filter(r => !r.pending);
+    return new Set([...active, ...choices].map(homeOperator).filter(Boolean)).size <= 1;
+  }
   get tetRouteId() { return this.#local?.tetRouteId; }
   get pendingSidebar() { return !!this.#local?.joinPending && this.sidebar; }
   get canShare() {
@@ -509,7 +517,7 @@ class SidebarSync {
       }
       const operator = this.#roster.find(d => d.id === selection.host && d.operator && !d.pending &&
         d.approvedBy === this.#client.id);
-      if (!operator?.services?.includes(selection.service)) {
+      if (!operator?.services?.includes(selection.service) || !this.canGrantServices([selection])) {
         throw new Error("Choose an operator that offers the requested access.");
       }
       if (device.web) {
@@ -549,7 +557,7 @@ class SidebarSync {
           (!trustOperator && !manager && !sidebar && !address && !services.length) ||
           (trustOperator && services.some(s => s.host !== id)) ||
           (!trustOperator && services.some(s => s.service === "tools")) ||
-          (device.web && !validWebAccess(services))) {
+          !this.canGrantServices(services) || (device.web && !validWebAccess(services))) {
         throw new Error("Choose a pending computer and what to share.");
       }
       if (trustOperator) {

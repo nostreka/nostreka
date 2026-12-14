@@ -28,7 +28,7 @@ export function routes(open, down) {
   return list => {
     const wanted = new Map(list.map(r => [r.id, r]));
     for (const [id, entry] of active) {
-      if (wanted.has(id) && wanted.get(id).withTet === entry.route.withTet) continue;
+      if (wanted.has(id)) continue;
       active.delete(id);
       clearTimeout(entry.timer);
       entry.channel?.close();

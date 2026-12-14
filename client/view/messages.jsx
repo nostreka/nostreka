@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useLayoutEffect, useState } from "react";
 import { ArrowUpRight, Bell, Bookmark, ChevronDown, MapPin, MessagesSquare, Smile } from "lucide-react";
-import { date, el, run } from "./ui.js";
+import { date, el, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { CopyText, openReference, Record, Tool } from "./controls.jsx";
@@ -13,7 +13,7 @@ function Timestamp({ time }) {
   if (!full) return null;
   const value = new Date(time);
   const recent = value.toDateString() === new Date().toDateString();
-  return <time dateTime={time} title={full}>{value.toLocaleString(undefined,
+  return <time dateTime={time} title={full}>{value.toLocaleString(navigator.language,
     { ...(!recent && { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" })}</time>;
 }
 
@@ -27,7 +27,7 @@ function AgentHeader({ message, expanded, toggleAgent }) {
   return <>
     <div className="peer-author row">
       <MessagesSquare aria-hidden="true" />
-      {senderLabel !== "Agent" && <span>Agent from thread</span>}
+      {senderLabel !== "Agent" && <span>{t("Agent from thread", "Agent z wątku")}</span>}
       {senderRef ? <button type="button" onClick={e => run(e.currentTarget, () => openReference(senderRef))}>
         <span className="truncate">{senderLabel}</span><ArrowUpRight aria-hidden="true" />
       </button> : <strong className="truncate">{senderLabel}</strong>}

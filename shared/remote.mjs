@@ -35,6 +35,70 @@ function claims(payload) {
   try { return JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { return null; }
 }
 
+// A Tet grant exposes the contact in each Space, even on a dual-role host.
+// Apply the same boundary before a native call and before creating a web view.
+export function contactGrant(tet) {
+  const { owner, homeEnvironmentId } = tet;
+  const post = tet.request ?? tetRequest(tet);
+  const denied = { status: 403, data: { error: "Only the Tet contact is available." } };
+
+  async function request({ method, spaceId, params = {} }, signal) {
+    const call = fields => post({ method, spaceId, params: fields }, signal);
+    const { ref, origin } = params;
+    if (params.threadId !== undefined || params.environmentId !== undefined ||
+        (ref !== undefined && !["reference", "history", "openFile"].includes(method))) return denied;
+    const resolve = ref => post({ method: "contactReference", spaceId, params: { ref } }, signal);
+    const archive = async ref => {
+      if (ref?.source !== "tet") return null;
+      const { status, data } = await resolve(ref);
+      const target = data.value;
+      return status === 200 && target?.contact && target.spaceId === spaceId && target.ref?.source === "tet"
+        ? target.ref : null;
+    };
+    switch (method) {
+      case "identity": return call({});
+      case "changes": return call({ after: params.after });
+      case "panel":
+        return { status: 200, data: { value: { notifications: [], watches: [], jobs: [], helpers: [], workHosts: [] } } };
+      case "catalog": {
+        const result = await call({ threads: [] });
+        if (result.status !== 200) return result;
+        const { owner, homeEnvironmentId, tetOnly, available, contacts, contact, spaces } = result.data.value;
+        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, available, contacts, contact,
+          contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
+          assignments: [], history: [], files: [], feeds: [] } } };
+      }
+      case "reference":
+        if (!["seszat", "tet"].includes(ref?.source)) return denied;
+        return resolve(ref);
+      case "history": {
+        if (!ref) return call({ before: params.before });
+        const target = await archive(ref);
+        return target ? call({ ref: target, before: params.before }) : denied;
+      }
+      case "openFile": {
+        const target = await archive(ref);
+        return target?.fileId ? call({ ref: target }) : denied;
+      }
+      case "contact": {
+        const { after, through, older } = params;
+        return call({ after, through, older });
+      }
+      case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
+      case "stopTet": return call({ targetRunId: params.targetRunId });
+      case "sendTet": {
+        const { text, quote, source, preview, files, commandId, targetRunId } = params;
+        if (params.askMemory || params.visibleThreads?.length) return denied;
+        const selected = origin && await archive(origin);
+        if (origin && !selected) return denied;
+        return call({ text, quote, source, preview, files, commandId, targetRunId, origin: selected, visibleThreads: [] });
+      }
+      default: return denied;
+    }
+  }
+  return { owner, homeEnvironmentId, contactOnly: true, request };
+}
+
 export function serveRemote(channel, { host, tet }) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
@@ -48,7 +112,7 @@ export function serveRemote(channel, { host, tet }) {
     token = auth.token;
     hello = { host: { environmentId, name, person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
-    post = tet.request ?? tetRequest(tet);
+    post = contactGrant(tet).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
   }
 
@@ -217,7 +281,7 @@ export async function remote(channel) {
   const { host, tet } = await exchange({ hello: true });
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
-    return { tet: { owner, homeEnvironmentId, request: (body, signal) => exchange({ call: body }, signal) } };
+    return { tet: { owner, homeEnvironmentId, contactOnly: true, request: (body, signal) => exchange({ call: body }, signal) } };
   }
 
   async function fetch(input, init) {

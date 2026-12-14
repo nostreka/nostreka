@@ -37,11 +37,9 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 ## Open a personal host on the web
 
-Open the HTTPS address of a server with the Connect web app enabled and sign in. On a trusted manager, compare the words and digits and approve this browser as a separate device. Select **Conversations and agents** on each host you want to use. To include a host’s own Tet home, also select **Tet** on that host. The page finds approved online hosts automatically. Web approval grants no sidebar or device management rights.
+Open your Connect portal and sign in. On a trusted manager, compare all four words and five digits before approving the browser. You can also [start with a private terminal](OWNER.md#start-without-the-desktop-app). The web browser receives no sidebar or device management rights.
 
-For a separate home, use the same manager to grant **Tet** on the home and **Conversations and agents** on its original Seszat host to this browser. Both operators must be online and use the same Seszat person. The home receives messages to Tet. You read the conversation through your browser’s own host session. To read results from a computer where Tet runs work, grant the browser **Conversations and agents** on that computer too.
-
-The separate home supports the live Tet contact on the web. Use the desktop browser for **History and files**. Revoking Tet removes that contact but leaves earlier conversations on any host you can still access.
+Grant **Tet** to open the contact, its messages and attachments. A separate **Conversations and agents** grant on each work host opens that host’s threads. The grants are independent even when one computer provides both. To follow a link from Tet to a task, the browser needs its own grant on the original work host. A tools grant to Tet does not give the browser this access.
 
 Some installations use [a private web address](OWNER.md#open-the-web-app-from-connect) instead. They require separate approval on the host for 24 hours.
 

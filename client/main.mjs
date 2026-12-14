@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { readFileSync, lstatSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { PROVIDER_DISPLAY_NAMES, WS_METHODS } from "@seszat/contracts";
 import { pages } from "./pages.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
@@ -75,6 +76,18 @@ function configure(filename) {
   }
 }
 
+function providerStatus({ displayName, driver, instanceId, enabled, installed, auth, availability, status }) {
+  const name = displayName && displayName !== instanceId ? displayName : PROVIDER_DISPLAY_NAMES[driver];
+  const url = URL.parse(auth.endpoint);
+  const origin = url && ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
+  const state = !enabled || status === "disabled" ? "disabled"
+    : !installed ? "missing"
+    : auth.status === "unauthenticated" ? "login"
+    : availability === "unavailable" ? "unavailable"
+    : status === "ready" ? "ready" : status === "warning" ? "warning" : "error";
+  return { name, origin, state, codexLogin: driver === "codex" && !origin && state === "login" };
+}
+
 async function command(method, args) {
   switch (method) {
     case "configure": return configure(args.path);
@@ -86,6 +99,17 @@ async function command(method, args) {
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
       return updateRoutes(args.routes, verified, selectedHome);
+    case "localProviders": {
+      const host = localService?.host;
+      if (managed || !host?.ready || host !== pool.hosts.get(host.environmentId) ||
+          !host.personal || host.person || host.routeId) throw new Error();
+      const { signal } = host.controller;
+      const config = args.refresh === true
+        ? await host.client.rpc(WS_METHODS.serverRefreshProviders, {}, signal).catch(() => { throw new Error(); })
+        : host.config;
+      signal.throwIfAborted();
+      return config.providers.map(providerStatus);
+    }
     case "startLocalPair":
     case "cancelLocalPair": {
       if (managed || !localService) throw new Error();
@@ -101,10 +125,12 @@ async function command(method, args) {
       return;
     case "register":
       if (managed || verified?.hosts.some(h => h.environmentId === args.host.environmentId)) throw new Error();
-      if (args.home && args.root && args.host.browserProof) {
-        localService = { home: args.home, root: args.root, environmentId: args.host.environmentId };
-      }
       pool.register(args.host);
+      if (args.home && args.root && args.host.browserProof && args.host.personal === true &&
+          /^http:\/\/127\.0\.0\.1:\d+$/.test(args.host.url)) {
+        const host = pool.hosts.get(args.host.environmentId);
+        localService = { home: args.home, root: args.root, host };
+      }
       if (args.tet && !remoteHome && !selectedHome) {
         localHome = args.host.environmentId;
         app.setHome(args.tet);
@@ -114,7 +140,7 @@ async function command(method, args) {
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
-      if (args.environmentId === localService?.environmentId) localService = undefined;
+      if (args.environmentId === localService?.host.environmentId) localService = undefined;
       if (args.environmentId === localHome) {
         localHome = undefined;
         if (!selectedHome) app.setHome(null);

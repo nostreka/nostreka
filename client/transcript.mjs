@@ -169,6 +169,11 @@ function visibleContent({ role, text, context }) {
 function viewMessage(message, environmentId, item, currentThreadId) {
   const { id, threadId, role, createdAt, context, attachments, streaming } = message;
   const ref = { source: "seszat", environmentId, threadId, messageId: id };
+  if (role === "system" && message.createdBy === "system" && message.creationSource === "sdk" &&
+      message.applicationEvent?.agentId === "tet") {
+    return { id, ref, role: "assistant", author: "Tet", text: message.text,
+      createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
+  }
   const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({
     id, fileId, name, mime: mimeType, version, ref: { ...ref, fileId: id },
   }));

@@ -17,11 +17,11 @@ export function workHosts(file, home, changed, tet) {
       return serveRemote(channel, { tet });
     }
     const request = workClient(channel);
-    const { environmentId, name } = await request("hello");
+    const { environmentId, name, result } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
-    targets.set(route.id, { environmentId, name, request });
+    targets.set(route.id, { environmentId, name, request, result: result === true });
     changed();
   }, (route, removed) => {
     const item = targets.get(route.id);
@@ -52,8 +52,10 @@ export function workHosts(file, home, changed, tet) {
   return {
     close() { stop.abort(); clearTimeout(timer); update([]); },
     list() {
-      return [{ environmentId: home.environmentId, name: home.name, ready: home.ready },
-        ...Array.from(targets.values(), ({ environmentId, name, request }) => ({ environmentId, name, ready: !!request }))];
+      const hosts = Array.from(targets.values(), ({ environmentId, name, request, result }) =>
+        ({ environmentId, name, ready: !!request, result }));
+      if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true });
+      return hosts;
     },
     async jobs(space) {
       const lists = await Promise.all([...targets.values()].filter(t => t.request).map(async target => {
@@ -67,7 +69,10 @@ export function workHosts(file, home, changed, tet) {
     async call(environmentId, action, fields) {
       const target = [...targets.values()].find(t => t.environmentId === environmentId);
       if (!target?.request) fail(503, "Reconnect to the selected host.");
-      const result = await target.request(action, fields);
+      const request = target.request;
+      if ((action === "result" || fields.requireResult) && !target.result) fail(503, "Update the work host to return results.");
+      const result = await request(action, fields);
+      if (target.request !== request || ![...targets.values()].includes(target)) fail(403, "Work access changed.");
       if (action === "start" && (result?.ref?.environmentId !== environmentId || result.ref.source !== "seszat")) {
         fail(502, "Unexpected work host.");
       }

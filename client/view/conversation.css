@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 .conversation {
   --column: 696px;
+  --pad: 24px;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   --green: light-dark(#087558, #69d7ae);
   --lift: 0 2px 6px #101f3610, 0 8px 26px #16244108;
@@ -10,18 +11,24 @@
   position: relative;
   min-height: 0;
   height: 100%;
-  font-size: 14px;
-  line-height: 1.625;
+  font-size: 15px;
+  line-height: 1.6;
   letter-spacing: 0;
 }
 .conversation .column { width: min(100% - var(--pad) * 2, var(--column)); }
-.conversation .top { gap: 6px; flex: none; padding: 8px clamp(12px, 2.2cqw, 25px); min-height: 60px; }
-.conversation .top h1 { font: 600 15px/22px "Inter Variable", Inter, system-ui, sans-serif; letter-spacing: -.018em; }
+.conversation .top { gap: 8px; flex: none; padding: 8px 22px; min-height: 60px; }
+.conversation .top h1 { font: 650 15px/1.36 var(--heading); letter-spacing: -.026em; }
+.conversation .thread-title { display: flex; padding: 0; gap: 4px; min-height: 0; font: inherit; letter-spacing: inherit; border-radius: 4px; }
+.thread-title svg { width: 14px; height: 14px; color: var(--muted); }
+.thread-title:focus-visible { outline-offset: -2px; }
+@container chat (max-width: 710px) {
+  .conversation .top { padding-inline: 16px; }
+}
 .conversation .top img { margin-right: 5px; }
 .thread-icon { border-radius: 9px; display: grid; place-items: center; width: 32px; height: 32px; background: var(--fog); color: var(--blue); margin-inline-end: 4px; flex: none; }
 .conversation .view-preview, .conversation .return { min-height: 28px; font-size: 12px; font-weight: 500; border: 1px solid var(--line); padding: 4px 8px; border-radius: 7px; gap: 4px; }
 .view-preview svg { height: 15px; width: 15px; }
-.conversation .subtitle { gap: 6px; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 17px; }
+.conversation .subtitle { gap: 6px; color: var(--muted); font-size: 11.5px; margin-top: 2px; line-height: 1.35; }
 .subtitle .connection { height: 6px; width: 6px; flex: none; border-radius: 50%; background: var(--green); }
 .subtitle .offline { background: var(--warning); }
 .conversation .subtitle button { color: inherit; font: inherit; padding: 0 3px; gap: 4px; min-height: 0; }
@@ -42,7 +49,18 @@
 .conversation .empty { font: inherit; letter-spacing: 0; color: var(--muted); }
 .record-host { display: contents; }
 .record-host > .stack:empty { display: none; }
-.conversation .messages { gap: 20px; }
+.conversation .messages { gap: 12px; }
+.conversation:not(.detailed) article.user { max-width: min(520px, 82%); }
+.conversation:not(.detailed) .user .body { padding: 8px 14px; }
+.conversation:not(.detailed) .assistant .body { padding-block: 8px; }
+.conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) { margin-top: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) {
+    position: absolute; z-index: 1; bottom: -21px; border-radius: 8px; background: var(--paper);
+  }
+  .conversation:not(.detailed) article.user .meta { right: 0; }
+  .conversation:not(.detailed) article:not(:hover):not(:focus-within) .meta:not(.marked) { opacity: 0; pointer-events: none; }
+}
 .messages article { position: relative; }
 .messages .body { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .messages article.user { font-size: inherit; }
@@ -66,7 +84,7 @@
 @media (hover: hover) and (pointer: fine) {
   article:not(.target):not(:hover):not(:focus-within):not(:last-child) .meta:not(.marked) { opacity: 0; }
   article:not(:hover):not(:focus-within) .meta:not(.marked) time { opacity: 0; }
-  .conversation .messages { gap: 7px; }
+  .conversation.detailed .messages { gap: 7px; }
   .messages .peer:has([aria-expanded=false]), .messages .work-log { margin-bottom: 10px; }
 }
 .peer {
@@ -129,3 +147,18 @@ code.path { white-space: pre-wrap; user-select: all; }
 .status .working { color: var(--muted); }
 .working::before, .streaming:empty::after { display: inline-block; content: ""; height: 7px; width: 7px; border-radius: 50%; background: var(--blue); margin-inline-end: 7px; }
 footer > .warning { padding: 0 5px 8px; max-height: 12dvh; overflow-y: auto; }
+@container chat (max-width: 580px) {
+  .conversation .top { min-height: 50px; padding: 8px 10px 8px 14px; gap: 3px; }
+  .conversation .top h1 { font-size: 14px; }
+  .conversation .column { width: calc(100% - 24px); }
+  .timeline .scroll { scrollbar-gutter: auto; }
+  .timeline .scroll > .column { padding-block-start: 20px; }
+  .messages article.user { max-width: 92%; }
+  .conversation .messages { font-size: 15px; }
+  .conversation footer { padding-bottom: max(12px,env(safe-area-inset-bottom)); }
+  .conversation .thread-icon, .conversation .view-preview span { display: none; }
+  .conversation .views svg { display: none; }
+  .conversation .views button { min-width: 36px; padding: 4px 8px; }
+  .conversation .top .view-preview { width: 30px; padding: 0; }
+  .conversation .top .subtitle { font-size: 10.5px; }
+}

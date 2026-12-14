@@ -197,8 +197,8 @@ export function installConversations(win, { locale, space, spaces, entries, sear
   const area = doc.getElementById("zen-tabbox-wrapper");
   if (!workspaces || !area) return;
   const pl = /^pl\b|-PL$/i.test(locale);
-  const title = pl ? "Rozmowy" : "Conversations";
-  const compose = pl ? "Nowa rozmowa" : "New conversation";
+  const title = pl ? "Wątki" : "Threads";
+  const compose = pl ? "Nowy wątek" : "New thread";
   const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", offline: "Offline" } :
     { draft: "Draft", waiting: "Waiting for you", running: "Working", offline: "Offline" };
   const path = "http://www.w3.org/2000/svg";
@@ -246,7 +246,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
   const input = element("input");
   input.type = "search";
   input.maxLength = 200;
-  input.placeholder = pl ? "Szukaj w rozmowach" : "Search conversations";
+  input.placeholder = pl ? "Szukaj w wątkach" : "Search threads";
   input.setAttribute("aria-label", input.placeholder);
   const select = element("select");
   select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
@@ -400,7 +400,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     const pending = query.length >= 2 && !results;
     const note = pending ? (pl ? "Szukam w wiadomościach…" : "Searching messages…") :
       results?.partial ? (pl ? "Część historii jest niedostępna." : "Some history is unavailable.") :
-      !count ? (pl ? "Brak rozmów" : "No conversations") : "";
+      !count ? (pl ? "Brak wątków" : "No threads") : "";
     if (note) items.append(element("p", "sheet-note", note));
     const top = list.scrollTop;
     list.replaceChildren(items);

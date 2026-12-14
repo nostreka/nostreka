@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createHelpers, maxReleases, validIds } from './helpers.mjs';
 import { isQuietTime, sourceVersions } from './watch-guidance.mjs';
-export { conversationGuidance } from './watch-guidance.mjs';
 
 const timing = 'Checks run while the home is awake and connected. Quiet hours defer reminders to a later check.';
 const skipped = { result: 'skipped' };
@@ -108,6 +107,13 @@ export function createWatches(db, hooks) {
     const row = get(id);
     if (!row?.scheduled || row.status === 'active') return;
     try {
+      // Only a new request originating in Tet can also return to that contact.
+      // Keep the signal until the server confirms the stable application event.
+      if (row.status === 'delivered' && !row.readAt && hooks.deliver) {
+        const current = () => !get(id)?.readAt && !isQuietTime(hooks.quietHours, now());
+        if (!await allowed(scope(row)) || !current()) return;
+        await hooks.deliver({ id, ...scope(row), release: JSON.parse(row.release) }, current);
+      }
       if (await hooks.unschedule({ ...registration(id), restoring }) === false) return;
     } catch {
       // A stale wake is inert. Restore will retry cleanup.
@@ -185,6 +191,7 @@ export function createWatches(db, hooks) {
 
   async function check(id) {
     const row = get(id);
+    if (row?.status === 'delivered' && row.scheduled) await change(id, () => removeSchedule(id));
     if (row?.status !== 'active') return skipped;
     const source = scope(row);
     const stillActive = () => get(id)?.revision === row.revision;

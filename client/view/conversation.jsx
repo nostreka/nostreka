@@ -2,13 +2,13 @@
 import { createRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SlidersHorizontal, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { preserveReadingPosition } from "../t3/preserveReadingPosition";
-import { report, request, run } from "./ui.js";
+import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { pendingRequest } from "./requests.js";
-import { menu, work } from "./actions.js";
+import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { Record, Tool } from "./controls.jsx";
@@ -20,21 +20,28 @@ import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
-function Header({ state, details, select, canDetail, preview, toggle }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
+  const webThread = !tet && state.platform === "web";
+  const chat = t("Chat", "Czat");
+  const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
+    title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const subtitle = tet ? offline ? "Offline" : state.requests.length ? "Waiting for you" :
-    state.running ? "Working…" : "Online" : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
+  const subtitle = tet ? offline ? "Offline" : state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
+    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
     state.archived && "Archived"].filter(Boolean).join(" · ");
-  const space = state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
+  const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   return <header className="top row">
     {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
       alt="" width="32" height="32" draggable={false} />}
     {!tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
-      <h1 className="truncate" title={title}>{tet ? "Tet" : title || "New conversation"}</h1>
+      <h1 className="truncate" title={name}>{webThread ?
+        <button className="thread-title" title={t("Browse threads", "Pokaż wątki")} onClick={() => request("threads")}>
+          <span className="truncate">{name}</span><ChevronDown />
+        </button> : name}</h1>
       <div className="subtitle row">
         {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
         <span className="truncate" title={subtitle}>{subtitle}</span>
@@ -43,43 +50,48 @@ function Header({ state, details, select, canDetail, preview, toggle }) {
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
-        {!tet && !recordKind && (!state.readOnly || state.projectId) &&
+        {!tet && details && !recordKind && (!state.readOnly || state.projectId) &&
           <button title={state.project + " · Choose project"} disabled={offline || busy || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
-            <Folder /><span className="truncate">{state.project}</span>
+            <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
       </div>
     </div>
-    {preview ? <button className="return" onClick={toggle}><MessageSquare />Thread</button> : <>
+    {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
       {canDetail && <div className="views" role="group" aria-label="Conversation view">
-        <button aria-pressed={!details} aria-label="Chat" title="Chat" onClick={() => select(false)}>
-          <MessageSquare /><span>Chat</span></button>
-        <button aria-pressed={details} aria-label="Details" title="Details" onClick={() => select(true)}>
-          <SlidersHorizontal /><span>Details</span></button>
+        <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
+          <MessageSquare /><span>{chat}</span></button>
+        <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
+          <SquareTerminal /><span>Pro</span></button>
       </div>}
-      {toggle && <button className="view-preview" onClick={toggle} aria-label="Preview"><Eye /><span>Preview</span></button>}
+      {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
     </>}
     {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
       label={pinned ? "Return to small panel" : "Pin beside page"} action={() => request("pin", { pinned: !pinned })} />}
-    <Tool icon={Ellipsis} label="Conversation actions" action={() => menu(state)} />
+    <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
     {tet && state.platform !== "web" && <Tool icon={X} label="Close Tet" action={() => request("dismiss")} />}
   </header>;
 }
 
-function Status({ state, details, isDocument, showRequest }) {
+function Status({ state, details, isDocument, showRequest, focus }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
-  const label = { running: "Working…", queued: "Queued…", starting: "Starting…", preparing: "Preparing…",
-    waiting: "Waiting…" }[activity] || activity || "Working…";
+  const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"), starting: "Starting…", preparing: "Preparing…",
+    waiting: "Waiting…" }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
-    {offline ? <p className="warning">{homeOffline ? "Tet" : host} is offline.{!readOnly && " Your draft stays here."}</p> :
+    {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? <p className="muted">{isDocument ? "Read-only document" : "Read-only history"}</p> :
-        requests.length ? <button className="accent" onClick={showRequest}>Waiting for your reply</button> :
+        requests.length ? <button className="accent" onClick={showRequest}>{t("Waiting for your reply", "Czekam na odpowiedź")}</button> :
           running ? <p className="working">{label}</p> :
-            model && !model.available ?
-              <p className="warning">{details ? (model.limited ? "Model limit reached. Choose another model." :
-                "Model unavailable. Choose another model.") : "This mode is unavailable. Choose another mode."}</p> : null}
+            state.modelRequired && !model?.available ? <p className="warning">
+              {model?.limited ? t("Model limit reached.", "Limit modelu został wyczerpany.") :
+                model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
+                state.modelOptions?.length ? t("Choose a model in Pro.", "Wybierz model w widoku Pro.") :
+                t("No models available here.", "Brak dostępnych modeli w tym wątku.")}{" "}
+              {!model?.limited && (model || !state.modelOptions?.length) &&
+                <button className="accent" onClick={e => run(e.currentTarget, () => providers(state, focus))}>{connectProvider}</button>}
+            </p> : null}
   </div>;
 }
 
@@ -92,6 +104,7 @@ function Conversation({ ref, state }) {
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const scroll = useRef(null);
   const composer = useRef(null);
+  const focusComposer = () => composer.current?.focus();
   const pending = useRef(null);
   const previous = useRef();
   const following = useRef(true);
@@ -251,7 +264,7 @@ function Conversation({ ref, state }) {
         hidePreview();
       }
     }}>
-    <Header state={state} details={detailed} select={select} canDetail={canDetail} preview={preview}
+    <Header state={state} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
       toggle={visuals.length ? preview ? hidePreview : () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className="workspace-area">
       <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
@@ -259,7 +272,7 @@ function Conversation({ ref, state }) {
           aria-label={isDocument ? "Document" : "Conversation"}>
           <div className="column">
             {state.hasOlder && <button className="older" disabled={offline}
-              onClick={e => run(e.currentTarget, () => request("older"))}>Load earlier messages</button>}
+              onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
             <div className="messages">
               {rows.map(item => item.divider ?
                 <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id)} toggle={toggle} /> :
@@ -269,7 +282,7 @@ function Conversation({ ref, state }) {
                   signature={signature + JSON.stringify(item)} focus={state.focusId === item.id} />)}
             </div>
             {empty && <div className="empty">{isDocument ? "Empty document" : readOnly ? "No messages available." :
-              tet ? "What’s on your mind?" : "Send a message to start the conversation."}</div>}
+              tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
             {updates && <div className="updates">
               <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
                 render={() => [...notifications(state), ...(state.jobs || []).map(job => work(job, offline))]} />
@@ -279,7 +292,7 @@ function Conversation({ ref, state }) {
             </fieldset>
           </div>
         </div>
-        {!latest && !isDocument && <Tool label="Jump to latest" className="latest" icon={ArrowDown} action={bottom} />}
+        {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
       </div>
       {showWork && <Workspace state={state} select={showChange} />}
       {selected && <Preview file={selected} files={visuals} change={showPreview} shown={preview}
@@ -290,7 +303,7 @@ function Conversation({ ref, state }) {
         }} readOnly={readOnly} />}
     </div>
     <footer className="column">
-      <Status state={state} details={detailed} isDocument={isDocument} showRequest={showRequest} />
+      <Status state={state} focus={focusComposer} details={detailed} isDocument={isDocument} showRequest={showRequest} />
       {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint}
         preview={ref => showPreview(fileKey(ref))} />}
     </footer>

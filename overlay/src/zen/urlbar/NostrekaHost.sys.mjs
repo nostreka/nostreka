@@ -100,7 +100,9 @@ export function hostFor(environmentId) {
 
 export function defaultHost() {
   const id = Services.prefs.getStringPref(defaultKey, "");
-  return (id && hostFor(id)) || (hostFor(connectedHome?.homeEnvironmentId) || (host.enabled ? host : hostFor(catalog?.homeEnvironmentId) || allHosts()[0]));
+  if (id) return hostFor(id);
+  if (host.enabled) return host;
+  if (remotes.size === 1) return remotes.values().next().value;
 }
 
 export function selectHost(owner, projectId) {

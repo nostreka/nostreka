@@ -27,9 +27,9 @@ function target(href, links) {
     const url = new URL(href);
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
   }
-  const thread = /^t3-thread:\/\/(?:v1\/|v2\/([^/?#]+)\/)([^/?#]+)$/.exec(href);
-  if (thread) return { action: () => openReference({ source: "seszat",
-    environmentId: thread[1] || links.environmentId, threadId: thread[2] }) };
+  const thread = /^t3-thread:\/\/(?:v1\/|v2\/([^/?#]+)\/)([^/?#]+)(?:#([^/?#]+))?$/.exec(href);
+  if (thread && (thread[1] || !thread[3])) return { action: () => openReference({ source: "seszat",
+    environmentId: thread[1] || links.environmentId, threadId: thread[2], messageId: thread[3] }) };
   if (href.startsWith("#")) return { action: event => {
     const heading = [...event.target.closest("article").querySelectorAll("[data-slug]")]
       .find(node => node.dataset.slug === decodeURIComponent(href.slice(1)));

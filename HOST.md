@@ -129,11 +129,18 @@ Choose a private data directory with `NOSTREKA_HOME` and use the same value for 
 ```sh
 export NOSTREKA_HOME=/path/to/host
 ./nostreka-ai serve /path/to/project              # Seszat and Tet
+./nostreka-ai serve --tet-only /path/to/project   # Tet with its own private Seszat engine
 ./nostreka-ai serve --host-only /path/to/project  # Seszat only
 ./nostreka-ai serve --config /path/to/config.json # Tet with an existing private configuration
 ```
 
 `serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `approval-required` with automatic settlement after inactivity or a merge disabled. Existing settings stay unchanged.
+
+Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the contact with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. The contact grants access to the conversation and its files in each Space. Ordinary threads require a separate worker grant. When a worker disconnects, its jobs stay there.
+
+A dedicated home normally listens on a private socket. For a native client behind a private HTTPS proxy, set `NOSTREKA_TET_LISTEN=127.0.0.1:4823` when starting `serve --tet-only`. This adds the same Tet service on HTTP alongside the socket. Only use `0.0.0.0:4823` inside a network restricted to the proxy. Forward only `POST /call`. Each device needs its own Tet grant for this home. Keep `GET /healthz` internal and leave the Seszat SDK port private.
+
+Keep the host state and `HOME` on persistent storage. Seszat defers automatic work, including reminder signals, when either filesystem has less than 10 GiB or less than 5% free. Give the service a writable temporary directory and a private, writable `CODEX_HOME` when using Codex.
 
 Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the host directory and enables Connect invitations for it. With `--config`, Tet runs from your own configuration. Keep that file and its directory accessible only to their owner. Tet needs access to a running Seszat home host. Use a separate session for Tet on each assigned host. See [host sessions](connect/OWNER.md#serve-assigned-hosts) for the fields and scopes. A minimal configuration for an individual host with Connect invitations looks like this.
 
@@ -154,7 +161,71 @@ Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the ho
 }
 ```
 
-Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Set `allowBackgroundInference` to `true` only if you want the helper writer to run a temporary model on that host.
+Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Each home keeps its installation key in the private database. Keep that database when replacing a session for the same person on the same host.
+
+### Tet as a personal assistant
+
+The home and the host holding the Tet conversation use the Seszat 1.2.4 SDK and server for application agents. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
+
+Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
+
+To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For example, merge these fields into the host's `$CODEX_HOME/config.toml` for Codex.
+
+```toml
+model_provider = "cliproxyapi"
+
+[model_providers.cliproxyapi]
+name = "My proxy"
+base_url = "https://proxy.example.org/v1"
+wire_api = "responses"
+requires_openai_auth = false
+env_key = "CLIPROXY_API_KEY"
+```
+
+For `server.runEphemeral`, merge the following fields into `$NOSTREKA_HOME/userdata/settings.json` while the host is stopped. Preserve the other providers and settings.
+
+```json
+{
+  "textGenerators": {
+    "small": {
+      "kind": "openaiCompatible",
+      "baseUrl": "https://proxy.example.org/v1",
+      "enabled": true
+    }
+  },
+  "ephemeralModelSelection": { "instanceId": "small", "model": "gpt-5.5" }
+}
+```
+
+For an authenticated proxy, supply the variable named by `env_key` to Codex and set `textGenerators.small.apiKey` privately in the host's protected settings. The generator does not read Codex credentials. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's routes and has no separate credentials or fallback endpoint.
+
+Ask Tet to remember a preference, teach it a procedure or ask what it is following. Instructions and skills stay in the current Space. Tet can consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, write helpers or verify requests for changes. That includes creating reminders, saving instructions and starting jobs from the conversation. On shared hosts a person's grant may lack access to this operation or to schedules.
+
+For longer work Tet can open a visible job. To return its result automatically, a paired computer needs a Connect listener with result support. An older listener can still accept manual jobs. A later turn in the same thread cannot take over an earlier job's result.
+
+Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Optional `quietHours` take `start`, `end` (24-hour `HH:MM`) and `timeZone`. One-time reminders and job updates use a Seszat signal once per minute while work is pending. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.
+
+Set `allowBackgroundInference` to `true` to let Tet use temporary models for follow-up and the release helper writer. It can review a conversation after ten quiet minutes, consider changes in explicitly observed sources and follow an agreed condition until a deadline. An idle signal or unchanged observation costs no model call. Ask Tet to pause unsolicited follow-up in the current Space or cancel a specific reminder. A pause leaves explicit commitments in place.
+
+Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.
+
+```json
+[
+  {
+    "id": "forecast",
+    "name": "Forecast",
+    "url": "https://weather.example.org/mcp",
+    "tokenEnv": "FORECAST_MCP_TOKEN",
+    "spaces": ["personal"],
+    "readTools": ["daily_forecast"],
+    "observer": false
+  }
+]
+```
+
+Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named service environment variable if required. The default Space is `personal` and the default tool list is empty. A read also requires the server's `readOnlyHint`. A successful tool listing alone cannot verify account access. Use a distinct integration ID for each account.
+
+Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 
 To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 

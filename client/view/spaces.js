@@ -84,7 +84,7 @@ export function chooseSpace(state, item, onMoved) {
   };
   const choices = state.spaces.filter(s => !s.archived && s.id !== state.spaceId)
     .map(s => button(s.name, () => destination(s), "choice", "spaces"));
-  choices.push(button("Create a Space", () => edit(state, null, destination), "choice", "add"));
+  if (state.libraryAvailable) choices.push(button("Create a Space", () => edit(state, null, destination), "choice", "add"));
   const box = dialog(moving ? "Move to…" : "Switch Space", el("div", "choices", ...choices));
 }
 

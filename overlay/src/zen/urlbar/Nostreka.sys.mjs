@@ -14,6 +14,7 @@ import {
   unread,
   host,
   hostFor,
+  managed,
   moveThread,
   projectFor,
   rememberProject,
@@ -51,6 +52,8 @@ const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
   if (!view || view.shared) return;
+  if (contactOwner && view.environmentId === contactOwner.environmentId && view.account === contactOwner.account &&
+      (view.mode === "tet" || view.mode === "spaces" || view.item || view.fileRef)) return contactOwner;
   // A local draft made before the first handshake cannot move to a remote host.
   const owner = view.environmentId ? hostFor(view.environmentId) : host.enabled && host;
   if (owner && view.account === owner.account) return owner;
@@ -434,7 +437,9 @@ function valid(entry) {
 }
 
 function push(entry, event) {
-  if (valid(entry)) bridge.send({ event }, entry.context);
+  if (!valid(entry)) return;
+  if (event.state) event.state.localProviders = !managed && ownerOf(entry.view) === host;
+  bridge.send({ event }, entry.context);
 }
 
 function key(view) {
@@ -590,7 +595,7 @@ function ready(entry) {
     pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
     if (!valid(entry)) throw new Error("This view changed");
     delete view.focusId;
-    return { ...state, draft: publicDraft(view) };
+    return { ...state, localProviders: !managed && owner === host, draft: publicDraft(view) };
   });
 }
 
@@ -658,6 +663,9 @@ async function handle(entry, method, params) {
   if (method === "ready") return ready(entry);
   if (view.attachmentId) throw new Error("Inactive file view");
   switch (method) {
+    case "localProviders":
+      if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;
+      return openConnect(win, true, true);
     case "draft":
       if (!view.sending) saveDraft(entry, edited(view, params, false));
       return;
@@ -722,10 +730,10 @@ async function handle(entry, method, params) {
       return viewFile(win, owner, { item: { id: params.id, versionId: params.versionId },
         spaceId: spaceOf(view), attachmentId: "saved-" + (params.versionId || params.id) });
     case "openFile": {
-      const ref = params.ref;
-      const target = await call("reference", { ref });
+      const target = await call("reference", { ref: params.ref });
       if (!valid(entry)) return;
-      const source = ref.source === "seszat" ? hostFor(ref.environmentId) : homeHost();
+      const { ref } = target;
+      const source = ref.source === "seszat" && !target.contact ? hostFor(ref.environmentId) : homeHost();
       if (ref.source === "seszat" && source?.files.some(file => file.versions.includes(ref.fileId))) {
         return openResult(win, ref.fileId, source, { view });
       }
@@ -741,7 +749,7 @@ async function handle(entry, method, params) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "previewFile": case "workDetail":
+    case "checkProviders": case "previewFile": case "workDetail":
     case "stop": case "respond": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -786,15 +794,27 @@ function listening() {
   }
 }
 
+// A contact can own a panel and its attachments, never a project or a new
+// thread. Keep it outside the registry of computers with a Seszat session.
+let contactOwner;
 function homeHost() {
-  return hostFor(catalog?.homeEnvironmentId) || defaultHost();
+  return contactOwner || hostFor(catalog?.homeEnvironmentId);
 }
 
 function catalogChanged() {
+  const executor = hostFor(catalog?.homeEnvironmentId);
+  if (catalog && (catalog.contactOnly || catalog.tetOnly || !executor || executor.denied)) {
+    if (contactOwner?.account !== catalog.account) {
+      contactOwner = { name: "Tet", account: catalog.account, environmentId: catalog.homeEnvironmentId,
+        threads: new Map(), files: [] };
+    }
+    contactOwner.ready = catalog.available;
+  } else contactOwner = undefined;
   const owner = homeHost();
   const thread = owner?.threads.get(catalog?.contact?.threadId);
   for (const win of windows) {
     const tet = panels.get(win);
+    if (tet?.browser && owner && ownerOf(panelViews.get(tet.browser)) !== owner) mountTet(win, tet.browser);
     tet?.status({ offline: !owner?.ready || !catalog?.available,
       waiting: !!thread?.pendingRuntimeRequest, unread: !!unread, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
@@ -993,12 +1013,12 @@ function openView(win, view) {
 function openSpaces(win, spaceId = "personal", section = "history", query) {
   const owner = homeHost();
   if (!owner) return openConnect(win, true);
-  openView(win, { environmentId: owner.environmentId, mode: "spaces", spaceId, section, query });
+  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query });
 }
 
 function viewFile(win, owner, values) {
   if (!owner?.ready) return unavailable();
-  openView(win, { environmentId: owner.environmentId, ...values });
+  openView(win, { environmentId: owner.environmentId, account: owner.account, ...values });
 }
 
 async function openReference(win, { ref, spaceId, contact }) {
@@ -1079,7 +1099,7 @@ function conversationRows(win, spaceId) {
         } });
     }
   }
-  const home = hostFor(catalog?.homeEnvironmentId);
+  const home = homeHost();
   if (!home || home.denied) return rows;
   for (const row of history) {
     if (row.ref.source !== "chatgpt" || row.live && hostFor(row.live.environmentId)?.threads.has(row.live.threadId)) continue;
@@ -1095,7 +1115,7 @@ function conversationRows(win, spaceId) {
   try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
   rows.push({ title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
-    time: Date.parse(thread?.lastMessageAt || earlier[0]?.createdAt) || 0,
+    time: Date.parse(thread?.lastMessageAt || catalog.contacts?.find(c => c.spaceId === spaceId)?.lastMessageAt || earlier[0]?.createdAt) || 0,
     status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
     open: ref => openTet(win, spaceId, ref) });
   return rows;
@@ -1536,11 +1556,11 @@ const importAction = {
   extraPayload: { prettyName: "Choose what to bring over" },
 };
 
-async function openConnect(win, hosts = false) {
+async function openConnect(win, hosts = false, providers = false) {
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
-  const args = { hosts };
+  const args = { hosts, providers };
   await win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", args);
   if (!args.open || win.closed) return;
   const install = args.open === "install";
@@ -1946,7 +1966,7 @@ export function conversationActions(query, win) {
     return [];
   }
   const setup = !query.trim() && !sync.connected ? [...(suggestImport() ? [importAction] : []), connectAction] : [];
-  if (!allHosts().length || !windows.has(win)) {
+  if ((!allHosts().length && !catalog) || !windows.has(win)) {
     return setup;
   }
   const matches = localMatches(query, win);
@@ -1984,12 +2004,12 @@ export function conversationActions(query, win) {
       });
     }
   }
-  if (catalog) {
+  if (catalog && !catalog.contactOnly) {
     actions.push({ label: query.trim() ? "Search conversation history" : "Spaces",
       icon, command: window => openSpaces(window, "personal", "history", query.trim()),
       extraPayload: { prettyName: query.trim() ? "Search in Spaces" : "History, notes and files" } });
-    if (!query.trim()) actions.push({ label: "Tet", icon: "chrome://browser/content/zen-images/tet-small.svg", command: window => openTet(window),
-      extraPayload: { prettyName: "Quick reply" } });
   }
+  if (catalog && !query.trim()) actions.push({ label: "Tet", icon: "chrome://browser/content/zen-images/tet-small.svg", command: window => openTet(window),
+    extraPayload: { prettyName: "Quick reply" } });
   return actions.concat(setup, matches).slice(0, 7);
 }

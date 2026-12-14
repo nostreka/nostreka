@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, X } from "lucide-react";
-import { confirm, el, request, run } from "./ui.js";
+import { confirm, el, request, run, t } from "./ui.js";
 import { Tool } from "./controls.jsx";
 import { fileLabel, saveVersion } from "./content.js";
 
@@ -71,7 +71,7 @@ export function Attachment({ file, links, save }) {
   const label = fileLabel(file);
   return <div className={"result-file row" + (picture ? " picture" : "")}>
     <button className="open-result" type="button" disabled={file.missing} title={label}
-      aria-label={(preview ? "Preview " : "Open ") + label}
+      aria-label={(preview ? t("Preview ", "Podgląd ") : t("Open ", "Otwórz ")) + label}
       onClick={e => run(e.currentTarget, () => links.openFile(file))}>
       {picture ? <Thumbnail file={file} /> : <>
         <Icon /><span className="truncate">{label}{file.missing && " · Unavailable"}</span>
@@ -124,7 +124,7 @@ export function InlinePage({ file, links, save, writable }) {
     <div className="result-actions row">
       <button onClick={() => links.openFile(file)}><Eye />Preview</button>
       {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />Point out a change</button>}
-      <Tool icon={Maximize2} label="Open file separately" action={() => request("openFile", { ref: file.ref })} />
+      <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => request("openFile", { ref: file.ref })} />
       {save && <Tool icon={Bookmark} label="Save this version to Files"
         action={() => saveVersion(file, file.ref, links.messages())} />}
     </div>
@@ -198,16 +198,16 @@ export function Preview({ file, files, shown, change, point, mark, marking, setM
         </>}
       </label>
       <span className="grow" />
-      {!readOnly && <button className="mark" aria-label="Point out a change" aria-pressed={marking}
+      {!readOnly && <button className="mark" aria-label={t("Point out a change", "Wskaż zmianę")} aria-pressed={marking}
         onClick={() => setMarking(!marking)}>
-        {marking ? <X /> : <Crosshair />}<span>{marking ? "Cancel" : "Point out a change"}</span>
+        {marking ? <X /> : <Crosshair />}<span>{marking ? t("Cancel", "Anuluj") : t("Point out a change", "Wskaż zmianę")}</span>
       </button>}
-      <Tool icon={ArrowUpRight} label="Open file separately" action={() => request("openFile", { ref: file.ref })} />
+      <Tool icon={ArrowUpRight} label={t("Open file separately", "Otwórz plik osobno")} action={() => request("openFile", { ref: file.ref })} />
     </div>
     <div className="stage">
       <Canvas key={key} file={file} point={point?.ref && fileKey(point.ref) === key ? point : undefined}
         marking={marking} mark={mark} cancel={() => setMarking(false)} close={close} />
-      {marking && <div className="mark-hint" role="status">Select a point to comment on</div>}
+      {marking && <div className="mark-hint" role="status">{t("Select a point to comment on", "Wskaż miejsce, które chcesz skomentować")}</div>}
     </div>
   </section>;
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { fail, granted } from '../shared/seszat.mjs';
 import { createWatches } from './watches.mjs';
 
@@ -74,7 +75,7 @@ async function readFeed({ endpoint, github }, signal, previous) {
 }
 
 export function createFollowUps(db, {
-  host, feeds = [], allowed, quietHours, allowBackgroundInference = false, changed = () => {},
+  host, feeds = [], allowed, quietHours, allowBackgroundInference = false, changed = () => {}, background,
 }) {
   const { client } = host;
   const sources = configure(feeds);
@@ -90,11 +91,18 @@ export function createFollowUps(db, {
     WHERE createdAt != excluded.createdAt`);
   const consume = db.prepare(`UPDATE tet_release_signals SET consumed = ? WHERE scheduleId = ? AND createdAt = ?`);
   const prompt = 'Signal Tet to check a release.';
+  // One signal wakes the home while it owes work. No prompt or private data
+  // is scheduled, and the signal itself never invokes a model.
+  db.exec('CREATE TABLE IF NOT EXISTS tet_wake (id INTEGER PRIMARY KEY CHECK(id=1), scheduleId TEXT UNIQUE)');
+  db.prepare('INSERT OR IGNORE INTO tet_wake VALUES (1, ?)').run('tet-home-' + randomUUID());
+  const wakeId = db.prepare('SELECT scheduleId FROM tet_wake').get().scheduleId;
+  const wakePrompt = 'Wake Tet for due work.';
   const registered = new Map();
   let started = false;
   let restoredGeneration;
   let session = null;
   let listening = null;
+  let retry;
 
   function homeReady() {
     return !signal.aborted && host.ready && granted(host);
@@ -130,28 +138,32 @@ export function createFollowUps(db, {
     const config = await client.getConfig();
     if (!await verifiedReady()) return false;
     if (config.environment.capabilities.scheduledSignals !== true) return false;
-    const { everyMs } = sources.get(feedId);
+    const wake = scheduleId === wakeId;
+    const everyMs = wake ? 60_000 : sources.get(feedId).everyMs;
+    const instruction = wake ? wakePrompt : prompt;
     let task = registered.get(scheduleId);
-    if (task && (task.threadMode !== 'signal' || task.prompt !== prompt || !task.enabled)) return false;
-    if (!restoring || task?.schedule.everyMs !== everyMs) {
+    if (task && (task.threadMode !== 'signal' || task.prompt !== instruction || !task.enabled)) return false;
+    if (!restoring || task?.schedule.everyMs !== everyMs || !(Date.parse(task.nextRunAt) > Date.now())) {
       ({ task } = await client.rpc('scheduledTasks.upsert', {
-        id: scheduleId, title: 'Tet release reminder', prompt,
+        id: scheduleId, title: wake ? 'Tet' : 'Tet release reminder', prompt: instruction,
         enabled: true, schedule: { type: 'interval', everyMs }, threadMode: 'signal',
         projectId: null, threadId: null, workspaceStrategy: { type: 'root' },
         modelSelection: config.settings.textGenerationModelSelection, runtimeMode: 'approval-required', interactionMode: 'default',
       }, rpcSignal()));
     }
     if (!await verifiedReady() || task.id !== scheduleId || task.threadMode !== 'signal' || !task.enabled || task.blockedByPolicy ||
-        task.schedule.type !== 'interval' || task.schedule.everyMs !== everyMs || !task.createdAt) return false;
+        task.schedule.type !== 'interval' || task.schedule.everyMs !== everyMs || !task.createdAt ||
+        task.prompt !== instruction || !(Date.parse(task.nextRunAt) > Date.now())) return false;
     save.run(scheduleId, id, task.createdAt);
     registered.set(scheduleId, task);
+    return task.nextRunAt;
   }
 
   async function unschedule({ scheduleId, restoring }) {
     signal.throwIfAborted();
     if (!await verifiedReady()) return false;
     const task = registered.get(scheduleId);
-    if (task && (task.threadMode !== 'signal' || task.prompt !== prompt)) return false;
+    if (task && (task.threadMode !== 'signal' || task.prompt !== (scheduleId === wakeId ? wakePrompt : prompt))) return false;
     // A lost creation acknowledgement may leave no cursor. Only a fresh list can settle that case.
     if (!task && !cursor.get(scheduleId)) return restoring;
     const result = await client.rpc('scheduledTasks.delete', { id: scheduleId }, rpcSignal());
@@ -160,8 +172,25 @@ export function createFollowUps(db, {
     forget.run(scheduleId);
   }
 
+  let wakeChange = Promise.resolve();
+  function updateWake() {
+    const update = async () => {
+      if (!background?.pending()) {
+        if (registered.has(wakeId)) await unschedule({ scheduleId: wakeId });
+        return;
+      }
+      const next = await schedule({ id: wakeId, scheduleId: wakeId, restoring: true });
+      if (!next) fail(503, 'Tet could not confirm the next check.');
+      return next;
+    };
+    const result = wakeChange.then(update);
+    wakeChange = result.catch(() => {});
+    return result;
+  }
+
   const watches = createWatches(db, {
     quietHours, schedule, unschedule,
+    deliver: (item, current) => background?.deliverRelease(item, rpcSignal(), current),
     allowed: async ({ spaceId, ref, feedId }) => await verifiedReady() && sources.has(feedId) && await allowed({ spaceId, ref }),
     readFeed: ({ feedId }, previous) => readFeed(sources.get(feedId), rpcSignal(), previous),
     helperAllowed: async ({ action }) => {
@@ -192,21 +221,27 @@ export function createFollowUps(db, {
       if (!generationReady(state)) continue;
       registered.clear();
       for (const task of tasks) {
-        if (task.id.startsWith('tet-release-')) registered.set(task.id, task);
+        if (task.id.startsWith('tet-release-') || task.id === wakeId) registered.set(task.id, task);
       }
       if (restoredGeneration !== state.generation) {
         await watches.restore();
+        await updateWake();
         if (sessionSignal.aborted || !generationReady(await client.getState())) return;
         restoredGeneration = state.generation;
         notify();
       }
       for (const task of [...registered.values()]) {
         if (sessionSignal.aborted || !generationReady(await client.getState())) return;
-        if (task.threadMode !== 'signal' || task.prompt !== prompt || !task.enabled ||
+        const wake = task.id === wakeId;
+        if (task.threadMode !== 'signal' || task.prompt !== (wake ? wakePrompt : prompt) ||
+            !task.enabled || task.blockedByPolicy ||
             task.lastRunStatus !== 'succeeded') continue;
         const row = cursor.get(task.id);
         if (!row || task.createdAt !== row.createdAt || task.runCount <= row.consumed) continue;
-        await watches.check(row.watchId);
+        if (wake) {
+          await background.check(sessionSignal);
+          await updateWake();
+        } else await watches.check(row.watchId);
         // A fresh read covers every missed occurrence. A recreated schedule has its own counter.
         if (sessionSignal.aborted || !generationReady(await client.getState())) return;
         consume.run(task.runCount, task.id, task.createdAt);
@@ -231,7 +266,7 @@ export function createFollowUps(db, {
     }
     const targetGeneration = host.generation;
     if (session && session.generation !== targetGeneration) stopSession();
-    if (listening) return;
+    if (listening || retry) return;
     const current = { controller: new AbortController(), generation: targetGeneration };
     session = current;
     const sessionSignal = AbortSignal.any([signal, current.controller.signal]);
@@ -240,14 +275,16 @@ export function createFollowUps(db, {
         if (sessionSignal.aborted || !await verifiedReady()) return;
         db.prepare(`UPDATE tet_watches SET risk = ? WHERE status = 'active'`)
           .run('Tet lost its schedule subscription. A reminder may be delayed.');
+        background?.unavailable();
         notify();
       })
       .finally(() => {
         if (session === current) session = null;
         listening = null;
-        if (homeReady() && (current.generation !== host.generation || current.controller.signal.aborted)) {
-          sync();
-        }
+        restoredGeneration = undefined;
+        if (!homeReady()) return;
+        if (current.generation !== host.generation || current.controller.signal.aborted) return sync();
+        retry = setTimeout(() => { retry = null; sync(); }, 30_000).unref();
       });
   }
 
@@ -259,6 +296,7 @@ export function createFollowUps(db, {
   };
   return {
     ...watches,
+    updateWake,
     feeds: [...sources.values()].map(({ id, name, github }) => ({ id, name, github })),
     restore: async () => { if (await verifiedReady()) return watches.restore(); },
     check: async id => (await verifiedReady() ? watches.check(id) : { result: 'skipped' }),
@@ -273,8 +311,10 @@ export function createFollowUps(db, {
     },
     async close() {
       controller.abort();
+      clearTimeout(retry);
       stopSession();
       await listening;
+      await wakeChange;
     },
   };
 }

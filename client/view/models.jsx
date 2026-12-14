@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, Star, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Star, Zap } from "lucide-react";
 import { rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
-import { date, report, request } from "./ui.js";
+import { date, report, request, t } from "./ui.js";
 
 const icons = { codex: OpenAI, openai: OpenAI, claudeAgent: ClaudeAI, antigravity: AntigravityIcon,
   ollama: OllamaIcon, anthropic: AnthropicIcon, openrouter: OpenRouterIcon };
@@ -26,12 +26,12 @@ function Brand({ row }) {
 
 function limit(row) {
   if (row.limited) return row.resetsAt ? "Limit resets " + date(row.resetsAt) : "Usage limit reached";
-  return row.available ? "" : "Unavailable";
+  return row.available ? "" : t("Unavailable", "Niedostępny");
 }
 
 function ModelRow({ row, selected, pick, favorite, star, provider }) {
   const hint = !row.available ? limit(row) : provider && row.provider;
-  const label = (favorite ? "Remove from favorites" : "Add to favorites") + " · " + row.model;
+  const label = (favorite ? t("Remove from favorites", "Usuń z ulubionych") : t("Add to favorites", "Dodaj do ulubionych")) + " · " + row.model;
   return <div className="model-item row">
     <button className="model-row" disabled={!row.available} aria-pressed={selected}
       title={[row.label, limit(row)].filter(Boolean).join(" · ")} onClick={() => pick(row)}>
@@ -178,23 +178,24 @@ function FullModels({ state, choose, focusEffort }) {
     }
   }
   return <div className="model-panel">
-    {!searching && <div className="provider-rail" role="group" aria-label="Providers" data-nav="">
-      <button aria-pressed={all} aria-label="Favorites" title="Favorites" onClick={() => show("favorites")}><Star /></button>
+    {!searching && <div className="provider-rail" role="group" aria-label={t("Providers", "Dostawcy")} data-nav="">
+      <button aria-pressed={all} aria-label={t("Favorites", "Ulubione")} title={t("Favorites", "Ulubione")} onClick={() => show("favorites")}><Star /></button>
       {providers.map(row => <button aria-pressed={row.providerId === active} key={row.providerId}
         aria-label={row.provider} title={row.provider} onClick={() => show(row.providerId)}><Brand row={row} /></button>)}
     </div>}
     <div className="model-catalog" data-nav="">
       <label className="model-query row">
-        <Search /><input type="search" autoComplete="off" ref={input} aria-label="Search models" placeholder="Search models…"
+        <Search /><input type="search" autoComplete="off" ref={input} aria-label={t("Search models", "Szukaj modeli")} placeholder={t("Search models…", "Szukaj modeli…")}
           value={query} onChange={e => setQuery(e.target.value)} />
       </label>
       <div className="model-rows" key={searching ? query : active}>
+        {!searching && !all && providers.length > 1 && <small className="truncate">{providers.find(p => p.providerId === active)?.provider}</small>}
         {visible.map(row => <ModelRow key={row.id} row={row} selected={current?.id === row.id}
           provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}
         {matches.some(legacy) && <button className="legacy" aria-expanded={more} onClick={() => setMore(!more)}>
-          {more ? "Show fewer" : "Show more"}</button>}
-        {!matches.length && <small role="status">{searching ? "No matching models" :
-          all ? "Star a model to add it here." : "No models available"}</small>}
+          {more ? t("Show fewer", "Pokaż mniej") : t("Show more", "Pokaż więcej")}</button>}
+        {!matches.length && <small role="status">{searching ? t("No matching models", "Brak pasujących modeli") :
+          all ? t("Star a model to add it here.", "Oznacz model gwiazdką, żeby go tu dodać.") : t("No models available", "Brak dostępnych modeli")}</small>}
       </div>
     </div>
     <Settings current={current} choose={choose} />
@@ -215,14 +216,14 @@ function Picker({ state, details, start, choose, dismiss }) {
   }
   useLayoutEffect(() => {
     const popup = box.current;
-    const trigger = popup.previousElementSibling;
+    const composer = popup.closest(".composer");
     function fit() {
-      const rect = trigger.getBoundingClientRect();
+      const rect = composer.getBoundingClientRect();
       popup.style.maxHeight = Math.max(100, rect.top - 14) + "px";
     }
     fit();
     const observer = new ResizeObserver(fit);
-    observer.observe(popup.closest(".composer"));
+    observer.observe(composer);
     window.addEventListener("resize", fit);
     if (start !== "effort" || !focusEffort()) {
       (popup.querySelector("input[type=search], select:enabled") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
@@ -273,12 +274,12 @@ function Picker({ state, details, start, choose, dismiss }) {
     }
   }
   return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
-    aria-label={!details ? "Choose mode" : settings ? "Chat modes" : "Choose model"} ref={box} onKeyDown={keydown}>
+    aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? "Chat modes" : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
     {!details ? <ChatModes state={state} choose={choose} /> : settings ? <ModeSettings state={state} choose={choose} /> :
       <FullModels state={state} choose={pick} focusEffort={focusEffort} />}
     {details && <div className="model-bar row">
       <button onClick={() => setSettings(!settings)}>
-        {settings ? <><ChevronLeft />Models</> : <><Settings2 />Chat modes</>}</button>
+        {settings ? <><ChevronLeft />Models</> : <><Settings2 />{t("Chat modes", "Tryby czatu")}</>}</button>
       {!settings && <>
         <Speed current={state.currentModel} choose={pick} />
         {state.modelId && <button className="reset-model" onClick={() => pick("")}>
@@ -312,12 +313,12 @@ export function Models({ state, details, disabled, choosing, focus }) {
   }, [open, available, focus, details]);
   if (hidden) return null;
   const effort = details && (current?.effortLabel || current?.effort);
-  const name = details ? current ? short(current) : "Choose model" : state.chatMode || "Choose mode";
+  const name = details ? current ? short(current) : t("Choose model", "Wybierz model") : state.chatMode || t("Choose mode", "Wybierz tryb");
   const speed = current?.controls?.find(c => c.speed);
   const tier = speed?.type === "boolean" ? speed.value ? "Fast" : "Standard" :
     speed?.options.find(o => o.id === speed.value)?.label;
   const title = details ? [current?.label || name, effort, tier, current && limit(current)].filter(Boolean).join(" · ") :
-    state.chatMode ? "Choose mode · " + name : name;
+    state.chatMode ? t("Choose mode · ", "Wybierz tryb · ") + name : name;
   function dismiss(back) {
     setOpen("");
     if (back) focus();
@@ -336,12 +337,13 @@ export function Models({ state, details, disabled, choosing, focus }) {
     } finally { pending.current = false; choosing(false); }
   }
   return <div className="models">
-    <button className={"model-trigger" + (current && !current.available ? " warning" : "")}
+    <button className={"model-trigger " + (details ? "full" : "quick") + (current && !current.available ? " warning" : "")}
       disabled={disabled} title={title} aria-label={details && current ? "Choose model · " + title : title} aria-haspopup="dialog"
       aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E"
       onClick={() => setOpen(open ? "" : "model")}>
-      {details && <Brand row={current} />}<span className="truncate">{name}</span>
-      {effort && <span className="effort">{effort}</span>}{!details && <ChevronDown />}
+      {details ? <Brand row={current} /> : <SlidersHorizontal aria-hidden="true" />}
+      <span className="mode-name truncate">{name}</span>
+      {effort && <span className="effort">{effort}</span>}{!details && <ChevronDown aria-hidden="true" />}
     </button>
     {open && available && <Picker state={state} details={details} start={open} choose={choose} dismiss={dismiss} />}
   </div>;

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
+import { applyThreadHistoryPage } from "@seszat/sdk";
+import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
+import { fail, granted } from "../shared/seszat.mjs";
+import { available } from "./catalog.mjs";
+
+// A contact grant addresses a Space. Resolve its thread on the home for every
+// request, including attachment reads. Never relay an SDK projection or token.
+export function createContactReader({ home, lib, conversation }) {
+  const { client, environmentId } = home;
+
+  async function view(ref, state, { through, older }, check) {
+    const { threadId } = ref;
+    const visited = new Set();
+    let loadMore = older;
+    while (state.historyCursor) {
+      const { projection, historyCursor: cursor } = state;
+      const found = !through || projection.messages.some(m => m.id === through) ||
+        projection.visibleTurnItems.some(row => (row.item.messageId ?? row.sourceItemId) === through);
+      if (found && !loadMore) break;
+      if (found) loadMore = false;
+      if (visited.has(cursor)) fail(409, "Conversation history changed.");
+      visited.add(cursor);
+      const page = await client.threads.getHistoryPage(threadId, { cursor, throughEntryId: found ? undefined : through });
+      check();
+      if (page.detached) fail(409, "Reopen the conversation to refresh its history.");
+      state = applyThreadHistoryPage(state, cursor, page);
+      // Application events have no turn items. Keep their messages too.
+      const messages = new Map([...(page.messages ?? []), ...projection.messages].map(m => [m.id, m]));
+      state = { ...state, projection: { ...state.projection, messages: [...messages.values()] } };
+    }
+    const projection = await expandTranscript(client, { ...state.projection,
+      visibleTurnItems: state.projection.visibleTurnItems.filter(row => row.sourceThreadId === threadId) });
+    check();
+    const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(projection, environmentId);
+    for (const message of messages) message.canReact = false;
+    for (const group of workLog) for (const step of group.entries) step.expandable = false;
+    return { ref, title, messages, workLog, requests: [], lastMessageAt: messages.at(-1)?.createdAt,
+      running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor };
+  }
+
+  return async function read(method, space, params, signal) {
+    const s = space.id;
+    const ref = conversation.contact(s);
+    const generation = home.generation;
+    function check() {
+      signal.throwIfAborted();
+      if (!granted(home) || !home.ready || home.generation !== generation) fail(503, "Reconnect to Tet.");
+      available(ref && conversation.contact(s)?.threadId === ref.threadId && lib.spaceOf(ref) === s);
+    }
+    // Older homes reject this separate method. A contact grant must never
+    // fall through to a general thread lookup, even on a dual-role host.
+    if (method === "contactReference") {
+      const { source, environmentId: env, threadId: id, messageId, fileId } = params.ref ?? {};
+      const valid = value => typeof value === "string" && value.trim() && !value.includes("\0");
+      available((source === "seszat" || source === "tet") && valid(env) && valid(id) &&
+        (messageId === undefined || valid(messageId)) && (fileId === undefined || (messageId && valid(fileId))));
+      if (source === "seszat" && env === environmentId && id === ref?.threadId) {
+        check();
+        const target = { ...ref, messageId, fileId };
+        available(lib.spaceOf(target) === s);
+        if (fileId) await read("contactFile", space, { messageId, fileId }, signal);
+        else if (messageId) {
+          // The SDK's message search omits reminders and other application events.
+          const page = await read("contact", space, { through: messageId }, signal);
+          available(page.messages.some(message => message.id === messageId));
+        }
+        check();
+        return { ref: target, spaceId: s, contact: true };
+      }
+      const archived = { source: "tet", environmentId: env, threadId: id, messageId, fileId };
+      const entry = available(lib.page(s, archived, { limit: 1 }));
+      const live = lib.continuation(archived);
+      available(!entry.isDocument && entry.spaceId === s &&
+        (ref ? live?.environmentId === environmentId && live.threadId === ref.threadId && lib.spaceOf(ref) === s : !live));
+      if (fileId) available(entry.messages[0]?.files.some(f => f.id === fileId && !f.missing));
+      return { ref: archived, spaceId: s, contact: true };
+    }
+    if (params.ref !== undefined || params.threadId !== undefined || params.environmentId !== undefined) {
+      fail(400, "Select a Space to open Tet.");
+    }
+    if (method === "contact" && !ref) {
+      return { ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],
+        running: false, readOnly: !!space.archived, hasOlder: false };
+    }
+    check();
+    const { threadId } = ref;
+    if (method === "contactFile") {
+      const { messageId, fileId } = params;
+      const target = { ...ref, messageId, fileId };
+      available(lib.spaceOf(target) === s);
+      const file = await readAttachment(home, target).catch(() => null);
+      check();
+      available(lib.spaceOf(target) === s);
+      return available(file);
+    }
+    if (method === "stopTet") {
+      const { targetRunId } = params;
+      const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+      check();
+      if (!targetRunId || projection.thread.id !== threadId || projection.thread.deletedAt ||
+          !projection.runs.some(run => run.threadId === threadId && run.id === targetRunId &&
+            ["preparing", "queued", "starting", "running", "waiting"].includes(run.status))) {
+        fail(409, "This reply is no longer running.");
+      }
+      await client.threads.interruptRun(threadId, targetRunId);
+      return { stopped: true };
+    }
+
+    const { after, through, older } = params;
+    if ((through !== undefined && (typeof through !== "string" || !through || through.length > 512)) ||
+        (older && !through)) fail(400, "Invalid conversation position.");
+    const deadline = AbortSignal.timeout(20000);
+    const sub = AbortSignal.any([signal, deadline]);
+    try {
+      for await (const { state } of client.threads.subscribe(threadId, { signal: sub, acceptBoundedSnapshot: true })) {
+        if (!state.projection) continue;
+        check();
+        const { thread } = state.projection;
+        available(thread.id === threadId && !thread.deletedAt);
+        const data = await view(ref, state, params, check);
+        data.readOnly ||= !!lib.spaces().find(row => row.id === s)?.archived;
+        const version = createHash("sha256").update(JSON.stringify(data)).digest("base64url");
+        if (version !== after || older) return { ...data, version };
+      }
+    } catch (error) {
+      if (!deadline.aborted) throw error;
+    }
+    check();
+    if (deadline.aborted && after) return { version: after };
+    fail(503, "Reconnect to Tet.");
+  };
+}

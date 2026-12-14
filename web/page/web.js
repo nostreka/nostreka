@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { bind, publish } from "./bridge.js";
-import { button, confirm, dialog, el, report, reset, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
+const narrow = matchMedia("(width < 670px)");
+const threads = t("Threads", "Wątki");
+const compose = t("New thread", "Nowy wątek");
 let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const connect = document.querySelector('meta[name="connect"]').content;
@@ -116,8 +119,9 @@ async function signIn(begin, ticket) {
 }
 
 function draftKey(route) {
+  const origin = route.mode === "tet" ? undefined : route.originRef;
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
-    route.originRef?.source, route.originRef?.threadId ?? route.threadId ?? null,
+    origin?.source, origin?.threadId ?? route.threadId ?? null,
     route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator] : []),
     ...(route.contact ? [route.contact] : [])]);
 }
@@ -141,19 +145,25 @@ function edit(next) {
 }
 
 function browse(show) {
-  get("desk").classList.toggle("browse", show);
-  get("side").inert = !show && matchMedia("(max-width:740px)").matches;
-  if (show) get("filter").focus();
+  const drawer = show && narrow.matches;
+  get("desk").classList.toggle("browse", drawer);
+  document.querySelector("main").inert = drawer;
+  get("shortcuts").inert = drawer;
+  if (show) get("filter").select();
 }
 
 function recent() {
   const filter = get("filter").value.trim().toLocaleLowerCase();
   const list = get("recent");
-  const groups = new Map(["Waiting for you", "Recent", "Archived"].map(title => [title, []]));
+  const waiting = t("Waiting for you", "Czekają na Ciebie");
+  const running = t("In progress", "W toku");
+  const recent = t("Recent", "Ostatnie");
+  const archived = t("Archived", "Archiwum");
+  const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
   for (const row of nav.threads) {
-    const title = row.title || "Untitled";
+    const title = row.title || t("Untitled", "Bez tytułu");
     if (!title.toLocaleLowerCase().includes(filter)) continue;
-    groups.get(row.waiting ? "Waiting for you" : row.archived ? "Archived" : "Recent").push(row);
+    groups.get(row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
   }
   list.replaceChildren();
   for (const [label, rows] of groups) {
@@ -165,12 +175,12 @@ function recent() {
         const { environmentId, threadId, originRef, spaceId } = row;
         const b = button("", () => open({ environmentId, threadId, originRef, spaceId }));
         const host = nav.environments.find(h => h.environmentId === environmentId);
-        const title = el("span", "truncate grow", row.title || "Untitled");
+        const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
         if (originRef || nav.environments.length > 1) {
-          title.append(el("small", "truncate", originRef ? "ChatGPT" : host.name));
+          title.append(el("small", "truncate", originRef ? "ChatGPT" : host?.name || ""));
         }
         b.append(title);
-        b.title = (row.title || "Untitled") + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
+        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
         if (row.waiting || row.running) b.append(el("span", row.waiting ? "dot waiting" : "dot"));
         if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
             (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
@@ -178,24 +188,54 @@ function recent() {
       }
       offset += 40;
       if (offset < rows.length) {
-        const next = button("Show more", () => { next.remove(); more(); }, "accent");
+        const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
         list.append(next);
       }
     }
     more();
   }
-  if (filter && !list.childElementCount) list.append(el("p", "muted", "No matching conversations."));
+  if (!nav.environments.length) list.append(el("p", "muted", executorHelp()));
+  else if (!list.childElementCount) list.append(el("p", "muted", filter ? t("No matching threads.", "Brak pasujących wątków.") : t("No threads yet.", "Brak wątków.")));
 }
 
-function newConversation() {
-  if (nav.environments.length < 2) return open({});
+function executorHelp() {
+  return t("On a trusted device, open Connect → Devices. Give this browser access to Conversations and agents on a computer.",
+    "Na zaufanym urządzeniu otwórz Connect → Urządzenia. Przyznaj tej przeglądarce dostęp do rozmów i agentów na wybranym komputerze.");
+}
+
+function newConversation(spaceId) {
+  if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
+  const id = localStorage.getItem(slot + ".defaultHost") || (nav.defaultEnvironmentId === undefined ?
+    nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
+  if (!id) return chooseComputer(spaceId);
+  const host = nav.environments.find(h => h.environmentId === id);
+  if (!host?.ready) return dialog(t("Computer unavailable", "Komputer niedostępny"),
+    el("p", "", t("The default computer is offline or access has ended. Your drafts are still here.",
+      "Domyślny komputer jest offline lub dostęp wygasł. Szkice zostają tutaj.")),
+    nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(spaceId)));
+  return open({ environmentId: id, spaceId });
+}
+
+function chooseComputer(spaceId) {
   const select = el("select");
-  select.ariaLabel = "Computer";
+  select.ariaLabel = t("Computer", "Komputer");
   for (const host of nav.environments) {
-    select.add(new Option(host.name + (host.ready ? "" : " · Offline"), host.environmentId));
+    const option = new Option(host.name + (host.ready ? "" : " · Offline"), host.environmentId);
+    option.disabled = !host.ready;
+    select.add(option);
   }
-  select.value = current.environmentId;
-  confirm("Choose a computer", [select], "New conversation", () => open({ environmentId: select.value }));
+  if (nav.environments.some(h => h.ready && h.environmentId === current?.environmentId)) select.value = current.environmentId;
+  const remember = el("input");
+  remember.type = "checkbox";
+  remember.checked = !localStorage.getItem(slot + ".defaultHost") && !nav.defaultEnvironmentId;
+  const label = el("label", "row", remember, t("Use for new threads", "Używaj dla nowych wątków"));
+  confirm(t("Choose a computer", "Wybierz komputer"), [select, label], compose, () => {
+    if (!nav.environments.some(h => h.ready && h.environmentId === select.value)) throw new Error(t("Computer offline.", "Komputer jest offline."));
+    const environmentId = select.value;
+    return open({ environmentId, spaceId }).then(() => {
+      if (remember.checked && current.environmentId === environmentId) localStorage.setItem(slot + ".defaultHost", environmentId);
+    });
+  });
 }
 
 function pruneDrafts(data) {
@@ -203,7 +243,8 @@ function pruneDrafts(data) {
   const allowed = new Set(data.environments.map(host => host.environmentId));
   for (const name of new Set([...drafts.keys(), ...Object.keys(sessionStorage)])) {
     if (!name.startsWith(slot + ".draft.")) continue;
-    const [, environment] = JSON.parse(name.slice((slot + ".draft.").length).replace(/\.context$/, ""));
+    const [mode, environment] = JSON.parse(name.slice((slot + ".draft.").length).replace(/\.context$/, ""));
+    if (mode === "tet" && environment === data.homeId) continue;
     if (allowed.has(environment)) continue;
     drafts.delete(name);
     sessionStorage.removeItem(name);
@@ -216,23 +257,31 @@ function renderNav(data) {
   nav = data;
   nav.threads.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   const actions = get("shortcuts");
-  actions.replaceChildren(button("New conversation", newConversation, "", "add"));
+  actions.replaceChildren();
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
-    contact.prepend(Object.assign(el("img"), { src: "/tet-small.svg", alt: "", width: 21, height: 21 }));
+    contact.prepend(Object.assign(el("img"), { src: "/tet-small.svg", alt: "", width: 25, height: 25 }));
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
-    const library = button("History and files", () => open({ mode: "spaces" }), "", "search");
     if (current.mode === "tet") contact.ariaCurrent = "page";
-    if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(contact);
-    if (!nav.split) actions.append(library);
   }
+  const list = button(threads, () => browse(true), "", "threads");
+  const working = nav.threads.filter(t => t.running && !t.waiting).length;
+  if (working) list.append(el("span", "badge", working));
+  if (current.mode === "thread") list.ariaCurrent = "page";
+  actions.append(list);
+  if (nav.home && !nav.split) {
+    const library = button(t("History and files", "Historia i pliki"), () => open({ mode: "spaces" }), "", "folder");
+    if (current.mode === "spaces") library.ariaCurrent = "page";
+    actions.append(library);
+  }
+  actions.append(button(compose, () => newConversation(), "", "add"));
   const unavailable = nav.environments.filter(host => !host.ready);
   const label = unavailable.length ? unavailable.map(host => host.name).join(", ") + " offline" : location.host;
   const status = el("small", "truncate grow", label);
   status.title = label;
   get("session").replaceChildren(status,
-    button("Disconnect", leave));
+    button(t("Disconnect", "Rozłącz"), leave));
   recent();
 }
 
@@ -252,7 +301,7 @@ function update(data, opening) {
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
-    current = { ...data.state, platform: "web" };
+    current = { ...data.state, platform: "web", multipleHosts: (data.navigation || nav)?.environments.length > 1 };
     rememberThread(current);
     if (opening) current.draft = draft();
   }
@@ -266,6 +315,21 @@ function chatModesKey(environmentId) {
 
 async function open(route, reconnect = false) {
   const choice = ++generation;
+  if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
+    nav = portal.navigation();
+    const saved = localStorage.getItem(slot + ".defaultHost");
+    const environmentId = saved || nav.defaultEnvironmentId;
+    if (!nav.environments.some(h => h.ready && h.environmentId === environmentId)) {
+      return gate(t("Choose a computer", "Wybierz komputer"),
+        environmentId ? t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.") :
+          t("Where should new threads run?", "Na którym komputerze chcesz prowadzić nowe wątki?"),
+        ...nav.environments.filter(h => h.ready).map(h => button(h.name, async () => {
+          await open({ environmentId: h.environmentId });
+          if (current?.environmentId === h.environmentId) localStorage.setItem(slot + ".defaultHost", h.environmentId);
+        }, "secondary")), button(t("Sign out", "Wyloguj się"), leave));
+    }
+    route.environmentId = environmentId;
+  }
   if (portal) portal.target(route);
   else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
@@ -416,6 +480,8 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "threads": return browse(true);
+    case "newOnComputer": return chooseComputer();
     case "draft": return edit(params);
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
@@ -468,12 +534,13 @@ bind(async (method, params) => {
       window.open(url.href, "_blank", "noopener,noreferrer");
       return;
     }
-    case "newThread": return open({ environmentId: current.environmentId, spaceId: params.spaceId });
+    case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "switchSpace": {
       const content = draft();
-      await open({ ...view.route, spaceId: params.spaceId });
+      await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
+        originRef: current.mode === "tet" ? undefined : view.route.originRef });
       if (current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });
@@ -499,12 +566,20 @@ bind(async (method, params) => {
 });
 
 get("filter").oninput = recent;
-get("mobile").append(tool("Conversations", "panel", () => browse(true)),
-  get("side").querySelector(".brand").cloneNode(true), tool("New conversation", "add", newConversation));
+get("filter").placeholder = t("Search", "Szukaj");
+get("filter").ariaLabel = t("Search thread titles", "Szukaj w tytułach wątków");
+get("recent").ariaLabel = threads;
+get("search").prepend(icon("search"));
+get("search").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+get("shelf").querySelector(".brand").append(tool(t("Close thread list", "Zamknij listę wątków"), "close", () => browse(false)));
 get("outside").onclick = () => browse(false);
-matchMedia("(max-width:740px)").addEventListener("change", () => browse(false));
+narrow.addEventListener("change", () => browse(false));
 window.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !document.querySelector("dialog[open]")) browse(false);
+  if (!nav || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    browse(true);
+  } else if (event.key === "Escape") browse(false);
 });
 window.addEventListener("pagehide", () => {
   if (view) {

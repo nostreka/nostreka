@@ -2,9 +2,39 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
+import { jobSummary, workResult } from "../tet/jobs.mjs";
 
-// A tools grant can start work, list its own jobs, and direct or stop their
-// original runs. It cannot browse other threads or use a general SDK socket.
+const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
+
+function validId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 200 &&
+    value.trim() === value && !/[\p{Cc}]/u.test(value);
+}
+
+function validCommandId(value) {
+  return typeof value === "string" && /^[\da-f-]{36}$/i.test(value);
+}
+
+function normalizeResult(value) {
+  if (!value || typeof value !== "object" || !RESULT_STATUSES.has(value.status)) {
+    return { runId: null, status: "unknown" };
+  }
+  const runId = validId(value.runId) ? value.runId : null;
+  if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
+  const result = { runId, status: value.status };
+  if (value.status === "completed" && (value.answer !== undefined || value.messageId !== undefined)) {
+    if (typeof value.answer !== "string" || !value.answer.trim() || !validId(value.messageId)) {
+      return { runId, status: "unknown" };
+    }
+    result.answer = value.answer;
+    result.messageId = value.messageId;
+  }
+  return result;
+}
+
+// A tools grant can start work, list its own jobs, read their results, and
+// direct or stop their original runs. It cannot browse other threads or use a
+// general SDK socket.
 export function serveWork(channel, path, grant, host) {
   const db = new DatabaseSync(path);
   db.exec(`CREATE TABLE IF NOT EXISTS jobs (grantId TEXT, commandId TEXT, space TEXT, threadId TEXT UNIQUE,
@@ -13,42 +43,78 @@ export function serveWork(channel, path, grant, host) {
   const controller = new AbortController();
   const { signal } = controller;
   channel.onclose = () => { controller.abort(); host.ready = false; db.close(); void client.close(); };
-  async function handle({ action, space, text, commandId, threadId }) {
-    if (action === "hello") return { name, environmentId };
-    if (typeof space !== "string" || space.length > 200) fail(400, "Invalid Space.");
+  async function handle({ action, space, text, commandId, threadId, messageId, runId }) {
+    if (signal.aborted) fail(503, "Connection closed.");
+    if (action === "hello") return { name, environmentId, result: true };
+    if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {
+      fail(400, "Invalid Space.");
+    }
     if (action === "start") {
-      if (!/^[\da-f-]{36}$/i.test(commandId) || typeof text !== "string" || !text.trim()) fail(400, "Invalid work.");
+      if (!validCommandId(commandId) || typeof text !== "string" || !text.trim()) fail(400, "Invalid work.");
       const row = db.prepare("SELECT * FROM jobs WHERE grantId=? AND commandId=?").get(grant, commandId);
       if (row && row.space !== space) fail(409, "Space changed.");
       const ref = liveRef(environmentId, row?.threadId);
-      const messageId = row?.messageId ?? randomUUID();
-      if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, messageId);
-      await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId, signal });
-      return { ref, messageId };
+      const initialMessageId = row?.messageId ?? randomUUID();
+      if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, initialMessageId);
+      await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+      return { ref, messageId: initialMessageId };
     }
-    const records = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? ORDER BY rowid DESC").all(grant, space);
-    if (!records.length && action === "jobs") return [];
-    const threads = await client.threads.list({ includeOlderSettled: true });
-    const byId = new Map(threads.map(t => [t.id, t]));
-    const jobs = [];
-    for (const record of records) {
-      const thread = byId.get(record.threadId);
-      if (!thread) continue;
-      let runId;
-      if (thread.activeRunId) {
-        const context = await client.threads.readMessageContext({ threadId: thread.id, messageId: record.messageId, before: 0, after: 0 });
-        if (context.target.runId === thread.activeRunId) runId = thread.activeRunId;
+    if (action === "result") {
+      if (!validId(threadId) || !validId(messageId)) fail(400, "Invalid work.");
+      const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
+        .get(grant, space, threadId, messageId);
+      if (!record) fail(403, "Work unavailable.");
+      return workResult(host, { environmentId, threadId: record.threadId, messageId: record.messageId }, signal);
+    }
+    if (action === "jobs") {
+      // The home can lose the acknowledgement after a launch. Resolve the
+      // original receipt without starting anything or disclosing other jobs.
+      if (commandId != null) {
+        if (!validCommandId(commandId)) fail(400, "Invalid command ID.");
+        const row = db.prepare("SELECT threadId,messageId FROM jobs WHERE grantId=? AND space=? AND commandId=?")
+          .get(grant, space, commandId);
+        return row ? [{ ref: liveRef(environmentId, row.threadId), messageId: row.messageId }] : [];
       }
-      jobs.push({ ref: liveRef(environmentId, thread.id), title: thread.title, runId, running: !!runId,
-        status: thread.pendingRuntimeRequest ? "Waiting for you" : runId ? "Working" : thread.status });
+      const records = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? ORDER BY rowid DESC").all(grant, space);
+      if (!records.length) return [];
+      const threads = await client.threads.list({ includeOlderSettled: true });
+      const byId = new Map(threads.map(t => [t.id, t]));
+      const jobs = [];
+      for (const record of records) {
+        if (signal.aborted) fail(503, "Connection closed.");
+        const thread = byId.get(record.threadId);
+        if (!thread) continue;
+        const result = await workResult(host, { threadId: record.threadId, messageId: record.messageId, statusOnly: true }, signal);
+        const { runId, running, status } = jobSummary(result);
+        jobs.push({ ref: liveRef(environmentId, thread.id), title: thread.title, runId: runId ?? undefined, running, status });
+      }
+      return jobs;
     }
-    if (action === "jobs") return jobs;
-    const job = jobs.find(j => j.ref.threadId === threadId);
-    if (!job?.running || signal.aborted) fail(409, "This job is no longer running.");
-    if (action === "stop") await client.threads.interruptRun(threadId, job.runId);
-    else if (action === "steer" && typeof text === "string" && text.trim()) {
-      await send(host, job.ref, { text }, { delivery: "steer", targetRunId: job.runId, signal });
-    } else fail(400, "Unknown work request.");
+    if (action === "stop" || action === "steer") {
+      if (!validId(threadId)) fail(400, "Invalid work.");
+      if (commandId != null && !validCommandId(commandId)) fail(400, "Invalid command ID.");
+      if (runId != null && !validId(runId)) fail(400, "Invalid run ID.");
+      if (action === "steer" && (typeof text !== "string" || !text.trim())) fail(400, "Write a direction.");
+      const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId);
+      if (!record) fail(403, "Work unavailable.");
+      const result = await workResult(host, { threadId, messageId: record.messageId, statusOnly: true }, signal);
+      if (signal.aborted || result.status === "unknown") fail(503, "Could not confirm work on this host.");
+      if ((result.status !== "working" && result.status !== "waiting") || !result.runId ||
+          (runId != null && result.runId !== runId)) {
+        fail(409, "This job is no longer running.");
+      }
+      const ref = liveRef(environmentId, record.threadId);
+      if (action === "stop") {
+        await client.threads.interruptRun(record.threadId, result.runId,
+          commandId != null ? { commandId } : undefined);
+      } else {
+        await send(host, ref, { text }, {
+          delivery: "steer", targetRunId: result.runId, ...(commandId != null && { commandId }), signal,
+        });
+      }
+      return;
+    }
+    fail(400, "Unknown work request.");
   }
   channel.onmessage = message => {
     const { id } = message;
@@ -71,9 +137,9 @@ export function workClient(channel) {
       clearTimeout(timer);
       if (!reply || reply.status) reject(Object.assign(new Error("Could not confirm work on this host."),
         { status: reply?.status ?? 503 }));
-      else resolve(reply.value);
+      else resolve(action === "result" ? normalizeResult(reply.value) : reply.value);
     }
     waiting.set(id, finish);
-    channel.send({ id, action, ...fields }).catch(() => finish());
+    channel.send({ ...fields, id, action }).catch(() => finish());
   });
 }

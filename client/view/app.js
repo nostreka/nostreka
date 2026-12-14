@@ -2,7 +2,7 @@
 import { subscribe } from "./bridge.js";
 import { conversation } from "./conversation.jsx";
 import { spacesView } from "./spaces.js";
-import { button, el, report, request, reset } from "./ui.js";
+import { button, el, report, request, reset, t } from "./ui.js";
 
 let main = document.querySelector("main");
 let view;
@@ -39,7 +39,7 @@ function render(state) {
     view = state.mode === "spaces" ? spacesView(main, state) : conversation(main, state);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
-  document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : state.title || "New conversation";
+  document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ? t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
   view.update(state);
   if (changed && !state.focusId) view.focus?.();
   previous = state;

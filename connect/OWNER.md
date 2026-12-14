@@ -1,6 +1,20 @@
 # Grant access from a server
 
-Run the commands below from the extracted Nostreka AI package in a private terminal on the computer that owns the service. Start with a [trusted browser](README.md#connect-the-first-profile) that can approve devices. A headless computer can print the sign-in link for another device.
+Use either a [trusted Nostreka profile](README.md#connect-the-first-profile) or a private terminal to approve a server and browser. Run the server commands from the extracted Nostreka AI package under the account that owns the service.
+
+## Start without the desktop app
+
+1. Open a private terminal on your own computer. It can be a different computer from the server. If you use the same server, sign in under a separate operating system account that only you control. Keep agents and the work host under their own account. Run this command from your own trusted copy of the package, using the HTTPS address of your Connect portal.
+
+   ```sh
+   ./nostreka-ai connect manage --origin https://connect.example.org
+   ```
+
+2. Open the link yourself. Verify the account, compare all four words and five digits and confirm on both screens. Only a new account can start this way. The terminal becomes its manager without sidebar sync. Set a long, unique passphrase and keep the portal tab open for browser approval.
+3. On the server, start the service and run the [pair command](#grant-access-to-an-existing-browser) for that service. Open its link in a second tab and sign in to the same account. In the manager terminal press Enter to refresh, select the server request, compare its words and digits with the server terminal and approve. Compare the manager phrase on both terminals before confirming on the server.
+4. Select the web request in the manager terminal. Compare its words and digits against the portal tab. Approve only the intended services. The tab opens automatically. To approve another browser, run the same manager command and unlock the existing file.
+
+Keep a private backup of the encrypted file in `~/.nostreka-connect/` and store the passphrase separately. Keep the manager account, its home directory and its copy of the package outside the reach of agents and work hosts. File permissions and encryption at rest cannot isolate a running terminal from other processes under the same user. Losing the only manager and its backup or forgetting the passphrase cannot be resolved by signing in again.
 
 ## Grant access to an existing browser
 
@@ -16,6 +30,8 @@ Start [Nostreka AI](../HOST.md#run-the-service-without-the-browser) and keep it 
 # Separate Tet home running with serve --config
 ./nostreka-ai connect pair --origin https://connect.example.org --name Home --tet /srv/home/config.json
 ```
+
+For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostreka profile, follow these steps.
 
 1. Open the printed link on a trusted device. Check the server address and sign in to the intended account.
 2. On the manager, open **Tools → Connected computers… → Devices → Incoming request**. Compare the four words and five digits with the terminal. Check the services, select **I see the same words and digits** and choose **Approve**.

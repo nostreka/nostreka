@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, AppWindow, FileText, MapPin, Plus, Square, X } from "lucide-react";
+import { AppWindow, CornerUpRight, FileText, MapPin, Plus, X } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -12,7 +12,7 @@ import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrou
 import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileLabel } from "./content.js";
-import { report, request } from "./ui.js";
+import { report, request, t } from "./ui.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
@@ -115,9 +115,10 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
   return <div className="prompt" onKeyDownCapture={shortcut}>
     <EditorContent editor={editor} />
     {offered && <div className="suggestion">
-      <span dir="auto" role="status">{offered.text}</span>
+      <span className="truncate" dir="auto" role="status" title={offered.text}>{offered.text}</span>
       <button type="button" tabIndex={-1} onClick={accept} aria-label={"Use suggestion: " + offered.text}
-        title="Use suggestion (Tab) · Dismiss (Esc)"><kbd>Tab</kbd><span>Use</span></button>
+        onPointerDown={event => event.preventDefault()}
+        title="Use suggestion (Tab) · Dismiss (Esc)"><kbd>⇥ Tab</kbd><span>{t("Use", "Wstaw")}</span></button>
     </div>}
   </div>;
 }
@@ -222,22 +223,21 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   // Measuring the live editor would make it oscillate at the wrapping point.
   useLayoutEffect(() => {
     const node = row.current;
-    const sample = node.querySelector(".line-sample");
-    const controls = [...node.children].filter(c => !c.matches(".line-sample, .prompt"));
+    const slot = node.querySelector(".inline-space");
+    const sample = slot.firstElementChild;
     function fit() {
-      const gap = parseFloat(getComputedStyle(node).columnGap);
-      const available = controls.reduce((width, el) => width - el.offsetWidth - gap, node.clientWidth);
-      node.classList.toggle("expanded", sample.offsetWidth + 10 > available || draft.text.includes("\n"));
+      node.classList.toggle("expanded", draft.text.includes("\n") ||
+        sample.getBoundingClientRect().width > slot.getBoundingClientRect().width);
     }
     const observer = new ResizeObserver(fit);
-    for (const element of [node, sample, ...controls]) observer.observe(element);
+    observer.observe(slot);
+    observer.observe(sample);
     fit();
     return () => observer.disconnect();
-  }, [draft.text.includes("\n"), busy, !!steer && !empty, !!state.modelOptions, state.modelLocked]);
-  const placeholder = tet ? "Message Tet…" : "Write a message…";
-  return <>
-    {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
-    <section className="composer" aria-label="Message composer">
+  }, [draft.text.includes("\n")]);
+  const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") : t("Write a message…", "Napisz wiadomość…");
+  return <section className="composer" aria-label="Message composer">
+    <div className="compose-row" ref={row}>
       <div className="context stack" inert={sending}>
         {draft.quote && <div className="row"><blockquote className="grow">{draft.quote}</blockquote>
           <Tool icon={X} label="Remove selection" action={() => remove({ quote: undefined, source: undefined })} /></div>}
@@ -246,31 +246,40 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
         {point && <div className="row point">
           <button onClick={() => preview(point.ref)}><MapPin />
             <span className="truncate">{point.label}</span> ({point.x}, {point.y})</button>
-          <Tool label="Remove feedback point" icon={X} action={() => remove({ point: undefined })} />
+          <Tool label={t("Remove feedback point", "Usuń zaznaczenie")} icon={X} action={() => remove({ point: undefined })} />
         </div>}
         {files.length > 0 && <div className="draft-files row wrap">
-          {files.map(file => <div key={file.id} className={"draft-file row" + (file.missing ? " warning" : "")}
-            title={fileLabel(file)}>
-            {imageType(file.mime) && !file.missing ? <Thumbnail file={file} draft /> : <FileText />}
-            <span className="truncate">{fileLabel(file)}</span>
-            <Tool icon={X} label={"Remove " + file.name}
+          {files.map(file => <div key={file.id} className={"draft-file row" + (file.missing ? " warning" : "")} title={fileLabel(file)}>
+            {imageType(file.mime) && !file.missing ? <Thumbnail file={file} draft /> :
+              <><FileText /><span className="grow truncate">{fileLabel(file)}</span></>}
+            <Tool icon={X} label={t("Remove ", "Usuń ") + file.name}
               action={() => remove({ files: files.filter(f => f.id !== file.id) })} />
           </div>)}
         </div>}
       </div>
-      <div className="compose-row row" ref={row}>
-        <span className="line-sample" aria-hidden="true">{draft.text.slice(0, 1000)}</span>
-        <Tool icon={Plus} label="Attach files" className="attach" disabled={blocked || adding > 0}
+      <span className="inline-space" aria-hidden="true"><span>{draft.text.slice(0, 1000)}</span></span>
+      <div className="compose-leading row">
+        <Tool icon={Plus} label={t("Attach files", "Dołącz pliki")} disabled={blocked || adding > 0}
+          onPointerDown={event => event.preventDefault()}
           action={() => request("attach")} />
         {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
           action={() => request("attachTab")} />}
-        <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
-          edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
-        {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
-        {busy && <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} />}
-        {(!busy || (steer && !empty)) && <Tool className="primary" icon={ArrowUp} label={steer ? "Steer" : "Send"}
-          disabled={!!(disabled || empty || problem)} action={submit} />}
       </div>
-    </section>
-  </>;
+      <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
+        edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
+      <div className="compose-actions row">
+        {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
+        {(!busy || (steer && !empty)) && <Tool className="primary" label={steer ? t("Steer", "Doprecyzuj") : t("Send", "Wyślij")}
+          disabled={!!(disabled || empty || problem)} action={submit}>
+          {steer ? <CornerUpRight aria-hidden="true" /> :
+            <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5V2.5M3 6.5l4-4 4 4" /></svg>}
+        </Tool>}
+        {busy && (!state.contactOnly || steer) && <Tool className="stop" label={t("Stop", "Zatrzymaj")} disabled={state.offline}
+          action={() => request("stop", { targetRunId: steer })}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
+        </Tool>}
+      </div>
+      {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
+    </div>
+  </section>;
 }

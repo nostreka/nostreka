@@ -7,7 +7,7 @@ if [[ $(uname -s) == Darwin ]]; then sha=(shasum -a 256); else sha=(sha256sum); 
 if [[ ${1-} == --client ]]; then
   "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,inputs.sh,stage.py,T3-LICENSE,client/package{,-lock}.json} \
     LICENSE TRADEMARK.md install.py client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
-    overlay/src/zen/images/tet-small.svg shared/{seszat,remote,routes,transport}.mjs
+    overlay/src/zen/images/tet*.svg shared/{seszat,remote,routes,transport}.mjs
   exit 0
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json}

@@ -79,8 +79,7 @@ async function main(home, external) {
         const { list, pending } = await grants(saved, client, stop.signal);
         const allowed = saved.hostOnly ? ["host", "tools"] : ["host", "tet"];
         const serving = list.filter(r => r.side === "host" && allowed.includes(r.service));
-        await existing?.reconcile(serving);
-        update(serving);
+        update(existing ? await existing.reconcile(serving) : serving);
         for (const r of pending) await client.retire(r.id);
       } catch (error) {
         if ([401, 403].includes(error.status)) return;

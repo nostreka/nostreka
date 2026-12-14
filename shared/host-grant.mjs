@@ -94,9 +94,10 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
     return { name, environmentId, url: local, auth: { type: "bearer", token: session.token },
       person: { subject: session.subject, expiresAt: session.expiresAt } };
   }
-  const session = await auth(home, "session", "issue", "--subject", "connect:" + tag,
+  // A namespaced subject denotes a person even on a single-user server.
+  const session = await auth(home, "session", "issue",
     "--label", "Connect person " + tag, "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
-  if (session.subject !== "connect:" + tag || !personSession(session, tag) || !exactScopes(session.scopes)) {
+  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes)) {
     await auth(home, "session", "revoke", session.sessionId);
     throw new Error("Unexpected Seszat session.");
   }
@@ -138,7 +139,8 @@ function exactScopes(granted) {
 function personSession({ client, method, subject }, tag) {
   // OIDC clients can present the same label. The CLI has no HTTP request metadata.
   return client.label === "Connect person " + tag && client.deviceType === "bot" &&
-    !client.ipAddress && !client.userAgent && method === "bearer-access-token" && /^[a-z][a-z0-9_-]*:.+$/u.test(subject);
+    !client.ipAddress && !client.userAgent && method === "bearer-access-token" &&
+    (subject === "cli-issued-session" || /^[a-z][a-z0-9_-]*:.+$/u.test(subject));
 }
 
 // The operator supplies the mapping. Only the authenticated Connect account can use it.

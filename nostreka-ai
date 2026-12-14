@@ -35,7 +35,7 @@ Usage: nostreka-ai install
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
        nostreka-ai web list | approve ID | revoke ID
-       nostreka-ai connect pair [--name NAME] [--origin ORIGIN] [--host-only | --seszat | --tet CONFIG]
+       nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG]
        nostreka-ai connect unpair [--seszat | --tet CONFIG]
        nostreka-ai connect listen --seszat
        nostreka-ai connect DIR enroll|list|start|approve|revoke|remove|reconcile

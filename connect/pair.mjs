@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { Connect, CONNECT_ORIGIN } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
+import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
 export const bindingPath = (home, external) => join(home, "userdata/secrets", external ? "seszat.json" : "connect.json");
 
@@ -107,10 +107,15 @@ async function seszatTarget(file) {
 }
 
 async function main(home, command, args) {
-  const { values } = parseArgs({ args, options: { origin: { type: "string", default: CONNECT_ORIGIN },
+  const { values } = parseArgs({ args, options: { origin: { type: "string" },
     seszat: { type: "boolean" }, tet: { type: "string" },
     name: { type: "string", default: hostname() }, "host-only": { type: "boolean" } } });
-  if (values.seszat && values.tet) throw new Error("Choose one service.");
+  if (command === "pair" && !values.origin?.trim()) {
+    console.error("Use --origin with the Connect server address from your trusted browser.");
+    process.exitCode = 2;
+    return;
+  }
+  if ([values.seszat, values.tet, values["host-only"]].filter(Boolean).length > 1) throw new Error("Choose one service.");
   const file = values.tet ? join(dirname(resolve(values.tet)), "connect.json") : bindingPath(home, values.seszat);
   if (command === "unpair") {
     const saved = binding(file);

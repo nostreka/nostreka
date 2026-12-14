@@ -2,7 +2,6 @@
 // The same client runs in browser chrome and in the host owner's local tool.
 const { setTimeout, clearTimeout } = typeof ChromeUtils === "undefined"
   ? globalThis : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
-export const CONNECT_ORIGIN = "https://ai.nos.re";
 const utf8 = new TextEncoder();
 const decodeText = new TextDecoder("utf-8", { fatal: true });
 const curve = { name: "ECDH", namedCurve: "P-256" };

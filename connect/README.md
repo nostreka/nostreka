@@ -4,7 +4,7 @@ Each Nostreka profile has its own device key. Use the same Connect server and ac
 
 ## Connect the first profile
 
-1. Open **Tools → Connected computers… → Devices** and choose **Sign in to Nostreka**. For a self-hosted installation, choose **Use another server** and enter its HTTPS origin. Keep the existing server address on a paired profile.
+1. Open **Tools → Connected computers… → Devices**. Enter the HTTPS address of your [Connect server](https://github.com/nostreka/connect) if needed and choose **Sign in to Nostreka**. Keep the existing server address on a paired profile.
 2. Check the address and account in the sign-in tab. Confirm only a request you started.
 3. Return to **Devices** and choose **Trust this computer**. If you expected an existing account and see a first-device prompt, stop and check the server and account.
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
+import { webSecret } from "../shared/transport.mjs";
 import { spawn } from "node:child_process";
 import { mkdirSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, homedir } from "node:os";
@@ -28,7 +30,25 @@ export async function grants(saved, client, signal) {
     throw Object.assign(new Error(), { status: 403 });
   }
   const pending = status.routes.filter(r => r.host === client.id && r.pending);
-  return { pending, list: await client.routes(status) };
+  const list = await client.routes(status);
+  if (!status.webSessions) return { pending, list };
+  // Only a manager-authenticated web grant can back a tab. An operator,
+  // native client or tools grant is never enough, even on the same account.
+  const serving = list.filter(r => !r.web);
+  if (status.webSessions.length) {
+    const key = await crypto.subtle.importKey("pkcs8", Buffer.from(saved.credentials.privateKey, "base64url"),
+      { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    for (const { id, source, service, publicKey, device, token, expires } of status.webSessions) {
+      if (!list.some(r => r.web && r.side === "host" && r.id === source && r.service === service) ||
+          !["host", "tet"].includes(service) || !Number.isSafeInteger(expires) || expires <= Date.now() ||
+          expires > Date.now() + 310_000 || createHash("sha256").update(publicKey).digest("base64url") !== device) continue;
+      const route = { id, host: client.id, device, service, token, expires, web: true,
+        origin: client.origin, stun: status.stun, side: "host" };
+      route.secret = await webSecret(key, publicKey, route);
+      serving.push(route);
+    }
+  }
+  return { pending, list: serving };
 }
 
 function listen(home, external) {
@@ -178,6 +198,7 @@ async function main(home, command, args) {
         save(manager.id, status.accountId);
         console.log(values["no-listen"] ? "Paired." : values.seszat ? "Paired. Use nostreka-ai connect listen --seszat after a reboot." :
           "Paired. The service reconnects when it starts.");
+        console.log("To allow signed-in browsers, grant Web access in Devices. For first setup open", client.origin + "/web-access");
       } finally { prompt.close(); }
       return;
     }

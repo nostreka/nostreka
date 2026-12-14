@@ -1,6 +1,6 @@
 # Grant access from a server
 
-Use either a [trusted Nostreka profile](README.md#connect-the-first-profile) or a private terminal to approve a server and browser. Run the server commands from the extracted Nostreka AI package under the account that owns the service.
+Use either a [trusted Nostreka profile](README.md#connect-the-first-profile) or a private terminal to approve a server and its web services. Run the server commands from the extracted Nostreka AI package under the account that owns the service.
 
 ## Start without the desktop app
 
@@ -10,9 +10,9 @@ Use either a [trusted Nostreka profile](README.md#connect-the-first-profile) or 
    ./nostreka-ai connect manage --origin https://connect.example.org
    ```
 
-2. Open the link yourself. Verify the account, compare all four words and five digits and confirm on both screens. Only a new account can start this way. The terminal becomes its manager without sidebar sync. Set a long, unique passphrase and keep the portal tab open for browser approval.
+2. Open the link yourself. Verify the account, compare all four words and five digits and confirm on both screens. Only a new account can start this way. The terminal becomes its manager without sidebar sync. Set a long, unique passphrase.
 3. On the server, start the service and run the [pair command](#grant-access-to-an-existing-browser) for that service. Open its link in a second tab and sign in to the same account. In the manager terminal press Enter to refresh, select the server request, compare its words and digits with the server terminal and approve. Compare the manager phrase on both terminals before confirming on the server.
-4. Select the web request in the manager terminal. Compare its words and digits against the portal tab. Approve only the intended services. The tab opens automatically. To approve another browser, run the same manager command and unlock the existing file.
+4. Open `https://connect.example.org/web-access` on your own portal and choose **Request web access**. Refresh the manager terminal, select **Account web access** and compare the words and digits. Approve only the services you want to make available to all browsers signed in to that account. Choose **Open Nostreka AI**. Other browsers can now sign in without the manager.
 
 Keep a private backup of the encrypted file in `~/.nostreka-connect/` and store the passphrase separately. Keep the manager account, its home directory and its copy of the package outside the reach of agents and work hosts. File permissions and encryption at rest cannot isolate a running terminal from other processes under the same user. Losing the only manager and its backup or forgetting the passphrase cannot be resolved by signing in again.
 
@@ -36,7 +36,7 @@ For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostrek
 1. Open the printed link on a trusted device. Check the server address and sign in to the intended account.
 2. On the manager, open **Tools → Connected computers… → Devices → Incoming request**. Compare the four words and five digits with the terminal. Check the services, select **I see the same words and digits** and choose **Approve**.
 3. Compare the approving computer’s words and digits with the second prompt in the terminal. Answer `yes` only if they match.
-4. Under **Devices → [device name] → Manage access**, give each intended browser **Conversations and agents** on its hosts and **Tet** on its home. To let that home run work on another host, explicitly grant **Allow Tet to run tasks here**.
+4. For the [web portal](README.md#open-a-personal-host-on-the-web), approve **Web access** once for the account. For native devices, use **Devices → [device name] → Manage access**. Grant **Conversations and agents** on its hosts and **Tet** on its home. To let that home run work on another host, explicitly grant **Allow Tet to run tasks here**.
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 
@@ -50,7 +50,7 @@ Run this as the account that owns the running Seszat installation. `SESZAT_HOME`
 
 For a shared installation, select the existing person by roster subject. Verify that the Connect account belongs to that person. Never infer the mapping from a name alone. On a personal installation, the operator checks that the host has no shared or archived conversations belonging to another person. Complete the [approval](#grant-access-to-an-existing-browser) above.
 
-Pairing starts the operator. After reboot, run `./nostreka-ai connect listen --seszat` under the same account and with the same `NOSTREKA_HOME`, for example as a supervised service. It waits for the original installation to return after a server restart. Each active grant has its own scoped Seszat session. The operator keeps its token in memory and records a random label so it can retire that session after a crash. It never needs a copy of the previous browser session.
+Pairing starts the operator unless you pass `--no-listen` for a supervised installation. Repeating the same pairing reuses the saved binding. After reboot, run `./nostreka-ai connect listen --seszat` under the same account and with the same `NOSTREKA_HOME`, for example as a supervised service. It waits for the original installation to return after a server restart. Each active channel has its own scoped Seszat session. After 30 days the operator retires the session and reconnects only while the original grant and local identity remain valid. It never resends interrupted work. The operator keeps its token in memory and records a random label so it can retire that session after a crash. It never needs a copy of the previous browser session.
 
 ### Start the Seszat operator at login
 

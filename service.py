@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent
 installer = runpy.run_path(str(ROOT / "install.py"))
@@ -45,7 +47,7 @@ def choose(options, prompt):
     return answer
 
 
-def identity(home):
+def identity(home, initializing=None):
     data = home / "userdata"
     if home.exists():
         info = home.stat()
@@ -55,11 +57,18 @@ def identity(home):
     if not data.exists() or not any(data.iterdir()):
         require(not (home / "service.json").exists(), "Missing host data.")
         return None
-    require((data / "environment-id").is_file() and (data / "state.sqlite").is_file(),
+    marker = data / "environment-id"
+    state = data / "state.sqlite"
+    value = marker.read_text().strip() if marker.is_file() else None
+    require(value and (state.is_file() or value == initializing),
             "Incomplete installation. Check the original data directory.")
-    value = (data / "environment-id").read_text().strip()
-    with closing(database(data / "state.sqlite")) as db:
-        require(value and db.execute("PRAGMA application_id").fetchone()[0] == 0x535A5431,
+    if not state.exists():
+        return value
+    with closing(database(state)) as db:
+        format_id = db.execute("PRAGMA application_id").fetchone()[0]
+        if value == initializing and format_id == 0 and not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
+            return value
+        require(format_id == 0x535A5431,
                 "This installation requires a separate data conversion.")
     return value
 
@@ -77,19 +86,40 @@ def check_lock(lock, message):
             raise SystemExit(message)
 
 
-def offline(home):
+def available_port(home, port, *, fresh=False):
     check_lock(home / "userdata/server-owner.sqlite",
                "Another server owns this installation or its lock is unavailable. "
                "Let work finish and close the previous host before setup.")
     runtime = read(home / "userdata/server-runtime.json")
+    # A recorded PID may belong to another process after a crash. Check the
+    # engine's ownership lock and actual endpoint, never signal that PID.
     if runtime:
+        port = runtime["port"] if port is None else port
+        # A wildcard bind also advertises a loopback origin. Only an omitted
+        # host defaults to loopback in the engine.
+        require(runtime.get("host", "127.0.0.1") == "127.0.0.1" and runtime["port"] == port and
+                runtime.get("origin") == f"http://127.0.0.1:{port}", "Preserve the original loopback endpoint.")
+    if port is None and not fresh and sys.stdin.isatty():
+        port = int(input("Original loopback port: "))
+    require((fresh and port is None) or (type(port) is int and 0 < port <= 65535),
+            "Supply the original loopback port with --port.")
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            os.kill(runtime["pid"], 0)
-        except ProcessLookupError:
-            pass
-        else:
-            raise SystemExit("The previous server is still running. No service was changed.")
-    return runtime
+            sock.bind(("127.0.0.1", port or 0))
+        except OSError:
+            raise SystemExit("The original endpoint is unavailable. No service was changed.")
+        return sock.getsockname()[1]
+
+
+def check_home(config):
+    home = Path(config["home"])
+    available_port(home, config["port"])
+    expected = config["environmentId"]
+    initial = expected if config.get("initializing") else None
+    actual = identity(home, initial)
+    require(expected and (actual == expected or (initial and actual is None)),
+            "Original host identity unavailable.")
 
 
 def unit_folder():
@@ -146,7 +176,6 @@ def select_home(args, base):
     if saved:
         require(environment and saved["environmentId"] == environment and Path(saved["home"]).resolve() == home,
                 "Existing Connect access belongs to another installation.")
-    runtime = offline(home)
     previous = read(home / "service.json")
     data = home / "userdata"
     external = bool(saved or (environment and not previous))
@@ -166,19 +195,10 @@ def select_home(args, base):
     if (data / "oidc.json").exists():
         require(role == "agent" and external, "A shared installation requires individual grants.")
     expected = int(os.environ["SESZAT_PORT"]) if external and os.environ.get("SESZAT_PORT") else None
-    port = previous.get("port") or runtime.get("port") or args.port or expected
-    if not port and environment and sys.stdin.isatty():
-        port = int(input("Original loopback port: "))
-    require((port is None and not environment) or (type(port) is int and 0 < port <= 65535),
-            "Supply the original loopback port with --port.")
-    require(runtime.get("host", "127.0.0.1") == "127.0.0.1" and
-            (not external or os.environ.get("SESZAT_HOST", "127.0.0.1") == "127.0.0.1") and
-            runtime.get("port", port) == port and args.port in (None, port) and expected in (None, port),
+    port = available_port(home, previous.get("port") or args.port or expected, fresh=environment is None)
+    require((not external or os.environ.get("SESZAT_HOST", "127.0.0.1") == "127.0.0.1") and
+            args.port in (None, port) and expected in (None, port),
             "Preserve the original loopback endpoint.")
-    with socket.socket() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", port or 0))
-        port = sock.getsockname()[1]
     project = Path(os.environ.get("NOSTREKA_PROJECT") or base / "Conversations").resolve()
     if not os.environ.get("NOSTREKA_PROJECT"):
         project.mkdir(exist_ok=True)
@@ -189,7 +209,8 @@ def select_home(args, base):
             "Use absolute provider and data paths.")
     if external and os.environ.get("SESZAT_PUBLIC_ORIGIN"):
         env["SESZAT_PUBLIC_ORIGIN"] = https_origin(os.environ["SESZAT_PUBLIC_ORIGIN"])
-    return dict(home=str(home), project=str(project), role=role, port=port, environmentId=environment,
+    return dict(home=str(home), project=str(project), role=role, port=port,
+                environmentId=environment or str(uuid4()), initializing=environment is None,
                 operator=str(operator if external else home), external=external, env=env)
 
 
@@ -263,7 +284,7 @@ def ready(base, config):
                 return False
             tet.probe(current)
         return True
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, http.client.HTTPException):
         return False
 
 
@@ -272,8 +293,7 @@ def run(base, path):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         config = read(path)
         home = Path(config["home"])
-        offline(home)
-        require(identity(home) == config["environmentId"], "Original host identity unavailable.")
+        check_home(config)
         installer["activate"](base)
         os.environ.update(config["env"], NOSTREKA_HOME=str(home))
         sys.argv = [__file__, "--headless", *ROLES[config["role"]], str(home), str(ROOT / "seszat"),
@@ -308,9 +328,7 @@ def main():
             if not config or not ready(base, config):
                 check_previous()
                 if config:
-                    home = Path(config["home"])
-                    offline(home)
-                    require(identity(home) == config["environmentId"], "Original host identity unavailable.")
+                    check_home(config)
                 else:
                     config = select_home(args, base)
                 installer["install"](base)

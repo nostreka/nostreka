@@ -37,7 +37,7 @@ def installation():
     info = base.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise SystemExit('Unsafe installation directory')
-    return base
+    return base.resolve()
 
 
 def update(current, tag, tmp):

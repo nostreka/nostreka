@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Release Nostreka AI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag pinned to current green main
+        required: true
+        default: ai-v0.1.0-alpha.2
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-ai
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Verify main SHA, green push CI and download artifacts
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NOSTREKA_AI_UPDATE_KEY_B64: ${{ vars.NOSTREKA_AI_UPDATE_KEY_B64 }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          printf '%s\n' "$TAG" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1 ||
+             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Tag or release $TAG already exists." >&2
+            exit 1
+          fi
+          run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=completed&per_page=20" \
+            | jq -c '[.workflow_runs[] | select(.conclusion == "success")][0] // empty')
+          test -n "$run_json" || { echo "No successful push CI run on main for $GITHUB_SHA." >&2; exit 1; }
+          ci_run_id=$(jq -r '.id' <<<"$run_json")
+          printf 'build=%s\n' "$(jq -r '.run_number' <<<"$run_json")" >> "$GITHUB_OUTPUT"
+          mkdir -p build/archives
+          gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-release --dir build/archives
+          (cd build/archives && sha256sum -c \
+            nostreka-ai-linux-x64.tar.gz.sha256 nostreka-ai-darwin-arm64.tar.gz.sha256 \
+            "nostreka-ai-$GITHUB_SHA-source.tar.sha256")
+          test -n "$NOSTREKA_AI_UPDATE_KEY_B64"
+          printf '%s' "$NOSTREKA_AI_UPDATE_KEY_B64" | base64 -d > "$RUNNER_TEMP/ai-update.pub.pem"
+          openssl pkey -pubin -in "$RUNNER_TEMP/ai-update.pub.pem" -noout
+      - name: Sign release manifest
+        env:
+          TAG: ${{ inputs.tag }}
+          NOSTREKA_AI_BUILD: ${{ steps.ci.outputs.build }}
+          NOSTREKA_AI_SIGNING_KEY_B64: ${{ secrets.NOSTREKA_AI_SIGNING_KEY_B64 }}
+        run: |
+          umask 077
+          key_dir=$(mktemp -d "$RUNNER_TEMP/ai-sign.XXXXXX")
+          trap 'rm -rf "$key_dir"' EXIT INT TERM HUP
+          test -n "$NOSTREKA_AI_SIGNING_KEY_B64"
+          printf '%s' "$NOSTREKA_AI_SIGNING_KEY_B64" | base64 -d > "$key_dir/private.pem"
+          unset NOSTREKA_AI_SIGNING_KEY_B64
+          NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem" \
+          NOSTREKA_AI_SIGNING_KEY="$key_dir/private.pem" \
+          node ai-release.mjs sign "$TAG" build/archives
+      - name: Verify manifest, publish GitHub prerelease and read back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NOSTREKA_AI_BUILD: ${{ steps.ci.outputs.build }}
+        run: |
+          NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem" \
+          node ai-release.mjs verify "$TAG" build/archives
+          source_tar="nostreka-ai-$GITHUB_SHA-source.tar"
+          files=(nostreka-ai-darwin-arm64.tar.gz nostreka-ai-linux-x64.tar.gz "$source_tar" nostreka-ai.json)
+          (
+            cd build/archives
+            sha256sum nostreka-ai.json > nostreka-ai.json.sha256
+            sha256sum "${files[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          assets=(build/archives/SHA256SUMS)
+          for f in "${files[@]}"; do assets+=("build/archives/$f" "build/archives/$f.sha256"); done
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Nostreka AI $TAG" \
+            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD)." \
+            "${assets[@]}"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')" = "$GITHUB_SHA"
+          local_sums="$PWD/build/archives/SHA256SUMS"
+          readback=$(mktemp -d "$RUNNER_TEMP/ai-readback.XXXXXX")
+          trap 'rm -rf "$readback"' EXIT
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          for f in "${files[@]}" SHA256SUMS; do
+            curl --fail --location --silent --show-error --retry 3 --output "$readback/$f" "$base/$f"
+          done
+          cmp "$local_sums" "$readback/SHA256SUMS"
+          (cd "$readback" && sha256sum -c "$local_sums")
+          NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem" \
+          node ai-release.mjs verify "$TAG" "$readback"

@@ -15,11 +15,19 @@ On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for 
 
 Edit the inputs in this repository. Generated sources and caches live under `build/`. If a patch no longer applies to a generated checkout, first preserve any local edits there. Move that checkout aside and run preparation again.
 
+## Seszat release inputs
+
+Use Bash, curl, tar, Node.js 24.13.1 or later, npm 11 and pnpm 12.14.0 outside the browser build container. Build the [public Seszat source](https://github.com/nostreka/seszat/tree/04fdcc6dc49c9104c2be36f2a2dd5ead669d737e) once for both the browser client and the optional host.
+
+```sh
+./build-seszat.sh --upstream
+```
+
+This verifies the source archive before extraction, builds the contracts, SDK and server, then checks all four files against [the pinned manifest](seszat/SHA256SUMS). The files and `SHA256SUMS` go in `upstream/`. Skip this step if you already have those files. Set `SESZAT_INPUTS` to use another directory throughout the build.
+
 ## Nostreka AI service
 
-Use Bash, patch, Python 3.9+, Node.js 24.13.1 or later, npm 11 and pnpm outside the browser build container. Use glibc on Linux.
-
-The build requires the original Seszat source archive, contracts, SDK and server packages listed in [the pinned manifest](seszat/SHA256SUMS), plus their `SHA256SUMS` file. These release archives are currently private. Put the files in `upstream/` or set `SESZAT_INPUTS` to their directory. The build compares the manifest and verifies every file.
+Prepare the [Seszat release inputs](#seszat-release-inputs). Install patch and Python 3.9+ and use glibc on Linux.
 
 ```sh
 ./build-seszat.sh --package
@@ -34,7 +42,7 @@ Staging runs `npm ci` with [the client lockfile](client/package-lock.json). [The
 
 ## Browser package
 
-Build the browser and stage the conversation client for the same platform. The client uses Node.js 24.13.1 or later, npm 11, Python 3 and only the two pinned `seszat-sdk` and `seszat-contracts` archives in `SESZAT_INPUTS` (default `upstream/`). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
+Build the browser and stage the conversation client for the same platform. The client uses Node.js 24.13.1 or later, npm 11, Python 3.9+ and just the `seszat-sdk` and `seszat-contracts` archives from the [Seszat release inputs](#seszat-release-inputs). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
 
 ```sh
 ./build-seszat.sh --client

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# SESZAT_INPUTS contains the original release archives and SHA256SUMS.
+# --upstream builds the pinned Seszat release once for both packages.
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
 unset CDPATH
@@ -10,8 +10,8 @@ release=1.2.2
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
-  ''|--prepare|--smoke|--package|--restage|--client) ;;
-  *) echo 'Usage: ./build-seszat.sh [--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
+  ''|--upstream|--prepare|--smoke|--package|--restage|--client) ;;
+  *) echo 'Usage: ./build-seszat.sh [--upstream|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
@@ -39,6 +39,26 @@ export CI=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 COPYFILE_DISABLE=1
 input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
+if [[ $mode == --upstream ]]; then
+  revision=04fdcc6dc49c9104c2be36f2a2dd5ead669d737e
+  source_archive=seszat-$release-source.tar.gz
+  temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
+  trap 'rm -rf -- "$temp"' EXIT
+  (
+    cd "$temp"
+    curl --fail --location --retry 2 -o "$source_archive" \
+      "https://codeload.github.com/nostreka/seszat/tar.gz/$revision"
+    grep -F "  $source_archive" "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -
+    mkdir src
+    tar -xzf "$source_archive" -C src --strip-components=1
+    (cd src && pnpm install --frozen-lockfile && pnpm run build && pnpm run pack)
+    mv src/artifacts/*.tgz .
+    "${sha[@]}" -c "$root/seszat/SHA256SUMS"
+  )
+  mkdir -p "$input_dir"
+  cp "$temp/$source_archive" "$temp"/*.tgz seszat/SHA256SUMS "$input_dir/"
+  exit 0
+fi
 if [[ $mode == --client ]]; then
   inputs=$(cd "$input_dir" && pwd -P)
   (cd "$inputs" && grep -E '  seszat-(contracts|sdk)-' "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -)

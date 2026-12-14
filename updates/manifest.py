@@ -29,20 +29,21 @@ def update_settings(resources, target):
         raise SystemExit("Browser source stamp differs from NOSTREKA_REVISION")
 
     url = config["AppUpdate"]["URL"]
-    host = os.getenv("NOSTREKA_UPDATE_HOST", urlsplit(url).netloc)
-    if url != f"https://{host}/updates/browser/%BUILD_TARGET%/%CHANNEL%/update.xml":
-        raise SystemExit("Rebuild the browser with the intended update host")
-    directory = f"https://{host}/updates/browser/{target}/nostreka"
+    suffix = "/updates/browser/%BUILD_TARGET%/%CHANNEL%/update.xml"
+    feed = os.getenv("NOSTREKA_UPDATE_BASE_URL", url.removesuffix(suffix))
+    if url != feed.removesuffix("/") + suffix:
+        raise SystemExit("Rebuild the browser with the intended update base URL")
+    directory = f"{feed.removesuffix('/')}/updates/browser/{target}/nostreka"
     base = os.getenv("NOSTREKA_MAR_BASE_URL", directory)
-    for origin in (f"https://{host}", base):
+    for origin in (feed, base):
         location = urlsplit(origin)
         if (
             not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._~+-]+)*/?", origin)
-            or "/" in host or location.port == 0
-            or location.hostname.rstrip(".") in ("", "updates.invalid")
+            or location.port == 0 or location.hostname == "updates.invalid"
+            or any(not part or part.startswith("-") or part.endswith("-") for part in location.hostname.split("."))
             or any(part in (".", "..") for part in location.path.split("/"))
         ):
-            raise SystemExit("Expected an HTTPS origin or asset directory without credentials, query or fragment")
+            raise SystemExit("Expected an HTTPS directory without credentials, query or fragment")
     return version, build, config["Gecko"]["MaxVersion"], base
 
 

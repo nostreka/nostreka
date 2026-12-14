@@ -6,7 +6,7 @@ diff --git a/build/moz.configure/update-programs.configure b/build/moz.configure
  set_config("MOZ_UPDATER", True, when="--enable-updater")
  set_define("MOZ_UPDATER", True, when="--enable-updater")
 +
-+option(env="MOZ_APPUPDATE_HOST", nargs=1, help="Nostreka update host and optional port")
++option(env="MOZ_APPUPDATE_HOST", nargs=1, help="Nostreka update base URL without the HTTPS scheme")
 +set_config("MOZ_APPUPDATE_HOST", depends_if("MOZ_APPUPDATE_HOST")(lambda host: host[0]))
  
  # Updates that do not verify signatures

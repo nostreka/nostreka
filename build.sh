@@ -13,12 +13,12 @@ case "${1-}" in
 esac
 
 update_args=()
-if [[ -n ${NOSTREKA_UPDATE_HOST-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
-  [[ -n ${NOSTREKA_UPDATE_HOST-} && ${NOSTREKA_UPDATE_CERT-} == /* && -f $NOSTREKA_UPDATE_CERT ]] || {
-    echo "Set NOSTREKA_UPDATE_HOST and an absolute NOSTREKA_UPDATE_CERT file together." >&2
+if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
+  [[ -n ${NOSTREKA_UPDATE_BASE_URL-} && ${NOSTREKA_UPDATE_CERT-} == /* && -f $NOSTREKA_UPDATE_CERT ]] || {
+    echo "Set NOSTREKA_UPDATE_BASE_URL and an absolute NOSTREKA_UPDATE_CERT file together." >&2
     exit 1
   }
-  update_args=(-e NOSTREKA_UPDATE_HOST -e NOSTREKA_UPDATE_CERT=/update.der
+  update_args=(-e NOSTREKA_UPDATE_BASE_URL -e NOSTREKA_UPDATE_CERT=/update.der
     -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
 fi
 
@@ -72,7 +72,7 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
   nostreka-build:local bash /build-linux.sh
 
 image="$zen/engine/obj-nostreka/dist/nostreka"
-if [[ -n ${NOSTREKA_UPDATE_HOST-} ]]; then
+if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then
   NOSTREKA_REVISION="$browser_revision" python3 -B updates/check-build.py "$image" "$NOSTREKA_UPDATE_CERT"
 fi
 echo "Run $image/nostreka"

@@ -58,7 +58,7 @@ Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Li
 - On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The client requires `libatomic.so.1`. The optional local host also needs `/usr/bin/python3` with `os.pidfd_open` and `libvulkan.so.1` for the Vulkan transcription backend.
 - On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The optional host uses `/usr/bin/python3` from the Command Line Tools.
 
-To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the update host and public signing certificate before building the first installation.
+To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the manifest base URL and public signing certificate before building the first installation.
 
 ## Update Zen
 

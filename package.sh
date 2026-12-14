@@ -40,7 +40,7 @@ firefox=$(sed -n 's/^Milestone=//p' "$app/platform.ini")
 [[ $version =~ ^[0-9a-z.]+$ && $revision =~ ^[0-9a-f]{40}$ && $firefox =~ ^[0-9.]+$ ]]
 image="$stage/image/${resources%%/*}"
 if [[ ${1-} == --release ]]; then
-  : "${NOSTREKA_UPDATE_HOST:?Set the browser update host}"
+  : "${NOSTREKA_UPDATE_BASE_URL:?Set the browser update base URL}"
   : "${NOSTREKA_UPDATE_CERT:?Set the public MAR certificate path}"
   [[ $NOSTREKA_UPDATE_CERT == /* && -s $NOSTREKA_UPDATE_CERT ]]
   head=$(git rev-parse --verify HEAD)

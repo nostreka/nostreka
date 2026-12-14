@@ -28,7 +28,7 @@ cd engine
 ./mach package
 
 image="$PWD/obj-nostreka/dist/nostreka/Nostreka.app"
-if [[ -n ${NOSTREKA_UPDATE_HOST-} ]]; then
+if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then
   python3 -B "$root/updates/check-build.py" "$image" "$NOSTREKA_UPDATE_CERT"
 fi
 browser="$image/Contents/MacOS/nostreka"

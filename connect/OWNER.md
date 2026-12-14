@@ -1,6 +1,48 @@
 # Grant access from a server
 
-Run `./nostreka-ai connect DIR COMMAND` from the extracted Nostreka AI package on the machine that owns the services. This standalone operator uses the bundled runtime and opens no listener. Use a private terminal. Usually an [existing browser](README.md) approves the operator. [Start with a server](#start-with-a-server-instead) only for a new Connect account.
+Run the commands below from the extracted Nostreka AI package in a private terminal on the computer that owns the service. Start with a [trusted browser](README.md#connect-the-first-profile) that can approve devices. A headless computer can print the sign-in link for another device.
+
+## Grant access to an existing browser
+
+Start [Nostreka AI](../HOST.md#run-the-service-without-the-browser) and keep it running. In another terminal, use the same `NOSTREKA_HOME`. Choose one of these commands, replacing the example origin with the Connect address used by the browser.
+
+```sh
+# Host with its own Tet home
+./nostreka-ai connect pair --origin https://connect.example.org --name Studio
+
+# Host running with --host-only, available for work from another Tet home
+./nostreka-ai connect pair --origin https://connect.example.org --name Worker --host-only
+
+# Separate Tet home running with serve --config
+./nostreka-ai connect pair --origin https://connect.example.org --name Home --tet /srv/home/config.json
+```
+
+1. Open the printed link on a trusted device. Check the server address and sign in to the intended account.
+2. On the manager, open **Tools → Connected computers… → Devices → Incoming request**. Compare the four words and five digits with the terminal. Check the services, select **I see the same words and digits** and choose **Approve**.
+3. Compare the approving computer’s words and digits with the second prompt in the terminal. Answer `yes` only if they match.
+4. Under **Devices → [device name] → Manage access**, give each intended browser **Conversations and agents** on its hosts and **Tet** on its home. To let that home run work on another host, explicitly grant **Allow Tet to run tasks here**.
+
+A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
+
+## Add a shared Seszat host
+
+Run this as the account that owns the running Seszat installation. `SESZAT_HOME` defaults to `~/.local/share/seszat`. Use a separate `NOSTREKA_HOME` for each operator if you run several installations.
+
+```sh
+./nostreka-ai connect pair --seszat --origin https://connect.example.org --name Studio
+```
+
+For a shared installation, select the existing person by roster subject. Verify that the Connect account belongs to that person. Never infer the mapping from a name alone. On a personal installation, the operator checks that the host has no shared or archived conversations belonging to another person. Complete the [approval](#grant-access-to-an-existing-browser) above.
+
+Pairing starts the operator. After reboot, run `./nostreka-ai connect listen --seszat` under the same account and with the same `NOSTREKA_HOME`, for example as a supervised service. It waits for the original installation to return after a server restart. Each active grant has its own scoped Seszat session. The operator keeps its token in memory and records a random label so it can retire that session after a crash. It never needs a copy of the previous browser session.
+
+### Disconnect a paired service
+
+Revoke the intended grant in **Devices**. Keep the operator and host online until cleanup finishes. To unlink a whole operator, use `./nostreka-ai connect unpair` for a local host, `./nostreka-ai connect unpair --seszat` for a separate installation or `./nostreka-ai connect unpair --tet /srv/home/config.json` for a standalone Tet home. Independent pairings and assigned sessions remain in place.
+
+## Direct invitations and private web deployments
+
+The remaining instructions cover installations with their own reachable HTTPS endpoints and a directory-based operator. Use `./nostreka-ai connect DIR COMMAND` for this mode. It is independent of `connect pair` and opens no listener. [Start with a server](#start-with-a-server-instead) only for a new Connect account.
 
 ## Configure a local operator
 
@@ -21,15 +63,15 @@ Create a private directory (`DIR`, mode `0700`) containing a regular `owner.json
 }
 ```
 
-- `origin` at the top level is Connect. For each running personal Seszat host, give a unique name, its local home (the directory containing `userdata`) and an HTTPS origin that reaches that same host. Use the [shared host setup](#add-a-shared-seszat-host) for homes with other people’s conversations, including archived ones.
+- `origin` at the top level is Connect. For each running personal Seszat host, give a unique name, its local home (the directory containing `userdata`) and an HTTPS origin that reaches that same host. Use the [direct person mapping](#map-a-person-for-a-direct-invitation) for homes with other people’s conversations, including archived ones.
 - For Tet, give its private configuration and an HTTPS `url` that reaches this Tet home. `./nostreka-ai serve` without `--host-only` creates `userdata/secrets/tet/config.json` with Connect enabled. Set `url` to `webOrigin` to let [the web service](#open-the-web-app-from-connect) carry Tet on the same origin. A browser can receive one Tet home at a time.
 - Set `webOrigin` before enrollment. It is the private HTTPS address of the web app, and the approving browser sees it. Arrange HTTPS access to each service separately. Connect does not proxy traffic to any of them.
 
-## Grant access to an existing browser
+## Send a direct invitation
 
 1. Run `./nostreka-ai connect DIR enroll`. Open the printed URL in a trusted browser, check the Connect address and sign in with Clerk using the receiving profile’s account. Confirm the request. Run `./nostreka-ai connect DIR list` and expect `pending`.
 2. In the **receiving profile**, open **Tools → Connected computers**. It must be able to approve devices. Select the operator request and compare all four words and five digits with `enroll`. Check the exact web address if present. Stop on any mismatch. Confirm the match and choose **Approve**. This operator can offer services only to this profile. It receives no sidebar, host access or device management rights.
-3. Expand **Verify this computer on a server** in that profile. Run `./nostreka-ai connect DIR list` again. Expect `connected`. Match the browser’s full ID and phrase to its row in `devices`. Use the **browser’s** values below. The top-level `id` belongs to the operator.
+3. Run `./nostreka-ai connect DIR list` again. Expect `connected`. Match the approving computer’s words and digits to its row in `devices`. Use the **browser’s** full ID and phrase below. The top-level `id` belongs to the operator.
 
 ```sh
 ./nostreka-ai connect DIR approve ID 'WORD WORD WORD WORD 01234' --host Studio --tet
@@ -39,7 +81,7 @@ Choose only the grants you want. Repeat `--host NAME` for additional hosts. Each
 
 Keep the browser online. The operator encrypts the invitation for that profile. A successful command confirms submission only. Verify receipt in the browser within ten minutes. Personal host pairing keys expire after five minutes.
 
-## Add a shared Seszat host
+## Map a person for a direct invitation
 
 After enrollment, verify the signed-in person’s identity and take `accountId` from the connected operator’s `list` output. Match it manually to the intended person already on the host’s roster. Add an entry like this to `hosts` before issuing access.
 
@@ -112,7 +154,7 @@ If `list` shows `first` after sign-in, stop if you expected an existing account.
 - `./nostreka-ai connect DIR start --sidebar` creates an empty encrypted sidebar. The operator holds its key. Include `--sidebar` when approving a browser to share it and grant device management.
 - `./nostreka-ai connect DIR start` keeps the operator as sole manager for service-only approvals. The CLI cannot enable sharing later.
 
-[Sign in from a new profile](README.md#add-another-profile). Expand **Verify this computer on a server** in the waiting profile. Match its full ID and phrase to exactly one pending browser in `list`. Use that ID and quoted phrase with `approve`. Include all intended grants at once (`--sidebar`, `--host NAME`, `--tet`, or a combination). This manager can approve only pending browsers. A browser with sidebar access can then approve separate operators.
+[Sign in from a new profile](README.md#add-another-profile). Match its ID and phrase to exactly one pending browser in `list`. Use that ID and quoted phrase with `approve`. Include all intended grants at once (`--sidebar`, `--host NAME`, `--tet`, or a combination). This manager can approve only pending browsers. The CLI’s `--sidebar` option also grants device management. The browser offers these permissions separately.
 
 ## Revoke access
 

@@ -6,7 +6,9 @@ const random = () => crypto.getRandomValues(new Uint8Array(32));
 const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const decode = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const chunk = 12 * 1024;
+const directChunk = 12 * 1024;
+// WebSocket relays allow 64 KiB frames. Keep 32 outstanding frames below the 2 MiB relay limit.
+const relayChunk = 32 * 1024;
 const maxMessage = 75 * 1024 * 1024;
 
 async function keys(route, local, remote) {
@@ -42,13 +44,14 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
       const bytes = utf8.encode(JSON.stringify(value));
       if (bytes.length > maxMessage) return Promise.reject(new Error("Message too large."));
       const sent = queue.then(async () => {
+        const chunk = route.web && path === "relay" ? relayChunk : directChunk;
         for (let i = 0; i < bytes.length; i += chunk) {
           while (!closed && window.size >= 32) await delay(5);
           if (closed || !ready) throw new Error("Disconnected.");
           const n = ++sequence;
           const frame = await pack(i + chunk >= bytes.length ? 2 : 1, n, bytes.subarray(i, i + chunk));
           if (closed) throw new Error("Disconnected.");
-          const direct = data?.readyState === "open";
+          const direct = chunk === directChunk && data?.readyState === "open";
           window.set(n, { frame, direct, at: Date.now() });
           if (direct) {
             try { data.send(frame.buffer); } catch { dropPeer(); }

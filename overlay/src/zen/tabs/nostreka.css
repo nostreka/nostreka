@@ -19,6 +19,23 @@
   }
 }
 
+.tabbrowser-tab[nostreka-unread] {
+  & .tab-label { font-weight: 650; }
+  & .tab-icon-stack::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset-block-start: -3px;
+    inset-inline-end: -3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: light-dark(#225ebf, #83b9ff);
+    box-shadow: 0 0 0 1.5px light-dark(white, #252734);
+    pointer-events: none;
+  }
+}
+
 .tabbrowser-tab[nostreka-status] {
   & .tab-close-button {
     visibility: hidden;

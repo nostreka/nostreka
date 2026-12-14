@@ -121,7 +121,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       for (const row of host.threads.values()) {
         if (row.nested || linked.has(row.id)) continue;
         threads.push({ environmentId, threadId: row.id, title: row.title, date: row.lastMessageAt,
-          waiting: row.pendingRuntimeRequest, running: busy(row), archived: !!row.archivedAt });
+          waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
+          unread: row.unread, archived: !!row.archivedAt });
       }
     }
     for (const row of history) {
@@ -131,7 +132,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       if (!host || host.denied) continue;
       const live = host.threads.get(row.live?.threadId);
       threads.push({ environmentId, originRef: row.ref, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
-        waiting: live?.pendingRuntimeRequest, running: live && busy(live), spaceId: row.spaceId, archived: true });
+        waiting: live?.pendingRuntimeRequest, running: live && (busy(live) || !!live.runningSubagentCount),
+        unread: live?.unread, spaceId: row.spaceId, archived: true });
     }
     const home = !!catalog && !pool.hosts.get(primary)?.denied;
     return { environments, threads, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary, unread };
@@ -285,7 +287,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
-      case "reference": case "respond": case "stop": case "older": case "workDetail": case "previewFile":
+      case "reference": case "respond": case "stop": case "visit": case "older": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":

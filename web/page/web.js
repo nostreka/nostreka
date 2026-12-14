@@ -222,8 +222,19 @@ function recent() {
         if (summary) b.append(icon("terminal"));
         b.append(title);
         b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
-        if (row.waiting || row.running) b.append(el("span", row.waiting ? "dot waiting" : "dot"));
+        if (row.unread) {
+          title.classList.add("unread");
+          b.append(el("span", "dot"));
+        }
+        if (row.waiting) b.append(el("span", "waiting", "?"));
+        else if (row.running) b.append(el("span", "working-ring"));
         else if (!summary && row.date) b.append(el("time", "", age(row.date)));
+        const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+          row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
+        if (status) {
+          b.ariaLabel = title.textContent + " · " + status;
+          b.title += " · " + status;
+        }
         if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
             (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
         list.append(b);
@@ -699,6 +710,11 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "visit":
+      if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
+        return call(method, params);
+      }
+      return;
     case "threads": return browse(true);
     case "newOnComputer": return chooseComputer();
     case "draft": return edit(params);

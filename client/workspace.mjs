@@ -646,6 +646,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     };
     let result;
     switch (method) {
+      case "visit": {
+        // Never accept a client-selected thread or an arbitrary timestamp.
+        const { threadId, at } = params;
+        if (v.mode !== "thread" || !at || at !== v.live.reading?.at || threadId !== v.ref?.threadId ||
+            v.stream?.threadId !== threadId || v.live.error || !v.live.messages.length) return;
+        await thread().dispatch({ type: "thread.visit", commandId: randomUUID(), threadId, visitedAt: at });
+        return;
+      }
       case "previewDraft": {
         const result = await pickedFile(params.file);
         ensure(v);

@@ -150,6 +150,7 @@ function forget(tab) {
   notice(tab, null, false);
   tab.removeAttribute("nostreka-view");
   tab.removeAttribute("nostreka-status");
+  tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("aria-description");
 }
 
@@ -307,7 +308,7 @@ function status(thread) {
   if (thread.pendingRuntimeRequest) {
     return "waiting";
   }
-  return busy(thread) ? "running" : "";
+  return busy(thread) || thread.runningSubagentCount ? "running" : "";
 }
 
 function mark(tab) {
@@ -321,6 +322,8 @@ function mark(tab) {
   }
   const thread = threadFor(view);
   const owner = ownerOf(view);
+  const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
+  tab.toggleAttribute("nostreka-unread", unread);
   if (view.attachmentId) {
     const file = owner?.files.find((item) => item.versions.includes(view.attachmentId));
     const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
@@ -348,9 +351,10 @@ function mark(tab) {
           ? status(thread)
           : "";
   notice(tab, owner, state === "offline" && (!viewOrigin || !owner || owner.denied || owner.setup || missingDraftProject(view, owner)));
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const descriptions = {
-    running: "Working. Stop the agent before closing this tab.",
-    waiting: "Waiting for your answer",
+    running: pl ? "W toku" : "Working",
+    waiting: pl ? "Czeka na odpowiedź" : "Waiting for your answer",
     offline:
       owner?.setup ||
       (missingDraftProject(view, owner)
@@ -359,13 +363,11 @@ function mark(tab) {
           ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
           : "Host unavailable. Open Connected computers to pair."),
   };
-  if (state) {
-    tab.setAttribute("nostreka-status", state);
-    tab.setAttribute("aria-description", descriptions[state]);
-  } else {
-    tab.removeAttribute("nostreka-status");
-    tab.removeAttribute("aria-description");
-  }
+  if (state) tab.setAttribute("nostreka-status", state);
+  else tab.removeAttribute("nostreka-status");
+  const description = [descriptions[state], unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean);
+  if (description.length) tab.setAttribute("aria-description", description.join(" · "));
+  else tab.removeAttribute("aria-description");
   if (thread?.title || state === "offline" || view.mode === "spaces" || view.originRef || !view.threadId) {
     const hostName = owner?.name || view.hostName || "Host";
     const source = view.originRef;
@@ -671,6 +673,9 @@ async function handle(entry, method, params) {
   if (method === "ready") return ready(entry);
   if (view.attachmentId) throw new Error("Inactive file view");
   switch (method) {
+    case "visit":
+      if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
+      return;
     case "localProviders":
       if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;
       return openConnect(win, true, true);
@@ -886,7 +891,7 @@ function connected(owner) {
     const browser = panels.get(win)?.browser;
     if (browser && !panelViews.has(browser)) mountTet(win, browser);
   }
-  for (const thread of owner.threads.values()) if (busy(thread)) showWork(owner, thread);
+  for (const thread of owner.threads.values()) if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
 }
 
 function clearView(view, tab) {
@@ -946,7 +951,7 @@ function disconnected(owner) {
 function changed(owner, thread) {
   catalogChanged();
   if (owner === host && !busy(thread)) endBrowserAccess(thread.id);
-  if (busy(thread)) {
+  if (busy(thread) || thread.runningSubagentCount) {
     showWork(owner, thread);
   } else if (thread.settledAt || thread.archivedAt) {
     closeSettled(owner, thread);
@@ -1099,7 +1104,7 @@ function conversationRows(win, spaceId) {
       const saved = local.get(key);
       rows.push({ title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
-        status: owner.ready ? status(thread) : "offline",
+        status: owner.ready ? status(thread) : "offline", unread: thread.unread,
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;

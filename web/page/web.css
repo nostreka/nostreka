@@ -46,7 +46,13 @@
 #side button[aria-current=page] { background:var(--tint); color:light-dark(#1d46a9,#bed3ff); font-weight:630 }
 #side .badge { display:flex; align-items:center; gap:4px; background:var(--raised); margin-left:auto; border:1px solid var(--line); padding:0 5px; border-radius:12px; font-size:11px; color:var(--ink) }
 #side .dot, #side .badge::before { content:""; width:6px; height:6px; border-radius:50%; flex:none; background:var(--blue) }
-#side .waiting { background:var(--warning) }
+#recent .unread { font-weight:680; color:var(--ink) }
+#recent .waiting { color:var(--warning); border:1.5px solid currentColor; border-radius:50%; width:15px; line-height:12px; font-size:11px; font-weight:700; text-align:center; flex:none }
+#recent .working-ring { width:13px; height:13px; border:2px solid var(--blue); border-inline-start-color:transparent; border-radius:50%; flex:none }
+@media (prefers-reduced-motion:no-preference) {
+  #recent .working-ring { animation:thread-working 1.15s linear infinite }
+}
+@keyframes thread-working { to { transform:rotate(1turn) } }
 #thread-head { order:1; margin-top:12px; border-top:1px solid var(--line); padding:4px 0 4px 10px }
 #thread-head h2 { font-weight:700; font-family:inherit; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em }
 #recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1 }

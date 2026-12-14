@@ -110,6 +110,8 @@ function Conversation({ ref, state }) {
   const following = useRef(true);
   const position = useRef();
   const focused = useRef();
+  const entering = useRef(true);
+  const [visible, setVisible] = useState(!document.hidden);
   const [latest, setLatest] = useState(true);
   const [details, setDetails] = useState(false);
   const [open, setOpen] = useState(new Set());
@@ -122,11 +124,15 @@ function Conversation({ ref, state }) {
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
   const history = withAnswerLabels(messages);
+  const reading = state.mode === "thread" && !state.loading && !offline && !state.error && state.reading;
+  const resume = visible && entering.current && following.current && !state.focusId && !focused.current &&
+    !requests.length && reading;
+  const focusId = state.focusId ?? (resume && !resume.earlier ? resume.first : undefined);
   const allRows = showWork ? withWorkLog(history, state.workLog) : history;
   const [lastFocus, setLastFocus] = useState();
-  if (lastFocus !== state.focusId) {
-    setLastFocus(state.focusId);
-    const fold = state.focusId && history.find(m => m.id === state.focusId)?.fold;
+  if (lastFocus !== focusId) {
+    setLastFocus(focusId);
+    const fold = focusId && history.find(m => m.id === focusId)?.fold;
     if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
   }
   const rows = foldWork(allRows, open);
@@ -213,26 +219,54 @@ function Conversation({ ref, state }) {
   }, [isDocument]);
 
   useLayoutEffect(() => {
+    function visibility() {
+      if (document.hidden) entering.current = following.current;
+      setVisible(!document.hidden);
+    }
+    document.addEventListener("visibilitychange", visibility);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, []);
+
+  // Only the foreground conversation may page back to the unread boundary.
+  useLayoutEffect(() => {
+    if (resume?.earlier && !document.hidden) request("older").catch(report);
+  }, [resume?.earlier]);
+
+  useLayoutEffect(() => {
+    if (!reading?.at || !visible || !latest || preview || resume?.earlier || focused.current) return;
+    const frame = requestAnimationFrame(() => {
+      const node = scroll.current;
+      if (document.hidden || !node.clientHeight || node.closest("[inert], [hidden]") ||
+          node.scrollHeight - node.clientHeight - node.scrollTop > 32 || focused.current) return;
+      request("visit", { threadId: state.threadId, at: reading.at }).catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reading?.at, state.threadId, visible, latest, preview, resume?.earlier]);
+
+  useLayoutEffect(() => {
     const node = scroll.current;
     const before = previous.current;
-    const focus = state.focusId ?? focused.current;
+    const focus = focusId ?? focused.current;
+    const returning = visible && entering.current;
+    if (state.focusId || (returning && !state.loading && !offline && !resume?.earlier)) entering.current = false;
     const target = focus && [...node.querySelectorAll("article")].find(row => row.dataset.message === focus);
     focused.current = focus && !target ? focus : undefined;
     if (target) {
       hidePreview();
       node.querySelector(".target")?.classList.remove("target");
       target.classList.add("target");
-      target.scrollIntoView({ block: "center" });
-      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: state.focusId ? "center" : "start" });
+      if (state.focusId) target.focus({ preventScroll: true });
       scrolled();
     } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
       node.scrollTop += before.element.getBoundingClientRect().top - before.top;
     } else if (following.current && !isDocument) {
-      if (requests.some(r => !before?.requests.includes(r.id))) pending.current.scrollIntoView({ block: "start" });
-      else bottom();
+      if (requests.length && (returning || requests.some(r => !before?.requests.includes(r.id)))) {
+        pending.current.scrollIntoView({ block: "start" });
+      } else bottom();
     }
     previous.current = { first: rowKey(rows[0] ?? {}), requests: requests.map(r => r.id) };
-  }, [state]);
+  }, [state, visible]);
 
   useImperativeHandle(ref, () => ({
     capture() {

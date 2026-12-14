@@ -4,6 +4,23 @@ import { expandTranscript, transcript } from "./transcript.mjs";
 import { expandable, stepId, workSections } from "./work-detail.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 
+const time = date => Date.parse(date?.toJSON?.() ?? date) || 0;
+
+// Use only the projection on screen. A newer shell can arrive before its
+// messages, and inherited messages belong to the original thread.
+function reading({ thread, runs }, messages, cursor, page) {
+  const visited = time(thread.lastVisitedAt);
+  const completed = runs.findLast(r => r.threadId === thread.id && r.completedAt);
+  const last = messages.findLast(m => m.ref.threadId === thread.id && m.role === "assistant" && !m.streaming);
+  const through = Math.max(time(completed?.completedAt), time(last?.createdAt));
+  if (through <= visited) return;
+  const first = messages.find(m => m.ref.threadId === thread.id);
+  if (!first) return cursor ? { earlier: page + 1 } : undefined;
+  const earlier = cursor && time(first.createdAt) > visited;
+  const unread = messages.find(m => m.ref.threadId === thread.id && m.role === "assistant" && time(m.createdAt) > visited);
+  return { at: new Date(through).toISOString(), earlier: earlier ? page + 1 : undefined, first: unread?.id };
+}
+
 export function follow(host, threadId, focusId, update) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -98,7 +115,9 @@ export function follow(host, threadId, focusId, update) {
       if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
       const located = focus && mapped.messages.some(message =>
         message.id === focus && message.ref.threadId === threadId);
-      update({ ...mapped, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
+      const read = host.config?.environment.capabilities.threadVisitedTracking &&
+        reading(projection, mapped.messages, state.historyCursor, pages.size);
+      update({ ...mapped, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();
       else if (focus && !state.historyCursor) {

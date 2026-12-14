@@ -12,6 +12,19 @@
 
 Nostreka puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
 
+## Nostreka 0.1a2
+
+**Alpha for Linux x86-64 and macOS on Apple silicon**
+
+- [Browser · v0.1.0-alpha.2](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.2) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
+- [Nostreka AI · ai-v0.1.0-alpha.2](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.2) includes [Seszat](https://github.com/nostreka/seszat) 1.2.5, Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+
+Each release includes a [matching source archive](BUILDING.md#distribution) and `SHA256SUMS`. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+
+Install the browser in a writable location. If your older build has no updater, quit Nostreka and replace the whole installation once at the same path. Keep your profile.
+
+The official browser checks for [signed updates](updates/README.md) and applies downloaded updates on the next normal restart. Local builds keep the updater disabled by default. [Nostreka AI updates separately](HOST.md#storage-and-updates) and can keep running while the browser restarts.
+
 ## Using Nostreka
 
 - Use **Tools → Import from Zen** to preview a profile and choose its sidebar, bookmarks or history. The sidebar includes Spaces, folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
@@ -21,20 +34,12 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 - Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
 - Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and review the host and model before sending.
 - Switch between **Chat** and **Pro** in the same thread without changing the model. **Pro** includes the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
-- With [Web access](HOST.md#open-conversations-on-the-web) enabled for your account, sign in to the Connect portal to open **Tet** and **Threads** in any browser.
+- If your server runs the [Connect 0.1.1 portal](HOST.md#open-conversations-on-the-web), grant your account **Web access** to open **Tet** and **Threads** in any browser.
 - Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
 - Ask the agent to use the browser. Its pages appear under the conversation in an isolated session. To [share a tab](HOST.md#browse-with-an-agent) you already have open, right-click the tab and choose **Share with agent**.
 - Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.
 - Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.
-
-## Development status
-
-**Pre-alpha · Linux x86-64 and Apple silicon · Source only**
-
-The browser uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. **Automatic security updates are off by default.** Use a separate test profile and rebuild for security fixes. There is no public update service.
-
-Browsing requires no AI account. The [browser package](BUILDING.md#browser-package) includes the conversation client. Pair it with an existing computer, or [install Nostreka AI](HOST.md#install-nostreka-ai) to run agents on this one. The independent [Nostreka AI service](BUILDING.md#nostreka-ai-service) runs [Seszat](https://github.com/nostreka/seszat), Tet and a web client. It can stay up when you quit or replace the browser. Configure the agent provider on the host. [Connect](https://github.com/nostreka/connect) handles sign-in with Clerk, encrypted connections between computers and optional sync.
 
 ## Credits and license
 

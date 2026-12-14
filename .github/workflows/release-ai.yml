@@ -7,7 +7,7 @@ on:
       tag:
         description: Release tag pinned to current green main
         required: true
-        default: ai-v0.1.0-alpha.2
+        default: ai-v0.1.0-alpha.3
         type: string
 
 permissions: {}

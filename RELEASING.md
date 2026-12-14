@@ -32,7 +32,7 @@ the verified image as `nostreka-ai-linux-amd64.oci.tar.gz` (checking
 
 1. Wait for the latest `CI` (`push`) run on current `main` to finish green.
 2. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (default
-   `ai-v0.1.0-alpha.2`).
+   `ai-v0.1.0-alpha.3`).
 3. The workflow checks remote `main` HEAD and that the latest `push` CI run for
    that exact SHA completed with `success`, downloads `nostreka-ai-release` via
    `gh run download`, signs `nostreka-ai.json` (covering both `.tar.gz`
@@ -55,7 +55,7 @@ directory (`nostreka-<ver>-linux-x64.tar.gz`, `nostreka-<ver>-darwin-arm64.dmg`,
 Publish the GitHub prerelease and verify live downloads:
 
 ```bash
-.github/scripts/publish-browser-release.sh release v0.1.0-alpha.2 build/archives
+.github/scripts/publish-browser-release.sh release v0.1.0-alpha.3 build/archives
 ```
 
 Verify the real GitHub redirect with Gecko on an isolated test channel, then
@@ -68,5 +68,5 @@ GIT_AUTHOR_NAME="<name>" \
 GIT_AUTHOR_EMAIL="<github-noreply-email>" \
 GIT_COMMITTER_NAME="<name>" \
 GIT_COMMITTER_EMAIL="<github-noreply-email>" \
-.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.2 build/archives
+.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.3 build/archives
 ```

@@ -23,13 +23,15 @@ Open **Tools → Connected computers… → Hosts** and choose **Use this comput
 
 Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and the model beside the message field. A new draft uses your project or personal default. If neither is available, choose a model before sending. An existing conversation keeps its model until you change it. If that model reaches a limit, the draft stays open for you to retry or choose another.
 
-**Chat** offers up to three model shortcuts and quick reasoning levels on supported models. Switch to **Details** to search the full list and adjust provider options. Your choice carries over to Chat and Preview. Details also shows the work log for host conversations. Expand a step to see any recorded output or patch. A message from another agent starts folded. Select the summary to read it or the thread name to visit the source.
+In **Chat**, choose **Fast**, **Normal** or **Pro**. To change the model and options for each mode, open the model picker in **Details** and select **Chat modes**. You can also pick any available model in Details. Your choice carries over to Chat and Preview.
+
+**Details** shows the work log for host conversations. Expand a step to see any recorded output or patch. A message from another agent starts folded. Select the summary to read it or the thread name to visit the source.
 
 Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 
-Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send.
+Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send. When the button says **Steer**, Enter sends your instructions to the agent working on the current turn.
 
 For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
@@ -98,7 +100,7 @@ In a second terminal in the same directory and with the same `NOSTREKA_HOME`, cr
   --scope orchestration:read --scope orchestration:operate
 ```
 
-Choose **Add a host** and enter the HTTPS origin without a path and the pairing key. Keep the key private. It expires in five minutes. Pairing lets this browser read conversations and run agents on that host.
+Choose **Add a host manually** and enter the HTTPS origin without a path and the pairing key. Keep the key private. It expires in five minutes. Pairing lets this browser read conversations and run agents on that host.
 
 The browser checks the environment and protocol and saves the session encrypted in the profile. After expiry, pair again with a fresh key. **Forget** removes the connection locally. Revoke the session on the host if the computer is lost or compromised.
 
@@ -114,7 +116,9 @@ An operator with access to a trusted computer can configure one browser profile 
 
 Use the [assigned host fields](connect/OWNER.md#serve-assigned-hosts) `hosts` and optional `tet`. Issue the browser its own sessions and Tet device grant. Never copy the operator's, web app's or Tet's Seszat sessions. A shared host requires the exact `person` and expiry. The browser verifies the person on every connection and keeps drafts separate when the operator changes the assignment.
 
-While managed, the browser uses only these assignments. It does not start a local host or accept service invitations. Sidebar sync remains independent. Renew assigned sessions in the private file and restart the browser. Revoke the sessions and the Tet device grant at their source before removing the file or clearing the preference.
+While managed, the browser uses only these assignments and skips local hosting. Sidebar sync remains independent. To switch, link the original hosts and Tet, then choose **Hosts → Check Connect access**. After a successful check, select **Use Connect after restart** and restart the browser. To go back, select **Use previous assignments after restart** and restart again.
+
+Keep the file and its sessions valid for as long as you need that option. Renew assigned sessions in the private file and restart the browser. When retiring the assignments, revoke their sessions and Tet device grant at the source before removing the file or clearing the preference.
 
 ## Run the service without the browser
 

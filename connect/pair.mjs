@@ -38,29 +38,33 @@ function listen(home, external) {
   child.unref();
 }
 
-async function begin(home, name, origin, hostOnly, target = {}) {
+async function begin(home, name, origin, hostOnly, target = {}, managed = false) {
   if (!target.owner) {
     const { requireWorkHost } = await import("../shared/host-grant.mjs");
     await requireWorkHost(target.home ?? home);
   }
   const file = target.file ?? bindingPath(home);
   const previous = binding(file);
-  if (previous) {
-    const prior = await Connect.restore(previous.credentials);
-    try {
-      await prior.status();
-      throw new Error("Already linked. Disconnect this host before pairing it again.");
-    } catch (error) {
-      if (error.status !== 401) throw error;
-      if (binding(file)?.credentials.publicKey === previous.credentials.publicKey) unlinkSync(file);
-    }
-  }
   if (!target.environmentId) {
     const runtime = JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
     process.kill(runtime.pid, 0);
     target.environmentId = readFileSync(join(home, "userdata/environment-id"), "utf8").trim();
   }
   const services = target.owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
+  if (previous) {
+    const prior = await Connect.restore(previous.credentials);
+    if (previous.home !== target.home || previous.owner !== target.owner || previous.hostOnly !== hostOnly ||
+        previous.environmentId !== target.environmentId || prior.origin !== origin ||
+        previous.person?.subject !== target.person?.subject || previous.person?.prefix !== target.person?.prefix ||
+        (previous.person && previous.person.accountId !== previous.accountId)) throw new Error("Different installation.");
+    const status = await prior.status();
+    const self = status.devices?.find(d => d.id === prior.id);
+    if (status.status !== "connected" || !self?.operator || self.approvedBy !== previous.managerId ||
+        (previous.accountId && status.accountId !== previous.accountId) || !services.every(s => self.services.includes(s)) ||
+        self.services.length !== services.length) throw new Error("Access changed.");
+    if (target.localPair) throw new Error("Already linked.");
+    return null;
+  }
   const client = await Connect.begin(origin, name, undefined, { operator: true, services });
   function save(managerId, accountId) {
     if (!/^[\w-]{43}$/.test(managerId)) throw new Error("Verify the approving device first.");
@@ -69,13 +73,13 @@ async function begin(home, name, origin, hostOnly, target = {}) {
       person: person && { ...person, accountId }, credentials: client.credentials() };
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-    if (!owner) listen(home, external);
+    if (!owner && !managed) listen(home, external);
   }
   return { client, save };
 }
 
 export async function startLocalPair(home, { name, origin, hostOnly, managerId }) {
-  const { client, save } = await begin(home, name, origin, !!hostOnly);
+  const { client, save } = await begin(home, name, origin, !!hostOnly, { localPair: true });
   save(managerId);
   return client.signIn;
 }
@@ -95,6 +99,11 @@ async function seszatTarget(file) {
   const { inspectSeszat } = await import("../shared/host-grant.mjs");
   const { environmentId, people } = await inspectSeszat(home);
   if (!people.length) return { file, home, environmentId };
+  const saved = binding(file);
+  if (saved) {
+    if (!people.some(p => p.subject === saved.person?.subject)) throw new Error("Person no longer admitted.");
+    return { file, home, environmentId, person: saved.person };
+  }
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
     console.log("Choose the existing Seszat person for this computer:");
@@ -112,7 +121,7 @@ async function seszatTarget(file) {
 
 async function main(home, command, args) {
   const { values } = parseArgs({ args, options: { origin: { type: "string" },
-    seszat: { type: "boolean" }, tet: { type: "string" },
+    "no-listen": { type: "boolean" }, seszat: { type: "boolean" }, tet: { type: "string" },
     name: { type: "string", default: hostname() }, "host-only": { type: "boolean" } } });
   if (command === "pair" && !values.origin?.trim()) {
     console.error("Use --origin with the Connect server address from your trusted browser.");
@@ -140,12 +149,21 @@ async function main(home, command, args) {
     if (!owner || !homeEnvironmentId || connectFile) throw new Error("Use a standalone Tet home.");
     target = { file, owner, environmentId: homeEnvironmentId };
   }
-  const { client, save } = await begin(home, values.name, values.origin, !!(values.seszat || values["host-only"]), target);
+  const pair = await begin(home, values.name, values.origin, !!(values.seszat || values["host-only"]), target, values["no-listen"]);
+  if (!pair) return console.log("Already paired with this installation.");
+  const { client, save } = pair;
+  console.log("Pairing", JSON.stringify(values.name), "for", values.tet ? "Tet" :
+    values.seszat || values["host-only"] ? "agent work" : "agent work and Tet");
   console.log("Sign in on a trusted device at", client.signIn.url);
   console.log("Compare this request before approving it:", client.signIn.phrase);
+  let prompted = false;
   for (;;) {
     const status = await client.status();
-    if (status.status === "first") throw new Error("Set up your first trusted browser before adding this host.");
+    if (!prompted && (status.status === "first" || status.status === "pending")) {
+      prompted = true;
+      if (status.status === "first") console.log("First set up a trusted manager for this account.");
+      console.log("Approve this server in Connected computers → Devices or your private manager terminal, then return here.");
+    }
     if (status.status === "connected") {
       const self = status.devices.find(d => d.id === client.id);
       const manager = status.devices.find(d => d.manager && d.id === self?.approvedBy);
@@ -155,10 +173,10 @@ async function main(home, command, args) {
         console.log("Compare the approving computer in Connected computers:", manager.phrase);
         if (await prompt.question("Do the words and digits match? [yes/no] ") !== "yes") {
           await client.remove(client.id);
-          return;
+          throw new Error("Verification cancelled.");
         }
         save(manager.id, status.accountId);
-        console.log(values.seszat ? "Paired. Use nostreka-ai connect listen --seszat after a reboot." :
+        console.log(values["no-listen"] ? "Paired." : values.seszat ? "Paired. Use nostreka-ai connect listen --seszat after a reboot." :
           "Paired. The service reconnects when it starts.");
       } finally { prompt.close(); }
       return;

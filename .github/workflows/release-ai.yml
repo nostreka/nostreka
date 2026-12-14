@@ -40,23 +40,32 @@ jobs:
           NOSTREKA_AI_UPDATE_KEY_B64: ${{ vars.NOSTREKA_AI_UPDATE_KEY_B64 }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
-          printf '%s\n' "$TAG" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
+          [[ $TAG != *$'\n'* && $TAG =~ ^ai-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#TAG} -le 128 ]] || {
+            echo "Invalid AI release tag: $TAG" >&2
+            exit 1
+          }
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1 ||
              gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Tag or release $TAG already exists." >&2
             exit 1
           fi
-          run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=completed&per_page=20" \
-            | jq -c '[.workflow_runs[] | select(.conclusion == "success")][0] // empty')
-          test -n "$run_json" || { echo "No successful push CI run on main for $GITHUB_SHA." >&2; exit 1; }
+          run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=20" \
+            | jq -c --arg sha "$GITHUB_SHA" '
+              [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)]
+              | sort_by(.run_number, (.run_attempt // 0), .id) | last // empty')
+          test -n "$run_json" || { echo "No push CI run on main for $GITHUB_SHA." >&2; exit 1; }
+          jq -e '.status == "completed" and .conclusion == "success"' <<<"$run_json" >/dev/null || {
+            echo "Latest push CI run on main for $GITHUB_SHA is not green." >&2
+            exit 1
+          }
           ci_run_id=$(jq -r '.id' <<<"$run_json")
           printf 'build=%s\n' "$(jq -r '.run_number' <<<"$run_json")" >> "$GITHUB_OUTPUT"
           mkdir -p build/archives
           gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-release --dir build/archives
           (cd build/archives && sha256sum -c \
             nostreka-ai-linux-x64.tar.gz.sha256 nostreka-ai-darwin-arm64.tar.gz.sha256 \
-            "nostreka-ai-$GITHUB_SHA-source.tar.sha256")
+            nostreka-ai-linux-amd64.oci.tar.gz.sha256 "nostreka-ai-$GITHUB_SHA-source.tar.sha256")
           test -n "$NOSTREKA_AI_UPDATE_KEY_B64"
           printf '%s' "$NOSTREKA_AI_UPDATE_KEY_B64" | base64 -d > "$RUNNER_TEMP/ai-update.pub.pem"
           openssl pkey -pubin -in "$RUNNER_TEMP/ai-update.pub.pem" -noout
@@ -84,7 +93,13 @@ jobs:
           NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem" \
           node ai-release.mjs verify "$TAG" build/archives
           source_tar="nostreka-ai-$GITHUB_SHA-source.tar"
-          files=(nostreka-ai-darwin-arm64.tar.gz nostreka-ai-linux-x64.tar.gz "$source_tar" nostreka-ai.json)
+          files=(
+            nostreka-ai-darwin-arm64.tar.gz
+            nostreka-ai-linux-x64.tar.gz
+            nostreka-ai-linux-amd64.oci.tar.gz
+            "$source_tar"
+            nostreka-ai.json
+          )
           (
             cd build/archives
             sha256sum nostreka-ai.json > nostreka-ai.json.sha256

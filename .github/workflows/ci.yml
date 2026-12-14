@@ -66,6 +66,47 @@ jobs:
           mapfile -t tests < <(find . -path ./build -prune -o -path ./.git -prune -o -path '*/node_modules' -prune -o \
             \( -name '*.test.mjs' -o -name '*.test.js' \) -type f -print | sort)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
+      - name: Build and smoke-test AI container image
+        run: |
+          ai_sha256=$(sha256sum build/archives/nostreka-ai-linux-x64.tar.gz | awk '{print $1}')
+          image="nostreka-ai:$GITHUB_SHA"
+          docker build --platform linux/amd64 -f Dockerfile.ai \
+            --build-arg "AI_SHA256=$ai_sha256" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$image" build/archives
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+          test "$(docker inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          docker run --rm --init --read-only --network none --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp --tmpfs /data:uid=1000,gid=1000,mode=700 "$image" --help >/dev/null
+          docker run --rm --init --read-only --network none --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp --tmpfs /data:uid=1000,gid=1000,mode=700 --entrypoint /bin/sh "$image" -ec '
+              test "$(id -u):$(id -g)" = 1000:1000
+              test "$PWD" = /work
+              test "$(cat /opt/nostreka-ai/platform)" = linux-x64
+              ! touch /work/.ro-check 2>/dev/null
+              seszat --version
+              python3 -c "import os, sqlite3; assert hasattr(os, \"pidfd_open\")"
+              cd /opt/nostreka-ai
+              ./node --input-type=module -e "import \"@seszat/contracts\"; import { createSeszatClient } from \"@seszat/sdk\""
+            '
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            oci=build/archives/nostreka-ai-linux-amd64.oci.tar.gz
+            docker save "$image" | gzip -n > "$oci"
+            (cd build/archives && sha256sum nostreka-ai-linux-amd64.oci.tar.gz > nostreka-ai-linux-amd64.oci.tar.gz.sha256)
+            oci_meta=$(mktemp -d "$RUNNER_TEMP/oci-check.XXXXXX")
+            trap 'rm -rf "$oci_meta"' EXIT
+            tar -xzf "$oci" -C "$oci_meta" oci-layout index.json
+            jq -e '.imageLayoutVersion == "1.0.0"' "$oci_meta/oci-layout" >/dev/null
+            jq -e --arg sha "$GITHUB_SHA" '
+              (.manifests | length) >= 1 and
+              (.manifests[0].digest | test("^sha256:[0-9a-f]{64}$")) and
+              any(.manifests[];
+                ((.annotations["org.opencontainers.image.ref.name"] // "") | (. == $sha or endswith("nostreka-ai:" + $sha))) or
+                ((.annotations["io.containerd.image.name"] // "") | endswith("nostreka-ai:" + $sha))
+              )' "$oci_meta/index.json" >/dev/null
+            digest=$(jq -r '.manifests[0].digest' "$oci_meta/index.json")
+            tar -tzf "$oci" "blobs/sha256/${digest#sha256:}" >/dev/null
+          fi
       - name: Package matching AI source archive
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
@@ -81,6 +122,8 @@ jobs:
             build/archives/nostreka-ai-linux-x64.tar.gz.sha256
             build/archives/nostreka-ai-darwin-arm64.tar.gz
             build/archives/nostreka-ai-darwin-arm64.tar.gz.sha256
+            build/archives/nostreka-ai-linux-amd64.oci.tar.gz
+            build/archives/nostreka-ai-linux-amd64.oci.tar.gz.sha256
             build/archives/nostreka-ai-${{ github.sha }}-source.tar
             build/archives/nostreka-ai-${{ github.sha }}-source.tar.sha256
           if-no-files-found: error

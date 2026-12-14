@@ -457,9 +457,9 @@ function draft(view) {
 }
 
 function publicDraft(view) {
-  const { text, quote, source, files } = draft(view);
-  return { text, quote, source, files: files?.map(({ id, name, mime, missing, version }) =>
-    ({ id, name, mime, missing, version })) };
+  const { text, quote, source, files, point } = draft(view);
+  return { text, quote, source, point, files: files?.map(({ id, name, mime, missing, version, size }) =>
+    ({ id, name, mime, missing, version, size })) };
 }
 
 function edited(view, params, sending) {
@@ -469,18 +469,38 @@ function edited(view, params, sending) {
     if (!file) throw new Error("Unrecognized attachment");
     return file;
   });
-  const result = { text: String(params.text || ""), files };
+  const result = { text: String(params.text || ""), files, point: params.point, choice: old.choice };
   if (params.quote && old.quote) result.quote = String(params.quote);
   if (params.source && params.source === old.source) result.source = old.source;
   if (!sending && !params.source && old.source && params.quote) result.source = old.source;
   return result;
 }
 
+// A drop or clipboard image grants bytes, never a path. Keep its sealed data
+// out of SessionStore and out of the draft rewritten on every keystroke.
+const storage = PathUtils.join(PathUtils.profileDir, "nostreka-drafts");
+const storedPath = id => PathUtils.join(storage, id);
+
+function discardFiles(files, keep = []) {
+  for (const file of files || []) {
+    if (file.stored && !keep.some(f => f.id === file.id))
+      IOUtils.remove(storedPath(file.id), { ignoreAbsent: true }).catch(() => {});
+  }
+}
+
+async function selectedFile(file) {
+  if (!file.stored) return file;
+  const base64 = readLocal(await IOUtils.readUTF8(storedPath(file.id)));
+  return { name: file.name, mime: file.mime, base64 };
+}
+
 function saveDraft(entry, next, replace = false) {
   const { view } = entry;
-  view.sealedDraft = next.text || next.files?.length || next.source || next.quote
+  const before = draft(view);
+  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.point || next.choice
     ? protectLocal(next) : undefined;
   persist(entry);
+  discardFiles(before.files, next.files);
   if (replace) push(entry, { type: "draft", draft: publicDraft(view) });
 }
 
@@ -499,7 +519,10 @@ async function native(frame) {
     }
     view.sealedPending = undefined;
     delete view.sending;
-    if (frame.clearDraft) view.sealedDraft = undefined;
+    if (frame.clearDraft) {
+      discardFiles(draft(view).files);
+      view.sealedDraft = undefined;
+    } else if (draft(view).choice) saveDraft(entry, { ...draft(view), choice: undefined });
   } else if (frame.action === "placement") {
     view.spaceId = frame.spaceId;
   } else throw new Error("Unexpected native action");
@@ -552,7 +575,7 @@ function ready(entry) {
   const pending = view.sealedPending && readLocal(view.sealedPending);
   const pinned = mode === "tet" && panels.get(win)?.pinned;
   return broker("open", { id, environmentId, threadId, mode, spaceId, projectId, pinned,
-    pending, originRef, focusId, section, query }).then(state => {
+    pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
     if (!valid(entry)) throw new Error("This view changed");
     delete view.focusId;
     return { ...state, draft: publicDraft(view) };
@@ -561,17 +584,41 @@ function ready(entry) {
 
 async function attach(entry) {
   const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-  picker.init(entry.win.browsingContext, "Attach a file", Ci.nsIFilePicker.modeOpen);
+  picker.init(entry.win.browsingContext, "Attach files", Ci.nsIFilePicker.modeOpenMultiple);
   const selected = await new Promise(resolve => picker.open(resolve));
   if (selected !== Ci.nsIFilePicker.returnOK || !valid(entry)) return;
-  const file = picker.file;
-  file.normalize();
   const next = draft(entry.view);
-  let mime = "application/octet-stream";
-  try { mime = Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService).getTypeFromFile(file); } catch {}
-  (next.files ??= []).push({ id: uuid(), name: file.leafName, path: file.path, size: file.fileSize,
-    modified: file.lastModifiedTime, mime });
+  for (const file of picker.files) {
+    file.normalize();
+    let mime = "application/octet-stream";
+    try { mime = Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService).getTypeFromFile(file); } catch {}
+    (next.files ??= []).push({ id: uuid(), name: file.leafName, path: file.path, size: file.fileSize,
+      modified: file.lastModifiedTime, mime });
+  }
   saveDraft(entry, next, true);
+}
+
+async function attachFiles(entry, files) {
+  const added = [];
+  try {
+    if (entry.view.sending || files.length > 100) throw new Error();
+    await IOUtils.makeDirectory(storage, { permissions: 0o700 });
+    for (const { name, mime, base64 } of files) {
+      if (typeof name !== "string" || !name || /[\\/\p{Cc}]/u.test(name) || typeof mime !== "string" ||
+          typeof base64 !== "string" || base64.length > 69905068 || !valid(entry)) throw new Error();
+      const size = base64.length * 3 / 4 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+      const id = uuid();
+      added.push({ id, name, mime, size, stored: true });
+      await IOUtils.writeUTF8(storedPath(id), protectLocal(base64), { mode: "create" });
+    }
+    if (!valid(entry) || entry.view.sending) throw new Error();
+    const next = draft(entry.view);
+    (next.files ??= []).push(...added);
+    saveDraft(entry, next, true);
+  } catch {
+    discardFiles(added);
+    throw Object.assign(new Error("Couldn’t attach these files. Choose them again."), { userSafe: true });
+  }
 }
 
 async function attachPage(entry) {
@@ -602,8 +649,27 @@ async function handle(entry, method, params) {
     case "draft":
       if (!view.sending) saveDraft(entry, edited(view, params, false));
       return;
-    case "send": return call(method, edited(view, params, true));
+    case "chooseModel": {
+      const choice = await call(method, params);
+      if (!valid(entry)) throw new Error("View changed");
+      saveDraft(entry, { ...draft(view), choice });
+      return;
+    }
+    case "send": {
+      const message = edited(view, params, true);
+      message.files = await Promise.all(message.files.map(selectedFile));
+      if (!valid(entry)) throw new Error("View changed");
+      return call(method, message);
+    }
     case "attach": return attach(entry);
+    case "attachFiles": return attachFiles(entry, params.files);
+    case "previewDraft": {
+      const file = draft(view).files?.find(f => f.id === params.id);
+      if (!file || file.missing || !file.mime?.startsWith("image/")) break;
+      const selected = await selectedFile(file);
+      if (selected.base64) return selected;
+      return call("previewDraft", { file: selected });
+    }
     case "attachTab": if (!tab) return attachPage(entry); break;
     case "chooseProject": if (tab && !view.originRef) return chooseProject(owner, context, tab, view); break;
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
@@ -644,7 +710,8 @@ async function handle(entry, method, params) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "stop": case "respond": case "react": case "chooseModel": case "older": case "watch": case "pause":
+    case "previewFile": case "workDetail":
+    case "stop": case "respond": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":
@@ -769,6 +836,7 @@ function clearView(view, tab) {
   delete view.loading;
   delete view.title;
   delete view.query;
+  try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
   delete view.sealedDraft;
   delete view.sealedPending;
   delete view.sending;

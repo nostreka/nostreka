@@ -10,7 +10,13 @@ The combined package runs no conversations on this computer until you open **Too
 
 On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation, then choose **Check again** in the draft.
 
-Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and choose an available model or leave **Host decides** selected. For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
+Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and the model beside the message field. A new draft uses your project or personal default. If neither is available, choose a model before sending. An existing conversation keeps its model until you change it. If that model reaches a limit, the draft stays open for you to retry or choose another.
+
+**Chat** offers up to three model shortcuts and quick reasoning levels on supported models. Switch to **Details** to search the full list and adjust provider options. Your choice carries over to Chat and Preview. Details also shows the work log for host conversations. Expand a step to see any recorded output or patch. A message from another agent starts folded. Select the summary to read it or the thread name to visit the source.
+
+Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send.
+
+For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
 
@@ -24,13 +30,15 @@ Choose **Threads** in the new tab field to browse conversations or type part of 
 
 ## Choose a project
 
-Select the folder name in the composer. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
+Select the folder name or **No project** below the conversation title. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
 
 Each Space remembers your last choice for that host in the current browser profile. A draft can show **No project** until you choose one. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
 
 ## Find a saved result
 
-An interactive HTML result opens in a sandboxed page. Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.
+Open an image or HTML result in the conversation, or select **Preview** in the header. The result fills the workspace above your draft. Select the file name to switch versions. Choose **Point out a change**, mark a spot and send your comment with a reference to that version. **Thread** returns to the messages. Interactive HTML runs in a sandbox.
+
+Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.
 
 Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another Space adds a reference to the same document there. You can pin the tab in either Space.
 
@@ -135,6 +143,8 @@ By default the port accepts only local connections. For a container behind a pri
 
 `./nostreka-ai web` serves conversations and Tet from a running `serve` in a web browser. Use the same `NOSTREKA_HOME`, and add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 
+Draft text stays in the web tab for the session. Files upload when you send. If you reload the page, remove unavailable attachments and choose those files again before sending.
+
 Each web browser needs separate approval on the host. A browser that requests access shows its ID and a command. Approval allows conversations and agent work for 24 hours. A request expires after ten minutes.
 
 ```sh
@@ -149,7 +159,7 @@ To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to th
 
 ## Storage and updates
 
-The default data directory is `$XDG_DATA_HOME/nostreka`, or `~/.local/share/nostreka` when unset. When you turn on the local host, the packaged app creates a `Conversations` folder there for local startup. Set `NOSTREKA_PROJECT` to an existing absolute directory to start elsewhere. A startup folder does not automatically become a project. Check the directory in the composer before granting access.
+The default data directory is `$XDG_DATA_HOME/nostreka`, or `~/.local/share/nostreka` when unset. When you turn on the local host, the packaged app creates a `Conversations` folder there for local startup. Set `NOSTREKA_PROJECT` to an existing absolute directory to start elsewhere. A startup folder does not automatically become a project. Check the folder below the conversation title before granting access.
 
 Host state, conversation history, Tet and saved HTML files live in the private `host` directory under the data directory. Set `NOSTREKA_HOME` to use a separate host directory. Keep it out of version control. Browser profiles and web browsers attached to the same host can see its projects and threads.
 

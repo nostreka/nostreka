@@ -1,17 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyThreadHistoryPage } from "@seszat/sdk";
 import { expandTranscript, transcript } from "./transcript.mjs";
-import { fail } from "../shared/seszat.mjs";
+import { expandable, stepId, workSections } from "./work-detail.mjs";
+import { fail, granted } from "../shared/seszat.mjs";
 
 export function follow(host, threadId, focusId, update) {
   const controller = new AbortController();
   const { signal } = controller;
-  const { client, environmentId } = host;
+  const { client, environmentId, generation } = host;
   const pages = new Map();
   let current;
   let latest;
   let rendering;
   let focus = focusId;
+
+  async function workDetail(id) {
+    // The view supplies only an opaque key. Resolve it again after the read in
+    // case a rewind, disconnect or access change removed the step in flight.
+    function visible() {
+      if (signal.aborted || !host.ready || !granted(host) || host.generation !== generation ||
+          !host.threads.has(threadId)) return;
+      return current?.projection.visibleTurnItems.find(row =>
+        stepId(row) === id && expandable(row, threadId))?.item;
+    }
+    try {
+      const step = visible();
+      if (!step) throw new Error();
+      const { item } = await client.threads.getTurnItem(threadId, step.id);
+      const live = visible();
+      if (!live || !item || item.threadId !== threadId || item.id !== step.id ||
+          item.type !== live.type || item.runId !== live.runId || item.toolName !== live.toolName ||
+          item.fileName !== live.fileName) throw new Error();
+      return workSections(id, item);
+    } catch {
+      fail(404, "Work details unavailable.");
+    }
+  }
 
   function withHistory(state) {
     const seen = new Set();
@@ -80,6 +104,7 @@ export function follow(host, threadId, focusId, update) {
       if (signal.aborted) return;
       if (!state.projection) continue;
       if (state.projection.thread.id !== threadId || state.projection.thread.deletedAt) {
+        controller.abort();
         update({ removed: true });
         return;
       }
@@ -89,6 +114,7 @@ export function follow(host, threadId, focusId, update) {
   }
   stream().catch(() => {
     if (!signal.aborted) update({ error: "Conversation unavailable. Reopen it to try again.", readOnly: true });
+    controller.abort();
   });
-  return { threadId, older, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
+  return { threadId, older, workDetail, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
 }

@@ -122,7 +122,8 @@ export function connect({ hosts, tet }, authorized) {
       threads.push({ environmentId, originRef: row.ref, title: row.title, date: live?.updatedAt ?? row.createdAt,
         waiting: live?.pendingRuntimeRequest, running: live && busy(live), spaceId: row.spaceId, archived: true });
     }
-    return { environments, threads, home: !!catalog && !pool.hosts.get(primary)?.denied, unread };
+    const home = !!catalog && !pool.hosts.get(primary)?.denied;
+    return { environments, threads, home, homeId: home ? primary : undefined, unread };
   }
   function check(v) {
     if (!authorized(v.client)) {
@@ -138,7 +139,7 @@ export function connect({ hosts, tet }, authorized) {
       navigation: seen === revision ? undefined : navigation() };
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
-    focusId, section, projectId }) {
+    focusId, section, projectId, choice }) {
     if (mode !== "thread" || originRef) environmentId = primary;
     if (!environmentId) environmentId = !pool.hosts.get(primary)?.denied ? primary :
       [...pool.hosts.values()].find(host => !host.denied)?.environmentId;
@@ -163,7 +164,7 @@ export function connect({ hosts, tet }, authorized) {
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        spaceId, originRef, focusId, section, projectId });
+        spaceId, originRef, focusId, section, projectId, choice });
       v.state ??= initial;
       return snapshot(v);
     } catch (error) {
@@ -226,7 +227,7 @@ export function connect({ hosts, tet }, authorized) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
-      case "reference": case "respond": case "stop": case "older":
+      case "reference": case "respond": case "stop": case "older": case "workDetail": case "previewFile":
       case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":

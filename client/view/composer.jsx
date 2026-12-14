@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MPL-2.0
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, AppWindow, FileText, MapPin, Plus, Square, X } from "lucide-react";
+import { EditorContent, useEditor } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
+import Document from "@tiptap/extension-document";
+import Paragraph from "@tiptap/extension-paragraph";
+import Text from "@tiptap/extension-text";
+import { Placeholder, UndoRedo } from "@tiptap/extensions";
+import { Fragment, Slice } from "@tiptap/pm/model";
+import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrouping";
+import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
+import { splitTransferredFiles } from "../t3/workspaceFileDrop";
+import { fileLabel } from "./content.js";
+import { report, request } from "./ui.js";
+import { Tool } from "./controls.jsx";
+import { imageType, Thumbnail } from "./artifacts.jsx";
+import { Models } from "./models.jsx";
+
+// T3 Code's ComposerPromptEditorTiptap dispatch middleware (MIT, see seszat/T3-LICENSE).
+const grouping = Extension.create({
+  name: "composer-undo-grouping",
+  addStorage() { return { previous: null }; },
+  dispatchTransaction({ transaction, next }) {
+    this.storage.previous = groupUndoByChangeKind(transaction, this.storage.previous);
+    next(transaction);
+  },
+});
+
+function content(text) {
+  return { type: "doc", content: text.split(/\r\n?|\n/).map(line => ({
+    type: "paragraph", content: line ? [{ type: "text", text: line }] : [],
+  })) };
+}
+
+function value(editor) {
+  const lines = [];
+  editor.state.doc.forEach(node => lines.push(node.textContent));
+  return lines.join("\n");
+}
+
+function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, offline }) {
+  const pasteAsText = useRef(0);
+  const editor = useEditor({
+    content: content(text),
+    injectCSS: false,
+    extensions: [Document, Paragraph, Text, UndoRedo.configure({ newGroupDelay: COMPOSER_UNDO_GROUP_DELAY }),
+      grouping, Placeholder.configure({ placeholder })],
+    shouldRerenderOnTransaction: false,
+    editorProps: {
+      attributes: { id: "draft", role: "textbox", "aria-label": placeholder, "aria-multiline": "true", dir: "auto" },
+      handleKeyDown(view, event) {
+        if (view.composing || event.isComposing || event.keyCode === 229) return false;
+        pasteAsText.current = isPasteAsTextShortcut(event, /Mac|iP(hone|ad)/.test(navigator.platform))
+          ? performance.now() + 1000 : 0;
+        if (event.key !== "Enter") return false;
+        if (event.shiftKey || event.altKey) return editor.commands.splitBlock();
+        event.preventDefault();
+        submit();
+        return true;
+      },
+      handlePaste(view, event) {
+        const data = event.clipboardData;
+        if (!data) return false;
+        event.preventDefault();
+        const text = data.getData("text/plain");
+        const bypass = performance.now() < pasteAsText.current;
+        pasteAsText.current = 0;
+        const transfer = splitTransferredFiles(data);
+        if (!bypass && transfer.files.length) {
+          add(transfer.files);
+        } else if (transfer.unreadyImages && !text) {
+          report(new Error("The image is still loading. Paste it again in a moment."));
+        } else if (pastedTextDisposition({ text, canAttach: !offline, bypassAutoAttachment: bypass,
+          wouldExceedInputLimit: view.state.doc.textContent.length + text.length > 120000 }) === "attachment") {
+          add([new File([text], nextPastedTextFileName(files.map(f => f.name)), { type: "text/plain" })]);
+        } else if (text) {
+          // Parse neither HTML nor Markdown on input. A paste is one undoable edit.
+          const paragraphs = content(text).content.map(node => view.state.schema.nodeFromJSON(node));
+          const slice = new Slice(Fragment.fromArray(paragraphs), 1, 1);
+          view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());
+        }
+        return true;
+      },
+    },
+    onUpdate({ editor }) { edit(value(editor)); },
+  });
+  useLayoutEffect(() => { editor.setEditable(!readOnly, false); }, [editor, readOnly]);
+  useImperativeHandle(ref, () => ({
+    focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
+  }));
+  return <EditorContent editor={editor} className="prompt" />;
+}
+
+function fileError(files, web) {
+  const mb = 1024 * 1024;
+  if (files.length > 100) return "Attach up to 100 files at a time.";
+  const images = files.filter(f => /^image\/(?:gif|webp|jpeg|png)$/i.test(f.mime || f.type));
+  const size = list => list.reduce((sum, f) => sum + (f.size || 0), 0);
+  if (images.some(f => f.size > 10 * mb)) return "Choose images up to 10 MiB each.";
+  if (size(images) > 80 * mb) return "Choose up to 80 MiB of images.";
+  if (files.some(f => f.size > 50 * mb)) return "Choose files up to 50 MiB each.";
+  if (web && size(files) > 56 * mb) return "Choose up to 56 MiB of files for one web message.";
+  if (files.some(f => f.missing)) return "Remove unavailable attachments and choose them again.";
+}
+
+export function Composer({ ref, state, details, sent, preview, onPoint }) {
+  const prompt = useRef(null);
+  const [draft, setDraft] = useState(state.draft || { text: "" });
+  const [version, setVersion] = useState(0);
+  const [include, setInclude] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [adding, setAdding] = useState(0);
+  const [error, setError] = useState("");
+  const files = draft.files || [];
+  const web = state.platform === "web";
+  const tet = state.mode === "tet";
+  const busy = state.running || state.requests.length > 0;
+  const blocked = state.offline || sending || state.readOnly;
+  const disabled = blocked || busy || choosing || !!adding || (state.modelRequired && !state.currentModel?.available);
+  const empty = !(draft.text.trim() || draft.quote || files.length || (draft.source && include));
+  const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
+  const focus = () => prompt.current?.focus();
+
+  function replace(next) {
+    if (draft.source !== next.source) setInclude(false);
+    if (draft.text !== next.text) setVersion(v => v + 1);
+    setDraft(next);
+    setError("");
+  }
+  function change(patch) {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    setError("");
+    request("draft", next).catch(report);
+  }
+  function remove(patch) {
+    if ("source" in patch) setInclude(false);
+    change(patch);
+    focus();
+  }
+  async function add(incoming) {
+    if (blocked) return setError("Reconnect before attaching files.");
+    const warning = fileError([...files, ...incoming], web);
+    if (warning) return setError(warning);
+    setAdding(n => n + 1);
+    setError("");
+    try {
+      await request("attachFiles", { files: incoming });
+      focus();
+    } catch (reason) {
+      if (reason.name !== "AbortError") setError(reason.message);
+    } finally { setAdding(n => n - 1); }
+  }
+  async function submit() {
+    if (empty || disabled || problem) return;
+    const payload = { ...draft };
+    if (!include) delete payload.source;
+    setError("");
+    setSending(true);
+    try {
+      await request("send", payload);
+      replace({ text: "" });
+      sent();
+    } catch (reason) {
+      if (reason.name !== "AbortError") setError(reason.message);
+    } finally {
+      setSending(false);
+      requestAnimationFrame(focus);
+    }
+  }
+
+  useImperativeHandle(ref, () => ({
+    currentDraft: () => draft, replace, add, focus,
+    mark(point) { if (!sending) { change({ point }); focus(); } },
+  }));
+  const point = draft.point;
+  useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
+  const placeholder = tet ? "Message Tet…" : "Write a message…";
+  return <>
+    {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
+    <section className="composer" aria-label="Message composer">
+      <div className="context stack" inert={sending}>
+        {draft.quote && <div className="row"><blockquote className="grow">{draft.quote}</blockquote>
+          <Tool icon={X} label="Remove selection" action={() => remove({ quote: undefined, source: undefined })} /></div>}
+        {draft.source && <label className="row"><input type="checkbox" checked={include}
+          onChange={event => setInclude(event.target.checked)} />Include {draft.source}</label>}
+        {point && <div className="row point">
+          <button onClick={() => preview(point.ref)}><MapPin />
+            <span className="truncate">{point.label}</span> ({point.x}, {point.y})</button>
+          <Tool label="Remove feedback point" icon={X} action={() => remove({ point: undefined })} />
+        </div>}
+        {files.length > 0 && <div className="draft-files row wrap">
+          {files.map(file => <div key={file.id} className={"draft-file row" + (file.missing ? " warning" : "")}
+            title={fileLabel(file)}>
+            {imageType(file.mime) && !file.missing ? <Thumbnail file={file} draft /> : <FileText />}
+            <span className="truncate">{fileLabel(file)}</span>
+            <Tool icon={X} label={"Remove " + file.name}
+              action={() => remove({ files: files.filter(f => f.id !== file.id) })} />
+          </div>)}
+        </div>}
+      </div>
+      <div className="compose-row row">
+        <Tool icon={Plus} label="Attach files" className="attach" disabled={blocked || adding > 0}
+          action={() => request("attach")} />
+        {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
+          action={() => request("attachTab")} />}
+        <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending}
+          edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
+        <Models state={state} details={details} disabled={blocked || choosing || busy} choosing={setChoosing} focus={focus} />
+        {busy ? <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} /> :
+          <Tool className="primary" icon={ArrowUp} label="Send" disabled={!!(disabled || empty || problem)} action={submit} />}
+      </div>
+    </section>
+  </>;
+}

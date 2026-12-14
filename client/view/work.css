@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.work-log { color: var(--muted); font-size: 13px; }
+.work-log .step { width: 100%; justify-content: start; gap: 9px; padding: 5px 6px; font-size: 13px; font-weight: 450; line-height: 1.5; text-align: start; min-height: 32px; border-radius: 8px; }
+.work-log .step:hover:enabled, .work-log [aria-expanded=true] { color: var(--ink); }
+.work-log svg, .workspace svg { color: var(--muted); width: 16px; height: 16px; }
+.work-log .step > svg:last-child { width: 14px; height: 14px; margin-left: auto; }
+.work-log .step[aria-expanded=true] > svg:last-child { transform: rotate(90deg); }
+.work-log .steps, .work-log .step-body { margin: 3px 0 5px 14px; padding-left: 13px; border-left: 1px solid var(--line); }
+.work-log .step-body { display: grid; gap: 8px; padding-block: 3px 8px; }
+.work-log .change { font-size: 12px; }
+.change bdi { color: var(--ink); font-family: var(--mono); white-space: pre-wrap; }
+.counts { display: inline-flex; gap: 5px; font-family: var(--mono); font-size: 12px; }
+.counts:empty { display: none; }
+.added { color: var(--green); }
+.removed { color: var(--danger); }
+.code-block pre.diff { padding-inline: 0; display: grid; }
+.diff span { padding-inline: 12px; grid-column: 1; }
+.diff .added, .diff .removed { background: color-mix(in srgb, currentColor 9%, transparent); }
+.diff .hunk { color: var(--blue); }
+.workspace-area .workspace { display: none; }
+@container chat (min-width: 1030px) {
+  .workspace-area .workspace { display: grid; overflow: auto; align-content: start; width: clamp(222px, 22cqw, 304px); padding: 26px 18px; border-left: 1px solid var(--line); color: var(--muted); font-size: 13px; gap: 6px; }
+  .workspace strong { color: var(--ink); font-weight: 570; }
+  .workspace bdi { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .changes { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 16px; }
+  .changes strong { display: block; margin-bottom: 8px; }
+  .changes button { width: 100%; font-weight: 430; font-size: 13px; padding: 5px 2px; text-align: left; min-height: 30px; }
+  .detailed:not(.previewing):has(.workspace) footer { left: clamp(-152px, -11cqw, -111px); }
+}

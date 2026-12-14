@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createSeszatClient } from "@seszat/sdk";
 import {
-  WS_METHODS, exhaustedUsageWindow, isProviderAvailable, modelRoutingCandidateId,
+  WS_METHODS, exhaustedUsageWindow, isProviderAvailable, modelRoutingPoolModel, modelRoutingUsesProxyPool,
   resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
 } from "@seszat/contracts";
 import { randomUUID } from "node:crypto";
@@ -170,116 +170,132 @@ export function contextMessage(text, entries) {
   return records.length ? { text, context: { version: 1, records } } : { text };
 }
 
-// Only an explicit null document means the host accepts unrestricted local pins.
-export async function refreshModelTargets(host, signal) {
-  const request = host.client.rpc(WS_METHODS.serverGetModelRouting, {}, signal);
-  host.routingRequest = request;
-  const { document } = await request.catch(() => ({}));
-  const standard = document?.policy?.classes?.standard;
-  const targets = document === null ? null : standard?.enabled ? standard.targets ?? [] : [];
-  if (host.routingRequest === request) {
-    host.routingRequest = null;
-    if (!signal?.aborted) host.modelTargets = targets;
+// A user's model is independent of the policy for delegated work. Read only
+// the fresh budget windows here. The host checks admission again on launch.
+export async function refreshLimits(host, signal) {
+  if (!host.config?.environment.capabilities.threadModelRouting) return;
+  const request = host.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal);
+  host.limitRequest = request;
+  const result = await request.catch(() => null);
+  if (host.limitRequest === request) {
+    host.limitRequest = null;
+    if (!signal?.aborted) host.pools = result?.poolBudgetFresh ? result.pools.filter(p => p.published) : [];
   }
   signal?.throwIfAborted();
-  return targets;
 }
 
-function optionLabels(capabilities, options) {
-  const descriptors = new Map(capabilities.optionDescriptors?.map(d => [d.id, d]));
-  const labels = [];
-  for (const { id, value } of options) {
-    const descriptor = descriptors.get(id);
-    if (!descriptors.delete(id)) return;
-    if (descriptor.type === "boolean") {
-      if (typeof value !== "boolean") return;
-      labels.push((descriptor.label || id) + (value ? " on" : " off"));
-    } else {
-      const entry = descriptor.options.find(option => option.id === value);
-      if (typeof value !== "string" || (!entry && descriptor.options.length)) return;
-      labels.push(entry?.label || value);
+const effortIds = new Set(["reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort",
+  "thinking_level", "thought_level", "thinking"]);
+
+export function controls(entry) {
+  const descriptors = entry?.capabilities?.optionDescriptors ?? [];
+  const reasoning = descriptors.find(d => d.type === "select" && d.role === "reasoning") ??
+    descriptors.find(d => d.type === "select" && !d.role && effortIds.has(d.id));
+  return descriptors.filter(d => d.role !== "mode").map(d => ({
+    id: d.id, label: d.label, reasoning: d === reasoning, type: d.type,
+    value: d.currentValue ?? (d.type === "boolean" ? false : d.options.find(o => o.isDefault)?.id),
+    options: d.options?.filter(o => !d.promptInjectedValues?.includes(o.id)).map(({ id, label }) => ({ id, label })),
+  }));
+}
+
+export function accepts(control, value) {
+  return control?.type === "boolean" ? typeof value === "boolean" : !!control?.options?.some(o => o.id === value);
+}
+
+function catalogModel(provider, model) {
+  return provider?.models.find(m => m.slug === model) ?? provider?.models.find(m => m.aliases?.includes(model));
+}
+
+function limit(provider, model, entry, pools = []) {
+  const now = Date.now();
+  if (provider && modelRoutingUsesProxyPool(provider.driver)) {
+    for (const pool of pools) {
+      const match = modelRoutingPoolModel(pool.models, model) ?? (entry && modelRoutingPoolModel(pool.models, entry.slug));
+      if (!match) continue;
+      const window = pool.windows.find(w => w.exhausted && !w.stale &&
+        (w.scope === "account" || w.models.includes(match)) && (!w.resetsAt || Date.parse(w.resetsAt) > now));
+      if (window) return window;
     }
   }
-  return labels;
+  const limits = provider?.usageLimits;
+  if (!limits) return;
+  // Seszat can report a refusal before the utilization counter reaches 100%.
+  if (limits.windows.some(w => w.exhausted)) {
+    const windows = limits.windows.map(w => w.exhausted ? { ...w, usedPercent: 100 } : w);
+    provider = { ...provider, usageLimits: { ...limits, windows } };
+  }
+  return exhaustedUsageWindow(provider, now, model) ??
+    (entry && entry.slug !== model && exhaustedUsageWindow(provider, now, entry.slug));
 }
 
-export function models(config, projectId = null, targets) {
+export function models(config, projectId = null, pools, runtimeMode = config?.settings.defaultRuntimeMode) {
   if (!config) return [];
-  const routed = config.environment.capabilities.threadModelRouting && targets !== null;
-  if (routed && !targets?.length) return [];
-  const now = Date.now();
-  const options = [];
+  const rows = [];
   for (const provider of config.providers) {
-    const { instanceId, displayName } = provider;
+    const { instanceId } = provider;
     if (!provider.enabled || !provider.installed || provider.status !== "ready" ||
         provider.auth.status === "unauthenticated" || !isProviderAvailable(provider) ||
-        (provider.supportedRuntimeModes && !provider.supportedRuntimeModes.includes(config.settings.defaultRuntimeMode)) ||
-        (projectId === null && (routed ? !provider.supportsRepositoryFree : provider.supportsRepositoryFree === false)) ||
+        (provider.supportedRuntimeModes && !provider.supportedRuntimeModes.includes(runtimeMode)) ||
+        (projectId === null && provider.supportsRepositoryFree === false) ||
         !resolveProjectProviderInstanceEnabled(config.settings, projectId, instanceId)) continue;
-    if (routed) {
-      for (const { harness, model, options: pins = [] } of targets) {
-        if (harness !== provider.driver) continue;
-        const entry = provider.models.find(m => m.slug === model) ??
-          provider.models.find(m => m.aliases?.includes(model));
-        if (!entry?.capabilities?.modelFamily || exhaustedUsageWindow(provider, now, model) ||
-            (entry.slug !== model && exhaustedUsageWindow(provider, now, entry.slug))) continue;
-        const labels = optionLabels(entry.capabilities, pins);
-        if (!labels) continue;
-        const target = modelRoutingCandidateId({ harness, model, options: pins });
-        const id = JSON.stringify([instanceId, "route", target]);
-        if (options.some(row => row.id === id)) continue;
-        const label = [entry.name || model, ...labels, displayName || instanceId].join(" · ");
-        options.push({ id, label, selection: { instanceId, model, options: pins } });
-      }
-      continue;
-    }
-    for (const { slug, name } of provider.models) {
-      if (exhaustedUsageWindow(provider, now, slug)) continue;
-      options.push({ id: JSON.stringify([instanceId, slug]), label: name + " · " + (displayName || instanceId),
-        selection: { instanceId, model: slug } });
+    const preferred = provider.models.find(m => m.isDefault) ?? provider.models[0];
+    for (const entry of provider.models) {
+      const window = limit(provider, entry.slug, entry, pools);
+      const unavailable = entry.subProvider && provider.subProviders?.some(p =>
+        p.name === entry.subProvider && p.unavailableReason);
+      const name = provider.displayName || provider.driver;
+      const model = entry.name || entry.slug;
+      const info = { label: model + " · " + name, provider: name, model, available: !unavailable && !window,
+        limited: !!window, resetsAt: window?.resetsAt };
+      rows.push({ provider, entry, preferred: entry === preferred, info });
     }
   }
-  return options;
+  return rows;
 }
 
-function checkUsage(config, selection) {
-  if (!selection) return;
+export function matches({ provider, entry }, selection) {
+  return provider.instanceId === selection?.instanceId &&
+    (entry.slug === selection.model || entry.aliases?.includes(selection.model));
+}
+
+export function validOptions(entry, selection) {
+  const options = selection.options ?? [];
+  if (!Array.isArray(options) || options.some(o => typeof o?.id !== "string") ||
+      new Set(options.map(o => o.id)).size !== options.length) return false;
+  const allowed = controls(entry);
+  return options.every(({ id, value }) => accepts(allowed.find(c => c.id === id), value));
+}
+
+function checkUsage(config, selection, pools) {
   const provider = config.providers.find(p => p.instanceId === selection.instanceId);
-  if (exhaustedUsageWindow(provider, Date.now(), selection.model)) {
+  if (limit(provider, selection.model, catalogModel(provider, selection.model), pools)) {
     fail(409, "This model has reached its limit. Your draft is still here.");
   }
 }
 
-// Avoid spending a memory run on a reply the host already knows it cannot start.
-export async function checkReplyBudget(host, { threadId, projectId = null, modelId, signal }) {
+// Check before uploading or searching memory, then recheck on send. A stale
+// choice must fail with the draft intact, never fall back to another model.
+export async function checkReplyBudget(host, { threadId, projectId = null, modelSelection, signal, thread }) {
+  if (threadId && !thread) thread = (await host.client.threads.get(threadId)).thread;
+  if (!modelSelection && !thread) fail(409, "Choose a model before sending.");
+  if (modelSelection && thread?.lineage?.relationshipToParent === "subagent") {
+    fail(409, "Delegated tasks keep their model.");
+  }
+  await refreshLimits(host, signal);
   const config = await host.client.getConfig();
-  const now = Date.now();
-  if (!config.providers?.some(p => exhaustedUsageWindow(p, now))) return;
-  if (threadId) {
-    const { projection } = await host.client.threads.getSnapshot(threadId, { bounded: true });
-    if (!projection.thread.activeRunId) checkUsage(config, projection.thread.modelSelection);
-    return;
-  }
-  const targets = config.environment.capabilities.threadModelRouting
-    ? await refreshModelTargets(host, signal) : null;
-  if (!modelId && targets === null) {
-    checkUsage(config, resolveInitialThreadModel(config.settings, config.providers, projectId, now).modelSelection);
-  }
-  if (!models(config, projectId, targets).some(row => !modelId || row.id === modelId)) {
-    fail(409, "No model is ready for this reply. Your draft is still here.");
+  checkUsage(config, modelSelection || thread.modelSelection, host.pools);
+  if (modelSelection) {
+    const rows = models(config, thread ? thread.projectId : projectId, host.pools, thread?.runtimeMode);
+    const row = rows.find(row => matches(row, modelSelection));
+    if (!row?.info.available || !validOptions(row.entry, modelSelection)) {
+      fail(409, "This model or its options are no longer available. Review your choice.");
+    }
   }
 }
 
-async function initialModel(host, projectId, modelId, signal) {
+async function backgroundModel(host, projectId, signal) {
   const { client } = host;
   let config = await client.getConfig();
-  if (modelId) {
-    const targets = config.environment.capabilities.threadModelRouting
-      ? await refreshModelTargets(host, signal) : null;
-    const choice = models(config, projectId, targets).find(row => row.id === modelId);
-    if (!choice) fail(409, "This model is no longer available. Choose another model.");
-    return choice.selection;
-  }
   // Only hosts with routing accept the enhanced SDK's implicit complexity.
   if (config.environment.capabilities.threadModelRouting) return;
   const resolve = current => resolveInitialThreadModel(current.settings, current.providers, projectId, Date.now());
@@ -301,7 +317,7 @@ async function initialModel(host, projectId, modelId, signal) {
 // A launch and the initial message are one command. Retries reuse both IDs.
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
-  create = false, projectId = null, modelId, title, commandId, messageId, delivery = "auto", targetRunId, signal,
+  create = false, projectId = null, modelSelection, background = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
@@ -312,7 +328,8 @@ export async function send(host, ref, message, {
   check();
   const { threads } = host.client;
   if (create) {
-    const modelSelection = await initialModel(host, projectId, modelId, signal);
+    if (background) modelSelection = await backgroundModel(host, projectId, signal);
+    else await checkReplyBudget(host, { projectId, modelSelection, signal });
     check();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
@@ -321,11 +338,13 @@ export async function send(host, ref, message, {
     });
   }
   const { thread } = await threads.get(threadId);
-  if (delivery === "auto" && !thread.activeRunId) checkUsage(await host.client.getConfig(), thread.modelSelection);
+  if (modelSelection || (delivery === "auto" && !thread.activeRunId)) {
+    await checkReplyBudget(host, { thread, modelSelection, signal });
+  }
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
   if (thread.settledAt) { check(); await threads.unsettle(threadId); }
   check();
   return threads.send(threadId, {
-    ...message, commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
+    ...message, ...(modelSelection && { modelSelection }), commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
   });
 }

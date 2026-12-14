@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { ArrowDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SlidersHorizontal, X } from "lucide-react";
+import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
+import { preserveReadingPosition } from "../t3/preserveReadingPosition";
+import { report, request, run } from "./ui.js";
+import { chooseSpace, currentSpace, notifications } from "./spaces.js";
+import { pendingRequest } from "./requests.js";
+import { menu, work } from "./actions.js";
+import { withAnswerLabels } from "./history.js";
+import { switchView, withWorkLog } from "./details.js";
+import { Record, Tool } from "./controls.jsx";
+import { Message } from "./messages.jsx";
+import { WorkLog, Workspace } from "./work.jsx";
+import { Composer } from "./composer.jsx";
+import { canPreview, fileKey, Preview } from "./artifacts.jsx";
+import appIcon from "../../overlay/nostreka/nostreka.svg";
+
+function Header({ state, details, select, canDetail, preview, toggle }) {
+  const { mode, title, recordKind, host, offline, pinned } = state;
+  const tet = mode === "tet";
+  const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
+  const subtitle = [source || host, (state.modelLocked || state.readOnly) && state.model,
+    state.archived && "Archived"].filter(Boolean).join(" · ");
+  const space = state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
+  const busy = state.running || state.requests.length > 0;
+  return <header className="top row">
+    {tet && <img src={appIcon} alt="" width="31" height="31" />}
+    <div className="grow">
+      <h1 className="truncate" title={title}>{tet ? "Tet" : title || "New conversation"}</h1>
+      <div className="subtitle row">
+        <span className={offline ? "connection offline" : "connection"} />
+        <span className="truncate" title={subtitle}>{subtitle}</span>
+        {space && <button title={space.name + (!tet && state.threadId ? " · Move to…" : " · Choose Space")}
+          disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
+          onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
+          <Layers /><span className="truncate">{space.name}</span>
+        </button>}
+        {!tet && !recordKind && (!state.readOnly || state.projectId) &&
+          <button title={state.project + " · Choose project"} disabled={offline || busy || state.readOnly}
+            onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
+            <Folder /><span className="truncate">{state.project}</span>
+          </button>}
+      </div>
+    </div>
+    {preview ? <button className="return" onClick={toggle}><MessageSquare />Thread</button> : <>
+      {canDetail && <div className="views" role="group" aria-label="Conversation view">
+        <button aria-pressed={!details} aria-label="Chat" title="Chat" onClick={() => select(false)}>
+          <MessageSquare /><span>Chat</span></button>
+        <button aria-pressed={details} aria-label="Details" title="Details" onClick={() => select(true)}>
+          <SlidersHorizontal /><span>Details</span></button>
+      </div>}
+      {toggle && <Tool icon={Eye} label="Preview" action={toggle} />}
+    </>}
+    {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
+      label={pinned ? "Return to small panel" : "Pin beside page"} action={() => request("pin", { pinned: !pinned })} />}
+    <Tool icon={Ellipsis} label="Conversation actions" action={() => menu(state)} />
+    {tet && state.platform !== "web" && <Tool icon={X} label="Close Tet" action={() => request("dismiss")} />}
+  </header>;
+}
+
+function Status({ state, isDocument, showRequest }) {
+  const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
+  const model = state.currentModel;
+  const label = { running: "Working…", queued: "Queued…", starting: "Starting…", preparing: "Preparing…",
+    waiting: "Waiting…" }[activity] || activity || "Working…";
+  return <div className="status" role="status">
+    {error && <p className="warning">{error}</p>}
+    {offline ? <p className="warning">{homeOffline ? "Tet" : host} is offline.{!readOnly && " Your draft stays here."}</p> :
+      readOnly ? <p className="muted">{isDocument ? "Read-only document" : "Read-only history"}</p> :
+        requests.length ? <button className="accent" onClick={showRequest}>Waiting for your reply</button> :
+          running ? <p className="working">{label}</p> :
+            model && !model.available ?
+              <p className="warning">{model.limited ? "Model limit reached." : "Model unavailable."} Choose another model.</p> : null}
+  </div>;
+}
+
+function rowKey(item) {
+  const ref = item.ref;
+  return ref ? JSON.stringify([ref.source, ref.environmentId, ref.threadId, item.id]) : item.id;
+}
+
+function Conversation({ ref, state }) {
+  const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
+  const scroll = useRef(null);
+  const composer = useRef(null);
+  const pending = useRef(null);
+  const previous = useRef();
+  const following = useRef(true);
+  const position = useRef();
+  const focused = useRef();
+  const [latest, setLatest] = useState(true);
+  const [details, setDetails] = useState(false);
+  const [open, setOpen] = useState(new Set());
+  const [selection, setSelection] = useState({});
+  const [point, setPoint] = useState(null);
+  const [drag, setDrag] = useState(false);
+  const tet = state.mode === "tet";
+  const isDocument = recordKind === "page" || recordKind === "library";
+  const canDetail = !isDocument && (!readOnly || (!tet && !recordKind && !messages[0]?.historical));
+  const detailed = canDetail && details;
+  const showWork = detailed && !tet && !recordKind;
+  const history = withAnswerLabels(messages);
+  const rows = showWork ? withWorkLog(history, state.workLog) : history;
+  const updates = libraryAvailable && !!(state.jobs?.length || state.notifications?.length);
+  const empty = !rows.length && !requests.length && !state.running && !updates;
+  const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
+    spaceName: currentSpace(state)?.name };
+  const signature = JSON.stringify(flags);
+  const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
+  const visuals = artifacts.filter(canPreview).reverse();
+  const selected = visuals.find(f => fileKey(f.ref) === selection.key);
+  const preview = !!selected && selection.shown;
+  const showPreview = (key, marker) => setSelection({ key, marker, shown: true });
+  const hidePreview = () => setSelection({ key: selection.key });
+  const current = useRef();
+  current.current = { messages, artifacts };
+  const links = useMemo(() => ({
+    environmentId: state.environmentId, host: state.host,
+    messages: () => current.current.messages,
+    findFile(path) {
+      const id = path.replace(/^attachment:(?:\/\/)?/, "");
+      const file = current.current.artifacts.find(f => f.id === id);
+      if (file) return file;
+      if (/[\\/]/.test(id)) return null;
+      const matches = current.current.artifacts.filter(f => f.name === id);
+      return matches.length === 1 ? matches[0] : null;
+    },
+    openFile(file) {
+      if (!canPreview(file)) return request("openFile", { ref: file.ref });
+      showPreview(fileKey(file.ref));
+    },
+    openPoint(point) {
+      const key = fileKey(point.ref);
+      if (!current.current.artifacts.some(file => fileKey(file.ref) === key && canPreview(file))) {
+        throw new Error("Load the original message to preview this version.");
+      }
+      showPreview(key, point);
+    },
+  }), [state.environmentId, state.host]);
+
+  function bottom() {
+    following.current = true;
+    scroll.current.scrollTop = scroll.current.scrollHeight;
+    setLatest(true);
+  }
+  function scrolled() {
+    const node = scroll.current;
+    following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 32;
+    setLatest(following.current);
+  }
+  function select(show) {
+    if (show === details) return;
+    position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
+    scrolled();
+  }
+  function showRequest() {
+    if (preview) flushSync(hidePreview);
+    pending.current.scrollIntoView({ block: "start" });
+    pending.current.querySelector("input,textarea,button")?.focus({ preventScroll: true });
+  }
+  function toggle(id) {
+    const next = new Set(open);
+    if (!next.delete(id)) next.add(id);
+    flushSync(() => setOpen(next));
+    scrolled();
+  }
+  function showChange(group, entry) {
+    flushSync(() => setOpen(new Set([...open, group.id + ":group", entry.id])));
+    const node = [...scroll.current.querySelectorAll("[data-step]")].find(el => el.dataset.step === entry.id);
+    node?.scrollIntoView({ block: "center" });
+    node?.focus({ preventScroll: true });
+  }
+
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    const stop = preserveReadingPosition(node, () => !following.current);
+    const observer = new ResizeObserver(() => {
+      if (following.current && !isDocument) bottom();
+    });
+    observer.observe(node);
+    observer.observe(node.firstElementChild);
+    return () => { observer.disconnect(); stop(); };
+  }, [isDocument]);
+
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    const before = previous.current;
+    const focus = state.focusId ?? focused.current;
+    const target = focus && [...node.querySelectorAll("article")].find(row => row.dataset.message === focus);
+    focused.current = focus && !target ? focus : undefined;
+    if (target) {
+      hidePreview();
+      node.querySelector(".target")?.classList.remove("target");
+      target.classList.add("target");
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+      scrolled();
+    } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
+      node.scrollTop += before.element.getBoundingClientRect().top - before.top;
+    } else if (following.current && !isDocument) {
+      if (requests.some(r => !before?.requests.includes(r.id))) pending.current.scrollIntoView({ block: "start" });
+      else bottom();
+    }
+    previous.current = { first: rowKey(rows[0] ?? {}), requests: requests.map(r => r.id) };
+  }, [state]);
+
+  useImperativeHandle(ref, () => ({
+    capture() {
+      if (following.current) return;
+      const element = scroll.current.querySelector("article");
+      if (element) Object.assign(previous.current, { element, top: element.getBoundingClientRect().top });
+    },
+    focus() { if (readOnly) scroll.current.focus(); else composer.current?.focus(); },
+    draft(next) { composer.current?.replace(next); },
+    currentDraft() { return composer.current?.currentDraft(); },
+  }));
+
+  const drop = makeWorkspaceFileDropHandlers({
+    setDragActive: active => setDrag(active && !readOnly && !offline),
+    addFiles: files => composer.current?.add(files),
+    addFolders: () => report(new Error("Choose individual files to attach.")),
+  });
+  const scene = preview ? " previewing" : showWork ? " detailed" : "";
+  return <div className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "")}
+    onDragEnter={drop.onDragEnter} onDragOver={drop.onDragOver} onDragLeave={drop.onDragLeave}
+    onDropCapture={e => {
+      if (e.dataTransfer.types.includes("Files")) {
+        e.stopPropagation();
+        drop.onDrop(e);
+      }
+    }}
+    onKeyDown={event => {
+      if (preview && !event.defaultPrevented && event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        hidePreview();
+      }
+    }}>
+    <Header state={state} details={detailed} select={select} canDetail={canDetail} preview={preview}
+      toggle={visuals.length ? preview ? hidePreview : () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
+    <div className="workspace-area">
+      <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
+        <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
+          aria-label={isDocument ? "Document" : "Conversation"}>
+          <div className="column">
+            {state.hasOlder && <button className="older" disabled={offline}
+              onClick={e => run(e.currentTarget, () => request("older"))}>Load earlier messages</button>}
+            <div className="messages">
+              {rows.map(item => item.entries && !item.ref ?
+                <WorkLog key={item.id} group={item} offline={offline} open={open} toggle={toggle} /> :
+                <Message key={rowKey(item)} message={item} flags={flags} links={links}
+                  signature={signature + JSON.stringify(item)} focus={state.focusId === item.id} />)}
+            </div>
+            {empty && <div className="empty">{isDocument ? "Empty document" : readOnly ? "No messages available." :
+              tet ? "What’s on your mind?" : "What would you like to work on?"}</div>}
+            {updates && <div className="updates">
+              <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
+                render={() => [...notifications(state), ...(state.jobs || []).map(job => work(job, offline))]} />
+            </div>}
+            <fieldset ref={pending} className="pending" disabled={offline || readOnly}>
+              {requests.map(item => <Record key={item.id} identity={JSON.stringify(item)} render={() => pendingRequest(item)} />)}
+            </fieldset>
+          </div>
+        </div>
+        {!latest && !isDocument && <Tool label="Jump to latest" className="latest" icon={ArrowDown} action={bottom} />}
+      </div>
+      {showWork && <Workspace state={state} select={showChange} />}
+      {selected && <Preview file={selected} files={visuals} change={showPreview} shown={preview}
+        point={selection.marker || point} mark={p => {
+          showPreview(selection.key);
+          composer.current?.mark(p);
+        }} readOnly={readOnly} />}
+    </div>
+    <footer className="column">
+      <Status state={state} isDocument={isDocument} showRequest={showRequest} />
+      {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint}
+        preview={ref => showPreview(fileKey(ref))} />}
+    </footer>
+    {drag && <div className="drop-target" role="status"><span>Drop files to attach</span></div>}
+  </div>;
+}
+
+export function conversation(main) {
+  const root = createRoot(main);
+  const ref = createRef();
+  return {
+    update(state) {
+      ref.current?.capture();
+      flushSync(() => root.render(<Conversation state={state} ref={ref} />));
+    },
+    draft(next) { flushSync(() => ref.current.draft(next)); },
+    focus() { ref.current.focus(); },
+    currentDraft() { return ref.current.currentDraft(); },
+    dispose() { root.unmount(); },
+  };
+}

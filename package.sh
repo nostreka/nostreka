@@ -60,9 +60,9 @@ if ! bash seszat/inputs.sh | cmp - "$app/seszat/inputs.sha256" ||
 fi
 cat > "$app/seszat/NOTICE" <<EOF
 Nostreka $version is an independent browser based on Zen and Firefox.
-Its conversation host is a locally modified Seszat 1.2.1, derived from
+Its conversation host is a locally modified Seszat 1.2.2, derived from
 T3 Code. T3 Tools, Inc. neither endorses nor maintains this build.
-See about:license in the browser, T3-LICENSE, LICENSE-Node, tet/NOTICE,
+See about:license in the browser, T3-LICENSE, LICENSE-Node, client/NOTICES, tet/NOTICE,
 node_modules/@seszat/server/THIRD_PARTY_NOTICES and each package's license.
 
 The speech encoder uses LAME (https://lame.sourceforge.net/) through

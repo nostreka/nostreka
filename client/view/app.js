@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { subscribe } from "./bridge.js";
-import { conversation } from "./conversation.js";
+import { conversation } from "./conversation.jsx";
 import { spacesView } from "./spaces.js";
 import { button, el, report, request, reset } from "./ui.js";
 
@@ -11,13 +11,14 @@ let cleared = false;
 let pendingState, pendingDraft;
 
 document.addEventListener("keydown", event => {
-  if (previous?.mode === "tet" && previous.platform !== "web" && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
+  if (!event.defaultPrevented && previous?.mode === "tet" && previous.platform !== "web" && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     request("dismiss").catch(report);
   }
 });
 
 function replace() {
+  view?.dispose?.();
   reset();
   const next = el("main");
   main.replaceWith(next);
@@ -36,7 +37,7 @@ function render(state) {
     replace();
     main.className = state.mode;
     view = state.mode === "spaces" ? spacesView(main, state) : conversation(main, state);
-    if (draft && !state.draft && !state.readOnly) view.draft(draft);
+    if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
   document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : state.title || "New conversation";
   view.update(state);

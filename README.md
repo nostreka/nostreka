@@ -19,7 +19,9 @@ Nostreka puts web pages, conversations and interactive results in the same verti
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
 - Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
 - Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and review the host and model before sending.
-- Select the folder in the composer to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
+- Use **Chat** for quick model choices or **Details** for the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
+- Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
+- Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
 - Ask the agent to use the browser. Its pages appear under the conversation in an isolated session. To [share a tab](HOST.md#browse-with-an-agent) you already have open, right-click the tab and choose **Share with agent**.
 - Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.
 - Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.

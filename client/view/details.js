@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-import { el } from "./ui.js";
 
 export function withWorkLog(messages, groups) {
   if (!groups?.length) return messages;
@@ -13,35 +12,6 @@ export function withWorkLog(messages, groups) {
   }
   if (groups[index] && !groups[index].before) rows.push(groups[index]);
   return rows;
-}
-
-function counts({ additions, deletions }) {
-  if (additions == null && deletions == null) return;
-  return el("span", "counts", additions != null && "+" + additions, deletions != null && " −" + deletions);
-}
-
-export function workLog({ id, entries }, collapsed) {
-  const summary = el("summary", "", "Work log · " + entries.length);
-  const list = el("ol");
-  for (const step of entries) {
-    const { label, status, exitCode, files, total } = step;
-    const state = exitCode != null ? status + " · exit " + exitCode : status;
-    const tone = status === "failed" || exitCode ? "danger" : status === "running" ? "accent" : "";
-    const row = el("li", "", el("div", "row", el("span", "grow", label), counts(step), el("span", tone, state)));
-    for (const file of files ?? []) {
-      const path = file.oldPath ? file.oldPath + " → " + file.path : file.path;
-      row.append(el("div", "row change", file.kind, el("bdi", "grow", path), counts(file)));
-    }
-    if (total > files?.length) row.append(el("small", "", "Showing " + files.length + " of " + total + " files"));
-    list.append(row);
-  }
-  const log = el("details", "work-log", summary, list);
-  log.open = !collapsed.has(id);
-  log.addEventListener("toggle", () => {
-    if (log.open) collapsed.delete(id);
-    else collapsed.add(id);
-  });
-  return log;
 }
 
 // Keep the same passage in view when work above it appears or disappears.

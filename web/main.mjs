@@ -8,10 +8,11 @@ import { owner } from "../connect/owner.mjs";
 import { readConfig } from "../tet/devices.mjs";
 import { sessions } from "./access.mjs";
 import { attach, connect } from "./host.mjs";
+import { previewPolicy } from "../client/pages.mjs";
 
 function assets() {
   const result = new Map();
-  const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml" };
+  const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2" };
   for (const dir of ["../client/view/", "./page/"]) {
     const base = new URL(dir, import.meta.url);
     for (const name of readdirSync(base)) {
@@ -75,8 +76,9 @@ function listen(origin, clients, host, authorized, operator, binding, checkAcces
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; " +
-      "connect-src 'self'; img-src 'self' blob: data:; frame-src blob: 'self'; " +
+    res.setHeader("Content-Security-Policy", req.url === "/preview.html" ? previewPolicy :
+      "default-src 'none'; script-src 'self'; style-src 'self'; " +
+      "connect-src 'self'; img-src 'self' blob: data:; frame-src blob: 'self'; font-src 'self'; " +
       "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
     const abort = new AbortController();
     res.on("close", () => abort.abort());

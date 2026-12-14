@@ -5,6 +5,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES, sessionGrantsScope, WS_METHODS,
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
+import { commandLabel, expandable, sensitive, stepId } from "./work-detail.mjs";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
@@ -127,12 +128,18 @@ function citation(hit) {
   return { ref, title, sourceLabel, author, createdAt, text: "", files: [] };
 }
 
+export function validPoint(point) {
+  const { ref, x, y, width, height, offsetY } = point ?? {};
+  return typeof ref?.fileId === "string" && [x, y, width, height, offsetY].every(Number.isSafeInteger) &&
+    width > 0 && height > 0 && x >= 0 && y >= 0 && x <= width && y <= height && offsetY >= 0;
+}
+
 function visibleContent({ role, text, context }) {
   if (context?.guest) return { text: context.guest.text };
   if (role !== "user" || !context) return { text };
   const quotes = [];
   const citations = [];
-  let memory;
+  let memory, point;
   // Remove only the links appended by contextMessage. Keep any links the person typed.
   for (const { kind, label, contextId, payload, citation: response } of context.records.toReversed()) {
     if (kind === "response") quotes.unshift(response.text);
@@ -142,6 +149,10 @@ function visibleContent({ role, text, context }) {
     else if (text === link) text = "";
     else continue;
     if (kind === "selection") {
+      if (validPoint(payload?.point) && typeof payload.point.label === "string") {
+        point = payload.point;
+        continue;
+      }
       const quote = [payload?.text, payload?.source].filter(s => typeof s === "string" && s).join("\n");
       if (quote) quotes.unshift(quote);
     }
@@ -152,7 +163,7 @@ function visibleContent({ role, text, context }) {
       }
     }
   }
-  return { text, quote: quotes.join("\n") || undefined, memory, citations: citations.length ? citations : undefined };
+  return { text, quote: quotes.join("\n") || undefined, point, memory, citations: citations.length ? citations : undefined };
 }
 
 function viewMessage(message, environmentId, item, currentThreadId) {
@@ -161,20 +172,23 @@ function viewMessage(message, environmentId, item, currentThreadId) {
   const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({
     id, fileId, name, mime: mimeType, version, ref: { ...ref, fileId: id },
   }));
-  const author = context?.guest?.name || message.linkedSender?.title || message.senderSubject ||
-    message.senderThreadId || (message.scheduledTaskId && "Scheduled task") ||
+  const agent = role === "user" && !context?.guest && !message.scheduledTaskId &&
+    !!(message.senderThreadId || message.linkedSender || (message.createdBy === "agent" && message.creationSource === "mcp"));
+  const sender = message.senderThreadId ? { environmentId, threadId: message.senderThreadId } : message.linkedSender;
+  const agentRef = agent && sender?.threadId && sender.environmentId
+    ? { source: "seszat", environmentId: sender.environmentId, threadId: sender.threadId } : undefined;
+  const author = context?.guest?.name || (message.scheduledTaskId && "Scheduled task") ||
+    (agent && (message.linkedSender?.title || "Agent")) || message.senderSubject ||
     (role === "system" || message.createdBy === "system" ? "Seszat" :
       role === "assistant" || message.createdBy === "agent" ? "Assistant" : "You");
-  return { id, ref, role, author, ...visibleContent(message),
+  return { id, ref, role, author, ...(agent && { agent, agentRef }), ...visibleContent(message),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };
 }
 
-// Provider titles can contain commands, arguments or output. Only project
-// structured activity metadata, even when full turn items are available.
+// Provider titles can contain commands, arguments or output.
 const activities = new Map([
-  ["file_search", "File search"], ["web_search", "Web search"],
   ["subagent", "Subagent"], ["todo_list", "Task list"], ["proposed_plan", "Plan"],
   ["compaction", "Context compaction"], ["handoff", "Handoff"], ["fork", "Fork"],
   ["thread_created", "New thread"], ["run_interrupt_request", "Stop requested"],
@@ -185,6 +199,16 @@ const notices = new Map([
   ["system", "System notification"], ["background_task", "Background task"],
 ]);
 
+function fileSummary(files, total = files.length) {
+  const rows = files.slice(0, 100).map(({ path, oldPath, operation, kind = operation, additions, deletions }) => ({
+    path: sensitive(path) ? "Private file" : path.slice(0, 512),
+    oldPath: oldPath && !sensitive(oldPath) ? oldPath.slice(0, 512) : undefined,
+    kind: /^[a-z_-]{1,24}$/i.test(kind ?? "") && !sensitive(kind) ? kind : undefined,
+    additions, deletions,
+  }));
+  return { files: rows, total };
+}
+
 function activity(item, checkpoints) {
   const { status } = item;
   if (item.type === "notification") {
@@ -192,22 +216,23 @@ function activity(item, checkpoints) {
   }
   if (item.type === "dynamic_tool") {
     const name = item.toolName?.replace(/^mcp__([\w-]+?)__/, "$1.").replace(" · ", ".");
-    return { label: /^[\w.-]{1,160}$/.test(name ?? "") ? name : "Tool call", status };
+    return { label: /^[\w.-]{1,160}$/.test(name ?? "") && !sensitive(name) ? name : "Tool call", status };
   }
-  if (item.type === "command_execution") return { label: "Command", status, exitCode: item.exitCode };
+  if (item.type === "file_search" || item.type === "web_search") {
+    const label = item.type === "file_search" ? "File search" : "Web search";
+    return { label: item.results ? label + " · " + item.results.length : label, status };
+  }
+  if (item.type === "command_execution") return { label: commandLabel(item.input), status, exitCode: item.exitCode };
   if (item.type === "file_change") {
-    const files = item.changes?.length
-      ? item.changes.map(({ operation, path, oldPath }) => ({ kind: operation, path, oldPath }))
-      : [{ path: item.fileName }];
-    return { label: "File change", status, files, additions: item.additions, deletions: item.deletions };
+    const files = item.changes?.length ? item.changes : [{ path: item.fileName }];
+    return { label: "File change", status, ...fileSummary(files), additions: item.additions, deletions: item.deletions };
   }
   if (item.type === "checkpoint") {
     const snapshot = item.filesOmitted ? checkpoints.get(item.checkpointId) : item;
     if (!snapshot || snapshot.threadId !== item.threadId) return;
     const total = snapshot.filesTotal?.count;
     if (!snapshot.files.length && !total) return;
-    const files = snapshot.files.map(({ path, kind, additions, deletions }) => ({ path, kind, additions, deletions }));
-    return { label: "Checkpoint", status, files, total };
+    return { label: "Checkpoint", status, ...fileSummary(snapshot.files, total) };
   }
   const label = activities.get(item.type);
   if (label) return { label, status };
@@ -227,7 +252,8 @@ export function transcript(projection, environmentId) {
       replies.add(JSON.stringify([sourceThreadId, item.messageId]));
     }
   }
-  for (const { item, sourceThreadId, sourceItemId } of projection.visibleTurnItems) {
+  for (const row of projection.visibleTurnItems) {
+    const { item, sourceThreadId, sourceItemId } = row;
     if (isMessage(item)) {
       const message = sourceThreadId === thread.id ? byId.get(item.messageId) : undefined;
       if (sourceThreadId === thread.id) {
@@ -246,8 +272,12 @@ export function transcript(projection, environmentId) {
       continue;
     }
     const step = activity(item, checkpoints);
-    if (step) timeline.push({ step, id: JSON.stringify([sourceThreadId, sourceItemId]),
-      createdAt: iso(item.startedAt ?? item.updatedAt) });
+    if (step) {
+      step.id = stepId(row);
+      step.type = item.type;
+      step.expandable = expandable(row, thread.id);
+      timeline.push({ step, createdAt: iso(item.startedAt ?? item.updatedAt) });
+    }
     let result = publication(item, sourceThreadId, documents);
     if (item.type === "system_notice" || item.type === "run_interrupt_result")
       result = { role: "system", text: item.message };
@@ -288,7 +318,7 @@ export function transcript(projection, environmentId) {
   for (const row of timeline) {
     if (row.step) {
       if (!group) {
-        group = { id: row.id, entries: [] };
+        group = { id: row.step.id, entries: [] };
         workLog.push(group);
       }
       group.entries.push(row.step);
@@ -308,6 +338,7 @@ export function transcript(projection, environmentId) {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
     workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode },
     activity: run?.resourceWaitReason ?? run?.status, model: thread.modelSelection.model,
+    modelSelection: thread.modelSelection, modelLocked: thread.lineage?.relationshipToParent === "subagent",
     title: thread.title, projectId: thread.projectId, archived, readOnly,
     files: [...new Set(documents.values())].map(({ threadId, title, fileId, versions }) => ({
       threadId, title, fileId,

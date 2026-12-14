@@ -6,7 +6,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.1
+release=1.2.2
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -82,7 +82,8 @@ rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
 mkdir -p "$stage"/{client/view,connect,overlay/src/zen/urlbar,shared,tet,web/page}
 cp local-session.py nostreka-ai HOST.md LICENSE TRADEMARK.md seszat/{T3-LICENSE,COPYING,COPYING.LESSER} "$stage/"
 cp client/*.mjs "$stage/client/"
-cp client/view/* "$stage/client/view/"
+npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
+node client/build-view.js "$stage/client/view"
 cp web/*.mjs "$stage/web/"
 cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
 cp connect/{owner.mjs,OWNER.md,README.md} "$stage/connect/"
@@ -93,7 +94,7 @@ bash seszat/inputs.sh > "$stage/inputs.sha256"
 echo "Staged $stage"
 if [[ $mode == --package || $mode == --restage ]]; then
   test -x "$stage/nostreka-ai"
-  for file in client/{main,workspace,transcript}.mjs client/view/index.html web/main.mjs web/page/index.html \
+  for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} client/NOTICES web/main.mjs web/page/index.html \
       connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/{host-grant,seszat}.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }

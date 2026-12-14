@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
-import { checkReplyBudget, contextMessage, fail, granted, liveRef, models, online, refreshModelTargets, send } from "../shared/seszat.mjs";
-import { readAttachment, outgoing } from "./transcript.mjs";
+import { checkReplyBudget, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
+import { readAttachment, outgoing, validPoint } from "./transcript.mjs";
 import { connectHome } from "./home.mjs";
 import { follow } from "./thread.mjs";
+import { picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", sources: [], archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
-const isDraft = v => v.mode === "thread" && !v.ref && !v.originRef;
+const direct = v => v.mode === "thread" && !v.originRef;
 const isDocument = page => page?.recordKind === "page" || page?.recordKind === "library";
 const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 const reactions = new Set(["👍", "👎", "❤️", "👀", "🤔", "😂"]);
 const same = (left, right) => left?.threadId === right?.threadId && left?.environmentId === right?.environmentId;
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-async function picked({ path, name, mime, size, modified }) {
+async function picked({ path, name, mime, size, modified, base64 }) {
+  if (!path && typeof base64 === "string") return { name, mime, base64 };
   // A file picker grants this revision, not whatever later replaces its path.
   const file = await openFile(path, "r");
   try {
@@ -27,9 +29,9 @@ async function picked({ path, name, mime, size, modified }) {
       if (current.size > 50 * 1024 * 1024) fail(413, "Choose a file up to 50 MiB.");
     }
     await check();
-    const base64 = await file.readFile("base64");
+    const bytes = await file.readFile("base64");
     await check();
-    return { name, mime, base64 };
+    return { name, mime, base64: bytes };
   } finally { await file.close(); }
 }
 
@@ -81,29 +83,46 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
   }
+  function readOnly(v) {
+    return !!(v.live.readOnly || catalog?.spaces.find(item => item.id === currentSpace(v))?.archived ||
+      isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && !v.prefix));
+  }
+  function choiceFor(v, host, choice = v.choice) {
+    if (v.mode === "spaces" || readOnly(v) || v.live.modelLocked) return { view: {} };
+    const creating = !v.ref || (!direct(v) && !host?.threads.has(v.ref.threadId) && !v.live.modelSelection);
+    if (!host?.ready || !granted(host) || (!creating && (!v.live.modelSelection || !readable(v.ref)))) {
+      return { view: { modelRequired: true } };
+    }
+    return picker(host, { choice, creating, inherited: v.live.modelSelection,
+      projectId: creating ? v.projectId ?? null : v.live.projectId, runtimeMode: v.live.workspace?.runtimeMode });
+  }
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     const archive = v.originRef?.source === "chatgpt";
-    const live = v.live;
-    const projectId = live.projectId ?? v.projectId;
-    const space = catalog?.spaces.find(item => item.id === spaceId);
-    const readOnly = !!(live.readOnly || space?.archived || isDocument(v.prefix) || (archive && !v.prefix));
-    const options = isDraft(v) && !readOnly ? models(host?.config, projectId, host?.modelTargets) : [];
+    const { modelSelection, ...live } = v.live;
+    const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
       ...live, ...v.panel, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
       notifications: v.panel.notifications?.filter(visible),
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
-      modelOptions: options.map(({ id, label }) => ({ id, label })), modelId: isDraft(v) ? v.modelId : "",
+      ...choiceFor(v, host).view,
       title: v.mode === "tet" ? "Tet" : v.prefix?.title || live.title || "New conversation",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
-      offline: !host?.ready || !!(needsHome(v) && (!catalog || homeOffline)), readOnly,
+      offline: !host?.ready || !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)),
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
-      messages: (v.prefix?.messages || []).concat(live.messages), hasOlder: !!(live.hasOlder || v.prefix?.cursor),
+      messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
+        const ref = message.agentRef;
+        if (!ref) return message;
+        if (!readable(ref)) return { ...message, agentRef: undefined };
+        const sender = hosts.get(ref.environmentId).threads.get(ref.threadId);
+        return { ...message, author: sender.title || message.author };
+      })),
+      hasOlder: !!(live.hasOlder || v.prefix?.cursor),
       running: !!(v.pendingRun || live.running), activity: v.pendingRun ? v.activity : live.activity,
       focusId: v.focusId ?? live.focusId,
     };
@@ -247,10 +266,10 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     });
   }
 
-  function loadTargets(host) {
-    if (!host?.ready || !host.config.environment.capabilities.threadModelRouting || host.routingRequest) return;
+  function loadLimits(host) {
+    if (!host?.ready || !host.config.environment.capabilities.threadModelRouting || host.limitRequest) return;
     const signal = host.controller?.signal;
-    refreshModelTargets(host, signal).then(() => {
+    refreshLimits(host, signal).then(() => {
       if (!signal?.aborted) changed(host, []);
     }).catch(() => {});
   }
@@ -269,12 +288,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         continue;
       }
       if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
-      if (isDraft(v) && host.modelTargets === undefined) loadTargets(host);
+      if (v.mode !== "spaces" && host.pools === undefined) loadLimits(host);
       if (!host.ready) {
         v.stream?.stop();
         v.stream = null;
       } else subscribe(v);
-      if (!updates || !host.ready || removed.length || (isDraft(v) && !updates.length)) push(v);
+      if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length)) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
     if (updates?.length && catalog) {
@@ -293,12 +312,19 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (hosts.has(environmentId) && !granted(hosts.get(environmentId))) fail(403, "Host access is unavailable.");
     const v = { id, environmentId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
       focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
-      modelId: previous && isDraft(previous) && previous.environmentId === environmentId
-        ? previous.modelId : pending?.modelId ?? "",
       query: spec.query, section: spec.section, cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
+    const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
+      previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
+    const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
+    if (choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
+      if (choice.options.some(o => typeof o?.id !== "string" || !["string", "boolean"].includes(typeof o.value))) {
+        fail(400, "Invalid model options.");
+      }
+      v.choice = { id: choice.id, options: choice.options.map(({ id, value }) => ({ id, value })) };
+    }
     views.set(id, v);
-    if (isDraft(v)) loadTargets(hosts.get(environmentId));
+    if (v.mode !== "spaces") loadLimits(hosts.get(environmentId));
     if (home && !catalog) await refresh().catch(() => {});
     ensure(v);
     if (catalog) {
@@ -334,6 +360,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     return result;
   }
 
+  function visibleFile(v, ref) {
+    if (!ref?.messageId || !ref.fileId) fail(404, "This attachment is unavailable.");
+    const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
+    const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches);
+    const match = message?.files?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
+    if (!match || !readable(ref)) fail(404, "This attachment is unavailable.");
+    return { ...match, ref: match.ref ?? { ...message.ref, fileId: match.id } };
+  }
+
+  function feedback(v, point) {
+    if (!point) return;
+    if (!validPoint(point)) fail(400, "Mark a point on the preview again.");
+    const { ref, x, y, width, height, offsetY } = point;
+    const target = visibleFile(v, ref);
+    const label = target.name + (target.version ? " · v" + target.version : "");
+    return {
+      text: label + "\nPoint (" + x + ", " + y + ") from the top left of a " + width + " × " + height +
+        " preview" + (offsetY ? " scrolled down " + offsetY + " px." : "."),
+      point: { ref: target.ref, label, x, y, width, height, offsetY },
+    };
+  }
+
   async function react(v, message, reaction) {
     const host = online(hosts, v.environmentId);
     if (!host.canReact || !v.ref || !message?.canReact || !message.itemId || !same(message.ref, v.ref) ||
@@ -345,27 +393,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const view = state(v);
     if (v.sending || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
     const text = asking ? input.question : input.text ?? "";
-    const { quote, source, files = [] } = input;
+    const { source, quote, files = [] } = input;
+    const preview = feedback(v, input.point);
     if (typeof text !== "string" || !(text.trim() || quote || source || files.length)) fail(400, "Write a message first.");
     const host = online(hosts, v.environmentId);
     const spaceId = currentSpace(v);
     const contact = v.mode === "tet";
     const archive = v.originRef?.source === "chatgpt";
-    const modelId = view.modelId || undefined;
-    if (modelId && !view.modelOptions.some(row => row.id === modelId)) {
-      push(v);
-      fail(409, "Your model is unavailable. Review the model choice before sending.");
-    }
-    const fingerprint = hash({ text, quote, source, files, spaceId, asking, modelId });
+    const { selection: modelSelection } = choiceFor(v, host);
+    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection });
     const pending = v.pending?.fingerprint === fingerprint ? v.pending :
-      { commandId: randomUUID(), messageId: randomUUID(), fingerprint, modelId };
+      { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice };
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...((asking || contact) ? [access.signal] : [])]);
-    const special = !files.length && !quote && !source && !asking && reactions.has(text.trim());
+    const special = !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
       return native("ack", { id: v.id, clearDraft: true });
+    }
+    if ((view.modelRequired || v.choice) && !view.currentModel?.available) {
+      push(v);
+      fail(409, "Choose an available model before sending.");
     }
     const check = () => {
       ensure(v);
@@ -398,16 +447,19 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       let ref;
       if (contact || archive) {
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
-          text, quote, source, files: attachments, origin: v.originRef, commandId: pending.commandId, askMemory: asking,
+          text, quote, source, preview, modelSelection, files: attachments, origin: v.originRef, commandId: pending.commandId, askMemory: asking,
         }, signal);
         ref = result.ref;
       } else {
         ref = pending.ref;
         const context = [];
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
-        if (asking) {
-          await checkReplyBudget(host, { threadId: v.ref?.threadId, projectId: v.projectId, modelId, signal });
+        if (preview) context.push(["selection", "Preview feedback", preview]);
+        if (asking || attachments.length) {
+          await checkReplyBudget(host, { threadId: v.ref?.threadId, projectId: view.projectId, modelSelection, signal });
           check();
+        }
+        if (asking) {
           const result = await library("askMemory", spaceId, { question: text }, signal);
           context.push(["memory", "Answer and sources", result]);
         }
@@ -415,7 +467,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const message = contextMessage(text, context);
         message.attachments = await outgoing(attachments, host);
         check();
-        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, signal });
+        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, signal });
       }
       ensure(v);
       v.ref = ref;
@@ -423,6 +475,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       if (spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       await native("ack", { id: v.id, ref, clearDraft: !asking });
       v.pending = null;
+      v.choice = null;
       subscribe(v);
       scheduleRefresh();
     } finally {
@@ -447,17 +500,45 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     };
     let result;
     switch (method) {
+      case "previewDraft": {
+        const result = await pickedFile(params.file);
+        ensure(v);
+        return result;
+      }
+      case "workDetail": {
+        const stream = v.stream;
+        if (!direct(v) || !stream || stream.threadId !== v.ref?.threadId) fail(404, "Work details unavailable.");
+        thread();
+        const detail = await stream.workDetail(params.id);
+        ensure(v);
+        if (stream !== v.stream || stream.threadId !== v.ref?.threadId) fail(409, "Conversation changed.");
+        thread();
+        return detail;
+      }
+      case "previewFile": {
+        const { ref } = visibleFile(v, params.ref);
+        const revision = accessRevision;
+        const result = await file({ ref, spaceId: space });
+        ensure(v);
+        if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
+        visibleFile(v, ref);
+        return result;
+      }
       case "chooseModel": {
-        online(hosts, v.environmentId);
-        const view = state(v);
-        if (!isDraft(v) || v.sending || view.readOnly) fail(409, "Choose a model before starting a conversation.");
-        if (params.id !== "" && !view.modelOptions.some(row => row.id === params.id)) {
+        const host = online(hosts, v.environmentId);
+        if (v.sending || v.live.modelLocked || readOnly(v) || v.mode === "spaces" ||
+            (needsHome(v) && (!catalog || homeOffline))) fail(409, "Cannot change the model here.");
+        const { id, option } = params;
+        const options = v.choice?.id === id ? v.choice.options.filter(o => o.id !== option?.id) : [];
+        if (option) options.push({ id: option.id, value: option.value });
+        const choice = id === "" ? null : { id, options };
+        if (choice && !choiceFor(v, host, choice).view.currentModel?.available) {
           push(v);
-          fail(409, "This model is unavailable.");
+          fail(409, "This model or option is unavailable.");
         }
-        v.modelId = params.id;
+        v.choice = choice;
         push(v);
-        return;
+        return choice;
       }
       case "send": case "askMemory": return deliver(v, params, method === "askMemory");
       case "stop":
@@ -485,7 +566,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const { ref } = params;
         if (!readable(ref)) fail(403, "Host access is unavailable.");
         if (catalog) return action("reference", { ref });
-        if (ref?.source !== "seszat" || !same(ref, v.ref)) fail(404, "Connect to Tet to open this source.");
+        const sender = !ref?.fileId && !ref?.messageId && v.live.messages.some(m => m.agentRef && same(ref, m.agentRef));
+        if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
       case "library": return action(method, {});

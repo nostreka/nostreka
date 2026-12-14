@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.result-file { position: relative; max-width: 100%; gap: 1px; }
+.result-file:not(.picture) { border: 1px solid var(--line); background: var(--raised); border-radius: 12px; }
+.result-file .open-result { color: var(--ink); padding: 10px 12px; font-size: 13px; font-weight: 510; gap: 9px; }
+.result-file:not(.picture) svg { width: 16px; height: 16px; color: var(--muted); }
+.result-file:not(.picture) svg:first-child { color: var(--blue); }
+.result-file:not(.picture) .tool { margin-right: 4px; }
+.picture button.open-result { cursor: zoom-in; display: block; padding: 0; border-radius: 13px; overflow: hidden; min-height: 0; }
+.picture .tool { position: absolute; top: 6px; right: 6px; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 50%; min-height: 29px; width: 29px; }
+@media (hover:hover) {
+  .picture:not(:hover):not(:focus-within) .tool { opacity: 0; }
+}
+.thumbnail { display: block; position: relative; }
+.thumbnail::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 1px light-dark(#0001,#fff2); border-radius: inherit; }
+.thumbnail.placeholder { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); }
+.picture .placeholder { min-height: 110px; width: min(250px, 52cqw); padding: 10px; background: var(--fog); }
+.picture img { display: block; height: auto; width: auto; max-width: min(100%, 400px); max-height: min(32dvh, 256px); object-fit: contain; }
+.media:has(.picture:nth-child(2)) .picture { max-width: min(calc(50% - 5px), 205px); }
+.media:has(.picture:nth-child(2)) img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.previewing .timeline, .previewing .workspace, .artifact[aria-hidden=true] { visibility: hidden; pointer-events: none; }
+.artifact { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
+.artifact .artifact-bar {
+  flex: none;
+  padding: 3px 14px;
+  min-height: 37px;
+  gap: 3px;
+  background: var(--fog);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 510;
+}
+.artifact-bar svg { color: var(--muted); width: 15px; height: 15px; }
+.artifact .mark, .artifact .tool { min-height: 29px; padding-block: 4px; font-weight: 490; }
+.artifact .mark:hover:enabled, .artifact .tool:hover:enabled { background: var(--line); }
+.artifact .mark[aria-pressed=true] { color: var(--blue); }
+.artifact .mark { flex: none; }
+.file-switch { position: relative; display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; }
+.file-switch:focus-within { outline: 2px solid var(--blue); }
+.file-switch:has(select):hover { background: var(--line); }
+.file-switch select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+.stage { flex: 1; position: relative; min-height: 0; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); overflow: clip; container-type: size; }
+.image-canvas, .page-canvas { position: relative; min-height: 0; }
+.image-canvas { display: flex; align-self: center; justify-self: center; max-width: 100%; max-height: 100%; }
+.image-canvas img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
+.page-canvas iframe { display: block; border: 0; width: 100%; height: 100%; background: white; }
+.preview-message { place-self: center; color: var(--muted); text-align: center; }
+.preview-message button { margin-top: 12px; }
+.mark-hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); pointer-events: none; padding: 6px 12px; border-radius: 20px; font-size: 13px; white-space: nowrap; background: var(--ink); color: var(--paper); }
+.stage .mark-target, .stage .mark-target:hover:enabled {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; border-radius: 0;
+  background: transparent; cursor: crosshair; outline: 2px solid var(--blue); outline-offset: -2px;
+}
+.stage .pin { position: absolute; pointer-events: none; transform: translate(-50%, -50%); display: grid; place-items: center; width: 26px; height: 26px; color: white; background: var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px white, 0 2px 8px #0004; }
+@container chat (max-width: 530px) {
+  .artifact .mark span { display: none; }
+  .artifact .artifact-bar { padding-inline: 8px; }
+}

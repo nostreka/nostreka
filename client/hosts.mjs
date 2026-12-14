@@ -66,6 +66,9 @@ export function connections({ emit, native, changed }) {
     for await (const { state } of client.shell.subscribe({ signal })) {
       const current = state.snapshot;
       if (!current || signal.aborted) continue;
+      if (previous?.projects !== current.projects) {
+        host.projectModels = new Map(current.projects.map(p => [p.id, p.defaultModelSelection]));
+      }
       if (!previous) {
         // The streaming shell intentionally omits older settlements. Ask for
         // all shells once per connection, never for a transcript while typing.
@@ -123,8 +126,9 @@ export function connections({ emit, native, changed }) {
     const host = connectHost(spec, current => {
       if (hosts.get(environmentId) !== current) return;
       host.controller?.abort();
-      host.routingRequest = null;
-      host.modelTargets = undefined;
+      host.limitRequest = null;
+      host.pools = undefined;
+      host.projectModels = null;
       if (!current.ready) {
         if (current.denied) {
           current.threads.clear();

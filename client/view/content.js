@@ -1,26 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, icon, notice, request, tool } from "./ui.js";
-import { oldReactions, originalReply, records } from "./history.js";
-
-// Preserve original text and code. Only explicitly clicked web addresses go to chrome.
-function passage(text, allowLinks) {
-  const block = el("div", "passage");
-  for (const token of text.split(/(\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|https?:\/\/[^\s<>"\x60]+)/gi)) {
-    if (token.startsWith("\x60\x60\x60") && token.endsWith("\x60\x60\x60") && token.length >= 6) {
-      block.append(el("pre", "", token.slice(3, -3)));
-    } else if (token.startsWith("\x60") && token.endsWith("\x60") && token.length > 2) {
-      block.append(el("code", "", token.slice(1, -1)));
-    } else if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
-      block.append(el("strong", "", token.slice(2, -2)));
-    } else if (/^https?:\/\//i.test(token)) {
-      const url = token.replace(/[.,!?)\]}:;]+$/, "");
-      if (allowLinks && URL.canParse(url)) {
-        block.append(button(url, () => request("openLink", { url }), "link"), token.slice(url.length));
-      } else block.append(token);
-    } else block.append(token);
-  }
-  return block;
-}
 
 export function saved(item) {
   const open = button("Open", () => request("openSaved", { id: item.id }));
@@ -45,7 +24,7 @@ export function fileLabel(file) {
   return file.name + (file.version != null ? " · v" + file.version : "");
 }
 
-function saveVersion(file, ref, messages) {
+export function saveVersion(file, ref, messages) {
   const statements = messages.filter(m => m.role === "user" && m.text).reverse();
   const select = el("select");
   select.ariaLabel = "Keep a message with this version";
@@ -67,7 +46,7 @@ function saveVersion(file, ref, messages) {
   });
 }
 
-function files(items, parent, getMessages) {
+export function files(items, parent, getMessages) {
   return (items || []).map(file => {
     const ref = file.ref || { ...parent, fileId: file.id };
     const open = button(fileLabel(file), () => request("openFile", { ref }), "file grow", "file");
@@ -96,7 +75,7 @@ const reactions = [
   ["😂", "That made me laugh."],
 ];
 
-function react(message) {
+export function react(message) {
   const choices = reactions.map(([emoji, meaning]) => {
     const selected = message.reaction === emoji;
     const choice = button(meaning, async () => {
@@ -111,7 +90,7 @@ function react(message) {
     el("small", "", "Reactions give feedback. Approvals require a separate reply."));
 }
 
-function addWatch(state, message) {
+export function addWatch(state, message) {
   const feed = el("select");
   feed.ariaLabel = "Release feed";
   for (const source of state.feeds) feed.add(new Option(source.name, source.id));
@@ -135,57 +114,4 @@ function addWatch(state, message) {
     notice("Watching for the next release. " + watch.timing,
       button("Watches", () => request("openSpaces", { spaceId: state.spaceId, section: "watches" })));
   });
-}
-
-export function messageRow(message, state, getMessages) {
-  const history = message.historical === true;
-  const group = history && state.recordKind === "group-chat";
-  const isDocument = state.recordKind === "page" || state.recordKind === "library";
-  const article = el("article", isDocument ? "document-part" : group ? "participant" : message.role);
-  article.tabIndex = -1;
-  const body = el("div", "body");
-  if (group) body.append(el("strong", "speaker", message.author, message.ambiguousAuthor && " · Author uncertain"));
-  if (history && message.replyTo?.messageId) body.append(originalReply(message));
-  if (message.quote) body.append(el("blockquote", "", message.quote));
-  if (message.text?.trim()) body.append(passage(message.text, !history && !isDocument));
-  const writable = !state.readOnly && !state.offline && !message.streaming;
-  const library = state.libraryAvailable && !state.offline && !message.streaming;
-  const remaining = new Set(message.files);
-  if (history) records(body, message, (parent, image) => {
-    if (!image?.artifactId) return;
-    const file = message.files?.find(f => (f.ref?.fileId ?? f.id) === image.artifactId);
-    if (image.alt) parent.append(el("small", "", image.alt));
-    if (!file) parent.append(el("small", "", "Image unavailable"));
-    else if (remaining.delete(file)) parent.append(...files([file], message.ref, library && getMessages));
-  });
-  body.append(...files([...remaining], message.ref, library && getMessages));
-  if (message.memory && !history) {
-    const { answer, gaps } = message.memory;
-    if (answer) body.append(el("details", "memory", el("summary", "", "Memory answer"), passage(answer, false)));
-    for (const gap of gaps) body.append(el("small", "warning", gap));
-  }
-  for (const hit of message.citations || []) body.append(result(hit));
-  if (history && !message.text?.trim() && !message.files?.length && !message.presentation &&
-      !message.historicalApproval && !message.historicalQuestion && !message.cardAnswer && !message.historicalCardAnswer) {
-    body.append(el("small", "no-content", "Empty message"));
-  }
-  if (message.streaming) body.classList.add("streaming");
-  const actions = el("div", "row meta", el("small", "",
-    [!group && message.author, date(message.createdAt), history && !isDocument && "History"].filter(Boolean).join(" · ")));
-  if (history) actions.append(...oldReactions(message));
-  if (writable && !message.historical && message.role === "assistant" && message.canReact !== false) {
-    const reaction = tool("React to message", "smile", () => react(message));
-    if (message.reaction) {
-      reaction.replaceChildren(message.reaction);
-      reaction.classList.add("selected");
-      reaction.title = reaction.ariaLabel = "Change or remove reaction " + message.reaction;
-    }
-    actions.append(reaction);
-  } else if (message.reaction && !message.reactions?.length) actions.append(el("span", "selected", message.reaction));
-  if (library && message.text) actions.append(tool("Save as note", "bookmark", () => note(message.text, message.ref)));
-  if (library && writable && !message.historical && state.feeds?.length) {
-    actions.append(tool("Ask Tet to watch a release", "watch", () => addWatch(state, message)));
-  }
-  article.append(body, actions);
-  return article;
 }

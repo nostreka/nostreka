@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 const waiting = new Map();
 const observers = new Set();
+let generation = 0;
 
 export function subscribe(observer) {
   observers.add(observer);
   return () => observers.delete(observer);
 }
 
-export function call(method, params = {}) {
+export async function call(method, params = {}) {
+  if (method === "attachFiles") {
+    const active = generation;
+    const files = [];
+    for (const file of params.files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (active !== generation) throw new DOMException("View changed", "AbortError");
+      files.push({ name: file.name, mime: file.type || "application/octet-stream", base64: bytes.toBase64() });
+    }
+    params = { files };
+  }
   const requestId = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     waiting.set(requestId, { resolve, reject });
@@ -26,6 +37,7 @@ window.addEventListener("WebChannelMessageToContent", event => {
     if (error) pending?.reject(new Error(error));
     else pending?.resolve(value);
   } else if (update) {
+    if (update.type === "clear" || update.type === "open") generation++;
     if (update.type === "clear") {
       for (const pending of waiting.values()) pending.reject(new Error("Access ended."));
       waiting.clear();

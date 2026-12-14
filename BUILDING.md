@@ -19,7 +19,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 Use Bash, patch, Python 3.9+, Node.js 24.13.1 or later, npm 11 and pnpm outside the browser build container. Use glibc on Linux.
 
-The build needs the original Seszat release files listed in [the pinned manifest](seszat/SHA256SUMS): the source archive, the contracts, SDK and server packages, and the `SHA256SUMS` manifest itself. That release is still being prepared and is not publicly available yet. Put the files in `upstream/` or set `SESZAT_INPUTS` to their directory. The build compares the manifest and verifies every file.
+The build requires the original Seszat source archive, contracts, SDK and server packages listed in [the pinned manifest](seszat/SHA256SUMS), plus their `SHA256SUMS` file. These release archives are currently private. Put the files in `upstream/` or set `SESZAT_INPUTS` to their directory. The build compares the manifest and verifies every file.
 
 ```sh
 ./build-seszat.sh --package
@@ -30,7 +30,7 @@ The build needs the original Seszat release files listed in [the pinned manifest
 
 `--package` also writes `nostreka-ai-<platform>.tar.gz` (`linux-x64` or `darwin-arm64`) and a SHA-256 sidecar to `build/archives/`. This single archive holds Seszat, Tet, the web app, the Connect operator and Node. Extract it, enter `nostreka-ai/` and run `./nostreka-ai --help`. None of its commands needs a browser or system Node. See [running the service](HOST.md#run-the-service-without-the-browser).
 
-After changing any staged file, such as the client, local session, shared modules, Tet, web app, operator or `HOST.md` and the Connect guides, run `./build-seszat.sh --restage` to refresh the archive without rebuilding the engine. A change to the Seszat release, standalone patch, build scripts or locked dependencies requires `--package`. Changes to `NostrekaConnect.sys.mjs` also require a browser rebuild to update the copy in browser chrome.
+Staging runs `npm ci` with [the client lockfile](client/package-lock.json). [The view builder](client/build-view.js) bundles the shared desktop and web conversation UI, fonts and `client/NOTICES`. Run `./build-seszat.sh --restage` after changing the client or its dependencies, the local session, shared modules, Tet, web app, operator or bundled guides. This refreshes the archive without rebuilding the engine. A change to the [engine inputs](seszat/inputs.sh) listed by `bash seszat/inputs.sh --engine` requires `--package`. Changes to browser chrome, including `NostrekaConnect.sys.mjs`, also require a browser rebuild.
 
 ## Combined package
 

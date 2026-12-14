@@ -113,13 +113,21 @@ function draftKey(route) {
 }
 
 function draft() {
-  return drafts.get(view.draft) || { text: sessionStorage.getItem(view.draft) || "" };
+  const saved = drafts.get(view.draft);
+  if (saved) return saved;
+  const { files, point } = JSON.parse(sessionStorage.getItem(view.draft + ".context") || "{}");
+  return { files, point, text: sessionStorage.getItem(view.draft) || "" };
 }
 
 function edit(next) {
   drafts.set(view.draft, next);
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
+  if (next.point || next.files?.length || view.choice) {
+    // Keep File objects in this page only. A reload must not silently send without them.
+    const files = next.files?.map(({ id, name, mime }) => ({ id, name, mime, missing: true }));
+    sessionStorage.setItem(view.draft + ".context", JSON.stringify({ point: next.point, files, choice: view.choice }));
+  } else sessionStorage.removeItem(view.draft + ".context");
 }
 
 function browse(show) {
@@ -185,7 +193,7 @@ function renderNav(data) {
   const allowed = new Set(data.environments.map(host => host.environmentId));
   for (const name of new Set([...drafts.keys(), ...Object.keys(sessionStorage)])) {
     if (!name.startsWith(slot + ".draft.")) continue;
-    const [, environment] = JSON.parse(name.slice((slot + ".draft.").length));
+    const [, environment] = JSON.parse(name.slice((slot + ".draft.").length).replace(/\.context$/, ""));
     if (allowed.has(environment)) continue;
     drafts.delete(name);
     sessionStorage.removeItem(name);
@@ -216,6 +224,7 @@ function rememberThread({ threadId, environmentId }) {
   const content = draft();
   drafts.delete(view.draft);
   sessionStorage.removeItem(view.draft);
+  sessionStorage.removeItem(view.draft + ".context");
   Object.assign(view.route, { threadId, environmentId });
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
@@ -236,7 +245,10 @@ function update(data, opening) {
 
 async function open(route, reconnect = false) {
   const choice = ++generation;
-  const { value } = await post("open", route);
+  route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
+    nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
+  const saved = JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
+  const { value } = await post("open", { ...route, choice: saved.choice });
   if (choice !== generation) {
     post("close", { id: value.id }).catch(() => {});
     return;
@@ -245,7 +257,7 @@ async function open(route, reconnect = false) {
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   route.environmentId = value.state.environmentId;
-  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route) };
+  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice };
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
   get("gate").hidden = true;
   get("desk").hidden = false;
@@ -278,6 +290,7 @@ async function observe(active) {
           if (retry.status === 404 || retry.status === 403) {
             publish({ type: "clear" });
             sessionStorage.removeItem(active.draft);
+            sessionStorage.removeItem(active.draft + ".context");
             drafts.delete(active.draft);
             get("recent").replaceChildren();
             get("shortcuts").replaceChildren();
@@ -303,15 +316,20 @@ function attach() {
   pick.multiple = true;
   pick.onchange = () => {
     if (view !== active) return;
-    const files = [...draft().files || []];
-    for (const file of pick.files) {
-      if (file.size > 50 * 1024 * 1024) return report(new Error("Choose a file up to 50 MiB."));
-      files.push({ name: file.name, size: file.size, mime: file.type || "application/octet-stream", file });
-    }
-    edit({ ...draft(), files });
-    publish({ type: "draft", draft: draft() });
+    addFiles(pick.files);
   };
   pick.click();
+}
+
+function addFiles(incoming) {
+  const files = [...draft().files || []];
+  for (const file of incoming) {
+    if (file.size > 50 * 1024 * 1024) return report(new Error("Choose a file up to 50 MiB."));
+    files.push({ id: crypto.randomUUID(), name: file.name, size: file.size,
+      mime: file.type || "application/octet-stream", file });
+  }
+  edit({ ...draft(), files });
+  publish({ type: "draft", draft: draft() });
 }
 
 function showFile(file) {
@@ -370,7 +388,13 @@ bind(async (method, params) => {
   switch (method) {
     case "ready": return current;
     case "draft": return edit(params);
+    case "chooseModel": {
+      active.choice = await call(method, params);
+      edit(draft());
+      return;
+    }
     case "attach": return attach();
+    case "attachFiles": return addFiles(params.files);
     case "send": {
       const files = [];
       for (const { name, mime, file } of params.files || []) {
@@ -378,12 +402,19 @@ bind(async (method, params) => {
         files.push({ name, mime, base64: bytes.toBase64() });
       }
       if (view !== active) return;
-      const sent = await call(method, { text: params.text, files });
+      const sent = await call(method, { text: params.text, point: params.point, files });
+      active.choice = null;
       rememberThread(sent);
       edit({ text: "" });
       return;
     }
-    case "askMemory": return rememberThread(await call(method, params));
+    case "askMemory": {
+      const sent = await call(method, params);
+      active.choice = null;
+      rememberThread(sent);
+      edit(draft());
+      return;
+    }
     case "openLink": {
       const url = new URL(params.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid link.");

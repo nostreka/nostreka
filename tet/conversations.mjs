@@ -104,7 +104,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
 
   async function post(s, kind, params, signal) {
     online(hosts, home.environmentId);
-    const { commandId, origin, text = "", quote, source, files = [] } = params;
+    const { commandId, origin, text = "", quote, source, preview, files = [] } = params;
     if (typeof text !== "string" || !(text.trim() || files.length || quote)) fail(400, "Your message is empty.");
     const asking = params.askMemory || (kind === "tet" && recalls(text));
     if (asking) memory.requireGeneration();
@@ -122,6 +122,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const threads = home.client.threads;
     const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = !list.some(row => row.id === threadId);
+    const background = kind === "work";
+    const modelSelection = background ? undefined : params.modelSelection;
     check();
     const context = [];
     let title;
@@ -133,18 +135,21 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       const prefix = prior(s, origin);
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
     }
-    if (asking) {
-      await checkReplyBudget(home, { threadId: create ? null : threadId, signal });
+    if (!background && (asking || files.length)) {
+      await checkReplyBudget(home, { threadId: create ? null : threadId, modelSelection, signal });
       check();
+    }
+    if (asking) {
       const result = await memory.ask(s, text, { signal, visibleThreads: params.visibleThreads });
       check();
       context.push(["memory", "Answer and sources", memoryContext(result)]);
     }
     if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
+    if (preview) context.push(["selection", "Preview feedback", preview]);
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home);
     check();
-    await send(home, ref, message, { create, title, commandId, messageId, signal });
+    await send(home, ref, message, { create, title, commandId, messageId, background, modelSelection, signal });
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;

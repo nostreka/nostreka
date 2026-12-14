@@ -122,6 +122,7 @@ function Conversation({ ref, state }) {
   }, [requests.length]);
   const previous = useRef();
   const following = useRef(true);
+  const observedEnd = useRef(0);
   const position = useRef();
   const focused = useRef();
   const entering = useRef(true);
@@ -207,9 +208,12 @@ function Conversation({ ref, state }) {
     scroll.current.scrollTop = scroll.current.scrollHeight;
     setLatest(true);
   }
-  function scrolled() {
+  function scrolled(event) {
     const node = scroll.current;
-    following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 32;
+    const end = node.scrollHeight - node.clientHeight;
+    // A thumbnail can move the bottom and fire scroll before ResizeObserver runs.
+    const edge = event && following.current ? Math.min(observedEnd.current, end) : end;
+    following.current = edge - node.scrollTop < 32;
     setLatest(following.current);
   }
   function select(show) {
@@ -237,6 +241,7 @@ function Conversation({ ref, state }) {
     const node = [...scroll.current.querySelectorAll("[data-step]")].find(el => el.dataset.step === entry.id);
     node?.scrollIntoView({ block: "center" });
     node?.focus({ preventScroll: true });
+    scrolled();
   }
 
   useLayoutEffect(() => {
@@ -258,19 +263,23 @@ function Conversation({ ref, state }) {
     };
   }, []);
 
+  useLayoutEffect(() => preserveReadingPosition(scroll.current, () => !following.current), []);
+
   useLayoutEffect(() => {
     const node = scroll.current;
-    const stop = preserveReadingPosition(node, () => !following.current);
     const observer = new ResizeObserver(entries => {
+      observedEnd.current = node.scrollHeight - node.clientHeight;
       if (!following.current || isDocument) return;
-      // Loading an expanded command or diff can make a short thread scrollable.
-      if (entries.every(entry => entry.target !== node) && node.querySelector(".step-body")) scrolled();
+      // Keep a growing diff in place, but still follow images loading elsewhere.
+      const stepResized = entries.some(entry => entry.target.matches(".step-body"));
+      if (stepResized && entries.every(entry => entry.target !== node)) scrolled();
       else bottom();
     });
     observer.observe(node);
     observer.observe(node.firstElementChild);
-    return () => { observer.disconnect(); stop(); };
-  }, [isDocument]);
+    node.querySelectorAll(".step-body").forEach(step => observer.observe(step));
+    return () => observer.disconnect();
+  }, [isDocument, showWork, open]);
 
   useLayoutEffect(() => {
     function visibility() {

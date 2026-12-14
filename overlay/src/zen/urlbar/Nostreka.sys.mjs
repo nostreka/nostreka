@@ -615,11 +615,11 @@ async function attach(entry) {
   saveDraft(entry, next, true);
 }
 
-async function attachFiles(entry, files) {
+async function attachFiles(entry, files, restoreText) {
   const added = [];
   try {
     if (entry.view.sending || files.length > 100) throw new Error();
-    await IOUtils.makeDirectory(storage, { permissions: 0o700 });
+    if (files.length) await IOUtils.makeDirectory(storage, { permissions: 0o700 });
     for (const { name, mime, base64 } of files) {
       if (typeof name !== "string" || !name || /[\\/\p{Cc}]/u.test(name) || typeof mime !== "string" ||
           typeof base64 !== "string" || base64.length > 69905068 || !valid(entry)) throw new Error();
@@ -630,8 +630,16 @@ async function attachFiles(entry, files) {
     }
     if (!valid(entry) || entry.view.sending) throw new Error();
     const next = draft(entry.view);
+    if (typeof restoreText === "string") {
+      if (next.text || next.files?.length || next.quote || next.source || next.point) {
+        discardFiles(added);
+        return false;
+      }
+      next.text = restoreText;
+    }
     (next.files ??= []).push(...added);
     saveDraft(entry, next, true);
+    return true;
   } catch {
     discardFiles(added);
     throw Object.assign(new Error("Couldn’t attach these files. Choose them again."), { userSafe: true });
@@ -702,7 +710,7 @@ async function handle(entry, method, params) {
       return call(method, message);
     }
     case "attach": return attach(entry);
-    case "attachFiles": return attachFiles(entry, params.files);
+    case "attachFiles": return attachFiles(entry, params.files, params.restoreText);
     case "previewDraft": {
       const file = draft(view).files?.find(f => f.id === params.id);
       if (!file || file.missing || !file.mime?.startsWith("image/")) break;

@@ -356,6 +356,7 @@ export function transcript(projection, environmentId) {
   // Keep work out of message history. Anchor consecutive steps to the next
   // visible message, including inline results and inherited messages.
   const messages = [];
+  const failed = new Set(runs.filter(r => r.threadId === thread.id && r.status === "failed").map(r => r.userMessageId));
   const workLog = [];
   let groups = [];
   for (const row of timeline) {
@@ -370,6 +371,7 @@ export function transcript(projection, environmentId) {
     } else {
       for (const group of groups) group.before = row.ref;
       groups = [];
+      if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
       messages.push(row);
     }
   }

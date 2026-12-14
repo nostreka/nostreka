@@ -148,11 +148,20 @@ out=$root/build/archives
 mkdir -p "$out"
 file="$name-$key.tar.gz"
 python3 - "$stage" "$target/$file" "$name" <<'PY'
+import gzip
 import sys
 import tarfile
 
-with tarfile.open(sys.argv[2], "w:gz", compresslevel=4) as archive:
-    archive.add(sys.argv[1], arcname=sys.argv[3])
+# The browser pins the archive digest. Exclude the builder's name, umask and clock.
+def release_entry(entry):
+    entry.uid = entry.gid = entry.mtime = 0
+    entry.uname = entry.gname = ''
+    entry.mode = 0o755 if entry.isdir() or entry.mode & 0o111 else 0o644
+    return entry
+
+with gzip.GzipFile(sys.argv[2], 'wb', compresslevel=4, mtime=0) as stream:
+    with tarfile.open(fileobj=stream, mode='w') as archive:
+        archive.add(sys.argv[1], arcname=sys.argv[3], filter=release_entry)
 PY
 mv "$target/$file" "$out/$file"
 cd "$out"

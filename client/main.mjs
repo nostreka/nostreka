@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { pages } from "./pages.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
-import { connectedServices } from "./routes.mjs";
+import { checkRoutes, connectedServices } from "./routes.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
@@ -18,6 +18,8 @@ const listener = await pages();
 let managed = false;
 let localHome;
 let localService;
+let selectedHome;
+let verified;
 let remoteHome = false;
 let closing = false;
 
@@ -61,7 +63,7 @@ function configure(filename) {
   const { hosts, tet } = config ?? {};
   if (!Array.isArray(hosts) || !hosts.length || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
       (tet && !hosts.some(h => h.environmentId === tet.homeEnvironmentId))) throw new Error();
-  managed = true;
+  managed = config;
   try {
     for (const { environmentId, name, url, auth, person } of hosts) {
       pool.register({ environmentId, name, url, auth, person, personal: !person });
@@ -76,9 +78,14 @@ function configure(filename) {
 async function command(method, args) {
   switch (method) {
     case "configure": return configure(args.path);
+    case "checkRoutes":
+      if (!managed) throw new Error();
+      return checkRoutes(managed, args.routes);
     case "routes":
       if (managed) throw new Error();
-      return updateRoutes(args.routes);
+      verified ??= args.verified;
+      selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
+      return updateRoutes(args.routes, verified, selectedHome);
     case "startLocalPair":
     case "cancelLocalPair": {
       if (managed || !localService) throw new Error();
@@ -87,30 +94,30 @@ async function command(method, args) {
       return method === "startLocalPair" ? pair.startLocalPair(home, args) : pair.cancelLocalPair(home, args.id);
     }
     case "connectHome":
-      if (managed) throw new Error();
+      if (managed || selectedHome) throw new Error();
       remoteHome = !!args.tet;
       localHome = undefined;
       app.setHome(args.tet ?? null);
       return;
     case "register":
-      if (managed) throw new Error();
+      if (managed || verified?.hosts.some(h => h.environmentId === args.host.environmentId)) throw new Error();
       if (args.home && args.root && args.host.browserProof) {
         localService = { home: args.home, root: args.root, environmentId: args.host.environmentId };
       }
       pool.register(args.host);
-      if (args.tet && !remoteHome) {
+      if (args.tet && !remoteHome && !selectedHome) {
         localHome = args.host.environmentId;
         app.setHome(args.tet);
       }
       return;
     case "suspend":
-      if (args.environmentId === localHome) app.suspendHome();
+      if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
       if (args.environmentId === localService?.environmentId) localService = undefined;
       if (args.environmentId === localHome) {
         localHome = undefined;
-        app.setHome(null);
+        if (!selectedHome) app.setHome(null);
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);

@@ -55,7 +55,9 @@ async function main(home, external) {
   if (!saved) return;
   if (!!saved.home !== external) throw new Error("Wrong host binding.");
   await requireWorkHost(saved.home ?? home);
-  using lock = new DatabaseSync(path + ".lock", { timeout: 0 });
+  // A replaced listener can still be finishing a status request (30s) or its
+  // polling delay (4s). Wait for its exclusive lock before serving the new key.
+  using lock = new DatabaseSync(path + ".lock", { timeout: 35_000 });
   lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   const client = await Connect.restore(saved.credentials);
   const existing = external ? existingSessions(lock, saved) : null;

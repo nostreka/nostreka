@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { webSecret } from "../shared/transport.mjs";
 import { spawn } from "node:child_process";
@@ -20,6 +21,15 @@ export function binding(file) {
     throw new Error("Unsafe Connect credentials.");
   }
   return JSON.parse(readFileSync(file, "utf8"));
+}
+
+// Pair, cancel and unpair may finish in different processes. Never discard a
+// binding written while we waited for Connect or for a person to confirm.
+function removeBinding(file, previous) {
+  using lock = new DatabaseSync(file + ".pair.lock", { timeout: 0 });
+  lock.exec("BEGIN EXCLUSIVE");
+  if (JSON.stringify(binding(file)) !== JSON.stringify(previous)) throw new Error("Binding changed.");
+  unlinkSync(file);
 }
 
 export async function grants(saved, client, signal) {
@@ -73,25 +83,36 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
   const services = target.owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
   if (previous) {
     const prior = await Connect.restore(previous.credentials);
+    const url = new URL(origin.trim());
     if (previous.home !== target.home || previous.owner !== target.owner || previous.hostOnly !== hostOnly ||
-        previous.environmentId !== target.environmentId || prior.origin !== origin ||
+        previous.environmentId !== target.environmentId || prior.origin !== url.origin || url.pathname !== "/" ||
+        url.username || url.password || url.search || url.hash ||
+        (target.localPair && previous.managerId !== target.managerId) ||
         previous.person?.subject !== target.person?.subject || previous.person?.prefix !== target.person?.prefix ||
         (previous.person && previous.person.accountId !== previous.accountId)) throw new Error("Different installation.");
-    const status = await prior.status();
-    const self = status.devices?.find(d => d.id === prior.id);
-    if (status.status !== "connected" || !self?.operator || self.approvedBy !== previous.managerId ||
-        (previous.accountId && status.accountId !== previous.accountId) || !services.every(s => self.services.includes(s)) ||
-        self.services.length !== services.length) throw new Error("Access changed.");
-    if (target.localPair) throw new Error("Already linked.");
-    return null;
+    const status = await prior.status().catch(error => {
+      if (error.status !== 401) throw error;
+      return null;
+    });
+    if (status) {
+      const self = status.devices?.find(d => d.id === prior.id);
+      if (status.status !== "connected" || !self?.operator || self.approvedBy !== previous.managerId ||
+          (previous.accountId && status.accountId !== previous.accountId) || !services.every(s => self.services.includes(s)) ||
+          self.services.length !== services.length) throw new Error("Access changed.");
+      if (target.localPair) throw new Error("Already linked.");
+      return null;
+    }
   }
   const client = await Connect.begin(origin, name, undefined, { operator: true, services });
   function save(managerId, accountId) {
     if (!/^[\w-]{43}$/.test(managerId)) throw new Error("Verify the approving device first.");
     const { environmentId, owner, home: external, person } = target;
+    if (target.localPair && previous) accountId = previous.accountId;
     const data = { environmentId, managerId, accountId, hostOnly, owner, home: external,
       person: person && { ...person, accountId }, credentials: client.credentials() };
+    if (previous?.accountId && previous.accountId !== accountId) throw new Error("Different Connect account.");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    if (previous) removeBinding(file, previous);
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600 });
     if (!owner && !managed) listen(home, external);
   }
@@ -99,8 +120,11 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
 }
 
 export async function startLocalPair(home, { name, origin, hostOnly, managerId }) {
-  const { client, save } = await begin(home, name, origin, !!hostOnly, { localPair: true });
-  save(managerId);
+  const { client, save } = await begin(home, name, origin, !!hostOnly, { localPair: true, managerId });
+  try { save(managerId); } catch (error) {
+    await client.cancel().catch(() => {});
+    throw error;
+  }
   return client.signIn;
 }
 
@@ -111,7 +135,7 @@ export async function cancelLocalPair(home, id) {
   const client = await Connect.restore(saved.credentials);
   if (client.id !== id) throw new Error("Wrong request.");
   try { await client.cancel(); } catch (error) { if (error.status !== 401) throw error; }
-  unlinkSync(file);
+  removeBinding(file, saved);
 }
 
 async function seszatTarget(file) {
@@ -158,7 +182,7 @@ async function main(home, command, args) {
       if ((await client.status()).status === "connected") await client.remove(client.id);
       else await client.cancel();
     } catch (error) { if (error.status !== 401) throw error; }
-    if (binding(file)?.credentials.publicKey === saved.credentials.publicKey) unlinkSync(file);
+    removeBinding(file, saved);
     return;
   }
   let target;
@@ -195,7 +219,10 @@ async function main(home, command, args) {
           await client.remove(client.id);
           throw new Error("Verification cancelled.");
         }
-        save(manager.id, status.accountId);
+        try { save(manager.id, status.accountId); } catch (error) {
+          await client.remove(client.id).catch(() => {});
+          throw error;
+        }
         console.log(values["no-listen"] ? "Paired." : values.seszat ? "Paired. Use nostreka-ai connect listen --seszat after a reboot." :
           "Paired. The service reconnects when it starts.");
         console.log("To allow signed-in browsers, grant Web access in Devices. For first setup open", client.origin + "/web-access");

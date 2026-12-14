@@ -161,7 +161,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const focus = useCallback(() => prompt.current?.focus(), []);
 
   function replace(next) {
-    if (draft.source !== next.source) setInclude(false);
+    if (draft.source !== next.source || draft.quote !== next.quote) setInclude(false);
     if (draft.text !== next.text) setVersion(v => v + 1);
     setDraft(next);
     setError("");
@@ -259,9 +259,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
     <div className="compose-row" ref={row}>
       <div className="context stack" inert={sending}>
         {draft.quote && <div className="row"><blockquote className="grow">{draft.quote}</blockquote>
-          <Tool icon={X} label="Remove selection" action={() => remove({ quote: undefined, source: undefined })} /></div>}
+          <Tool icon={X} label={t("Remove selection", "Usuń zaznaczenie")} action={() => remove({ quote: undefined, source: undefined })} /></div>}
         {draft.source && <label className="row"><input type="checkbox" checked={include}
-          onChange={event => setInclude(event.target.checked)} />Include {draft.source}</label>}
+          onChange={event => setInclude(event.target.checked)} />{t("Include ", "Dołącz ")}{draft.source}</label>}
         {point && <div className="row point">
           <button onClick={() => preview(point.ref)}><MapPin />
             <span className="truncate">{point.label}</span> ({point.x}, {point.y})</button>

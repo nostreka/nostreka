@@ -5,6 +5,10 @@ function question(item, group) {
   const optional = item.required === false || (item.multiSelect && item.required !== true);
   const box = el("fieldset", "stack", el("legend", "", item.question, optional && t(" (optional)", " (opcjonalnie)")));
   const answer = field(t("Your answer", "Twoja odpowiedź"), true, item.initialAnswer);
+  answer.ariaLabel = item.question;
+  const problem = el("small", "warning");
+  problem.role = "alert";
+  box.append(problem);
   for (const option of item.options || []) {
     const choice = el("input");
     choice.type = item.multiSelect ? "checkbox" : "radio";
@@ -21,11 +25,20 @@ function question(item, group) {
     });
     box.append(answer);
   }
+  box.addEventListener("input", () => { problem.textContent = ""; });
   function read() {
+    problem.textContent = "";
     const values = Array.from(box.querySelectorAll("input:checked"), input => input.value);
     if (answer.isConnected && answer.value.trim()) values.push(answer.value.trim());
-    if (!values.length && !optional) throw new Error(t("Please answer each required question.", "Odpowiedz na wszystkie wymagane pytania."));
-    if (values.length && values.length < item.minSelections) throw new Error("Choose at least " + item.minSelections + " options.");
+    if (!values.length && !optional) problem.textContent = t("Answer this question.", "Odpowiedz na to pytanie.");
+    else if (values.length && values.length < item.minSelections) {
+      problem.textContent = t("Minimum selections", "Minimalna liczba odpowiedzi") + " · " + item.minSelections;
+    }
+    if (problem.textContent) {
+      box.scrollIntoView({ block: "start" });
+      box.querySelector("input, textarea")?.focus();
+      return;
+    }
     return item.multiSelect ? values : values[0] ?? "";
   }
   return { box, read };
@@ -59,13 +72,21 @@ export function pendingRequest(item) {
   } else if (item.questions?.length) {
     const fields = item.questions.map((q, i) => question(q, item.id + "-" + i));
     controls.append(...fields.map(q => q.box), button(t("Send answer", "Wyślij odpowiedź"), () => {
-      const answers = Object.fromEntries(item.questions.map((q, i) => [q.id, fields[i].read()]));
-      return send({ answers });
+      const answers = [];
+      for (const [i, field] of fields.entries()) {
+        const value = field.read();
+        if (value === undefined) return;
+        answers.push([item.questions[i].id, value]);
+      }
+      return send({ answers: Object.fromEntries(answers) });
     }, "primary"));
   } else {
     const reply = field(t("Your answer", "Twoja odpowiedź"), true);
     controls.append(reply, button(t("Send answer", "Wyślij odpowiedź"), () => {
-      if (!reply.value.trim()) throw new Error("Enter your answer.");
+      if (!reply.value.trim()) {
+        reply.focus();
+        throw new Error(t("Enter your answer.", "Wpisz odpowiedź."));
+      }
       return send({ feedback: reply.value.trim() });
     }, "primary"));
   }

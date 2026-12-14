@@ -105,12 +105,14 @@
 }
 @container composer (max-width: 400px) {
   .model-trigger.quick .mode-name { display: none; }
+  .models .model-trigger { max-width: 100px; }
+  .models .model-trigger.quick { width: 40px; padding-inline: 4px; gap: 4px; }
 }
 @container composer (max-width: 540px) {
   .mode-assignment { grid-template-columns: 1fr 104px 32px; gap: 4px; }
   .mode-assignment > span { grid-column: 1 / -1; }
   .model-panel { flex-wrap: wrap; height: auto; }
-  .model-catalog, .provider-rail { height: min(240px, 31dvh); }
+  .model-catalog, .provider-rail { height: min(240px, 31cqh); }
   .model-settings { flex: 1 0 100%; border-left: 0; border-top: 1px solid var(--line); }
   .model-list .model-caption { height: 32px; border: 0; }
   .model-list .model-effort { display: flex; flex-wrap: wrap; padding: 0 0 4px; }
@@ -121,11 +123,11 @@
   .model-list .model-bar { flex-wrap: wrap; }
   .model-list .runtime { display: none; }
 }
-@media (max-height: 500px) {
+@container chat (max-height: 500px) {
   .model-list { overflow-y: auto; }
   .model-list .model-panel { flex: none; }
 }
 @media (pointer: coarse) {
   .model-list .model-query input[type=search], .mode-assignment select { font-size: 16px; }
-  .model-list .model-row, .model-list .model-effort button { min-height: 40px; }
+  .model-list .model-row, .model-list .model-effort button, .models .model-trigger { min-height: 40px; }
 }

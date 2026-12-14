@@ -15,8 +15,15 @@
 .thumbnail.placeholder { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); }
 .picture .placeholder { min-height: 110px; width: min(250px, 52cqw); padding: 10px; background: var(--fog); }
 .picture img { display: block; height: auto; width: auto; max-width: min(100%, 400px); max-height: min(32dvh, 256px); object-fit: contain; }
-.media:has(.picture:nth-child(2)) .picture { max-width: min(calc(50% - 5px), 205px); }
-.media:has(.picture:nth-child(2)) img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.media:has(.picture ~ .picture) .picture { width: min(calc(50% - 4px), 220px); }
+.media:has(.picture ~ .picture) .open-result:has(.thumbnail) { width: 100%; }
+.media:has(.picture ~ .picture) .thumbnail { aspect-ratio: 4 / 3; width: 100%; min-height: 0; }
+.media:has(.picture ~ .picture) img { width: 100%; height: 100%; object-fit: cover; }
+@container chat (max-width: 580px) {
+  .result-file .open-result { min-height: 44px; }
+  .artifact .artifact-bar .tool, .artifact .artifact-bar .mark { width: 40px; min-height: 40px; }
+  .picture .tool { width: 36px; min-height: 36px; }
+}
 .previewing .timeline, .previewing .workspace, .artifact[aria-hidden=true] { visibility: hidden; pointer-events: none; }
 .artifact { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
 .artifact .artifact-bar {

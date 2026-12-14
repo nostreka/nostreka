@@ -9,8 +9,8 @@ import { date, report, request, t } from "./ui.js";
 const icons = { codex: OpenAI, openai: OpenAI, claudeAgent: ClaudeAI, antigravity: AntigravityIcon,
   ollama: OllamaIcon, anthropic: AnthropicIcon, openrouter: OpenRouterIcon };
 const families = { codex: ["GPT-", "GPT "], claudeAgent: ["Claude "], antigravity: ["Gemini "] };
-const modes = { "approval-required": "Supervised", "auto-accept-edits": "Auto-accept edits",
-  auto: "Auto", "full-access": "Full access" };
+const modes = { "approval-required": t("Supervised", "Z nadzorem"), "auto-accept-edits": t("Auto-accept edits", "Akceptuj zmiany"),
+  auto: "Auto", "full-access": t("Full access", "Pełny dostęp") };
 
 function short(row) {
   return row.shortName || modelShortName(row.model, families[row.driver] || []) || row.model;
@@ -39,7 +39,7 @@ function ModelRow({ row, selected, pick, favorite, star, provider }) {
       title={[row.label, limit(row)].filter(Boolean).join(" · ")} onClick={() => pick(row)}>
       <Brand row={row} />
       <span className="truncate">{row.model}{hint && <small className={row.available ? "" : "warning"}>{hint}</small>}</span>
-      {row.badge === "new" && <span className="new-model">New</span>}
+      {row.badge === "new" && <span className="new-model">{t("New", "Nowy")}</span>}
       {selected && <Check />}
     </button>
     {star && <button className="star" aria-label={label} title={label} aria-pressed={favorite}
@@ -52,7 +52,7 @@ function ChatModes({ state, choose }) {
     {state.chatModes.map(({ name, available }) =>
       <button key={name} className="model-row" disabled={!available} aria-pressed={state.chatMode === name}
         onClick={() => choose({ mode: name })}>
-        {name}{!available ? <small>Unavailable</small> : state.chatMode === name && <Check />}
+        {name}{!available ? <small>{t("Unavailable", "Niedostępny")}</small> : state.chatMode === name && <Check />}
       </button>)}
   </div>;
 }
@@ -73,17 +73,17 @@ function ModeSettings({ state, choose }) {
       }
       return <div className="mode-assignment" key={name}>
         <span>{name}</span>
-        <select aria-label={name + " model"} value={model?.id ?? ""} onChange={changeModel}>
-          {!model && <option value="" disabled>Unavailable</option>}
+        <select aria-label={name + t(" model", " · Model")} value={model?.id ?? ""} onChange={changeModel}>
+          {!model && <option value="" disabled>{t("Unavailable", "Niedostępny")}</option>}
           {rows.map(row => <option key={row.id} disabled={!row.available} value={row.id}>{row.label}</option>)}
         </select>
-        <select aria-label={name + " effort"} disabled={!model?.available || !options?.length}
+        <select aria-label={name + t(" effort", " · Poziom rozumowania")} disabled={!model?.available || !options?.length}
           value={effort ?? ""} onChange={e => assign(id, e.target.value)}>
           {!options?.some(o => o.id === effort) && <option value={effort ?? ""} disabled>
-            {effort ? "Unavailable" : "Default"}</option>}
+            {effort ? t("Unavailable", "Niedostępny") : t("Default", "Domyślny")}</option>}
           {options?.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
         </select>
-        <button aria-label={"Reset " + name} title={"Reset " + name} disabled={!custom}
+        <button aria-label={t("Reset ", "Przywróć ") + name} title={t("Reset ", "Przywróć ") + name} disabled={!custom}
           onClick={() => assign("")}><RotateCcw /></button>
       </div>;
     })}
@@ -102,7 +102,7 @@ function Settings({ current, choose }) {
       {reasoning.options.map(o => <button key={o.id} aria-pressed={reasoning.value === o.id}
         data-effort="" disabled={!current.available} onClick={() => set(reasoning.id, o.id)}>
         <span className="truncate">{o.label}</span>
-        {reasoning.value === o.id ? <Check /> : o.isDefault && <small>Default</small>}
+        {reasoning.value === o.id ? <Check /> : o.isDefault && <small>{t("Default", "Domyślny")}</small>}
       </button>)}
     </div>}
     {controls.filter(c => c !== reasoning).map(({ type, id, label, options, value }) =>
@@ -113,11 +113,11 @@ function Settings({ current, choose }) {
             onChange={event => set(id, event.target.checked)} />
         </> : <>
           <span className="grow"><small className="truncate">{label}</small>
-            <span className="truncate">{options.find(o => o.id === value)?.label || "Default"}</span></span>
+            <span className="truncate">{options.find(o => o.id === value)?.label || t("Default", "Domyślny")}</span></span>
           <ChevronRight />
           <select aria-label={label} value={value ?? ""} disabled={!current.available}
             onChange={event => set(id, event.target.value)}>
-            {!value && <option value="" disabled>Default</option>}
+            {!value && <option value="" disabled>{t("Default", "Domyślny")}</option>}
             {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
           </select>
         </>}
@@ -221,11 +221,12 @@ function Picker({ state, details, start, choose, dismiss }) {
     const composer = popup.closest(".composer");
     function fit() {
       const rect = composer.getBoundingClientRect();
-      popup.style.maxHeight = Math.max(100, rect.top - 14) + "px";
+      popup.style.maxHeight = Math.max(100, rect.top - (window.visualViewport?.offsetTop ?? 0) - 14) + "px";
     }
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(composer);
+    observer.observe(composer.closest(".conversation"));
     window.addEventListener("resize", fit);
     if (start !== "effort" || !focusEffort()) {
       (popup.querySelector("input[type=search], select:enabled") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
@@ -276,16 +277,16 @@ function Picker({ state, details, start, choose, dismiss }) {
     }
   }
   return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
-    aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? "Chat modes" : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
+    aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? t("Chat modes", "Tryby czatu") : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
     {!details ? <ChatModes state={state} choose={choose} /> : settings ? <ModeSettings state={state} choose={choose} /> :
       <FullModels state={state} choose={pick} focusEffort={focusEffort} />}
     {details && <div className="model-bar row">
       <button onClick={() => setSettings(!settings)}>
-        {settings ? <><ChevronLeft />Models</> : <><Settings2 />{t("Chat modes", "Tryby czatu")}</>}</button>
+        {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Chat modes", "Tryby czatu")}</>}</button>
       {!settings && <>
         <Speed current={state.currentModel} choose={pick} />
         {state.modelId && <button className="reset-model" onClick={() => pick("")}>
-          {state.threadId ? "Use thread model" : "Reset selection"}</button>}
+          {state.threadId ? t("Use thread model", "Użyj modelu wątku") : t("Reset selection", "Cofnij wybór")}</button>}
         {mode && <span className="runtime row"><Lock />{mode}</span>}
       </>}
     </div>}
@@ -340,7 +341,7 @@ export function Models({ state, details, disabled, choosing, focus }) {
   }
   return <div className="models">
     <button className={"model-trigger " + (details ? "full" : "quick") + (current && !current.available ? " warning" : "")}
-      disabled={disabled} title={title} aria-label={details && current ? "Choose model · " + title : title} aria-haspopup="dialog"
+      disabled={disabled} title={title} aria-label={details && current ? t("Choose model · ", "Wybierz model · ") + title : title} aria-haspopup="dialog"
       aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E"
       onClick={() => setOpen(open ? "" : "model")}>
       {details ? <Brand row={current} /> : <SlidersHorizontal aria-hidden="true" />}

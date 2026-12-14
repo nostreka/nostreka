@@ -114,7 +114,7 @@ async function approve({ db, config, client }, id, phrase, { hosts = [], sidebar
       if (service.tet) offer.tet = grant;
       else offer.hosts.push(grant);
     }
-    await client.approve(device, selected.length ? { sidebar, offer } : { sidebar });
+    await client.approve(device, { sidebar, manager: sidebar, ...(selected.length && { offer }) });
     for (const grant of [...offer.hosts, ...(offer.tet ? [offer.tet] : [])]) {
       db.prepare("UPDATE grants SET pending=0 WHERE tag=?").run(grant.tag);
     }

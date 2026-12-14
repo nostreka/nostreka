@@ -70,6 +70,39 @@ async function host(home, tag) {
   return { environmentId, local: runtime.origin, ownerId: runtime.ownerId, label: "Connect " + tag };
 }
 
+// An existing Seszat installation owns its server and identity. Check the
+// same local lock and descriptor as pairing, without starting another server.
+export async function inspectSeszat(home) {
+  const { local, environmentId } = await host(home, "0".repeat(32));
+  const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "30s");
+  try {
+    await using client = createSeszatClient({ url: local, expectedEnvironmentId: environmentId,
+      auth: { type: "bearer", token: probe.token }, reconnect: { enabled: false } });
+    await client.connect();
+    const { people, environmentOwnerSubject } = await client.rpc("people.get", {});
+    if (!environmentOwnerSubject) await requirePersonal(client);
+    return { environmentId, people };
+  } finally { await auth(home, "session", "revoke", probe.sessionId); }
+}
+
+export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag) {
+  const { local, environmentId: actual } = await host(home, tag);
+  if (actual !== environmentId) throw new Error("Seszat installation changed.");
+  const name = credentials.name;
+  if (person) {
+    const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId);
+    return { name, environmentId, url: local, auth: { type: "bearer", token: session.token },
+      person: { subject: session.subject, expiresAt: session.expiresAt } };
+  }
+  const session = await auth(home, "session", "issue", "--subject", "connect:" + tag,
+    "--label", "Connect person " + tag, "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
+  if (session.subject !== "connect:" + tag || !personSession(session, tag) || !exactScopes(session.scopes)) {
+    await auth(home, "session", "revoke", session.sessionId);
+    throw new Error("Unexpected Seszat session.");
+  }
+  return { name, environmentId, url: local, auth: { type: "bearer", token: session.token }, personal: true };
+}
+
 async function singleOwner(home, local, environmentId) {
   const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "15s");
   await using client = createSeszatClient({

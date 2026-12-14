@@ -38,6 +38,24 @@ async function main(path) {
   }
 
   const database = join(dirname(path), "tet.sqlite");
+  // A separately served home can be paired while it is running. It never
+  // needs to export a local API token or copy a managed browser session.
+  if (!config.connectFile) {
+    config.connectFile = join(dirname(path), "connect.json");
+    config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
+      async request({ method, spaceId, params = {} }, signal) {
+        try {
+          let value;
+          if (method === "changes") await changes(params.after, signal);
+          else value = await home.call(method, spaceId, params, signal);
+          return { status: 200, data: { value, revision } };
+        } catch (error) {
+          const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+          return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
+        }
+      },
+    };
+  }
   const home = createHome(database, config, changed);
   const connectGrants = config.connect === true ? openDevices(path) : null;
   const server = createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, async (request, response) => {

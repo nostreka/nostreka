@@ -50,6 +50,10 @@ async function serveTabs(host, proof, native, emit, signal) {
   }
 }
 
+export function draftAccount({ environmentId, url, person }) {
+  return person && createHash("sha256").update(JSON.stringify([environmentId, url, person.subject])).digest("base64url");
+}
+
 export function connections({ emit, native, changed }) {
   const hosts = new Map();
 
@@ -163,8 +167,7 @@ export function connections({ emit, native, changed }) {
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
-    const account = spec.person && createHash("sha256")
-      .update(JSON.stringify([environmentId, host.url, spec.person.subject])).digest("base64url");
+    const account = spec.draftAccount ?? draftAccount(host);
     emit("registered", { environmentId, url, name, account, routeId });
   }
 

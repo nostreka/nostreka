@@ -43,7 +43,7 @@ export function createHome(path, config, changed = () => {}) {
   };
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
-  const work = workHosts(config.connectFile, home, changed);
+  const work = workHosts(config.connectFile, home, changed, config.connectTet);
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
   const catalog = createCatalog(lib, hosts);
   const memory = createMemory({ lib, hosts, home });
@@ -69,6 +69,7 @@ export function createHome(path, config, changed = () => {}) {
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     switch (method) {
+      case "identity": return { owner, homeEnvironmentId };
       case "catalog": {
         const assignments = [];
         await loadThreads(hosts, p.threads ?? []);

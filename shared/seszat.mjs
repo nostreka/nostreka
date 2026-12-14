@@ -31,7 +31,7 @@ export async function requirePersonal(client) {
   }
 }
 
-async function requirePerson({ client, person, url, auth }, fetch, signal) {
+export async function requirePerson({ client, person, url, auth }, fetch, signal) {
   const response = await fetch(url + "/api/auth/session", {
     headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),

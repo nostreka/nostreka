@@ -48,7 +48,7 @@ export function serveRemote(channel, { host, tet }) {
     token = auth.token;
     hello = { host: { environmentId, name, person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
-    post = tetRequest(tet);
+    post = tet.request ?? tetRequest(tet);
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
   }
 

@@ -2,14 +2,16 @@
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { binding, grants } from "../connect/pair.mjs";
 import { workClient } from "../connect/work.mjs";
+import { serveRemote } from "../shared/remote.mjs";
 import { routes } from "../shared/routes.mjs";
 import { fail } from "../shared/seszat.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed) {
+export function workHosts(file, home, changed, tet) {
   const targets = new Map();
   const update = routes(async (route, channel, current) => {
+    if (route.side === "host") return serveRemote(channel, { tet });
     const request = workClient(channel);
     const { environmentId, name } = await request("hello");
     if (!current()) return;
@@ -31,8 +33,11 @@ export function workHosts(file, home, changed) {
       const saved = binding(file);
       if (!saved || saved.hostOnly || saved.environmentId !== home.environmentId) return update([]);
       const client = await Connect.restore(saved.credentials);
-      const { list } = await grants(saved, client, stop.signal);
-      if (!stop.signal.aborted) update(list.filter(r => r.side === "device" && r.service === "tools"));
+      if (tet && tet.owner !== saved.owner) return update([]);
+      const { list, pending } = await grants(saved, client, stop.signal);
+      if (stop.signal.aborted) return;
+      update(list.filter(r => r.side === "device" ? r.service === "tools" : tet && r.service === "tet" && !r.web));
+      if (tet) for (const route of pending) await client.retire(route.id);
     } catch (error) {
       if ([401, 403].includes(error.status)) update([]);
     } finally {

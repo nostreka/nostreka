@@ -61,7 +61,9 @@ While the agent is working, **Steer** sends instructions to the current turn. Ch
 
 If a queued message fails when its turn starts, choose **Restore to draft** below your message. This copies the text and attachments into an empty draft. It leaves any newer draft untouched. Review the message and choose when to send it.
 
-For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
+Select text on a web page and choose **Ask about selection**. Choose **New thread**, Tet or an existing thread. You can search, use the arrow keys and press Enter, or press Escape to cancel. The selection joins the draft alongside existing text and files. Nothing is sent until you send the message. Check **Include** in the draft to share the page link without credentials, query strings or fragments.
+
+Leave **Open beside the page** checked for Split View or a pinned Tet panel. Zen keeps existing splits intact. If the tabs cannot share a split, the draft opens normally.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
 

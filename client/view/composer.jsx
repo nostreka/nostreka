@@ -200,7 +200,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
   const focus = useCallback(() => prompt.current?.focus(), []);
 
   function replace(next) {
-    if (draft.source !== next.source) setInclude(false);
+    if (draft.source !== next.source || draft.quote !== next.quote) setInclude(false);
     if (draft.text !== next.text) setVersion(v => v + 1);
     setDraft(next);
     setError("");

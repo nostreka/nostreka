@@ -732,7 +732,7 @@ async function handle(entry, method, params) {
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
-    case "newThread": return openDraft(win, "", {}, params.spaceId || spaceOf(view));
+    case "newThread": await openDraft(win, "", {}, params.spaceId || spaceOf(view)); return;
     case "openTet": return openTet(win, spaceOf(view));
     case "openLink": {
       const url = new URL(params.url);
@@ -1305,7 +1305,7 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   if (!owner || owner.denied) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
   const projectId = projectFor(owner, win.gZenWorkspaces.activeWorkspace)?.id ?? null;
-  openView(win, { environmentId: owner.environmentId, projectId, spaceId,
+  return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
 }
 
@@ -1518,12 +1518,75 @@ async function discussResult(win, { owner, ...file }, quote) {
   saveDraft(sessions.get(view.id) || { tab, view }, next, true);
 }
 
-function addSelectionAction(win) {
+function canDraft(owner) {
+  return owner?.ready && !owner.denied;
+}
+
+function addToDraft(tab, view, quote, source) {
+  const next = draft(view);
+  next.quote = [next.quote, quote].filter(Boolean).join("\n");
+  next.source = source;
+  const entry = sessions.get(view.id) || { tab, view };
+  saveDraft(entry, next, true);
+  push(entry, { type: "focus" });
+}
+
+function pickSelection(win, pick, browser, quote) {
+  const pageTab = win.gBrowser.getTabForBrowser(browser);
+  if (!pageTab || !pick) return;
+  const current = browser.browsingContext.currentWindowGlobal;
+  const url = new URL(browser.currentURI.spec);
+  const source = ["http:", "https:"].includes(url.protocol) && !bound(browser)
+    ? url.origin + url.pathname : undefined;
+  const primary = defaultHost();
+  // A refresh while the sheet is open must not redirect the quote to a different account.
+  const accounts = new Map([...allHosts(), homeHost()].filter(canDraft).map(owner => [owner, owner.account]));
+  const available = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account;
+  pick(quote, available(primary), async (spaceId, row, beside) => {
+    if (!windows.has(win) || !pageTab.isConnected || browser.browsingContext?.currentWindowGlobal !== current ||
+        catalog?.spaces.some(space => space.id === spaceId && space.archived)) return;
+    let tab;
+    if (!row) {
+      if (defaultHost() !== primary || !available(primary)) return unavailable();
+      tab = await openDraft(win, "", { quote, source }, spaceId);
+    } else {
+      const ref = row.refs[0];
+      const owner = row.tet ? homeHost() : hostFor(ref.environmentId);
+      const allowed = () => available(owner) && (row.tet ? homeHost() === owner && catalog?.available :
+        hostFor(ref.environmentId) === owner && owner.threads.has(ref.threadId) &&
+        !tetSpace(owner, ref.threadId) && spaceOf(ref) === spaceId);
+      if (!allowed()) return unavailable();
+      // Open the draft, including a recently closed tab, never an archived search hit.
+      await row.open();
+      if (!windows.has(win) || !allowed()) return unavailable();
+      const panel = panels.get(win);
+      if (row.tet) {
+        if (panelViews.get(panel.browser)?.originRef) mountTet(win, panel.browser, spaceId);
+      } else {
+        tab = openTabFor(win, owner, ref.threadId);
+        if (!tab) return unavailable();
+      }
+      const view = tab ? viewFor(tab) : panelViews.get(panel.browser);
+      if (ownerOf(view) !== owner || spaceOf(view) !== spaceId || view.sending || view.sealedPending) return unavailable();
+      addToDraft(tab, view, quote, source);
+      if (row.tet && beside) panel.pin(true);
+    }
+    if (beside && tab && tab !== pageTab && win.gBrowser.selectedTab === tab &&
+        browser.browsingContext?.currentWindowGlobal === current &&
+        [pageTab, tab].every(t => t.isConnected && !t.hidden && !t.splitView && !t.pinned)) {
+      win.gZenViewSplitter.splitTabs([pageTab, tab], undefined, 1);
+    }
+  });
+}
+
+function addSelectionAction(win, pick) {
   const { document } = win;
   const menu = document.getElementById("contentAreaContextMenu");
   const item = document.createXULElement("menuitem");
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
+  const ask = pl ? "Zapytaj o zaznaczenie" : "Ask about selection";
   item.id = "context-nostreka";
-  item.setAttribute("label", "Ask about selection");
+  item.setAttribute("label", ask);
   menu.insertBefore(item, document.getElementById("context-searchselect"));
   menu.addEventListener("popupshowing", (event) => {
     if (event.target === menu) {
@@ -1532,12 +1595,13 @@ function addSelectionAction(win) {
       const selected = win.gContextMenu?.isTextSelected;
       item.hidden = view?.attachmentId
         ? !result
-        : !defaultHost()?.ready || !selected || win.gContextMenu.onPassword;
+        : !pick || !selected || win.gContextMenu.onPassword ||
+          !(allHosts().some(canDraft) || (catalog?.available && canDraft(homeHost())));
       item.setAttribute(
         "label",
         result
           ? (selected ? "Discuss selection in version " : "Discuss version ") + result.version
-          : "Ask about selection"
+          : ask
       );
     }
   });
@@ -1553,11 +1617,7 @@ function addSelectionAction(win) {
     if (!quote || context.onPassword) {
       return;
     }
-    const url = new URL(context.browser.currentURI.spec);
-    const source = ["http:", "https:"].includes(url.protocol)
-      ? url.origin + url.pathname
-      : undefined;
-    openDraft(win, "", { quote, source }).catch(unavailable);
+    pickSelection(win, pick, context.browser, quote);
   });
 }
 
@@ -1692,7 +1752,7 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    installConversations(win, {
+    const pick = installConversations(win, {
       locale: /^pl\b/i.test(Services.locale.requestedLocale)
         ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0],
       space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
@@ -1732,7 +1792,7 @@ export function initWindow(win) {
       const tab = win.gBrowser.selectedTab;
       if (viewFor(tab)) restore(tab);
     });
-    addSelectionAction(win);
+    addSelectionAction(win, pick);
     addDraftShortcuts(win);
   });
 }

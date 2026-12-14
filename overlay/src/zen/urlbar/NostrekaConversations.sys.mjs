@@ -118,6 +118,10 @@ const styles = `
 #nostreka-recent .sheet-top button { padding: 6px; min-height: 30px; color: var(--dim); }
 #nostreka-recent .sheet-top button:hover { color: var(--ink); background: color-mix(in srgb, currentColor 7%, transparent); }
 #nostreka-recent button.compose { background: var(--tint); color: var(--blue); padding-inline: 10px; font-weight: 560; }
+#nostreka-recent .selection:not([hidden]) { display: grid; gap: 12px; color: var(--dim); }
+#nostreka-recent .selection bdi { border-inline-start: 3px solid var(--blue); padding-inline-start: 10px; }
+#nostreka-recent .selection label { display: flex; align-items: center; gap: 7px; cursor: pointer; color: var(--ink); }
+#nostreka-recent .selection input { appearance: auto; flex: none; accent-color: var(--blue); }
 #nostreka-recent .sheet-query {
   color: var(--dim); background: var(--pale); padding: 0 11px; height: 41px;
   border: 1px solid var(--line); margin-right: 5px; border-radius: 11px;
@@ -260,22 +264,31 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
   input.setAttribute("aria-label", input.placeholder);
   const select = element("select");
   select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
-  const header = element("div", "sheet-header", element("h1", "", title), select,
-    button("compose", "plus", compose, () => start(select.value), true),
+  const heading = element("h1", "", title);
+  const newThread = button("compose", "plus", compose, () => picking ? choose() : start(select.value), true);
+  const header = element("div", "sheet-header", heading, select, newThread,
     button("", "close", pl ? "Zamknij" : "Close", () => hide()));
-  const top = element("div", "sheet-top", header, element("label", "sheet-query", icon("search"), input));
+  const excerpt = element("bdi", "clip");
+  const beside = element("input");
+  beside.type = "checkbox";
+  const selection = element("div", "selection", excerpt,
+    element("label", "", beside, pl ? "Otwórz obok strony" : "Open beside the page"));
+  selection.hidden = true;
+  const top = element("div", "sheet-top", header, selection, element("label", "sheet-query", icon("search"), input));
   const list = element("div", "sheet-rows");
   const announcement = element("div", "announcement");
   announcement.setAttribute("role", "status");
   const sheet = element("section", "sheet", top, list, announcement);
   sheet.setAttribute("role", "dialog");
-  sheet.setAttribute("aria-label", title);
+  heading.id = "nostreka-recent-title";
+  sheet.setAttribute("aria-labelledby", heading.id);
   const shade = element("div", "", sheet);
   shade.id = "nostreka-recent";
   shade.hidden = true;
   area.append(shade);
   toggle.setAttribute("aria-controls", shade.id);
   toggle.setAttribute("aria-expanded", "false");
+  let picking;
   let generation = 0, timer, update, results, index, active, limit;
   let previous, byThread;
 
@@ -286,6 +299,11 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
     win.clearTimeout(update);
     update = null;
     shade.hidden = true;
+    picking = undefined;
+    selection.hidden = true;
+    excerpt.textContent = "";
+    newThread.hidden = false;
+    heading.textContent = title;
     toggle.setAttribute("aria-expanded", "false");
     input.value = "";
     list.replaceChildren();
@@ -320,7 +338,12 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
     }
     select.hidden = choices.length < 2;
     if (choices.some(s => s.id === id)) select.value = id;
-    index = entries(select.value).sort((a, b) => b.time - a.time);
+    index = entries(select.value);
+    if (picking) index = index.filter(row => row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
+    index.sort((a, b) => {
+      if (picking && a.tet !== b.tet) return a.tet ? -1 : 1;
+      return b.time - a.time;
+    });
     const current = new Map();
     for (const row of index) {
       for (const ref of row.refs) current.set(keyOf(ref), row);
@@ -407,7 +430,7 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
       }
       const [group, time] = hit ? [pl ? "Wiadomości" : "Messages", ""] :
         query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
-      if (day !== group) items.append(element("h2", "", day = group));
+      if (!(picking && row.tet) && day !== group) items.append(element("h2", "", day = group));
       const name = row.tet ? "Tet" : hit?.title || row.title || compose;
       const heading = element("span", "sheet-title clip");
       highlight(heading, name, query);
@@ -430,6 +453,7 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
       b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
       b.onclick = async () => {
         if (!list.contains(b)) return;
+        if (picking) return choose(row);
         hide(false);
         try { await row.open(hit?.ref); } catch { onError(); }
       };
@@ -503,4 +527,22 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
       if (!shade.hidden) refresh(select.value, true);
     }, 140);
   });
+
+  function choose(row) {
+    const pick = picking;
+    const id = select.value;
+    hide(false);
+    pick(id, row, beside.checked).catch(onError);
+  }
+
+  return (quote, canCreate, pick) => {
+    hide(false);
+    picking = pick;
+    heading.textContent = pl ? "Dodaj do szkicu" : "Add to draft";
+    newThread.hidden = !canCreate;
+    excerpt.textContent = quote.slice(0, 240);
+    beside.checked = true;
+    selection.hidden = false;
+    show();
+  };
 }

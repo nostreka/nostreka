@@ -86,12 +86,15 @@ export function contactGrant(tet) {
       }
       case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
       case "stopTet": return call({ targetRunId: params.targetRunId });
+      case "cancelQueuedTet": return call({ targetRunId: params.targetRunId, messageId: params.messageId });
       case "sendTet": {
         const { text, quote, source, preview, files, commandId, targetRunId, queue } = params;
+        const reply = params.reply && typeof params.reply === "object"
+          ? { messageId: params.reply.messageId, text: params.reply.text } : params.reply;
         if (params.askMemory || params.visibleThreads?.length) return denied;
         const selected = origin && await archive(origin);
         if (origin && !selected) return denied;
-        return call({ text, quote, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
+        return call({ text, quote, reply, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
       }
       default: return denied;
     }

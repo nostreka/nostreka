@@ -6,6 +6,7 @@ import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { CopyText, openReference, Record, Tool } from "./controls.jsx";
 import { Markdown } from "./markdown.jsx";
+import { ReplyQuote } from "./replies.jsx";
 import { Attachment, fileKey, InlinePage } from "./artifacts.jsx";
 
 function Timestamp({ time }) {
@@ -71,7 +72,8 @@ function MessageBody({ message, flags, links, group }) {
       {group && <strong className="speaker">{message.author}{message.ambiguousAuthor && " · Author uncertain"}</strong>}
       {historical && message.replyTo?.messageId &&
         <Record identity={JSON.stringify(message.replyTo)} render={() => originalReply(message)} />}
-      {quote && <blockquote>{quote}</blockquote>}
+      {message.reply && !historical && <ReplyQuote reply={message.reply} jump={links.jump} />}
+      {(quote || message.quoteSource) && <blockquote>{[quote, message.quoteSource].filter(Boolean).join("\n")}</blockquote>}
       {point && active && <button className="feedback" onClick={e => run(e.currentTarget, () => links.openPoint(point))}>
         <MapPin /><span className="truncate">{point.label}</span> ({point.x}, {point.y})
       </button>}
@@ -87,7 +89,19 @@ function MessageBody({ message, flags, links, group }) {
       </>}
       {citations?.map((hit, i) => <Record key={i} identity={JSON.stringify(hit)} render={() => result(hit)} />)}
     </div>
-    {writable && message.failed && (text || files?.length > 0) &&
+    {message.queuedRunId && <div className="queue-actions row wrap">
+      <small>{t("Queued", "W kolejce")}</small>
+      {writable && <>
+        <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
+          {t("Withdraw and edit", "Wycofaj i edytuj")}
+        </button>
+        <button onClick={e => run(e.currentTarget, () => links.restore(message, true))}>
+          {t("Withdraw", "Wycofaj")}
+        </button>
+      </>}
+    </div>}
+    {message.withdrawn && <small>{t("Withdrawn", "Wycofano")}</small>}
+    {writable && (message.withdrawn || message.failed) && (text || files?.length > 0 || message.reply || quote || message.quoteSource) &&
       <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
         {t("Restore to draft", "Przywróć do szkicu")}
       </button>}
@@ -115,7 +129,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const group = message.historical && flags.recordKind === "group-chat";
   const peer = message.agent && !message.historical;
   const kind = flags.isDocument ? "document-part" : group ? "participant" : peer ? "peer" : message.role;
-  return <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}>
+  return <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}
+    data-reply={!message.historical && !message.queuedRunId && !message.withdrawn &&
+      message.ref?.threadId === flags.threadId ? "" : undefined}>
     {peer && <AgentHeader message={message} expanded={expanded} toggleAgent={() => setExpanded(!expanded)} />}
     {(!peer || expanded) && <MessageBody message={message} flags={flags} links={links} group={group} />}
   </article>;

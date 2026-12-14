@@ -6,6 +6,7 @@
 @import "./models.css";
 @import "./artifacts.css";
 @import "./work.css";
+@import "./replies.css";
 
 :root {
   color-scheme: light dark;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, CornerUpRight, FileText, ListPlus, MapPin, Plus, X } from "lucide-react";
+import { AppWindow, ChevronLeft, ChevronRight, CornerUpRight, FileText, ListPlus, MapPin, Plus, Trash2, X } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -12,10 +12,11 @@ import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrou
 import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileLabel } from "./content.js";
-import { report, request, t } from "./ui.js";
+import { notice, report, request, t } from "./ui.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
+import { ReplyQuote } from "./replies.jsx";
 
 // T3 Code's ComposerPromptEditorTiptap dispatch middleware (MIT, see seszat/T3-LICENSE).
 const grouping = Extension.create({
@@ -65,7 +66,9 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
         const bypass = performance.now() < pasteAsText.current;
         pasteAsText.current = 0;
         const transfer = splitTransferredFiles(data);
-        if (!bypass && transfer.files.length) {
+        if (!bypass && transfer.unreadyImages) {
+          report(new Error(t("Wait for all images to load and paste again.", "Poczekaj na załadowanie zdjęć i wklej ponownie.")));
+        } else if (!bypass && transfer.files.length) {
           add(transfer.files);
         } else if (transfer.unreadyImages && !text) {
           report(new Error("The image is still loading. Paste it again in a moment."));
@@ -135,7 +138,40 @@ function fileError(files, web) {
   if (files.some(f => f.missing)) return "Remove unavailable attachments and choose them again.";
 }
 
-export function Composer({ ref, state, details, sent, preview, onPoint }) {
+function DraftPreview({ images, index, select, remove }) {
+  const dialog = useRef(null);
+  const file = images[index];
+  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  function move(delta) {
+    select(images[(index + delta + images.length) % images.length].id);
+  }
+  return <dialog className="draft-preview" ref={dialog} aria-label={file.name} onClose={() => select(null)}
+    onKeyDown={event => {
+      if (event.key === "ArrowLeft") move(-1);
+      if (event.key === "ArrowRight") move(1);
+    }}>
+    <div className="row">
+      <strong className="grow truncate" dir="auto">{file.name}</strong>
+      <Tool icon={X} label={t("Close preview", "Zamknij podgląd")} action={() => dialog.current.close()} />
+    </div>
+    <Thumbnail key={file.id} file={file} draft />
+    <div className="row">
+      {images.length > 1 && <>
+        <Tool icon={ChevronLeft} label={t("Previous image", "Poprzednie zdjęcie")} action={() => move(-1)} />
+        <span aria-live="polite">{index + 1} / {images.length}</span>
+        <Tool icon={ChevronRight} label={t("Next image", "Następne zdjęcie")} action={() => move(1)} />
+      </>}
+      <span className="grow" />
+      <button className="danger" onClick={() => {
+        if (images.length > 1) move(1);
+        else dialog.current.close();
+        remove(file);
+      }}><Trash2 />{t("Remove", "Usuń")}</button>
+    </div>
+  </dialog>;
+}
+
+export function Composer({ ref, state, details, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const row = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
@@ -146,7 +182,10 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const [choosing, setChoosing] = useState(false);
   const [adding, setAdding] = useState(0);
   const [error, setError] = useState("");
+  const [previewId, setPreviewId] = useState(null);
   const files = draft.files || [];
+  const images = previewId ? files.filter(f => imageType(f.mime) && !f.missing) : [];
+  const index = images.findIndex(f => f.id === previewId);
   const web = state.platform === "web";
   const tet = state.mode === "tet";
   const busy = state.running || state.requests.length > 0;
@@ -155,7 +194,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const blocked = state.offline || sending || state.readOnly;
   const unavailable = state.modelRequired && !state.currentModel?.available;
   const disabled = blocked || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
-  const hasContext = !!(draft.quote || files.length || (draft.source && include));
+  const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
   const focus = useCallback(() => prompt.current?.focus(), []);
@@ -177,6 +216,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
     change(patch);
     focus();
   }
+  function removeFile(file) {
+    change({ files: files.filter(f => f.id !== file.id) });
+  }
   async function add(incoming) {
     if (blocked) return setError("Reconnect before attaching files.");
     const warning = fileError([...files, ...incoming], web);
@@ -190,21 +232,46 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
-  async function restore({ text, files: attachments = [] }) {
+  async function restore(message, withdrawOnly = false) {
+    const { id, queuedRunId, text, files: attachments = [], reply, quote, quoteSource, point } = message;
     if (blocked || adding || submitting.current) return;
     const occupied = t("Clear the current draft first.", "Najpierw wyczyść bieżący szkic.");
-    if (draft.text || files.length || draft.quote || draft.source || draft.point) return setError(occupied);
+    if (!withdrawOnly && (draft.text || files.length || draft.reply || draft.quote || draft.source || draft.point))
+      return setError(occupied);
     setAdding(n => n + 1);
     try {
       const incoming = [];
-      for (const { ref } of attachments) {
+      // Fetch everything before cancelling. An unreadable file leaves the queue intact.
+      for (const { ref } of withdrawOnly ? [] : attachments) {
         const file = await request("previewFile", { ref });
         incoming.push(new File([Uint8Array.fromBase64(file.base64)], file.name, { type: file.mime }));
       }
       const warning = fileError(incoming, web);
       if (warning) return setError(warning);
-      // The user may have started a draft while the files were downloading.
-      if (!await request("attachFiles", { files: incoming, restoreText: text ?? "" })) return setError(occupied);
+      if (queuedRunId) {
+        try {
+          await request("cancelQueued", { targetRunId: queuedRunId, messageId: id });
+        } catch (reason) {
+          if (reason.name === "AbortError") throw reason;
+          return setError(t("Withdrawal not confirmed. Check the conversation before sending again.",
+            "Brak potwierdzenia wycofania. Sprawdź rozmowę przed ponownym wysłaniem."));
+        }
+        if (withdrawOnly) return notice(t("Message withdrawn.", "Wiadomość wycofana."));
+      }
+      // A newer draft wins even when it arrived during the cancellation.
+      const restore = { text: text ?? "", reply, quote, source: quoteSource, point };
+      let restored;
+      try {
+        restored = await request("attachFiles", { files: incoming, restore });
+      } catch (reason) {
+        if (!queuedRunId || reason.name === "AbortError") throw reason;
+        return setError(t("Message withdrawn. Couldn’t restore the draft. Try restoring it from the conversation.",
+          "Wiadomość wycofana. Nie udało się odtworzyć szkicu. Spróbuj przywrócić go z rozmowy."));
+      }
+      if (!restored) return setError(queuedRunId ?
+        t("Withdrawn. Your current draft was kept.", "Wycofano. Bieżący szkic pozostał bez zmian.") : occupied);
+      if (queuedRunId) notice(t("Message withdrawn. Send it again after editing.",
+        "Wiadomość wycofana. Po edycji wyślij ją ponownie."));
       requestAnimationFrame(focus);
     } finally { setAdding(n => n - 1); }
   }
@@ -232,10 +299,16 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
 
   useImperativeHandle(ref, () => ({
     currentDraft: () => draft, replace, add, restore, focus,
+    reply(reply) {
+      if (submitting.current) return;
+      if (draft.reply) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
+      change({ reply });
+      focus();
+    },
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;
-  const suggestion = !busy && !disabled && !draft.text && !files.length && !draft.quote && !draft.source && !point
+  const suggestion = !busy && !disabled && !draft.text && !hasContext && !draft.source && !point
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   // Measure the collapsed row even when the editor spans the full width.
@@ -258,10 +331,14 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   return <section className="composer" aria-label="Message composer">
     <div className="compose-row" ref={row}>
       <div className="context stack" inert={sending}>
-        {draft.quote && <div className="row"><blockquote className="grow">{draft.quote}</blockquote>
-          <Tool icon={X} label="Remove selection" action={() => remove({ quote: undefined, source: undefined })} /></div>}
+        {draft.reply && <div className="row">
+          <ReplyQuote reply={draft.reply} jump={jump} />
+          <Tool icon={X} label={t("Remove quote", "Usuń cytat")} action={() => remove({ reply: undefined })} />
+        </div>}
+        {(draft.quote || draft.source) && <div className="row"><blockquote className="grow">{draft.quote || draft.source}</blockquote>
+          <Tool icon={X} label={t("Remove selection", "Usuń zaznaczenie")} action={() => remove({ quote: undefined, source: undefined })} /></div>}
         {draft.source && <label className="row"><input type="checkbox" checked={include}
-          onChange={event => setInclude(event.target.checked)} />Include {draft.source}</label>}
+          onChange={event => setInclude(event.target.checked)} />{t("Include ", "Dołącz ")}{draft.source}</label>}
         {point && <div className="row point">
           <button onClick={() => preview(point.ref)}><MapPin />
             <span className="truncate">{point.label}</span> ({point.x}, {point.y})</button>
@@ -269,10 +346,11 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
         </div>}
         {files.length > 0 && <div className="draft-files row wrap">
           {files.map(file => <div key={file.id} className={"draft-file row" + (file.missing ? " warning" : "")} title={fileLabel(file)}>
-            {imageType(file.mime) && !file.missing ? <Thumbnail file={file} draft /> :
+            {imageType(file.mime) && !file.missing ? <button className="preview-draft" onClick={() => setPreviewId(file.id)}
+              aria-label={t("Preview ", "Podgląd ") + file.name}><Thumbnail file={file} draft /></button> :
               <><FileText /><span className="grow truncate">{fileLabel(file)}</span></>}
             <Tool icon={X} label={t("Remove ", "Usuń ") + file.name}
-              action={() => remove({ files: files.filter(f => f.id !== file.id) })} />
+              action={() => { removeFile(file); focus(); }} />
           </div>)}
         </div>}
       </div>
@@ -301,7 +379,8 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
           <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
         </Tool>}
       </div>
-      {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
+      {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || t("Preparing…", "Przygotowuję…")}</p>}
     </div>
+    {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}
   </section>;
 }

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
-import { readAttachment, outgoing, validPoint } from "./transcript.mjs";
+import { readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { follow } from "./thread.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
@@ -501,6 +501,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (v.sending || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
     const text = asking ? input.question : input.text ?? "";
     const { source, quote, files = [], targetRunId } = input;
+    const reply = replySelection(input.reply);
+    if (input.reply != null && (!v.ref || !reply)) fail(400, "Select a message to reply to.");
     const steering = targetRunId !== undefined;
     const queue = input.queue === true;
     if (queue && (steering || asking || !v.ref)) fail(409, "Cannot queue this message.");
@@ -511,7 +513,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     }
     checkTarget();
     const preview = feedback(v, input.point);
-    if (typeof text !== "string" || !(text.trim() || quote || source || files.length)) fail(400, "Write a message first.");
+    if (typeof text !== "string" || !(text.trim() || quote || reply || source || files.length)) fail(400, "Write a message first.");
     const spaceId = currentSpace(v);
     const contact = v.mode === "tet";
     if (v.contactOnly && view.offline) fail(503, "Tet is offline. Your draft is still here.");
@@ -519,12 +521,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const currentHome = home;
     const archive = v.originRef?.source === "chatgpt";
     const modelSelection = steering ? undefined : choiceFor(v, host).selection;
-    const fingerprint = hash({ text, quote, source, preview, files, spaceId, asking, modelSelection, targetRunId, queue });
+    const fingerprint = hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, targetRunId, queue });
     const pending = v.pending?.fingerprint === fingerprint ? v.pending :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice };
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...((asking || contact) ? [access.signal] : [])]);
-    const special = !steering && !queue && !files.length && !quote && !source && !preview && !asking && reactions.has(text.trim());
+    const special = !steering && !queue && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
@@ -566,13 +568,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       let ref;
       if (contact || archive) {
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
-          text, quote, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
+          text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
         }, signal);
         ref = result.ref;
       } else {
         ref = pending.ref;
         const context = [];
+        if (reply) context.push(["selection", "Reply", reply]);
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (preview) context.push(["selection", "Preview feedback", preview]);
         if (asking || attachments.length) {
@@ -692,6 +695,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         return choice;
       }
       case "send": case "askMemory": return deliver(v, params, method === "askMemory");
+      case "focusMessage": {
+        const { messageId } = params;
+        if (!v.ref || !v.stream || typeof messageId !== "string" || !messageId)
+          fail(404, "Message unavailable.");
+        if (v.live.messages.some(row => row.id === messageId && same(row.ref, v.ref))) {
+          v.focusId = messageId;
+          push(v);
+        } else {
+          v.stream.focus(messageId);
+        }
+        return;
+      }
+      case "cancelQueued": {
+        const { targetRunId, messageId } = params;
+        const message = v.live.messages.find(row => row.id === messageId);
+        if (!v.ref || readOnly(v) || v.live.archived || !targetRunId ||
+            message?.queuedRunId !== targetRunId || !same(message.ref, v.ref))
+          fail(409, "This message is no longer queued.");
+        if (v.contactOnly) return action("cancelQueuedTet", { targetRunId, messageId });
+        await thread().cancelQueuedRun(v.ref.threadId, targetRunId);
+        return;
+      }
       case "stop":
         if (v.pendingRun) return v.pendingRun.abort();
         if (v.contactOnly) {

@@ -94,7 +94,7 @@ export function follow(host, threadId, focusId, update) {
       latest = null;
       const projection = await expandTranscript(client, state.projection);
       if (signal.aborted || !host.ready) return;
-      const mapped = transcript(projection, environmentId);
+      const mapped = transcript(projection, environmentId, host.person?.subject);
       if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
       const located = focus && mapped.messages.some(message =>
         message.id === focus && message.ref.threadId === threadId);

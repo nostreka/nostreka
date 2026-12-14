@@ -3,6 +3,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+if [[ -n ${MOZ_BUILD_DATE-} && ! $MOZ_BUILD_DATE =~ ^[0-9]{14}$ ]]; then
+  echo "Use a UTC build ID (YYYYMMDDhhmmss) for MOZ_BUILD_DATE." >&2
+  exit 1
+fi
 case "${1-}" in
   ""|--prepare) ;;
   *) echo "Usage: ./build.sh [--prepare]" >&2; exit 2 ;;
@@ -60,10 +64,15 @@ docker build -t nostreka-build:local - < Dockerfile
 browser_revision=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
 docker run --rm --init --user "$(id -u):$(id -g)" \
   "${update_args[@]}" \
+  -e MOZ_BUILD_DATE \
   -e NOSTREKA_REVISION="$browser_revision" \
   -e MOZBUILD_STATE_PATH="/home/dev/.mozbuild-$revision" \
   -v "$zen:/src" -v "$PWD/build/home:/home/dev" \
   -v "$PWD/build-linux.sh:/build-linux.sh:ro" \
   nostreka-build:local bash /build-linux.sh
 
-echo "Run $zen/engine/obj-nostreka/dist/nostreka/nostreka"
+image="$zen/engine/obj-nostreka/dist/nostreka"
+if [[ -n ${NOSTREKA_UPDATE_HOST-} ]]; then
+  NOSTREKA_REVISION="$browser_revision" python3 -B updates/check-build.py "$image" "$NOSTREKA_UPDATE_CERT"
+fi
+echo "Run $image/nostreka"

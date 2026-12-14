@@ -31,4 +31,14 @@ cd "build/zen-$(cat zen.rev)/engine"
 ./mach package
 ```
 
-Automatic updates are off by default. To enable them, configure [signed browser updates](updates/README.md) and use the full build script. The application has no Developer ID signature or notarization. See [distribution requirements](BUILDING.md#distribution) before sharing binaries.
+## Release signing
+
+Default builds use an ad hoc signature and disable updates. For a release, configure [signed browser updates](updates/README.md) before the full build. Use a trusted Mac packaging job with Xcode’s command line tools. Supply these additional inputs only to `./package.sh --release`.
+
+- `NOSTREKA_MAC_IDENTITY` selects a valid Developer ID Application certificate by full identity name or SHA-1 fingerprint. The job must already have access to its signing key.
+- `NOSTREKA_NOTARY_PROFILE` names the existing `notarytool` keychain profile.
+- `NOSTREKA_MAC_KEYCHAIN` optionally gives the absolute path to the unlocked keychain containing both. Otherwise the system keychain search list and default notary keychain apply.
+
+Packaging signs nested Mach-O files, frameworks and helpers before the application, with hardened runtime and secure timestamps. It uses Firefox’s production entitlements without Mozilla’s application identifier or restricted passkey entitlement. The client’s Node executable needs JIT. Packaging submits the app to Apple, staples and validates the ticket, and checks Gatekeeper. The disk image and complete MAR use that same stapled app. The disk image also gets its own signature, notarization and Gatekeeper check.
+
+See [distribution requirements](BUILDING.md#distribution) before sharing binaries.

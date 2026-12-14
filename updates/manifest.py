@@ -1,58 +1,102 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Write the signed full update next to its channel manifest, without publishing it."""
+"""Check a signed complete update against the installer image and write its feed."""
 
 import configparser
+from datetime import datetime
 import hashlib
+import lzma
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
-from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 
-def write_update(image, resources, target, archive, out):
+def update_settings(resources, target):
     config = configparser.ConfigParser(interpolation=None)
     config.read(resources / "application.ini")
     version = config["App"]["Version"]
     build = config["App"]["BuildID"]
-    url = config["AppUpdate"]["URL"].replace("%BUILD_TARGET%", target)
-    url = url.replace("%CHANNEL%", "nostreka")
-    path = Path("updates", "browser", target, "nostreka")
-    location = urlsplit(url)
-    if (
-        location.scheme != "https"
-        or not location.hostname
-        or location.hostname == "updates.invalid"
-        or location.path != f"/{path}/update.xml"
-        or not re.fullmatch(r"[0-9]{14}", build)
-    ):
-        raise SystemExit("Invalid Nostreka update endpoint or build ID")
+    if not re.fullmatch(r"[0-9a-z.]+", version) or not re.fullmatch(r"[0-9]{14}", build):
+        raise SystemExit("Invalid browser version or build ID")
+    datetime.strptime(build, "%Y%m%d%H%M%S")
+    if os.getenv("MOZ_BUILD_DATE", build) != build:
+        raise SystemExit("Browser build ID differs from MOZ_BUILD_DATE")
+    if os.getenv("NOSTREKA_REVISION") and config["App"]["SourceStamp"] != os.environ["NOSTREKA_REVISION"]:
+        raise SystemExit("Browser source stamp differs from NOSTREKA_REVISION")
 
-    listing = subprocess.check_output([os.environ["MAR"], "-t", archive], text=True)
-    entries = {line.split("\t", 2)[2] for line in listing.splitlines()[1:]}
+    url = config["AppUpdate"]["URL"]
+    host = os.getenv("NOSTREKA_UPDATE_HOST", urlsplit(url).netloc)
+    if url != f"https://{host}/updates/browser/%BUILD_TARGET%/%CHANNEL%/update.xml":
+        raise SystemExit("Rebuild the browser with the intended update host")
+    directory = f"https://{host}/updates/browser/{target}/nostreka"
+    base = os.getenv("NOSTREKA_MAR_BASE_URL", directory)
+    for origin in (f"https://{host}", base):
+        location = urlsplit(origin)
+        if (
+            not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._~+-]+)*/?", origin)
+            or "/" in host or location.port == 0
+            or location.hostname.rstrip(".") in ("", "updates.invalid")
+            or any(part in (".", "..") for part in location.path.split("/"))
+        ):
+            raise SystemExit("Expected an HTTPS origin or asset directory without credentials, query or fragment")
+    return version, build, config["Gecko"]["MaxVersion"], base
+
+
+def verify_contents(image, archive):
+    mar = os.environ["MAR"]
+    listing = subprocess.check_output([mar, "-t", archive], text=True)
+    entries = [line.split("\t", 2)[2] for line in listing.splitlines()[1:]]
     expected = set()
-    for path_in_image in image.rglob("*"):
-        if path_in_image.is_symlink():
-            raise SystemExit(f"The updater cannot recreate a symlink: {path_in_image}")
-        if path_in_image.is_file():
-            expected.add(str(path_in_image.relative_to(image)))
-    if entries != expected | {"updatev3.manifest"}:
+    for path in image.rglob("*"):
+        if path.is_symlink():
+            raise SystemExit(f"The updater cannot recreate a symlink: {path}")
+        if path.is_file():
+            expected.add(str(path.relative_to(image)))
+    if sorted(entries) != sorted([*expected, "updatev3.manifest"]):
         raise SystemExit("The signed MAR does not contain the complete installation")
 
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        subprocess.run([mar, "-C", tmp, "-x", archive.resolve()], check=True)
+        with lzma.open(Path(tmp, "updatev3.manifest"), "rt", encoding="utf-8") as stream:
+            instructions = stream.read().splitlines()
+        additions = [line.split('"')[-2] for line in instructions if line.startswith("add")]
+        if instructions[0] != 'type "complete"' or sorted(additions) != sorted(expected):
+            raise SystemExit("Incomplete MAR installation instructions")
+        for name in expected:
+            source, packed = image / name, Path(tmp, name)
+            if os.access(source, os.X_OK) != os.access(packed, os.X_OK):
+                raise SystemExit(f"MAR executable mode mismatch: {name}")
+            with source.open("rb") as original, lzma.open(packed) as payload:
+                for chunk in iter(lambda: original.read(1024 * 1024), b""):
+                    if payload.read(len(chunk)) != chunk:
+                        raise SystemExit(f"MAR content mismatch: {name}")
+                if payload.read(1):
+                    raise SystemExit(f"Extra data in MAR entry: {name}")
+
+
+def write_update(image, resources, target, archive, out):
+    version, build, gecko, base = update_settings(resources, target)
+    platform = {"Linux_x86_64-gcc3": "linux-x64", "Darwin_aarch64-gcc3": "darwin-arm64"}[target]
+    path = Path("updates", "browser", target, "nostreka")
+    verify_contents(image, archive)
     digest = hashlib.sha512()
+    checksum = hashlib.sha256()
     with archive.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
-    filename = f"nostreka-{version}-{build}-{digest.hexdigest()[:12]}.mar"
+            checksum.update(chunk)
+    filename = f"nostreka-{version}-{build}-{platform}-{digest.hexdigest()[:12]}.mar"
     root = ET.Element("updates")
     update = ET.SubElement(
         root, "update", type="minor", appVersion=version, displayVersion=version,
-        platformVersion=config["Gecko"]["MaxVersion"], buildID=build,
+        platformVersion=gecko, buildID=build,
     )
     ET.SubElement(
-        update, "patch", type="complete", URL=urljoin(url, filename),
+        update, "patch", type="complete", URL=f"{base.rstrip('/')}/{filename}",
         hashFunction="sha512", hashValue=digest.hexdigest(), size=str(archive.stat().st_size),
     )
     manifest = archive.with_name("update.xml")
@@ -61,6 +105,7 @@ def write_update(image, resources, target, archive, out):
     destination = out / path
     destination.mkdir(parents=True, exist_ok=True)
     archive.replace(destination / filename)
+    (destination / (filename + ".sha256")).write_text(f"{checksum.hexdigest()}  {filename}\n")
     manifest.replace(destination / "update.xml")
     print(f"Built {destination / filename} and update.xml")
 

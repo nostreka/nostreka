@@ -5,8 +5,8 @@
 pref("startup.homepage_override_url", "");
 pref("startup.homepage_welcome_url", "");
 pref("startup.homepage_welcome_url.additional", "");
-pref("app.update.url.manual", "https://github.com/i-kacba/nostreka");
-pref("app.update.url.details", "https://github.com/i-kacba/nostreka/releases");
+pref("app.update.url.manual", "https://github.com/nostreka/nostreka");
+pref("app.update.url.details", "https://github.com/nostreka/nostreka/releases");
 
 // Nostreka opens its own new-tab field on first launch.
 pref("zen.welcome-screen.seen", true);

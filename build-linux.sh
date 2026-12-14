@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
+if [[ $(uname -sm) != "Linux x86_64" ]]; then
+  echo "Run this build on Linux x86-64." >&2
+  exit 1
+fi
 
 export SURFER_PLATFORM=linux SURFER_COMPAT=x86_64 MACH_TELEMETRY_DISABLE=1
 # Surfer records the unpacked Firefox sources in a local, generated repository.

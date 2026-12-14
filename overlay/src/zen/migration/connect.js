@@ -7,7 +7,6 @@ const { sync, statusTopic } = ChromeUtils.importESModule("resource:///modules/No
 const get = id => document.getElementById(id);
 const collections = { bookmarks: "Bookmarks", history: "Browsing history" };
 const serviceNames = { host: "Conversations and agents", tet: "Tet", tools: "Allow Tet to run tasks here" };
-const webAccess = "Conversations and Tet";
 
 function element(tag, value) {
   const item = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
@@ -223,12 +222,6 @@ window.addEventListener("DOMContentLoaded", () => {
     for (const host of device.operator ? [device] : trusted) {
       const services = host.services || [];
       const name = device.operator ? host.name : deviceName(host.id);
-      if (device.web) {
-        if (services.includes("host") && services.includes("tet")) {
-          result.push({ host: host.id, service: "host", label: webAccess, name });
-        }
-        continue;
-      }
       for (const service of ["host", "tet"]) {
         if (services.includes(service)) {
           result.push({ host: host.id, service, label: serviceNames[service], name });
@@ -271,7 +264,12 @@ window.addEventListener("DOMContentLoaded", () => {
       message("approveStatus", "");
       message("matchPhrase", next?.phrase || "");
       get("offers").replaceChildren();
+      const homes = [];
       for (const choice of choices) {
+        if (next.web && choice.service === "tet") {
+          homes.push(option(choice.name, choice.host));
+          continue;
+        }
         const label = element("label");
         label.className = "choice";
         const input = element("input");
@@ -280,6 +278,8 @@ window.addEventListener("DOMContentLoaded", () => {
         label.append(input, choice.label + " · ", element("bdi", choice.name));
         get("offers").append(label);
       }
+      get("webTet").replaceChildren(option("No access to Tet", ""), ...homes);
+      get("webHome").hidden = !homes.length || !get("offers").childElementCount;
     }
     if (!next) return;
     const browser = !next.operator && !next.web;
@@ -287,11 +287,13 @@ window.addEventListener("DOMContentLoaded", () => {
     message("localMatch", local ? "Local pairing phrase · " + local.phrase : "");
     message("requestType", next.operator
       ? "Trust this operator to offer services. Choose what this computer can use. The operator gets no sidebar or device management access."
-      : next.web ? "Web browser · Access is limited to conversations and Tet on the same host."
+      : next.web ? "Web browser · Choose at least one host. This browser can read conversations and run agents on each selected host."
         : "Browser · Choose what this device can access. Conversation access also lets it run agents.");
     message("webOrigin", next.webOrigin ? "Check this web address · " + next.webOrigin : "");
     get("toolsHint").hidden = !choices.some(item => item.service === "tools");
-    get("noOffers").hidden = !next.web || choices.length > 0;
+    get("noOffers").hidden = !next.web || !!get("offers").childElementCount;
+    get("webTet").disabled = !next.web || !get("offers").querySelector(":checked");
+    if (get("webTet").disabled) get("webTet").value = "";
     get("permissions").hidden = !browser;
     get("includeHost").hidden = !browser || !Hosts.host.enabled || !Hosts.host.ready;
     if (get("includeHost").hidden || !get("includeHost").open) get("shareHost").checked = false;
@@ -315,6 +317,7 @@ window.addEventListener("DOMContentLoaded", () => {
   get("approve").addEventListener("click", () => {
     const selected = request;
     const checked = Array.from(get("add").querySelectorAll("input:checked"));
+    const home = get("webTet").value;
     const address = get("shareHost").checked ? get("shareOrigin").value.trim() : "";
     if (get("shareHost").checked) {
       const url = URL.parse(address);
@@ -326,13 +329,10 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     run(async () => {
       renderRequests();
-      if (!selected || selected !== request || get("approve").disabled || checked.some(box => !box.checked)) return;
-      const services = [];
-      for (const input of get("offers").querySelectorAll(":checked")) {
-        const choice = JSON.parse(input.value);
-        services.push(choice);
-        if (selected.web) services.push({ host: choice.host, service: "tet" });
-      }
+      if (!selected || selected !== request || get("approve").disabled ||
+          home !== get("webTet").value || checked.some(box => !box.checked)) return;
+      const services = Array.from(get("offers").querySelectorAll(":checked"), input => JSON.parse(input.value));
+      if (selected.web && home) services.push({ host: home, service: "tet" });
       await sync.approve(selected.id, {
         phrase: selected.phrase, trustOperator: !!selected.operator, services,
         sidebar: get("shareSidebar").checked, manager: get("manager").checked,
@@ -375,18 +375,14 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     const routes = sync.services.filter(r => device.operator
       ? r.host === device.id && r.service === "tools" : r.device === device.id);
+    const hasHost = routes.some(r => !r.pending && r.service === "host");
+    const hasTet = routes.some(r => !r.pending && r.service === "tet");
+    if (device.web && hasTet && !hasHost) {
+      panel.append(element("p", "To use Tet, grant access to the host that runs its conversations."));
+    }
     for (const route of routes) {
-      // Web grants form one pair. If a revoke was interrupted, retry the active side.
-      if (device.web) {
-        const pair = routes.filter(r => r.host === route.host);
-        if ((pair.find(r => !r.pending) || pair[0]) !== route) continue;
-      }
-      const partial = device.web && !route.pending &&
-        !routes.some(r => r.host === route.host && !r.pending && r.service !== route.service);
-      const title = partial ? "Incomplete web access · " + serviceNames[route.service] :
-        device.web ? webAccess : serviceNames[route.service];
       const peer = deviceName(device.operator ? route.device : route.host);
-      const name = `${title} · ${peer}`;
+      const name = `${serviceNames[route.service]} · ${peer}`;
       if (route.pending) row(name, "Revocation pending");
       else row(name, "Revoke", () => {
         if (window.confirm(`Revoke ${name} for ${device.name}? Independent pairings stay connected.`)) {
@@ -398,8 +394,9 @@ window.addEventListener("DOMContentLoaded", () => {
     if (device.here || device.approvedBy === sync.identity.id) {
       for (const { host, service, device: target, label, name } of offers(device)) {
         if (device.operator && service !== "tools") continue;
+        if (device.web && service === "tet" && (!hasHost || hasTet)) continue;
         const recipient = target || device.id;
-        if (routes.some(r => r.host === host && r.device === recipient && (device.web || r.service === service))) continue;
+        if (routes.some(r => r.host === host && r.device === recipient && r.service === service)) continue;
         row(`${label} · ${name}`, "Grant", () => {
           const warning = service === "tools" ? " Tet can start and manage its work on this host."
             : service === "host" ? " This allows reading conversations and running agents." : "";

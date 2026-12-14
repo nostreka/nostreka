@@ -17,6 +17,12 @@ export const statusTopic = "nostreka-connect-changed";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 
+function validWebAccess(services) {
+  return services.some(s => s.service === "host") &&
+    services.every(s => s.service === "host" || s.service === "tet") &&
+    services.filter(s => s.service === "tet").length <= 1;
+}
+
 class SidebarSync {
   #client;
   #local;
@@ -495,6 +501,7 @@ class SidebarSync {
 
   grant(id, selection) {
     return this.#run(async () => {
+      if (this.#roster.some(d => d.id === id && d.web)) await this.#members(await this.#client.status());
       const device = this.#roster.find(d => !d.pending && d.id === id);
       if (!this.canApprove || !device || (id !== this.#client.id && device.approvedBy !== this.#client.id) ||
           (selection.service === "tools" && (!device.operator || selection.device !== id))) {
@@ -502,20 +509,15 @@ class SidebarSync {
       }
       const operator = this.#roster.find(d => d.id === selection.host && d.operator && !d.pending &&
         d.approvedBy === this.#client.id);
-      const choices = device.web ? [selection, { host: selection.host, service: "tet" }] : [selection];
-      if ((device.web && selection.service !== "host") || !choices.every(s => operator?.services?.includes(s.service))) {
+      if (!operator?.services?.includes(selection.service)) {
         throw new Error("Choose an operator that offers the requested access.");
       }
-      const pair = r => r.host === selection.host && r.device === id;
-      if (device.web && this.#routes.some(pair)) throw new Error("Check existing web access.");
+      if (device.web) {
+        const active = this.#routes.filter(r => r.device === id && !r.pending);
+        if (!validWebAccess([...active, selection])) throw new Error("Check existing web access.");
+      }
       try {
-        for (const choice of choices) await this.#client.grant(device, choice);
-      } catch (error) {
-        if (device.web) {
-          const routes = (await this.#client.status()).routes.filter(r => pair(r) && !r.pending);
-          if (routes.length === 1) await this.#client.revoke(routes[0].id);
-        }
-        throw error;
+        await this.#client.grant(device, selection);
       } finally {
         await this.#members(await this.#client.status());
       }
@@ -526,13 +528,8 @@ class SidebarSync {
     return this.#run(async () => {
       const route = this.#routes.find(r => r.id === id && !r.pending);
       if (!this.canApprove || !route) throw new Error("Check this grant.");
-      const web = this.#roster.some(d => d.id === route.device && d.web);
       try {
-        for (const r of this.#routes) {
-          if (r.id === id || (web && r.host === route.host && r.device === route.device && !r.pending)) {
-            await this.#client.revoke(r.id);
-          }
-        }
+        await this.#client.revoke(id);
       } finally {
         await this.#members(await this.#client.status());
       }
@@ -552,8 +549,7 @@ class SidebarSync {
           (!trustOperator && !manager && !sidebar && !address && !services.length) ||
           (trustOperator && services.some(s => s.host !== id)) ||
           (!trustOperator && services.some(s => s.service === "tools")) ||
-          (device.web && (!services.length || services.some(s => !services.some(other =>
-            other.host === s.host && other.service === (s.service === "host" ? "tet" : "host")))))) {
+          (device.web && !validWebAccess(services))) {
         throw new Error("Choose a pending computer and what to share.");
       }
       if (trustOperator) {

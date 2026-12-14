@@ -99,8 +99,13 @@
                 </html:details>
               </html:section>
               <html:div id="offers"/>
+              <html:div id="webHome" hidden="hidden">
+                <html:label for="webTet">Tet (optional)</html:label>
+                <html:select id="webTet"/>
+                <html:p>For a separate Tet home, also choose the host that runs its conversations.</html:p>
+              </html:div>
               <html:p id="toolsHint">Choose a Tet home only if it should be able to start and manage tasks on this host.</html:p>
-              <html:p id="noOffers" hidden="hidden">A web browser needs a host offering both conversations and Tet. Link one first.</html:p>
+              <html:p id="noOffers" hidden="hidden">Link a host that offers Conversations and agents before approving a web browser.</html:p>
               <html:div class="row">
                 <html:button id="approve" type="button" class="primary" disabled="disabled">Approve</html:button>
                 <html:p id="approveStatus" role="status"/>

@@ -114,8 +114,9 @@ function Conversation({ ref, state }) {
   const [requestVisible, setRequestVisible] = useState(false);
   useLayoutEffect(() => {
     if (!requests.length) return;
-    const observer = new IntersectionObserver(([entry]) => setRequestVisible(entry.intersectionRatio >= 0.99),
-      { root: scroll.current, threshold: 0.99 });
+    // A question can be taller than the space above the mobile keyboard.
+    const observer = new IntersectionObserver(([entry]) => setRequestVisible(entry.isIntersecting),
+      { root: scroll.current });
     observer.observe(pending.current);
     return () => observer.disconnect();
   }, [requests.length]);
@@ -383,7 +384,7 @@ function Conversation({ ref, state }) {
           </div>
         </div>
         {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
-        {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
+        {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
       </div>
       {showWork && <Workspace state={state} select={showChange} />}
       {selected && <Preview file={selected} files={visuals} change={showPreview} shown={preview}

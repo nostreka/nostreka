@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<updates>
+  <update type="minor" appVersion="0.1a2" displayVersion="0.1a2" platformVersion="162.0" buildID="20261214215908">
+    <patch type="complete" URL="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.2/nostreka-0.1a2-20261214215908-darwin-arm64-1a9c22dfe80a.mar" hashFunction="sha512" hashValue="1a9c22dfe80a2b5eebba63632c5bee3130c804af3ec4fec36cb593e793ffe1d3a12bd47d7ab662536dbe95935b84777e33bf8249dd302a1a0703f737983c9198" size="137965189" />
+  </update>
+</updates>

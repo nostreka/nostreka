@@ -105,7 +105,7 @@ export function createHome(path, config, changed = () => {}) {
     }
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
-      case "contact": case "contactFile": case "stopTet": return readContact(method, space, p, signal);
+      case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
         const assignments = [];
         const refs = home.tetOnly ? [] : p.threads ?? [];

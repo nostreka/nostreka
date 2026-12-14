@@ -111,7 +111,7 @@ function listen(origin, clients, host, authorized, operator, binding, checkAcces
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         return res.end(page.replace("</head>", '<meta name="ticket" content="' + ticket + '"></head>'));
       }
-      const action = /^\/api\/(begin|session|logout|open|poll|call|close)$/.exec(req.url)?.[1];
+      const action = /^\/api\/(begin|session|logout|open|poll|call|close|search|resolve)$/.exec(req.url)?.[1];
       if (!action || req.method !== "POST") fail(404, "Not found.");
       if (req.headers.origin !== origin.origin || req.headers["content-type"] !== "application/json") {
         fail(403, "Use this host's web app.");

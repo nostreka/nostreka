@@ -4,16 +4,24 @@ import { setTimeout as delay } from "node:timers/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
+const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
+
 function summary(thread) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
-    activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage } = thread;
+    activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
+  // The compact shell omits message bodies. A visit, title edit or settlement
+  // also updates the thread, so updatedAt is not evidence of a new reply.
+  const message = time(latestVisibleMessage?.updatedAt);
+  const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, time(thread.latestRunCompletedAt));
+  const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
+    runningSubagentCount, unread: reply > time(thread.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
-    lastMessageAt: latestVisibleMessage?.updatedAt ?? thread.latestUserAuthoredMessageAt ?? createdAt,
+    lastMessageAt: last ? new Date(last).toISOString() : createdAt,
     preview: latestVisibleMessage?.text.replace(/\[[^\]\n]+\]\(t3-context:\/\/[^)]+\)/g, "")
       .replace(/\s+/gu, " ").trim().slice(0, 200), settledAt, archivedAt };
 }

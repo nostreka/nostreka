@@ -20,6 +20,7 @@ let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
 let lastThread;
+let search;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
 root.dataset.theme = localStorage.getItem("nostreka.theme") || "";
@@ -161,12 +162,17 @@ function edit(next) {
 }
 
 function browse(show) {
+  if (!show && search) {
+    clearSearch();
+    if (nav && current) recent();
+  }
   const drawer = show && narrow.matches;
   get("desk").classList.toggle("browse", drawer);
   document.querySelector("main").inert = drawer;
   get("shortcuts").inert = drawer;
   if (show) {
     compact(false);
+    get("filter").focus();
     get("filter").select();
   }
 }
@@ -187,18 +193,18 @@ function age(date) {
 }
 
 function recent() {
-  const filter = get("filter").value.trim().toLocaleLowerCase();
+  const query = get("filter").value.trim();
+  if (query) return showSearch(query);
+  if (search) clearSearch();
   const list = get("recent");
   const waiting = t("Waiting for you", "Czekają na Ciebie");
   const running = t("In progress", "W toku");
   const recent = t("Recent", "Ostatnie");
-  const summary = current.mode === "tet" && !narrow.matches && !filter && document.activeElement !== get("filter");
+  const summary = current.mode === "tet" && !narrow.matches && document.activeElement !== get("filter");
   get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
   const archived = t("Archived", "Archiwum");
   const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
   for (const row of summary ? nav.threads.filter(row => !row.archived).slice(0, 6) : nav.threads) {
-    const title = row.title || t("Untitled", "Bez tytułu");
-    if (!title.toLocaleLowerCase().includes(filter)) continue;
     groups.get(summary ? recent : row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
   }
   list.replaceChildren();
@@ -218,8 +224,19 @@ function recent() {
         if (summary) b.append(icon("terminal"));
         b.append(title);
         b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
-        if (row.waiting || row.running) b.append(el("span", row.waiting ? "dot waiting" : "dot"));
+        if (row.unread) {
+          title.classList.add("unread");
+          b.append(el("span", "dot"));
+        }
+        if (row.waiting) b.append(el("span", "waiting", "?"));
+        else if (row.running) b.append(el("span", "working-ring"));
         else if (!summary && row.date) b.append(el("time", "", age(row.date)));
+        const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+          row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
+        if (status) {
+          b.ariaLabel = title.textContent + " · " + status;
+          b.title += " · " + status;
+        }
         if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
             (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
         list.append(b);
@@ -233,7 +250,136 @@ function recent() {
     more();
   }
   if (!nav.environments.length) list.append(el("p", "muted", executorHelp()));
-  else if (!list.childElementCount) list.append(el("p", "muted", filter ? t("No matching threads.", "Brak pasujących wątków.") : t("No threads yet.", "Brak wątków.")));
+  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+}
+
+function clearSearch() {
+  if (!search) return;
+  search.abort();
+  search = null;
+  get("filter").value = "";
+  get("recent").replaceChildren();
+  get("recent").ariaLabel = threads;
+}
+
+function resultKey({ source = "seszat", environmentId, threadId, messageId }) {
+  return JSON.stringify([source, environmentId, threadId, messageId]);
+}
+
+const normalize = text => text.normalize("NFD").toLowerCase().replace(/\p{M}/gu, "").replaceAll("ł", "l");
+function excerpt(text, query) {
+  const line = text.replace(/\s+/g, " ").trim();
+  const phrase = query.replace(/\s+/g, " ");
+  const index = normalize(line).indexOf(normalize(phrase));
+  if (index < 0) return el("span", "passage", line);
+  const end = index + phrase.length;
+  return el("span", "passage", index > 20 ? "…" + line.slice(index - 20, index) : line.slice(0, index),
+    el("mark", "", line.slice(index, end)), line.slice(end));
+}
+
+function showSearch(query) {
+  const { id } = view;
+  const spaceId = current.spaceId || "personal";
+  // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
+  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length,
+    nav.home, nav.homeId, nav.split, nav.contacts?.map(c => [c.spaceId, c.ref.threadId]),
+    nav.environments.map(host => [host.environmentId, host.ready])]);
+  if (search?.query === query && search.scope === scope) return;
+  search?.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timer = query.length >= 2 ? setTimeout(messages, 180) : undefined;
+  search = { query, scope, abort() { clearTimeout(timer); controller.abort(); } };
+  const list = get("recent");
+  list.ariaLabel = get("thread-head").querySelector("h2").textContent = t("Search results", "Wyniki wyszukiwania");
+  list.replaceChildren();
+  list.scrollTop = 0;
+  const hosts = new Map(nav.environments.map(host => [host.environmentId, host.name]));
+  const rows = new Map();
+  const titles = [];
+  const untitled = t("Untitled", "Bez tytułu");
+  const term = normalize(query);
+  for (const row of nav.threads) {
+    const key = resultKey(row.originRef || row);
+    if (rows.has(key)) continue;
+    rows.set(key, row);
+    if (normalize(row.title || untitled).includes(term)) titles.push(row);
+  }
+  function result(ref, title, action, row, contact) {
+    const tet = contact || ref.source === "tet";
+    const source = tet ? "Tet" : ref.source === "chatgpt" ? "ChatGPT" : hosts.get(ref.environmentId);
+    const info = [row?.archived && t("Archived", "Archiwum"), source].filter(Boolean).join(" · ");
+    const b = button("", action, "search-hit");
+    b.title = title || row?.title || source || untitled;
+    b.append(el("span", "truncate", b.title));
+    if (info && info !== b.title) b.append(el("small", "truncate", info));
+    return b;
+  }
+  if (titles.length) {
+    const group = el("div", "", el("h3", "", threads));
+    list.append(group);
+    function more(start) {
+      for (const row of titles.slice(start, start + 5)) {
+        const { environmentId, threadId, originRef, spaceId } = row;
+        group.append(result(originRef || row, row.title || untitled,
+          () => open({ environmentId, threadId, originRef, spaceId }), row));
+      }
+      if (titles.length > start + 5) {
+        const next = button(t("More threads", "Więcej wątków"), () => {
+          const last = next.previousElementSibling;
+          next.remove();
+          more(start + 5);
+          last.nextElementSibling.focus();
+        }, "accent");
+        group.append(next);
+      }
+    }
+    more(0);
+  }
+  if (query.length < 2) {
+    list.append(el("p", "muted", t("Keep typing to search messages.", "Pisz dalej, żeby przeszukać wiadomości.")));
+    return;
+  }
+  const heading = el("h3", "", t("Messages", "Wiadomości"));
+  heading.ariaLive = "polite";
+  const status = el("p", "muted", t("Searching messages…", "Szukam w wiadomościach…"));
+  status.role = "status";
+  list.append(heading, status);
+  async function messages() {
+    try {
+      const { value } = await post("search", { id, spaceId, query }, signal);
+      if (signal.aborted) return;
+      const seen = new Set();
+      for (const hit of value.hits) {
+        const key = resultKey(hit.ref);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
+        const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
+        b.append(excerpt(hit.text, query));
+        list.append(b);
+      }
+      if (seen.size) heading.append(" · " + seen.size);
+      if (value.partial) status.textContent = t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
+      else if (!seen.size) status.textContent = t("No matching messages.", "Brak pasujących wiadomości.");
+      else status.remove();
+    } catch {
+      if (!signal.aborted) status.textContent = t("Message search unavailable.", "Wyszukiwanie wiadomości jest niedostępne.");
+    }
+  }
+  let selected;
+  async function resolve(hit) {
+    selected = hit;
+    const choice = generation;
+    try {
+      const { value } = await post("resolve", { id, ref: hit.ref, spaceId, contact: !!hit.contact }, signal);
+      if (!signal.aborted && selected === hit && choice === generation) return openReference(value, signal);
+    } catch {
+      if (!signal.aborted && selected === hit && choice === generation) {
+        throw new Error(t("Couldn’t open this message.", "Nie udało się otworzyć wiadomości."));
+      }
+    }
+  }
 }
 
 function executorHelp() {
@@ -541,6 +687,22 @@ function chooseProject() {
   });
 }
 
+async function openReference({ ref, spaceId, contact }, signal) {
+  const focusId = ref.messageId;
+  if (ref.source === "library") {
+    const active = view;
+    const params = { id: ref.threadId, versionId: focusId };
+    const { value } = await post("call", { id: active.id, method: "openSaved", params }, signal);
+    if (active === view && !signal?.aborted) showFile(value);
+    return;
+  }
+  if (contact || ref.source === "tet") {
+    return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
+  }
+  if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
+  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, focusId });
+}
+
 bind(async (method, params) => {
   const active = view;
   const call = async (method, params) => {
@@ -550,6 +712,11 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "visit":
+      if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
+        return call(method, params);
+      }
+      return;
     case "threads": return browse(true);
     case "newOnComputer": return chooseComputer();
     case "draft": return edit(params);
@@ -619,18 +786,7 @@ bind(async (method, params) => {
       }
       return;
     }
-    case "openRef": {
-      const { ref, spaceId, contact } = await call("reference", { ref: params.ref });
-      const focusId = ref.messageId;
-      if (ref.source === "library") {
-        return showFile(await call("openSaved", { id: ref.threadId, versionId: focusId }));
-      }
-      if (contact || ref.source === "tet") {
-        return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
-      }
-      if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
-      return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, focusId });
-    }
+    case "openRef": return openReference(await call("reference", { ref: params.ref }));
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();
     default: return call(method, params);
@@ -655,7 +811,9 @@ theme();
 systemDark.onchange = theme;
 get("search").before(Object.assign(tool(t("Search", "Szukaj"), "search", () => browse(true)), { id: "find" }));
 get("filter").placeholder = t("Search", "Szukaj");
-get("filter").ariaLabel = t("Search thread titles", "Szukaj w tytułach wątków");
+get("filter").maxLength = 200;
+get("filter").ariaLabel = t("Search threads and messages", "Szukaj w wątkach i wiadomościach");
+get("filter").setAttribute("aria-controls", "recent");
 get("recent").ariaLabel = threads;
 get("search").prepend(icon("search"));
 get("search").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
@@ -663,13 +821,26 @@ get("shelf").querySelector(".brand").append(tool(t("Close thread list", "Zamknij
 get("outside").onclick = () => browse(false);
 narrow.addEventListener("change", () => { browse(false); if (nav && current) recent(); });
 window.addEventListener("keydown", event => {
-  if (!nav || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+  if (!nav || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
+  if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
     event.preventDefault();
     browse(true);
-  } else if (event.key === "Escape") browse(false);
+  } else if (event.key === "Escape") {
+    if (search && !narrow.matches && get("recent").contains(event.target)) get("filter").focus();
+    browse(false);
+  } else if (search && (event.target === get("filter") || get("recent").contains(event.target))) {
+    if (event.key === "Enter" && event.target === get("filter")) {
+      event.preventDefault();
+      get("recent").querySelector("button")?.click();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const items = [get("filter"), ...get("recent").querySelectorAll("button")];
+      items[items.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+    }
+  }
 });
 window.addEventListener("pagehide", () => {
+  clearSearch();
   if (portal) drafts.clear();
   if (view) {
     view.controller.abort();
@@ -688,6 +859,7 @@ if (isPortal) {
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
+      clearSearch();
       for (const [key, draft] of drafts) if (!grant || draft.grant === grant) drafts.delete(key);
       if (lastThread?.grant === grant) lastThread = null;
       if (!grant || view?.route.grant === grant) sessionStorage.removeItem(slot + ".route");

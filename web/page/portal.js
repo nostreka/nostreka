@@ -136,9 +136,60 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     route.grant = host.route.grant;
   }
 
+  // The host and the contact can live on different computers. Ask each
+  // current grant directly and discard replies from any replaced channel.
+  async function search({ query, spaceId }, signal) {
+    const nav = navigation();
+    const sources = [...grants("host"), ...(nav.home ? grants("tet") : [])];
+    const deadline = AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])]);
+    const results = await Promise.all(sources.map(async host => {
+      const request = host.request;
+      if (!request || !host.nav) return;
+      try {
+        const value = await request("search", { query, spaceId }, deadline);
+        return { host, request, value };
+      } catch (error) {
+        if (error.status === 401 && host.request === request) revoke(host);
+      }
+    }));
+    signal?.throwIfAborted();
+    const current = navigation();
+    const visible = new Set(current.threads.map(row => JSON.stringify([row.environmentId, row.threadId])));
+    let partial = !current.home && !!grants("tet").length;
+    const hits = [];
+    for (const result of results) {
+      if (!result || result.host.request !== result.request) { partial = true; continue; }
+      const { host, value } = result;
+      partial ||= !!value.partial;
+      for (const hit of value.hits) {
+        const { environmentId, threadId } = hit.ref;
+        if (host.route.service === "tet") {
+          if (current.split === host.route.host && hit.contact) hits.push(hit);
+        } else if (!hit.contact && hit.ref.source === "seszat" &&
+            host.nav.threads.some(row => row.threadId === threadId && row.environmentId === environmentId) &&
+            visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);
+      }
+    }
+    return { hits, partial };
+  }
+
   async function post(action, data, signal) {
     const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
+    if (action === "search" || action === "resolve") {
+      if (!view) throw ended();
+      let value;
+      if (action === "search") value = await search(body, signal);
+      else {
+        const source = contact ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
+        if (!source?.request) throw ended();
+        const request = source.request;
+        value = await request("resolve", { ref: body.ref, spaceId: body.spaceId, contact }, signal);
+        if (source.request !== request || (contact && !value.contact)) throw ended();
+      }
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
     const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
     if (view) body.id = view.id;

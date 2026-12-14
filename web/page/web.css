@@ -33,6 +33,11 @@
 #search input { flex:1; padding:0; border:0; outline:0; color:var(--ink); background:transparent }
 #search kbd { font:inherit }
 #search:focus-within kbd, #search:has(input:not(:placeholder-shown)) kbd { display:none }
+#recent button.search-hit { display:grid; grid-template-columns:minmax(0,1fr); gap:1px; min-height:40px; padding-block:7px }
+#recent .search-hit small { margin:0 }
+#recent .passage { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; white-space:normal; overflow-wrap:anywhere; color:var(--muted); font-size:12px; margin-top:3px }
+#recent .passage mark { background:var(--tint); color:var(--blue); font-weight:650 }
+#recent:has(.search-hit) button:focus-visible { outline-offset:-2px }
 #shortcuts { display:flex; flex-wrap:nowrap; padding:0; border:0; flex:none; flex-direction:column; gap:2px }
 #side button { justify-content:start; text-align:left; font-size:13.5px; letter-spacing:-.016em; font-weight:510; padding:0 11px; gap:11px; min-height:36px; border-radius:10px }
 #side button:hover:enabled { color:var(--blue); background:var(--tint) }
@@ -41,7 +46,13 @@
 #side button[aria-current=page] { background:var(--tint); color:light-dark(#1d46a9,#bed3ff); font-weight:630 }
 #side .badge { display:flex; align-items:center; gap:4px; background:var(--raised); margin-left:auto; border:1px solid var(--line); padding:0 5px; border-radius:12px; font-size:11px; color:var(--ink) }
 #side .dot, #side .badge::before { content:""; width:6px; height:6px; border-radius:50%; flex:none; background:var(--blue) }
-#side .waiting { background:var(--warning) }
+#recent .unread { font-weight:680; color:var(--ink) }
+#recent .waiting { color:var(--warning); border:1.5px solid currentColor; border-radius:50%; width:15px; line-height:12px; font-size:11px; font-weight:700; text-align:center; flex:none }
+#recent .working-ring { width:13px; height:13px; border:2px solid var(--blue); border-inline-start-color:transparent; border-radius:50%; flex:none }
+@media (prefers-reduced-motion:no-preference) {
+  #recent .working-ring { animation:thread-working 1.15s linear infinite }
+}
+@keyframes thread-working { to { transform:rotate(1turn) } }
 #thread-head { order:1; margin-top:12px; border-top:1px solid var(--line); padding:4px 0 4px 10px }
 #thread-head h2 { font-weight:700; font-family:inherit; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em }
 #recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1 }
@@ -73,6 +84,9 @@
 .file-view a { color:var(--blue); font-size:14px }
 @media(prefers-color-scheme:dark) { .brand img { outline:1px solid var(--line) } }
 @media (width < 670px) {
+  #search { height:44px }
+  #recent button.search-hit { min-height:44px; font-size:14px }
+  #recent .passage { font-size:13px }
   #collapse { display:none }
   #desk { display:flex; flex-direction:column }
   #desk main { height:auto; flex:1; min-height:0 }

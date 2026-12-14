@@ -6,6 +6,7 @@ import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refres
 import { readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { follow } from "./thread.mjs";
+import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", sources: [], archived: false };
@@ -71,8 +72,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (host.threads.get(threadId).nested) fail(404, "Conversation unavailable.");
     if (messageId !== undefined) {
       if (typeof messageId !== "string" || !messageId) fail(400, "Invalid message.");
-      const { target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
-      if (target?.messageId !== messageId) fail(404, "Message unavailable.");
+      const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+      if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
     }
     if (!readable(ref) || host !== online(hosts, environmentId) || host.generation !== generation) fail(403, "Access changed.");
     return { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
@@ -112,42 +113,64 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     v.choice = undefined;
   }
 
-  async function searchConversations({ spaceId, query }) {
-    if (typeof query !== "string" || query.length < 2 || query.length > 200) fail(400, "Invalid query.");
-    const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000)]);
+  async function searchConversations({ spaceId = "personal", query }, cancel) {
+    query = searchQuery(query);
+    const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
-    if (home && catalog && !catalog.contactOnly && !homeOffline) {
+    const connected = home && catalog && !homeOffline;
+    if (connected && !catalog.contactOnly && !catalog.tetOnly) {
       const { hits, gaps } = await library("search", spaceId, { query }, signal);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
-      return { partial: !!gaps.length, hits: hits.filter(h => h.ref.messageId && h.ref.source !== "library")
-        .map(({ ref, text }) => ({ ref, text: text.slice(0, 600) })) };
+      return { partial: !!gaps.length, hits: hits.flatMap(({ ref, text, title }) => {
+        if (!ref.messageId || ref.source === "library" ||
+            (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
+        const snippet = excerpt(text, query);
+        const contact = ref.source === "tet" || !!contactRef(ref, spaceId);
+        return snippet ? [{ ref, text: snippet, title, contact }] : [];
+      }) };
     }
-    // A standalone profile has no Tet index. Keep even a direct search scoped
-    // to the same visible thread shells that populate the conversation list.
-    const hits = [];
-    let partial = !!home;
-    await Promise.all([...hosts.values()].filter(granted).map(async host => {
-      if (!host.ready || !host.config?.environment.capabilities.scopedThreadSearch) {
-        partial = true;
-        return;
-      }
+    // Independent contact and host grants never borrow one another's access.
+    let partial = !!currentHome && !connected;
+    const searches = [...hosts.values()].filter(granted).map(async host => {
       const { environmentId, generation } = host;
-      const threadIds = [...host.threads.values()].filter(row => !row.nested &&
-        (placement.get(threadKey({ environmentId, threadId: row.id })) || "personal") === spaceId)
-        .map(row => row.id);
-      if (!threadIds.length) return;
-      try {
-        const { matches } = await host.client.threads.search({ query, threadIds, limit: 50 });
-        if (!host.ready || hosts.get(environmentId) !== host || host.generation !== generation) return;
-        for (const { threadId, messageId, snippet } of matches) {
-          if (!threadIds.includes(threadId) || !messageId) continue;
-          hits.push({ ref: { ...liveRef(environmentId, threadId), messageId }, text: snippet });
-        }
-      } catch { partial = true; }
+      const threadIds = [...host.threads.values()].filter(row => {
+        const ref = liveRef(environmentId, row.id);
+        return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&
+          (placement.get(threadKey(ref)) || "personal") === spaceId;
+      }).map(row => row.id);
+      const matches = await searchThreads(host, threadIds, query);
+      if (!granted(host) || !host.ready || hosts.get(environmentId) !== host || host.generation !== generation) {
+        fail(409, "Access changed.");
+      }
+      return matches.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
+    });
+    if (connected) searches.push(home.call("contactSearch", spaceId, { query }, signal).then(result => {
+      partial ||= !!result.partial;
+      return result.hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
     }));
+    const groups = await Promise.allSettled(searches);
     signal.throwIfAborted();
-    if (currentHome !== homeConfig) fail(409, "Access changed.");
-    return { hits: hits.filter(visible), partial };
+    if (currentHome !== homeConfig || (connected && homeOffline)) fail(409, "Access changed.");
+    const hits = groups.flatMap(group => group.status === "fulfilled" ? group.value : []);
+    return { partial: partial || groups.some(g => g.status === "rejected"),
+      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref, spaceId) : visible(hit)) };
+  }
+  async function resolveConversation({ ref, spaceId = "personal", contact }) {
+    if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
+    if (contact || ref.source === "tet") {
+      const currentHome = home;
+      const method = homeConfig?.contactOnly ? "reference" : "contactReference";
+      if (!home || homeOffline) fail(503, "Tet is offline.");
+      const target = await home.call(method, spaceId, { ref }, access.signal);
+      if (home !== currentHome || homeOffline || !target.contact || target.spaceId !== spaceId ||
+          target.ref?.source !== ref.source || !same(target.ref, ref) ||
+          target.ref.messageId !== ref.messageId) fail(403, "Contact access changed.");
+      return target;
+    }
+    if (ref.source === "chatgpt" && catalog && !catalog.contactOnly) {
+      return library("reference", spaceId, { ref }, access.signal);
+    }
+    return resolve(ref);
   }
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
@@ -205,7 +228,9 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const next = state(v);
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
-    v.focusId = undefined;
+    // Panel updates can arrive before the first page. Keep the requested
+    // message for followContact and its history cursor until it is visible.
+    if (v.focusId && next.messages.some(message => message.id === v.focusId)) v.focusId = undefined;
     delete v.live.focusId;
   }
   function close(id, clear = false) {
@@ -624,6 +649,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     };
     let result;
     switch (method) {
+      case "visit": {
+        // Never accept a client-selected thread or an arbitrary timestamp.
+        const { threadId, at } = params;
+        if (v.mode !== "thread" || !at || at !== v.live.reading?.at || threadId !== v.ref?.threadId ||
+            v.stream?.threadId !== threadId || v.live.error || !v.live.messages.length) return;
+        await thread().dispatch({ type: "thread.visit", commandId: randomUUID(), threadId, visitedAt: at });
+        return;
+      }
       case "previewDraft": {
         const result = await pickedFile(params.file);
         ensure(v);
@@ -819,5 +852,5 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     for (const id of views.keys()) close(id);
     home?.close();
   }
-  return { setHome, suspendHome, changed, open, close, update, call, file, resolve, searchConversations, dispose };
+  return { setHome, suspendHome, changed, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
 }

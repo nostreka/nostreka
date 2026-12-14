@@ -623,7 +623,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       }
       case "library": return action(method, {});
       case "startWork":
-        result = await action(method, { text: params.text, commandId: randomUUID() });
+        result = await action(method, { text: params.text, commandId: randomUUID(), targetEnvironmentId: params.targetEnvironmentId });
         break;
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":

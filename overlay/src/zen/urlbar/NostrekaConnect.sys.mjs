@@ -2,18 +2,28 @@
 // The same client runs in browser chrome and in the host owner's local tool.
 const { setTimeout, clearTimeout } = typeof ChromeUtils === "undefined"
   ? globalThis : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+export const CONNECT_ORIGIN = "https://ai.nos.re";
 const utf8 = new TextEncoder();
 const decodeText = new TextDecoder("utf-8", { fatal: true });
 const curve = { name: "ECDH", namedCurve: "P-256" };
 const random = () => encode(crypto.getRandomValues(new Uint8Array(32)));
 
 function encode(bytes) {
+  if (typeof window !== "undefined" && typeof ChromeUtils === "undefined") {
+    const array = new Uint8Array(bytes);
+    let result = "";
+    for (let i = 0; i < array.length; i += 8192) result += String.fromCharCode(...array.subarray(i, i + 8192));
+    return btoa(result).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  }
   return typeof ChromeUtils === "undefined"
     ? Buffer.from(bytes).toString("base64url")
     : ChromeUtils.base64URLEncode(bytes, { pad: false });
 }
 
 function decode(bytes) {
+  if (typeof window !== "undefined" && typeof ChromeUtils === "undefined") {
+    return Uint8Array.from(atob(bytes.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+  }
   return typeof ChromeUtils === "undefined"
     ? Buffer.from(bytes, "base64url")
     : new Uint8Array(ChromeUtils.base64URLDecode(bytes, { padding: "reject" }));
@@ -69,6 +79,26 @@ async function open(key, purpose, box) {
   return JSON.parse(decodeText.decode(bytes));
 }
 
+// A recovery key is 16 random bytes shown once as hexadecimal groups. It
+// derives the proof Connect checks and the key sealing the recovery private key.
+function recoveryCode(text) {
+  const hex = typeof text === "string" ? text.toLowerCase().replace(/[\s-]/g, "") : "";
+  if (!/^[0-9a-f]{32}$/.test(hex)) throw new Error("Enter the complete recovery key.");
+  return Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16));
+}
+
+async function recoverySecrets(origin, code) {
+  const material = await crypto.subtle.importKey("raw", code, "HKDF", false, ["deriveBits", "deriveKey"]);
+  const params = use => ({
+    name: "HKDF", hash: "SHA-256", salt: utf8.encode(origin), info: utf8.encode("nostreka/connect/1/recovery/" + use),
+  });
+  return {
+    proof: encode(await crypto.subtle.deriveBits(params("proof"), material, 256)),
+    key: await crypto.subtle.deriveKey(params("key"), material, { name: "AES-GCM", length: 256 }, false,
+      ["encrypt", "decrypt"]),
+  };
+}
+
 export class Connect {
   #credentials;
   #privateKey;
@@ -88,14 +118,14 @@ export class Connect {
     return client;
   }
 
-  static async begin(server, name, signal, { operator = false, webOrigin } = {}) {
+  static async begin(server, name, signal, { operator = false, webOrigin, services, web } = {}) {
     const origin = serverOrigin(server);
     const pair = await crypto.subtle.generateKey(curve, true, ["deriveBits"]);
     const publicKey = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
     const privateKey = encode(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
     const client = await Connect.restore({ origin, name, publicKey, privateKey, access: random() });
     if (webOrigin !== undefined) requireValid(operator && serverOrigin(webOrigin) === webOrigin);
-    const result = await client.#request("link", { name, publicKey, operator, webOrigin }, signal);
+    const result = await client.#request("link", { name, publicKey, operator, webOrigin, services, web }, signal);
     requireValid(result.id === client.id && Number.isSafeInteger(result.expires));
     client.#credentials.expires = result.expires;
     return client;
@@ -130,9 +160,9 @@ export class Connect {
     }
   }
 
-  async #wrappingKey(peer, sender, recipient) {
+  async #wrappingKey(peer, sender, recipient, privateKey = this.#privateKey) {
     const other = await crypto.subtle.importKey("raw", decode(peer), curve, false, []);
-    const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: other }, this.#privateKey, 256);
+    const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: other }, privateKey, 256);
     const material = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
     return crypto.subtle.deriveKey({
       name: "HKDF", hash: "SHA-256", salt: utf8.encode(this.origin),
@@ -202,12 +232,70 @@ export class Connect {
     return this.status();
   }
 
-  async approve(device, { sidebar, offer, trustOperator = false }) {
-    const body = { id: device.id, trustOperator };
+  wrap(device, purpose, value) {
+    return this.#wrap(device, "extension/" + purpose, value);
+  }
+
+  unwrap(envelope, purpose) {
+    return this.#unwrap(envelope, "extension/" + purpose);
+  }
+
+  async #route(devices, recipient, { host, service, device }) {
+    const operator = devices.find(d => d.id === host && d.operator && d.approvedBy === this.id);
+    requireValid(operator?.services.includes(service), 403);
+    const homes = devices.filter(d => (!device || d.id === device) && d.operator && d.id !== host &&
+      d.approvedBy === this.id && d.services.includes("tet"));
+    const target = service === "tools" ? homes.length === 1 && homes[0] : recipient;
+    requireValid(target && (service === "tools" || !target.operator), 403);
+    const id = random(), secret = random(), hostToken = random(), deviceToken = random();
+    const purpose = `route/${id}/${host}/${target.id}/${service}`;
+    return { id, host, device: target.id, service,
+      hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
+      hostBox: await this.#wrap(operator, purpose + "/host", { secret, token: hostToken, web: !!target.web }),
+      deviceBox: await this.#wrap(target, purpose + "/device", { secret, token: deviceToken }),
+    };
+  }
+
+  // Only service-scoped capabilities cross the private pipe to the broker.
+  async routes(status) {
+    const self = status.devices.find(d => d.id === this.id);
+    const result = [];
+    for (const route of status.routes ?? []) {
+      const { id, host, device, service, issuer, sender, pending } = route;
+      if (pending || (host !== this.id && device !== this.id)) continue;
+      const side = host === this.id ? "host" : "device";
+      requireValid(issuer === await fingerprint(sender) &&
+        (issuer === this.id || issuer === self.approvedBy), 403);
+      const { secret, token, web } = await this.#unwrap(route, `route/${id}/${host}/${device}/${service}/${side}`);
+      requireValid([id, secret, token].every(v => typeof v === "string" && /^[\w-]{43}$/.test(v)), 403);
+      result.push({ id, host, device, service, side, origin: this.origin, stun: status.stun, secret, token, web: !!web });
+    }
+    return result;
+  }
+
+  async grant(device, selection) {
+    const { devices } = await this.status();
+    await this.#request("grant", await this.#route(devices, device, selection));
+  }
+
+  revoke(id) { return this.#request("revoke", { id }); }
+  retire(id) { return this.#request("retire", { id }); }
+
+  async approve(device, { sidebar, offer, trustOperator = false, manager = false, services = [], transform }) {
+    const body = { id: device.id, trustOperator, manager };
+    if (services.length) {
+      const { devices } = await this.status();
+      const pending = devices.find(d => d.id === device.id && d.pending);
+      requireValid(pending && pending.publicKey === device.publicKey && pending.web === device.web, 409);
+      pending.approvedBy = this.id;
+      const target = trustOperator ? devices.find(d => d.id === this.id) : pending;
+      body.routes = await Promise.all(services.map(service => this.#route(devices, target, service)));
+    }
     if (sidebar) {
       const { state, revision } = await this.read(0);
       requireValid(!Object.hasOwn(state.devices, device.id), 409);
       state.devices[device.id] = device.name;
+      await transform?.(state, device);
       body.revision = revision;
       body.epoch = this.#epoch;
       body.key = await this.#wrap(device, "key/" + body.epoch, this.#secret);
@@ -241,11 +329,12 @@ export class Connect {
 
   async write(revision, state) {
     const box = await seal(this.#key, "sidebar/" + this.#epoch + "/" + (revision + 1), state);
+    requireValid(box.length <= 16 * 1024 * 1024, 413);
     await this.#request("write", { revision, box });
   }
 
-  async remove(id) {
-    const { devices } = await this.status();
+  async remove(id, transform) {
+    const { devices, recoveryKey } = await this.status();
     const victim = devices.find(d => d.id === id);
     requireValid(victim, 404);
     if (!victim.sidebar) return this.#request("remove", { id });
@@ -256,12 +345,69 @@ export class Connect {
     // Never wrap a new key for a device introduced by the directory alone.
     requireValid(remaining.length === Object.keys(state.devices).length &&
       remaining.every(d => Object.hasOwn(state.devices, d.id)), 409);
+    await transform?.(state, remaining);
     const epoch = this.#epoch + 1;
     const secret = random();
     const keys = await Promise.all(remaining.map(async device => ({
       id: device.id, box: await this.#wrap(device, "key/" + epoch, secret),
     })));
+    // Likewise, wrap it for a recovery key only if the sidebar names that key.
+    const recovery = recoveryKey && { id: await fingerprint(recoveryKey), publicKey: recoveryKey };
+    requireValid(!recovery || state.recovery === recovery.id, 409);
     const box = await seal(await aes(secret), "sidebar/" + epoch + "/" + (revision + 1), state);
-    await this.#request("remove", { id, revision, box, keys });
+    await this.#request("remove", { id, revision, box, keys,
+      recovery: recovery && { id: recovery.id, box: await this.#wrap(recovery, "key/" + epoch, secret) } });
+  }
+
+  // A manager that reads the sidebar replaces the account's recovery key. The
+  // result is shown once and never stored. Connect cannot use it on its own.
+  async createRecoveryKey(collect) {
+    const current = await this.status();
+    requireValid(current.status === "connected" && current.manager && current.sidebar, 403);
+    const previous = current.recoveryKey ? await fingerprint(current.recoveryKey) : null;
+    const code = crypto.getRandomValues(new Uint8Array(16));
+    const { proof, key } = await recoverySecrets(this.origin, code);
+    const pair = await crypto.subtle.generateKey(curve, true, ["deriveBits"]);
+    const publicKey = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const reader = { id: await fingerprint(publicKey), publicKey };
+    const privateKey = encode(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+    const { state, revision } = await this.read(0);
+    state.recovery = reader.id;
+    const epoch = this.#epoch;
+    await this.#request("recovery", {
+      previous, proof, publicKey, epoch, revision,
+      privateKey: await seal(key, "recovery/" + reader.id, { privateKey, extra: await collect?.(state) }),
+      key: await this.#wrap(reader, "key/" + epoch, this.#secret),
+      box: await seal(this.#key, "sidebar/" + epoch + "/" + (revision + 1), state),
+    });
+    return Array.from(code, b => b.toString(16).padStart(2, "0")).join("").match(/.{4}/g).join("-");
+  }
+
+  // On a pending device signed in to the same account, the key restores the
+  // sidebar and device management once, but no host session or invitation.
+  // Errors: 403 wrong key, 404 none, 429 locked, 409 changed meanwhile.
+  async recover(text, transform) {
+    const { proof, key } = await recoverySecrets(this.origin, recoveryCode(text));
+    const found = await this.#request("recover", { proof });
+    const { epoch, revision } = found;
+    const id = await fingerprint(found.recovery.publicKey);
+    const saved = await open(key, "recovery/" + id, found.recovery.box);
+    const privateKey = await crypto.subtle.importKey("pkcs8", decode(saved.privateKey), curve, false, ["deriveBits"]);
+    const { sender } = found.key;
+    const secret = await open(await this.#wrappingKey(sender, await fingerprint(sender), id, privateKey),
+      "key/" + epoch, found.key.box);
+    requireValid(typeof secret === "string" && decode(secret).length === 32);
+    const sidebar = await aes(secret);
+    const state = await open(sidebar, "sidebar/" + epoch + "/" + revision, found.box);
+    requireValid(state.recovery === id && state.devices && !Object.hasOwn(state.devices, this.id));
+    state.devices[this.id] = this.name;
+    delete state.recovery;
+    const self = { id: this.id, publicKey: this.#credentials.publicKey };
+    await transform?.(state, { ...self, name: this.name }, saved.extra);
+    await this.#request("recover", {
+      proof, epoch, revision, key: await this.#wrap(self, "key/" + epoch, secret),
+      box: await seal(sidebar, "sidebar/" + epoch + "/" + (revision + 1), state),
+    });
+    return this.status();
   }
 }

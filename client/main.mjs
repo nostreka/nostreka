@@ -5,6 +5,9 @@ import { randomUUID } from "node:crypto";
 import { pages } from "./pages.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
+import { connectedServices } from "./routes.mjs";
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 
 if (![0, 1].every(fd => fstatSync(fd).isFIFO() || fstatSync(fd).isSocket())) {
   throw new Error("Nostreka requires a private browser pipe.");
@@ -14,6 +17,7 @@ const waiting = new Map();
 const listener = await pages();
 let managed = false;
 let localHome;
+let localService;
 let remoteHome = false;
 let closing = false;
 
@@ -43,6 +47,7 @@ const pool = connections({ native, emit,
   changed: (...args) => app.changed(...args),
 });
 const app = workspace({ native, emit, hosts: pool.hosts });
+const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome);
 
 function privateFile(filename) {
   const stat = lstatSync(filename, { throwIfNoEntry: false });
@@ -71,6 +76,16 @@ function configure(filename) {
 async function command(method, args) {
   switch (method) {
     case "configure": return configure(args.path);
+    case "routes":
+      if (managed) throw new Error();
+      return updateRoutes(args.routes);
+    case "startLocalPair":
+    case "cancelLocalPair": {
+      if (managed || !localService) throw new Error();
+      const { home, root } = localService;
+      const pair = await import(pathToFileURL(join(root, "connect/pair.mjs")));
+      return method === "startLocalPair" ? pair.startLocalPair(home, args) : pair.cancelLocalPair(home, args.id);
+    }
     case "connectHome":
       if (managed) throw new Error();
       remoteHome = !!args.tet;
@@ -79,6 +94,9 @@ async function command(method, args) {
       return;
     case "register":
       if (managed) throw new Error();
+      if (args.home && args.root && args.host.browserProof) {
+        localService = { home: args.home, root: args.root, environmentId: args.host.environmentId };
+      }
       pool.register(args.host);
       if (args.tet && !remoteHome) {
         localHome = args.host.environmentId;
@@ -89,6 +107,7 @@ async function command(method, args) {
       if (args.environmentId === localHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
+      if (args.environmentId === localService?.environmentId) localService = undefined;
       if (args.environmentId === localHome) {
         localHome = undefined;
         app.setHome(null);
@@ -126,6 +145,7 @@ input.on("line", line => {
 input.on("close", async () => {
   closing = true;
   listener.close();
+  updateRoutes([]);
   app.dispose();
   for (const entry of waiting.values()) entry.reject(new Error("Browser closed."));
   waiting.clear();

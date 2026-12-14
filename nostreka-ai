@@ -19,13 +19,16 @@ case "$command" in
     fi
     ;;
   web) exec "$root/node" "$root/web/main.mjs" "$@" ;;
-  connect) exec "$root/node" "$root/connect/owner.mjs" "$@" ;;
+  connect)
+    if [[ ${1-} == pair ]]; then shift; exec "$root/node" "$root/connect/pair.mjs" "$@"; fi
+    exec "$root/node" "$root/connect/owner.mjs" "$@" ;;
 esac
 cat <<'HELP'
 Usage: nostreka-ai serve [--host-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
        nostreka-ai web list | approve ID | revoke ID
+       nostreka-ai connect pair [--name NAME] [--origin ORIGIN] [--host-only]
        nostreka-ai connect DIR enroll|list|start|approve|revoke|remove|reconcile
 
 Use the same NOSTREKA_HOME for all commands. See HOST.md for setup.

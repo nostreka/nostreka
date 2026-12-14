@@ -4,31 +4,38 @@ import https from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { endpoint, fail } from "../shared/seszat.mjs";
 
-export function connectHome({ url, socket, token }, onChange) {
+// Post one call to Tet's /call. Resolves with the HTTP status and the JSON body.
+export function tetRequest({ url, socket, token }) {
   if (!token || Boolean(url) === Boolean(socket)) fail(400, "Missing Tet connection.");
   const origin = url && new URL(endpoint(url));
   const transport = origin?.protocol === "https:" ? https : http;
   const target = socket ? { socketPath: socket } : { hostname: origin.hostname, port: origin.port || undefined };
+  return (body, signal) => new Promise((resolve, reject) => {
+    const req = transport.request({ ...target, path: "/call", method: "POST", signal,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve({ status: response.statusCode, data: JSON.parse(Buffer.concat(chunks).toString()) });
+      } catch (error) { reject(error); }
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+// A remote home (shared/remote.mjs) supplies `request` instead of an address and token.
+export function connectHome(spec, onChange) {
+  const post = spec.request ?? tetRequest(spec);
   const stopped = new AbortController();
 
-  function request(method, spaceId, params, signal) {
+  async function request(method, spaceId, params, signal) {
     const deadline = AbortSignal.timeout(method === "changes" ? 35000 : 180000);
     const combined = AbortSignal.any([stopped.signal, deadline, ...(signal ? [signal] : [])]);
-    return new Promise((resolve, reject) => {
-      const req = transport.request({ ...target, path: "/call", method: "POST", signal: combined,
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      }, async response => {
-        try {
-          const chunks = [];
-          for await (const chunk of response) chunks.push(chunk);
-          const data = JSON.parse(Buffer.concat(chunks).toString());
-          if (response.statusCode !== 200) fail(response.statusCode, data.error || "Tet is unavailable.");
-          resolve(data);
-        } catch (error) { reject(error); }
-      });
-      req.on("error", reject);
-      req.end(JSON.stringify({ method, spaceId, params }));
-    });
+    const { status, data } = await post({ method, spaceId, params }, combined);
+    if (status !== 200) fail(status, data.error || "Tet is unavailable.");
+    return data;
   }
 
   async function observe() {

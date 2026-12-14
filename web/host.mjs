@@ -252,7 +252,7 @@ export function connect({ hosts, tet }, authorized) {
     for (const id of [...pool.hosts.keys()]) pool.detach(id);
   }
   return {
-    open, request,
+    open, request, navigation,
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

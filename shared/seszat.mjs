@@ -50,19 +50,21 @@ async function requirePerson({ client, person, url, auth }, fetch, signal) {
 
 // Keep one authenticated subscription per environment. Neither a changed environment
 // ID nor rejected credentials may turn an offline connection into another host.
-export function connectHost({ environmentId, name, url, auth, fetch = globalThis.fetch, person, personal }, onChange) {
+export function connectHost({ environmentId, name, url, auth, fetch = globalThis.fetch, webSocketConstructor, person, personal }, onChange) {
   if (!environmentId || !name || !auth?.token || auth.type !== "bearer") {
     fail(400, "Missing host identity or session.");
   }
   url = endpoint(url);
+  // Signed attachment URLs use the same path to the host as the SDK.
+  const hostFetch = (input, init) => fetch(input, { ...init, redirect: "error" });
   const client = createSeszatClient({
     url, auth, label: "Nostreka", expectedEnvironmentId: environmentId, verifyDescriptor: true,
-    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+    fetch: hostFetch, webSocketConstructor,
   });
   const control = new AbortController();
   const guarded = person || personal;
   let expiry;
-  const host = { environmentId, name, url, auth, client, person, personal, ready: false, denied: false, generation: null,
+  const host = { environmentId, name, url, auth, client, fetch: hostFetch, person, personal, ready: false, denied: false, generation: null,
     close() {
       clearTimeout(expiry);
       control.abort();

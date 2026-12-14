@@ -475,7 +475,7 @@ export async function readAttachment(host, ref) {
     });
     const asset = /^\/api\/assets\/[\w-]+\.[\w-]+\/([\w-]+)\.[a-z0-9]+$/i.exec(relativeUrl);
     if (asset?.[1] !== file.id) throw new Error();
-    const response = await fetch(base + relativeUrl, {
+    const response = await host.fetch(base + relativeUrl, {
       redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
     });
     if (response.status !== 200 || !response.body) throw new Error();
@@ -519,7 +519,7 @@ export async function outgoing(files = [], host) {
       if (!validId(attachmentId) || !attachmentId.startsWith("pending-") ||
           !/^\/api\/attachments\/upload\/[\w-]+\.[\w-]+$/.test(relativeUrl))
         throw new Error();
-      const response = await fetch(base + relativeUrl, {
+      const response = await host.fetch(base + relativeUrl, {
         method: "POST", body: Buffer.from(files[index].base64, "base64"),
         redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
       });

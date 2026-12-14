@@ -3,12 +3,13 @@ import { bind, publish } from "./bridge.js";
 import { button, confirm, dialog, el, report, reset, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
-const slot = "nostreka.web";
+let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const connect = document.querySelector('meta[name="connect"]').content;
+const isPortal = !!document.querySelector('meta[name="portal"]');
 const drafts = new Map();
-let key = sessionStorage.getItem(slot);
-let view, nav, current, opened = false;
+let key = isPortal ? null : sessionStorage.getItem(slot);
+let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
 
@@ -20,17 +21,11 @@ function gate(title, detail, ...controls) {
   get("actions").replaceChildren(...controls);
 }
 
-function clear(message = "") {
+function resetView() {
   clearTimeout(loginTimer);
   ++generation;
   view?.controller.abort();
-  delete get("actions").dataset.request;
-  if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
-  sessionStorage.removeItem(slot);
-  sessionStorage.removeItem(slot + ".route");
-  for (const name of Object.keys(sessionStorage)) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
-  key = view = nav = current = null;
-  drafts.clear();
+  view = nav = current = null;
   publish({ type: "clear" });
   reset();
   document.title = "Nostreka AI";
@@ -38,6 +33,18 @@ function clear(message = "") {
   get("shortcuts").replaceChildren();
   get("session").replaceChildren();
   get("filter").value = "";
+  get("desk").hidden = true;
+}
+
+function clear(message = "") {
+  resetView();
+  delete get("actions").dataset.request;
+  if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
+  sessionStorage.removeItem(slot);
+  sessionStorage.removeItem(slot + ".route");
+  for (const name of Object.keys(sessionStorage)) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
+  key = null;
+  drafts.clear();
   const start = connect ? el("a", "primary", "Open Connect") : button("Request access", () => signIn(true), "primary");
   if (connect) start.href = connect;
   gate(message || "Open this host", connect ? "Sign in with Clerk in Connect and choose this computer." :
@@ -45,6 +52,7 @@ function clear(message = "") {
 }
 
 async function post(action, data = {}, signal) {
+  if (portal) return portal.post(action, data, signal);
   const credential = key;
   const response = await fetch("/api/" + action, {
     method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal,
@@ -64,6 +72,7 @@ async function post(action, data = {}, signal) {
 }
 
 async function leave() {
+  if (portal) return portal.leave();
   await post("logout");
   clear("Disconnected");
 }
@@ -109,7 +118,7 @@ async function signIn(begin, ticket) {
 function draftKey(route) {
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
     route.originRef?.source, route.originRef?.threadId ?? route.threadId ?? null,
-    route.threadId ? null : route.spaceId || "personal"]);
+    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator] : [])]);
 }
 
 function draft() {
@@ -188,7 +197,7 @@ function newConversation() {
   confirm("Choose a computer", [select], "New conversation", () => open({ environmentId: select.value }));
 }
 
-function renderNav(data) {
+function pruneDrafts(data) {
   // A host can revoke its grant while another host's tab stays open.
   const allowed = new Set(data.environments.map(host => host.environmentId));
   for (const name of new Set([...drafts.keys(), ...Object.keys(sessionStorage)])) {
@@ -198,6 +207,11 @@ function renderNav(data) {
     drafts.delete(name);
     sessionStorage.removeItem(name);
   }
+}
+
+function renderNav(data) {
+  // A partial set of live channels is not a list of revoked grants.
+  if (!portal) pruneDrafts(data);
   nav = data;
   nav.threads.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   const actions = get("shortcuts");
@@ -246,7 +260,8 @@ function update(data, opening) {
 
 async function open(route, reconnect = false) {
   const choice = ++generation;
-  route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
+  if (portal) portal.target(route);
+  else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
   const saved = JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const { value } = await post("open", { ...route, choice: saved.choice });
@@ -289,6 +304,7 @@ async function observe(active) {
           return;
         } catch (retry) {
           if (retry.status === 404 || retry.status === 403) {
+            if (portal) return portal.unavailable(active);
             publish({ type: "clear" });
             sessionStorage.removeItem(active.draft);
             sessionStorage.removeItem(active.draft + ".context");
@@ -479,7 +495,16 @@ window.addEventListener("pagehide", () => {
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 const proof = document.querySelector('meta[name="ticket"]');
-if (proof) {
+if (isPortal) {
+  const { connectPortal } = await import("./portal.js");
+  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view,
+    restore(id) {
+      slot = "nostreka.portal." + id;
+      return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+    },
+  });
+  portal.start();
+} else if (proof) {
   const ticket = proof.content;
   proof.remove();
   history.replaceState(null, "", "/");

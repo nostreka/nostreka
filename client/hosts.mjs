@@ -119,7 +119,7 @@ export function connections({ emit, native, changed }) {
   }
 
   function register(spec) {
-    const { environmentId, url, auth, name, browserProof } = spec;
+    const { environmentId, url, auth, name, browserProof, routeId } = spec;
     const existing = hosts.get(environmentId);
     if (existing && existing.person?.subject !== spec.person?.subject) detach(environmentId);
     else if (existing) {
@@ -137,7 +137,7 @@ export function connections({ emit, native, changed }) {
           current.threads.clear();
           current.projects = [];
         }
-        emit("disconnected", { environmentId, denied: current.denied });
+        emit("disconnected", { environmentId, denied: current.denied, routeId });
         changed(host);
         return;
       }
@@ -152,19 +152,20 @@ export function connections({ emit, native, changed }) {
         while (!signal.aborted) {
           try { await observe(host, signal); } catch { /* Retry a transient read only. */ }
           if (signal.aborted) break;
-          emit("disconnected", { environmentId, denied: false });
+          emit("disconnected", { environmentId, denied: false, routeId });
           await delay(3000, undefined, { signal }).catch(() => {});
         }
       })();
     });
     host.threads = new Map();
+    host.routeId = routeId;
     host.projects = [];
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
     const account = spec.person && createHash("sha256")
       .update(JSON.stringify([environmentId, host.url, spec.person.subject])).digest("base64url");
-    emit("registered", { environmentId, url, name, account });
+    emit("registered", { environmentId, url, name, account, routeId });
   }
 
   // Renewal rotates the credential while retaining the same user's open views and drafts.
@@ -174,7 +175,7 @@ export function connections({ emit, native, changed }) {
     host.suspended = true;
     host.controller?.abort();
     void host.close();
-    emit("disconnected", { environmentId, denied: false });
+    emit("disconnected", { environmentId, denied: false, routeId: host.routeId });
     changed(host);
   }
 
@@ -186,7 +187,7 @@ export function connections({ emit, native, changed }) {
       host.controller?.abort();
       void host.close();
     }
-    emit("removed", { environmentId });
+    emit("removed", { environmentId, routeId: host.routeId });
     changed(host);
   }
 

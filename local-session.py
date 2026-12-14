@@ -473,7 +473,8 @@ class LocalTet:
                 }])
             config["hosts"][0].update(url=self.host["origin"], personal=True)
             self.service.check_tet_grant(config)
-            config.update(connect=True, socket=self.socket_path(), hostPid=self.service.pid, pid=None)
+            config.update(connect=True, connectFile=str(self.folder.parent / "connect.json"),
+                          socket=self.socket_path(), hostPid=self.service.pid, pid=None)
             write_state(self.config, config)
             child = subprocess.Popen([root / "node", root / "tet/main.mjs", self.config],
                                      cwd=self.folder, pass_fds=(lock,))
@@ -572,6 +573,11 @@ def main():
                 "sidebarAutoSettleOnMerge": False,
             }))
         host = service.ensure(mode, host_only)
+        if mode in (None, "--headless") and (home / "userdata/secrets/connect.json").is_file():
+            root = binary.parent
+            subprocess.Popen([root / "node", root / "connect/listener.mjs", home],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
         if mode == "--pairing":
             command = json.loads(sys.stdin.buffer.read(2048))
             json.dump(service.pairing(host, command), sys.stdout)

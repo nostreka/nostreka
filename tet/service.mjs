@@ -8,6 +8,7 @@ import { createLibrary } from "./library.mjs";
 import { loadThreads, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
+import { workHosts } from "./work-hosts.mjs";
 
 // A home serves one person. The database, SDK credentials and schedules never
 // change owners when another browser signs in.
@@ -42,6 +43,7 @@ export function createHome(path, config, changed = () => {}) {
   };
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
+  const work = workHosts(config.connectFile, home, changed);
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
   const catalog = createCatalog(lib, hosts);
   const memory = createMemory({ lib, hosts, home });
@@ -54,6 +56,12 @@ export function createHome(path, config, changed = () => {}) {
     },
   });
   const modified = result => { changed(); return result; };
+  async function control(s, p, stop) {
+    if (p.ref?.environmentId === homeEnvironmentId) return conversation.control(s, p, stop);
+    if (p.ref?.source !== "seszat" || lib.spaceOf(p.ref) !== s) fail(403, "Work unavailable in this Space.");
+    return modified(await work.call(p.ref.environmentId, stop ? "stop" : "steer",
+      { space: s, threadId: p.ref.threadId, text: p.text }));
+  }
 
   async function call(method, s, p, signal) {
     signal.throwIfAborted();
@@ -78,10 +86,10 @@ export function createHome(path, config, changed = () => {}) {
           contact: conversation.contact(s), feeds: watches.feeds, available: home.ready };
       }
       case "panel": {
-        const [notifications, tracked, jobs, helpers] = await Promise.all([
-          watches.notifications(s), watches.list(s), conversation.jobs(s), watches.helpers.status(s),
+        const [notifications, tracked, jobs, helpers, remote] = await Promise.all([
+          watches.notifications(s), watches.list(s), conversation.jobs(s), watches.helpers.status(s), work.jobs(s),
         ]);
-        return { notifications, watches: tracked, jobs, helpers };
+        return { notifications, watches: tracked, jobs: jobs.concat(remote), helpers, workHosts: work.list() };
       }
       case "history": return conversation.history(s, p);
       case "reference": {
@@ -107,7 +115,7 @@ export function createHome(path, config, changed = () => {}) {
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "cancel": return watches[method](p.id, s);
-      case "stopWork": return conversation.control(s, p, true);
+      case "stopWork": return control(s, p, true);
     }
     if (space.archived) fail(409, "Restore this Space to make changes.");
     switch (method) {
@@ -135,8 +143,15 @@ export function createHome(path, config, changed = () => {}) {
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "sendTet": return conversation.submit(s, "tet", p, signal);
       case "continueArchive": return conversation.submit(s, "archive", p, signal);
-      case "startWork": return conversation.submit(s, "work", p, signal);
-      case "steerWork": return conversation.control(s, p, false);
+      case "startWork": {
+        if (p.targetEnvironmentId == null || p.targetEnvironmentId === homeEnvironmentId) {
+          return conversation.submit(s, "work", p, signal);
+        }
+        const result = await work.call(p.targetEnvironmentId, "start", { space: s, text: p.text, commandId: p.commandId });
+        lib.assign(result.ref, s);
+        return modified(result);
+      }
+      case "steerWork": return control(s, p, false);
       default: fail(400, "Unknown home request.");
     }
   }
@@ -144,6 +159,7 @@ export function createHome(path, config, changed = () => {}) {
   return {
     call, start: () => watches.start(),
     async close() {
+      work.close();
       await watches.close();
       await Promise.all([...hosts.values()].map(host => host.close()));
       db.close();

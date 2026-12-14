@@ -47,7 +47,9 @@ Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-c
 
 **Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-In **Pro**, you can choose a model and its options directly. The work log shows each step and any recorded output or patch. Select a folded message from another agent to read it, or select the thread name to visit the source.
+In **Pro**, choose a model and its options directly. Expand a group in the work log to inspect individual steps. Failed steps stay visible. Select a file under **Changed files** to jump to its latest recorded change and see the diff when available. The host may hide sensitive output.
+
+Select a folded message from another agent to read it, or select the thread name to visit the source.
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
@@ -55,11 +57,13 @@ Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a 
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 
-Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter for the main send action.
+Select part of a message and choose **Reply with quote** to add that passage to your draft. Select the quote to jump back to the original message.
+
+Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Select an image in the draft to preview or remove it. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter for the main send action.
 
 While the agent is working, **Steer** sends instructions to the current turn. Choose **Queue message** to send them after that turn instead. Both actions accept attachments. If only **Queue message** is available, Enter queues the message.
 
-If a queued message fails when its turn starts, choose **Restore to draft** below your message. This copies the text and attachments into an empty draft. It leaves any newer draft untouched. Review the message and choose when to send it.
+Before a queued message starts, choose **Withdraw** to remove it or **Withdraw and edit** to bring its text, quotes and files back to an empty draft. If a turn fails, choose **Restore to draft**. Your current draft stays intact. You decide when to send the edited message.
 
 Select text on a web page and choose **Ask about selection**. Choose **New thread**, Tet or an existing thread. You can search, use the arrow keys and press Enter, or press Escape to cancel. The selection joins the draft alongside existing text and files. Nothing is sent until you send the message. Check **Include** in the draft to share the page link without credentials, query strings or fragments.
 
@@ -71,7 +75,9 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Select **Threads** below Essentials to find a thread by title, draft or message. The list follows the time of the last message. Select **+** beside the list to open a new draft.
+Select **Threads** below Essentials or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
+
+When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.
 
 While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
 
@@ -91,7 +97,7 @@ Choose **Files** in the new tab field or in the browser library. **This Space** 
 
 Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another Space adds a reference to the same document there. You can pin the tab in either Space.
 
-To ask about an earlier version, right-click the open result and choose **Discuss version**. If you select text first, **Discuss selection** also adds an editable quote. The original conversation opens with a removable reference to that exact version. Review your draft before sending.
+To ask about an earlier version, right-click the open result and choose **Discuss version**. If you select text first, **Discuss selection** also adds a quote. The original conversation opens with a removable reference to that exact version. Review your draft before sending.
 
 The agent can use `html_read` to read a version from this conversation. Saving a revision requires the latest version ID. If someone has already saved a newer revision, the host refuses the stale update.
 

@@ -32,13 +32,14 @@ The official browser checks for [signed updates](updates/README.md) and applies 
 - On a machine without a browser, extract the trusted AI archive and run `./nostreka-ai setup` inside it. Choose what to run and optionally pair from another device. [Existing host requirements](HOST.md#keep-an-existing-installation) apply before switching.
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
 - Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
-- Select a passage on a page and choose **Ask about selection**. Edit the quote, optionally include a link and review the host and model before sending.
+- Select text on a page and choose **Ask about selection** to add it to a new or existing thread, or to Tet. You can keep the page beside the conversation and include its link when you send.
+- Select text in a message and choose **Reply with quote**. Preview attached images in the draft. While a message is [queued](HOST.md#start-a-conversation), you can withdraw it or bring it back to edit.
 - Switch between **Chat** and **Pro** in the same thread without changing the model. **Pro** includes the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
 - If your server runs the [Connect 0.1.1 portal](HOST.md#open-conversations-on-the-web), grant your account **Web access** to open **Tet** and **Threads** in any browser.
 - Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
 - Ask the agent to use the browser. Its pages appear under the conversation in an isolated session. To [share a tab](HOST.md#browse-with-an-agent) you already have open, right-click the tab and choose **Share with agent**.
-- Switch back to the page while the agent works. Its tab stays open and marks questions that need an answer. Closing an idle conversation moves it to Settled. Find it again under **Threads**.
+- Open [**Threads**](HOST.md#return-to-a-conversation) to find a question or an unread reply. From a conversation, press <kbd>Ctrl</kbd> + <kbd>K</kbd> or <kbd>⌘</kbd> + <kbd>K</kbd> to search titles and messages. Select a match to jump to the passage.
 - Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.
 
 ## Credits and license

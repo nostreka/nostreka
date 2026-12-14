@@ -21,6 +21,10 @@ if ! $headless; then
     *) browser="$dist/nostreka" ;;
   esac
   browser=${NOSTREKA_BROWSER:-$browser}
+  client=${NOSTREKA_CLIENT:-$root/build/nostreka-client}
+  if [[ -x "$client/node" && -f "$client/client/main.mjs" ]]; then
+    export NOSTREKA_CLIENT="$client"
+  fi
   if [[ ! -x "$browser" ]]; then
     echo "Build the browser with ./build.sh first or set NOSTREKA_BROWSER." >&2
     exit 1
@@ -44,7 +48,7 @@ if [[ ! -x $host || ! -f $host || ! -f $session ]]; then
     echo "Run ./build-seszat.sh first or set NOSTREKA_SESZAT and NOSTREKA_SESSION." >&2
     exit 1
   fi
-  echo "Seszat unavailable. Starting Nostreka without conversations." >&2
+  echo "Local host unavailable. Starting Nostreka as a client." >&2
   exec "$browser"
 fi
 [[ $host == /* ]] || host="$PWD/$host"

@@ -4,11 +4,22 @@ Nostreka runs its own conversation client. It loads the interface locally and us
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
+## Install Nostreka AI
+
+Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
+
+To run agents locally, use the `nostreka-ai-<platform>.tar.gz` archive for your computer. The same package works with or without the browser.
+
+- **From Nostreka**, open **Tools → Connected computers… → Hosts → This computer → Install Nostreka AI**. Choose the archive that came with your browser release. The installer checks it against the digest bundled with the browser. For a build without a matching archive, use the command below.
+- **From a terminal**, extract an archive from a trusted source, enter `nostreka-ai/` and run `./nostreka-ai install`. It prints the path to the installed command. You can also [run the service directly](#run-the-service-without-the-browser).
+
+Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
+
+On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation before installing the service.
+
 ## Start a conversation
 
-The combined package runs no conversations on this computer until you open **Tools → Connected computers → Conversation hosts** and choose **Use this computer as a host**. It then starts or reconnects to the local service at every launch, including Tet unless this profile uses Tet from another computer. A computer that already has a local host directory skips this step.
-
-On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation, then choose **Check again** in the draft.
+Open **Tools → Connected computers… → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project and the model beside the message field. A new draft uses your project or personal default. If neither is available, choose a model before sending. An existing conversation keeps its model until you change it. If that model reaches a limit, the draft stays open for you to retry or choose another.
 
@@ -105,7 +116,7 @@ While managed, the browser uses only these assignments. It does not start a loca
 
 ## Run the service without the browser
 
-Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`. The combined package contains the same command in `nostreka/seszat/` or `Nostreka.app/Contents/Resources/seszat/`.
+Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`.
 
 Choose a private data directory with `NOSTREKA_HOME` and use the same value for every command below. It defaults to the browser’s host directory.
 
@@ -169,19 +180,19 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-Restart the browser to load an updated client. Let active jobs finish before restarting the service to apply a host update.
+Replacing the browser only updates its client. To update the host, run `./nostreka-ai install` from the new extracted release. Let active jobs finish before restarting the service. A running host continues using its original version. Keep its data directory in place.
 
 ## Run from source
 
-Follow `BUILDING.md` in the source checkout to stage the runtime in `build/seszat/`. Remote conversations also require the local client. A browser-only build launched without the runtime cannot connect to hosts.
+Follow [Building Nostreka](BUILDING.md) to stage `build/nostreka-client/` for the browser and `build/seszat/` for an optional local host.
 
 ```sh
-./run.sh                        # Browser only
-./run.sh /path/to/project       # Browser with the client and local services
+./run.sh                        # Browser with the staged client
+./run.sh /path/to/project       # Also enable the staged local service
 ./run.sh --headless [--host-only] /path/to/project  # Service only, like serve
 ```
 
-Use `NOSTREKA_BROWSER` for a custom browser build. To use another staged runtime, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `local-session.py`. Keep the bundled Node executable and client alongside them.
+Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a directory containing `node` and `client/main.mjs`. To use another staged host, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `local-session.py`.
 
 ## Local session boundary
 

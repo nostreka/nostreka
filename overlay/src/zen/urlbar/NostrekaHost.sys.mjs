@@ -4,23 +4,27 @@ import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
-// A development launcher provides all four paths. A packaged browser finds
-// its own host in the application resources, including inside the macOS bundle.
-const resources = Services.dirsvc.get("GreD", Ci.nsIFile);
-resources.append("seszat");
-const bundled = !env.get("NOSTREKA_SESSION") && resources.exists() && resources.isDirectory();
-const binary = bundled ? PathUtils.join(resources.path, "seszat") : env.get("NOSTREKA_SESZAT");
-const helper = bundled
-  ? PathUtils.join(resources.path, "local-session.py")
-  : env.get("NOSTREKA_SESSION");
+function hasFile(path, executable = false) {
+  const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+  file.initWithPath(path);
+  return file.exists() && file.isFile() && (!executable || file.isExecutable());
+}
+
+const clientPath = env.get("NOSTREKA_CLIENT") ||
+  PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "nostreka-client");
+const runtime = hasFile(PathUtils.join(clientPath, "node"), true) ? clientPath : null;
 const data = env.get("XDG_DATA_HOME").startsWith("/")
   ? env.get("XDG_DATA_HOME")
   : PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".local", "share");
 const home = env.get("NOSTREKA_HOME") || PathUtils.join(data, "nostreka", "host");
 const config = env.get("NOSTREKA_CONFIG") || Services.prefs.getStringPref("nostreka.hostConfig", "");
-const runtime = bundled ? resources.path : binary && PathUtils.parent(binary);
+const root = env.get("NOSTREKA_SESZAT")
+  ? PathUtils.parent(env.get("NOSTREKA_SESZAT"))
+  : PathUtils.join(data, "nostreka", "ai");
+const binary = env.get("NOSTREKA_SESZAT") || PathUtils.join(root, "seszat");
+const helper = env.get("NOSTREKA_SESSION") || PathUtils.join(root, "local-session.py");
 export const managed = Boolean(config);
-const useDefaultProject = bundled && !env.get("NOSTREKA_PROJECT");
+const useDefaultProject = !env.get("NOSTREKA_PROJECT");
 const project = useDefaultProject
   ? PathUtils.join(data, "nostreka", "Conversations")
   : env.get("NOSTREKA_PROJECT");
@@ -29,7 +33,15 @@ const project = useDefaultProject
 // A remote host is a separate HTTPS authority. Only the local helper sees
 // the desktop readiness secret.
 const localPref = "nostreka.localHost";
-export const localAvailable = !managed && Boolean(helper && binary && home && project);
+export const canInstallLocalHost = !managed && !!runtime && !env.get("NOSTREKA_SESZAT") &&
+  hasFile(PathUtils.join(runtime, "nostreka-ai.sha256"));
+export let localAvailable;
+export function refreshLocalHost() {
+  localAvailable = !managed && hasFile(binary, true) && hasFile(helper) &&
+    hasFile(PathUtils.join(root, "node"), true) && hasFile(PathUtils.join(root, "nostreka-ai"), true);
+  return localAvailable;
+}
+refreshLocalHost();
 export const host = {
   enabled: localAvailable && (!useDefaultProject || Services.prefs.getBoolPref(localPref, false)),
   ready: false,
@@ -573,6 +585,25 @@ function receive(frame) {
   }
 }
 
+export async function installLocalHost(window) {
+  if (!canInstallLocalHost || refreshLocalHost()) return false;
+  const problem = await localSetup();
+  if (problem) throw new Error(problem);
+  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+  picker.init(window.browsingContext, "Choose the Nostreka AI release archive", Ci.nsIFilePicker.modeOpen);
+  picker.appendFilter("Nostreka AI", "*.tar.gz");
+  if (await new Promise(resolve => picker.open(resolve)) !== Ci.nsIFilePicker.returnOK) return false;
+  const installer = await Subprocess.call({
+    command: "/usr/bin/python3",
+    arguments: ["-I", PathUtils.join(runtime, "install.py"), picker.file.path],
+  });
+  const { exitCode } = await installer.wait();
+  if (exitCode === 2) throw new Error("Choose the Nostreka AI archive that came with this browser release.");
+  if (exitCode !== 0 || !refreshLocalHost()) throw new Error("Couldn’t install Nostreka AI on this computer.");
+  notify();
+  return true;
+}
+
 export function enableLocalHost() {
   if (!localAvailable || host.enabled) return;
   Services.prefs.setBoolPref(localPref, true);
@@ -678,7 +709,7 @@ export async function connect(owner) {
     host.origin = origin;
     host.environmentId = environmentId;
     await broker("register", {
-      host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet,
+      host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, home, root,
     });
     await monitor.stdout.readString();
   } catch {

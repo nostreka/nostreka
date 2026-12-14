@@ -8,6 +8,9 @@ case "$NOSTREKA_HOME" in /*) ;; *) NOSTREKA_HOME="$PWD/$NOSTREKA_HOME" ;; esac
 command=${1-}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command" in
+  install)
+    if [[ $# == 0 ]]; then exec /usr/bin/python3 -I "$root/install.py"; fi
+    ;;
   serve)
     if [[ ${1-} == --config && $# == 2 ]]; then
       exec "$root/node" "$root/tet/main.mjs" "$2"
@@ -24,7 +27,8 @@ case "$command" in
     exec "$root/node" "$root/connect/owner.mjs" "$@" ;;
 esac
 cat <<'HELP'
-Usage: nostreka-ai serve [--host-only] PROJECT
+Usage: nostreka-ai install
+       nostreka-ai serve [--host-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
        nostreka-ai web list | approve ID | revoke ID

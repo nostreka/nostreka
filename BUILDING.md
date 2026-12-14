@@ -32,29 +32,36 @@ The build requires the original Seszat source archive, contracts, SDK and server
 
 Staging runs `npm ci` with [the client lockfile](client/package-lock.json). [The view builder](client/build-view.js) bundles the shared desktop and web conversation UI, fonts and `client/NOTICES`. Run `./build-seszat.sh --restage` after changing the client or its dependencies, the local session, shared modules, Tet, web app, operator or bundled guides. This refreshes the archive without rebuilding the engine. A change to the [engine inputs](seszat/inputs.sh) listed by `bash seszat/inputs.sh --engine` requires `--package`. Changes to browser chrome, including `NostrekaConnect.sys.mjs`, also require a browser rebuild.
 
-## Combined package
+## Browser package
 
-After building the browser and the matching `nostreka-ai` archive, run `./package.sh` on the target platform. It checks the archive and its inputs and produces a Linux tarball or Mac disk image and a SHA-256 checksum under `build/archives/`. A browser-only update can reuse the existing service archive.
+Build the browser and stage the conversation client for the same platform. The client uses Node.js 24.13.1 or later, npm 11, Python 3 and only the two pinned `seszat-sdk` and `seszat-contracts` archives in `SESZAT_INPUTS` (default `upstream/`). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
 
-Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. This checks local file integrity. It cannot authenticate a download. The Mac app is signed ad hoc and has no notarization.
+```sh
+./build-seszat.sh --client
+./package.sh
+```
 
-- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The host needs system `libatomic.so.1` and `/usr/bin/python3` with `os.pidfd_open`. The optional Vulkan backend for transcription needs `libvulkan.so.1`. Build-machine libraries can affect native host components, so check the finished package on the oldest system you support.
-- On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The host uses `/usr/bin/python3` from the Command Line Tools.
+The first command writes `build/nostreka-client/` and `build/archives/nostreka-client-<platform>.tar.gz`. The second checks the client, stages it alongside Gecko and creates a Linux tarball or Mac disk image and a SHA-256 checksum. The browser has its own Node executable, SDK, transport and conversation view. It can connect to an existing service without installing one.
 
-In a combined package, the local service is [off until you turn it on](HOST.md#start-a-conversation). After that, launching the browser also starts or reconnects to it. The browser profile and conversation history live outside the application. To update a test installation, quit all browser windows, unpack the new build separately and replace the old application at the same path. Avoid merging two sets of application files. A running host keeps executing its existing version until it next starts. Reopen the browser and check the version and profile in `about:support`.
+To enable the [in-browser installer](HOST.md#install-nostreka-ai), also run `./build-seszat.sh --package` before `./package.sh`. Leave the matching host archive and checksum in `build/archives/`. Packaging verifies the host inputs and puts its checksum in the browser. Distribute the host archive separately. For a client-only build, keep the host archive outside that directory.
 
-For [signed browser updates](updates/README.md), configure the update host and public signing certificate before building the first installation. The same channel updates the browser and the bundled host.
+Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. A sidecar alone cannot authenticate a download. The Mac app is signed ad hoc and has no notarization.
+
+- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The client requires `libatomic.so.1`. The optional local host also needs `/usr/bin/python3` with `os.pidfd_open` and `libvulkan.so.1` for the Vulkan transcription backend.
+- On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The optional host uses `/usr/bin/python3` from the Command Line Tools.
+
+To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the update host and public signing certificate before building the first installation.
 
 ## Update Zen
 
 1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put the full commit ID in [zen.rev](zen.rev).
 2. Review [the branding patch](patches/identity.patch) against the new `surfer.json`. Surfer can choose a newer release candidate for custom brands when both are present. Update [the Firefox source checksum](overlay/nostreka/firefox.sha512) from Mozilla’s `SHA512SUMS` for the intended release.
-3. Run `./build.sh --prepare`. Resolve conflicts and check the overlay against the new tree. Rebuild the browser, then run `./package.sh` with the current service archive.
+3. Run `./build.sh --prepare`. Resolve conflicts and check the overlay against the new tree. Rebuild the browser, then run `./package.sh` with the current client archive.
 4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pinned tabs, Spaces and Split View. Test replacing an older build at its original path and reconnecting to its existing host.
 
 ## Distribution
 
-Build from a clean release commit. After building both components, run `python3 sources.py` from the same commit. It writes `build/archives/nostreka-<commit>-source.tar` and a SHA-256 checksum. Check that the commit matches `SourceStamp` in the packaged `application.ini` and the archive name in `seszat/NOTICE`. Provide this archive alongside the binaries.
+Build from a clean release commit. After building both components, run `python3 sources.py` from the same commit. It writes `build/archives/nostreka-<commit>-source.tar` and a SHA-256 checksum. Check that the commit matches `SourceStamp` in the packaged `application.ini` and the archive name in `nostreka-client/NOTICE`. Provide this archive alongside the binaries.
 
 The source archive includes the committed tree with the standalone Seszat patch. Its `upstream/` directory contains the pinned Zen tree, verified Firefox source, verified Seszat release files and manifest, and checksum-verified lamejs source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 

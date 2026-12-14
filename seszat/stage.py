@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Combine the locked native runtime with the three locally built Seszat packages."""
+"""Stage the client SDK or the complete standalone host with its native runtime."""
 
 import hashlib
 import json
@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 key, release = sys.argv[1:3]
-stage, archives = map(Path, sys.argv[3:])
+stage, archives = map(Path, sys.argv[3:5])
+client = sys.argv[5:] == ['--client']
 modules = stage / 'node_modules'
 mac = key == 'darwin-arm64'
 abi = key if mac else key + '-gnu'
@@ -23,10 +24,44 @@ if hashlib.sha256(binary.read_bytes()).hexdigest() != checksum:
 binary.replace(stage / 'node')
 (node / 'LICENSE').replace(stage / 'LICENSE-Node')
 shutil.rmtree(node)
-shutil.rmtree(modules / '.bin')
+if (modules / '.bin').exists():
+    shutil.rmtree(modules / '.bin')
 (modules / '.package-lock.json').unlink()
 (stage / 'package-lock.json').unlink()
 (stage / 'package.json').unlink()
+(stage / 'platform').write_text(key)
+
+# Exclude development-only material from both installed runtimes.
+effect = modules / 'effect'
+for directory in ('src', 'ai-docs'):
+    shutil.rmtree(effect / directory)
+for file in ('AGENTS.md', 'CLAUDE.md'):
+    (effect / file).unlink()
+for pattern in ('*.map', '*.d.ts'):
+    for file in (effect / 'dist').rglob(pattern):
+        file.unlink()
+
+# Keep the server entry point and SDK importable in their original module layout.
+packages = ['contracts', 'sdk']
+if not client:
+    packages.append('server')
+for package in packages:
+    folder = modules / '@seszat' / package
+    folder.mkdir(parents=True)
+    subprocess.run(['tar', '-xzf', archives / f'seszat-{package}-{release}.tgz',
+                    '-C', folder, '--strip-components=1'], check=True)
+    manifest = json.loads((folder / 'package.json').read_text())
+    if manifest['name'] != f'@seszat/{package}' or manifest['version'] != release:
+        raise SystemExit(f'Expected @seszat/{package} {release}')
+    for name, version in manifest['dependencies'].items():
+        if name.startswith(('@anthropic-ai/', '@cursor/')):
+            raise SystemExit(f'Unexpected dependency {name}. Build with seszat/standalone.patch.')
+        if json.loads((modules / name / 'package.json').read_text())['version'] != version:
+            raise SystemExit(f'Unmatched runtime dependency {name}')
+
+if client:
+    sys.exit(0)
+
 shutil.copy2(Path(__file__).with_name('launcher'), stage / 'seszat')
 
 # npm treats the native libraries as optional. A finished host needs each one.
@@ -41,31 +76,6 @@ for folder in (pty / 'prebuilds').iterdir():
         shutil.rmtree(folder)
 if not (pty / 'prebuilds' / key / 'pty.node').is_file():
     raise SystemExit('Missing native node-pty library')
-
-# Exclude development-only material from both installed runtimes.
-effect = modules / 'effect'
-for directory in ('src', 'ai-docs'):
-    shutil.rmtree(effect / directory)
-for file in ('AGENTS.md', 'CLAUDE.md'):
-    (effect / file).unlink()
-for pattern in ('*.map', '*.d.ts'):
-    for file in (effect / 'dist').rglob(pattern):
-        file.unlink()
-
-# Keep the server entry point and SDK importable in their original module layout.
-for package in ('contracts', 'sdk', 'server'):
-    folder = modules / '@seszat' / package
-    folder.mkdir(parents=True)
-    subprocess.run(['tar', '-xzf', archives / f'seszat-{package}-{release}.tgz',
-                    '-C', folder, '--strip-components=1'], check=True)
-    manifest = json.loads((folder / 'package.json').read_text())
-    if manifest['name'] != f'@seszat/{package}' or manifest['version'] != release:
-        raise SystemExit(f'Expected @seszat/{package} {release}')
-    for name, version in manifest['dependencies'].items():
-        if name.startswith(('@anthropic-ai/', '@cursor/')):
-            raise SystemExit(f'Unexpected dependency {name}. Build with seszat/standalone.patch.')
-        if json.loads((modules / name / 'package.json').read_text())['version'] != version:
-            raise SystemExit(f'Unmatched runtime dependency {name}')
 
 # Runtime packages keep their licenses. The engine includes separate notices for
 # bundled code (including fff). The binary-only bindings use the parent license.

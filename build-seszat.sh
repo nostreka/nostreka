@@ -10,8 +10,8 @@ release=1.2.2
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
-  ''|--prepare|--smoke|--package|--restage) ;;
-  *) echo 'Usage: ./build-seszat.sh [--prepare|--smoke|--package|--restage]' >&2; exit 2 ;;
+  ''|--prepare|--smoke|--package|--restage|--client) ;;
+  *) echo 'Usage: ./build-seszat.sh [--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
@@ -26,8 +26,11 @@ esac
 target=$lab/$key
 src=$target/engine
 mkdir -p "$target"
-stage=$target/seszat
-if [[ $key == "$native" ]]; then stage=$root/build/seszat; fi
+name=nostreka-ai
+folder=seszat
+if [[ $mode == --client ]]; then name=nostreka-client; folder=$name; fi
+stage=$target/$folder
+if [[ $key == "$native" ]]; then stage=$root/build/$folder; fi
 if [[ -d $stage/.git ]]; then
   echo "Move the previous prototype checkout at $stage aside before building." >&2
   exit 1
@@ -36,7 +39,12 @@ export CI=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 COPYFILE_DISABLE=1
 input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
-if [[ $mode != --restage ]]; then
+if [[ $mode == --client ]]; then
+  inputs=$(cd "$input_dir" && pwd -P)
+  (cd "$inputs" && grep -E '  seszat-(contracts|sdk)-' "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -)
+  deps=seszat/client
+  archives=$inputs
+elif [[ $mode != --restage ]]; then
   inputs=$(cd "$input_dir" && pwd -P)
   cmp seszat/SHA256SUMS "$inputs/SHA256SUMS"
   (cd "$inputs" && "${sha[@]}" -c "$root/seszat/SHA256SUMS")
@@ -66,51 +74,67 @@ if [[ $mode != --restage ]]; then
     fi
   )
   if [[ $mode == --prepare ]]; then exit 0; fi
-  runtime=$target/runtime
+  deps=seszat/tools
+  archives=$src/artifacts
+fi
+if [[ $mode != --restage ]]; then
+  runtime=$target/$folder-runtime
   rm -rf "$runtime"; mkdir "$runtime"
-  cp seszat/tools/package{,-lock}.json "$runtime/"
+  cp "$deps"/package{,-lock}.json "$runtime/"
   npm ci --prefix "$runtime" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
     --include=optional --no-fund --no-audit --prefer-offline
-  python3 seszat/stage.py "$key" "$release" "$runtime" "$src/artifacts"
-  mv "$target/engine.sha256" "$runtime/"
+  python3 seszat/stage.py "$key" "$release" "$runtime" "$archives" "$mode"
+  if [[ $mode != --client ]]; then mv "$target/engine.sha256" "$runtime/"; fi
   rm -rf "$stage"; mv "$runtime" "$stage"
 fi
-bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
-  echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
-}
-rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
-mkdir -p "$stage"/{client/view,connect,overlay/src/zen/urlbar,shared,tet,web/page}
-cp local-session.py nostreka-ai HOST.md LICENSE TRADEMARK.md seszat/{T3-LICENSE,COPYING,COPYING.LESSER} "$stage/"
+if [[ $mode == --client ]]; then
+  mkdir -p "$stage"/{client,shared}
+  cp shared/{seszat,remote,routes,transport}.mjs "$stage/shared/"
+  bash seszat/inputs.sh --client > "$stage/inputs.sha256"
+else
+  bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
+    echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
+  }
+  rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
+  mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,tet,web/page}
+  cp local-session.py nostreka-ai HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
+  cp web/*.mjs "$stage/web/"
+  cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
+  cp connect/{*.mjs,OWNER.md,README.md} "$stage/connect/"
+  cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
+  cp shared/*.mjs "$stage/shared/"
+  cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
+  bash seszat/inputs.sh > "$stage/inputs.sha256"
+fi
+cp install.py LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
 cp client/*.mjs "$stage/client/"
 npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
 node client/build-view.js "$stage/client/view"
-cp web/*.mjs "$stage/web/"
-cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
-cp connect/{owner.mjs,OWNER.md,README.md} "$stage/connect/"
-cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
-cp shared/*.mjs "$stage/shared/"
-cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
-bash seszat/inputs.sh > "$stage/inputs.sha256"
 echo "Staged $stage"
-if [[ $mode == --package || $mode == --restage ]]; then
+if [[ -z $mode ]]; then exit 0; fi
+test -x "$stage/node"
+for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
+    client/NOTICES shared/{seszat,remote,routes,transport}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
+  test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
+done
+if [[ $mode != --client ]]; then
   test -x "$stage/nostreka-ai"
-  for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} client/NOTICES web/main.mjs web/page/index.html \
-      connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
-      shared/{host-grant,seszat}.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
+  for file in web/main.mjs web/page/index.html connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+      shared/host-grant.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done
-  out=$root/build/archives
-  mkdir -p "$out"
-  file="nostreka-ai-$key.tar.gz"
-  python3 - "$stage" "$target/$file" <<'PY'
+fi
+out=$root/build/archives
+mkdir -p "$out"
+file="$name-$key.tar.gz"
+python3 - "$stage" "$target/$file" "$name" <<'PY'
 import sys
 import tarfile
 
 with tarfile.open(sys.argv[2], "w:gz", compresslevel=4) as archive:
-    archive.add(sys.argv[1], arcname="nostreka-ai")
+    archive.add(sys.argv[1], arcname=sys.argv[3])
 PY
-  mv "$target/$file" "$out/$file"
-  cd "$out"
-  "${sha[@]}" "$file" > "$file.sha256"
-  echo "Built $out/$file"
-fi
+mv "$target/$file" "$out/$file"
+cd "$out"
+"${sha[@]}" "$file" > "$file.sha256"
+echo "Built $out/$file"

@@ -4,11 +4,11 @@ Run `./build-macos.sh` from the repository root in a native arm64 shell. The scr
 
 The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 with npm, Python 3.12, rustup, GNU tar (`gtar`), XZ, GNU Make (`gmake`) and Zstandard. Check that `python3` and `node` resolve to the intended versions. Rustup selects Zen’s pinned Rust toolchain. Allow space for the source, compiler tools and output. The first build used about 21 GiB in total.
 
-## Package the service
+## Package the browser and service
 
-The Node 22 version above applies to the browser build only. For the [service build](BUILDING.md#nostreka-ai-service), switch to Node.js 24.13.1 or later with npm 11 and pnpm and supply the pinned Seszat release files. On Apple silicon run `./build-seszat.sh --package` and then `./package.sh` for the combined disk image.
+Switch to Node.js 24.13.1 or later with npm 11 for the [conversation client](BUILDING.md#browser-package) and pnpm for the [optional host](BUILDING.md#nostreka-ai-service). Run `./build-seszat.sh --client` to stage the client. To enable installation of a local host from the browser, also run `./build-seszat.sh --package`. Run `./package.sh` on the Mac to sign the nested executables and app and verify the disk image.
 
-On Linux x64, `SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --package` builds `nostreka-ai-darwin-arm64.tar.gz` and stages it under `build/packlab/darwin-arm64/seszat/`. Use `SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --restage` after product-only edits. To build the disk image, copy the archive and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision and run `./package.sh` there. It signs the nested executables and app and verifies the image. The archive also runs on its own without the browser.
+On Linux x64, set `SESZAT_TARGET=darwin-arm64` for each `./build-seszat.sh` command to cross-stage under `build/packlab/darwin-arm64/`. Copy `nostreka-client-darwin-arm64.tar.gz` and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision. Include `nostreka-ai-darwin-arm64.tar.gz` and its sidecar there if you want to pin that archive for installation. The service runs on its own outside the disk image.
 
 ## Run with a separate profile
 

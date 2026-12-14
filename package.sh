@@ -16,13 +16,12 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) key=darwin-arm64; resources=Nostreka.app/Contents/Resources; sha=(shasum -a 256) ;;
   *) echo "Unsupported build platform" >&2; exit 1 ;;
 esac
-host="$out/nostreka-ai-$key.tar.gz"
-if [[ ! -s "$host" || ! -d "$dist" ]]; then
-  echo "Build the browser and run ./build-seszat.sh --package first." >&2
+client=nostreka-client-$key.tar.gz
+if [[ ! -s "$out/$client" || ! -d "$dist" ]]; then
+  echo "Build the browser and run ./build-seszat.sh --client first." >&2
   exit 1
 fi
-
-(cd "$out" && "${sha[@]}" -c "nostreka-ai-$key.tar.gz.sha256")
+(cd "$out" && "${sha[@]}" "$client" | cmp - "$client.sha256")
 
 # Work on a copy. Both standalone builds remain usable between releases.
 stage=$(mktemp -d "$out/.package.XXXXXXXX")
@@ -38,35 +37,38 @@ version=$(sed -n 's/^Version=//p' "$app/application.ini")
 revision=$(sed -n 's/^SourceStamp=//p' "$app/application.ini")
 firefox=$(sed -n 's/^Milestone=//p' "$app/platform.ini")
 [[ $version =~ ^[0-9a-z.]+$ && $revision =~ ^[0-9a-f]{40}$ && $firefox =~ ^[0-9.]+$ ]]
-mkdir "$app/seszat"
-tar -xzf "$host" --strip-components=1 -C "$app/seszat"
-test -x "$app/seszat/nostreka-ai"
-test -s "$app/seszat/web/main.mjs"
-test -x "$app/seszat/node"
-test -x "$app/seszat/seszat"
-test -s "$app/seszat/client/main.mjs"
-test -s "$app/seszat/client/view/index.html"
-for file in connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
-    shared/{host-grant,seszat}.mjs tet/{main,devices}.mjs client/transcript.mjs node_modules/@seszat/server/dist/bin.mjs; do
-  test -s "$app/seszat/$file" || { echo "Missing seszat/$file" >&2; exit 1; }
-done
-test -s "$app/seszat/tet/LICENSE-Nod"
-test -s "$app/seszat/LICENSE-Node"
-test -s "$app/seszat/node_modules/@seszat/server/THIRD_PARTY_NOTICES"
-if ! bash seszat/inputs.sh | cmp - "$app/seszat/inputs.sha256" ||
-    [[ -d $app/seszat/node_modules/@cursor || -d $app/seszat/node_modules/@anthropic-ai ]]; then
-  echo 'Rebuild the host archive with ./build-seszat.sh --package.' >&2
+runtime="$app/nostreka-client"
+if [[ -e $app/seszat || -e $runtime ]]; then
+  echo 'Use a clean browser build without a bundled runtime.' >&2
   exit 1
 fi
-cat > "$app/seszat/NOTICE" <<EOF
-Nostreka $version is an independent browser based on Zen and Firefox.
-Its conversation host is a locally modified Seszat 1.2.2, derived from
-T3 Code. T3 Tools, Inc. neither endorses nor maintains this build.
-See about:license in the browser, T3-LICENSE, LICENSE-Node, client/NOTICES, tet/NOTICE,
-node_modules/@seszat/server/THIRD_PARTY_NOTICES and each package's license.
+tar -xzf "$out/$client" -C "$app"
+test -x "$runtime/node"
+[[ $(cat "$runtime/platform") == "$key" ]]
+for file in install.py client/{main.mjs,view/index.html,NOTICES} LICENSE-Node node_modules/@seszat/{sdk,contracts}/package.json; do
+  test -s "$runtime/$file" || { echo "Missing $file" >&2; exit 1; }
+done
+for file in seszat nostreka-ai local-session.py tet connect web node_modules/{@seszat/server,node-pty}; do
+  [[ ! -e $runtime/$file ]] || { echo "Unexpected host component $file" >&2; exit 1; }
+done
+if ! bash seszat/inputs.sh --client | cmp - "$runtime/inputs.sha256"; then
+  echo 'Rebuild the client archive with ./build-seszat.sh --client.' >&2
+  exit 1
+fi
 
-The speech encoder uses LAME (https://lame.sourceforge.net/) through
-@breezystack/lamejs under the GNU LGPL. See COPYING.LESSER and COPYING.
+# An optional companion archive stays outside the app. Pin only the matching release.
+host=nostreka-ai-$key.tar.gz
+if [[ -f $out/$host ]]; then
+  (cd "$out" && "${sha[@]}" "$host" | cmp - "$host.sha256")
+  bash seszat/inputs.sh | cmp - <(tar -xOzf "$out/$host" nostreka-ai/inputs.sha256)
+  cp "$out/$host.sha256" "$runtime/nostreka-ai.sha256"
+fi
+cat > "$runtime/NOTICE" <<EOF
+Nostreka $version is an independent browser based on Zen and Firefox.
+Its conversation client uses the Seszat SDK, derived from T3 Code.
+T3 Tools, Inc. neither endorses nor maintains this build.
+See about:license in the browser, T3-LICENSE, LICENSE-Node, client/NOTICES
+and each package's license.
 
 Corresponding source archive: nostreka-$revision-source.tar
 Nostreka revision: $revision
@@ -74,15 +76,14 @@ Firefox source: $firefox
 Zen revision: $zen
 EOF
 
-# Gecko creates this list before the host is bundled. Include obsolete host
-# assets in the next complete update, before signing the macOS bundle.
+# Gecko creates this list before the conversation client is added.
 (cd "$app" && python3 "$engine/config/createprecomplete.py")
 
 if [[ $key == darwin-* ]]; then
   file="nostreka-$version-$key.dmg"
   bundle="$stage/image/Nostreka.app"
   # Sign the runtime inside Resources before sealing the outer bundle.
-  find "$app/seszat" -type f \( -name node -o -name '*.node' -o -name '*.dylib' -o -name spawn-helper \) \
+  find "$runtime" -type f \( -name node -o -name '*.node' -o -name '*.dylib' -o -name spawn-helper \) \
     -exec codesign --force --sign - --timestamp=none {} +
   # The updater has its own nested framework in builds with MAR support.
   for helper in "$bundle"/Contents/MacOS/updater.app/Contents/Frameworks/*.framework \

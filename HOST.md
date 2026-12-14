@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka runs its own conversation client. It loads the interface locally and uses the Seszat SDK to talk directly to each host. Seszat runs agents and keeps projects, threads and files on the host computer. Tet is a personal assistant service that can work across several Seszat hosts. The Nostreka AI service runs both and can also serve a private web app.
+Nostreka AI runs agents, Tet or both on a computer. It includes the Seszat engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -8,14 +8,36 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-To run agents locally, use the `nostreka-ai-<platform>.tar.gz` archive for your computer. The same package works with or without the browser.
+Use the trusted `nostreka-ai-linux-x64.tar.gz` or `nostreka-ai-darwin-arm64.tar.gz` archive for your computer. The same package works with or without the browser.
+
+For a background service, extract it, enter `nostreka-ai/` and run:
+
+```sh
+./nostreka-ai setup
+```
+
+Choose **agent** to run work and ordinary conversations, **tet** for a dedicated assistant with its own private engine, or **both** for a personal computer that does both. Keep one Tet home per person. Setup creates the directories and registers one user service. It runs under your Linux systemd user manager or as a macOS LaunchAgent at login. To stay available after logout, the Linux user manager must already support lingering. The Mac requires a logged-in user. An awake machine and a configured provider are needed to run work.
+
+Enter the trusted Connect HTTPS origin or press Enter to use the service locally. You can also run `./nostreka-ai setup --role agent --origin https://ai.nos.re` or pair later with `./nostreka-ai pair --origin https://ai.nos.re`. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Connected computers. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
+
+The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
+
+To install the application files only:
 
 - **From Nostreka**, open **Tools → Connected computers… → Hosts → This computer → Install Nostreka AI**. Choose the archive that came with your browser release. The installer checks it against the digest bundled with the browser. For a build without a matching archive, use the command below.
 - **From a terminal**, extract an archive from a trusted source, enter `nostreka-ai/` and run `./nostreka-ai install`. It prints the path to the installed command. You can also [run the service directly](#run-the-service-without-the-browser).
 
 Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
 
-On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation before installing the service.
+On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation before installing the service. Linux requires system Python with `os.pidfd_open`, SQLite and `libatomic.so.1`.
+
+### Keep an existing installation
+
+Use the original operating system account and provider environment. Setup looks for your existing host, Desktop data in `~/.t3` and `~/.local/share/seszat`, and the installation named by a saved operator or `SESZAT_HOME`. Keep `NOSTREKA_HOME` pointing to the existing operator directory when it differs from the engine directory. Select the original installation if asked. Use `--home DIR` for another data location. For a stopped Desktop host whose runtime record is gone, supply the original loopback port with `--port PORT`. Wildcard and custom network bindings require separate operator review.
+
+Let active and queued work finish. Exit the previous server and retire its automatic startup and any old Connect listener before switching. Setup refuses a busy host and conflicting service entries. It never stops them. Keep managed deployments under their existing controller. The existing public database, attachments, settings, provider sessions and grant files stay in place. Setup keeps the role of an existing local service. A Desktop installation keeps its agent role. Use Connect to select the original person on a shared installation.
+
+Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG directories. It saves these paths for subsequent starts. For an existing Desktop server it also accepts the original `SESZAT_PORT` and `SESZAT_PUBLIC_ORIGIN`. Credentials and private environment files are not copied. If startup requires injected secrets, special network routes or a custom launcher, keep the old service until those requirements are covered. Setup does not convert an older database format.
 
 ## Start a conversation
 
@@ -165,7 +187,7 @@ Choose the owner and home once. For a shared host, replace `personal` with the v
 
 ### Tet as a personal assistant
 
-The home and the host holding the Tet conversation use the Seszat 1.2.4 SDK and server for application agents. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
+The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
@@ -233,7 +255,7 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-If the [Connect web app](connect/README.md#open-a-personal-host-on-the-web) is enabled, open the Connect origin, sign in and approve this browser on a trusted manager. Grant access only to the hosts and Tet home you want to use. The browser finds approved services over encrypted channels.
+If the [Connect web app](connect/README.md#open-a-personal-host-on-the-web) is enabled, sign in to the account that has web access to the host or Tet home. For services already authorized for the web, signing in is enough, even in a fresh browser. The manager does not need to be online. Authorize only the services you want to use on the web.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 
@@ -259,7 +281,11 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-Replacing the browser only updates its client. To update the host, run `./nostreka-ai install` from the new extracted release. Let active jobs finish before restarting the service. A running host continues using its original version. Keep its data directory in place.
+Replacing the browser only updates its client. From an installation with a trusted update key, run the installed `nostreka-ai update TAG` with the exact GitHub release tag. The application checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+
+For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Keep the data directory and earlier release in place.
+
+Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. For the first signed release, start from a trusted archive. A development or browser installer cannot replace a signed installation with a different build.
 
 ## Run from source
 

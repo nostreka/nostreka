@@ -119,7 +119,8 @@ else
   }
   rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
   mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,tet,web/page}
-  cp local-session.py nostreka-ai HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
+  cp local-session.py service.py ai-release.mjs nostreka-ai HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
+  node ai-release.mjs stage "$stage"
   cp web/*.mjs "$stage/web/"
   cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
   cp connect/{*.mjs,OWNER.md,README.md} "$stage/connect/"

@@ -120,6 +120,7 @@ class LocalHost:
         # Seszat excludes its secrets directory from client file reads.
         self.tet_folder = home / "userdata/secrets/tet"
         self.process = None
+        self.managed = None
 
     def connect(self):
         connection = http.client.HTTPConnection(HOST, self.port, timeout=3)
@@ -128,6 +129,7 @@ class LocalHost:
 
     def save(self):
         write_state(self.state, {"port": self.port, "pid": self.pid, "secret": self.secret,
+                                 "supervisor": os.getpid() if self.managed else None,
                                  "hostOnly": self.host_only, "tetOnly": self.tet_only})
 
     def shutdown(self):
@@ -160,7 +162,6 @@ class LocalHost:
         )
         self.pid = self.process.pid
         with self.process.stdin as pipe:
-            self.save()
             pipe.write(json.dumps({
                 "mode": "desktop", "shellEnvironmentPrepared": True, "host": HOST, "port": self.port,
                 "desktopBootstrapToken": "", "desktopReadinessSecret": self.secret, "browserTabs": browser_tabs,
@@ -175,7 +176,9 @@ class LocalHost:
                 with closing(self.connect()) as connection:
                     verify(connection, self.secret)
                     if self.runtime.exists() and json.loads(self.runtime.read_text())["pid"] == self.pid:
-                        return self.identify(connection)
+                        host = self.identify(connection)
+                        self.save()
+                        return host
             except (OSError, http.client.HTTPException):
                 pass
             time.sleep(0.2)
@@ -197,10 +200,10 @@ class LocalHost:
     def ensure(self, mode, host_only, tet_only):
         try:
             config = json.loads(self.state.read_text())
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             config = {}
         if not isinstance(config, dict):
-            config = {}
+            raise RuntimeError("Invalid local service state")
         # A previous execution host may already have outstanding grants. Never
         # repurpose it, or attach a browser to a private engine as a worker.
         if not config and (self.home / "userdata/environment-id").exists():
@@ -210,6 +213,10 @@ class LocalHost:
             raise RuntimeError("Use the original host role or a separate data directory for --tet-only")
         self.tet_only = tet_only
         self.port = config.get("port")
+        if self.managed:
+            if self.port is not None and self.port != self.managed["port"]:
+                raise RuntimeError("Configured port differs from the original host")
+            self.port = self.managed["port"]
         self.host_only = config.get("hostOnly", False)
         valid_port = type(self.port) is int and 0 < self.port <= 65535
         if valid_port:
@@ -219,11 +226,13 @@ class LocalHost:
                 pass
             else:
                 with closing(connection):
+                    if self.managed:
+                        raise RuntimeError("The original endpoint is still in use")
                     self.secret = config["secret"]
                     verify(connection, self.secret)
                     self.pid = config["pid"]
                     return self.identify(connection)
-        if mode == "--attach":
+        if mode == "--attach" or (config.get("supervisor") and not self.managed):
             raise RuntimeError("No running local service")
         if not valid_port:
             # Never replace the readiness secret of an existing server when
@@ -502,13 +511,16 @@ class LocalTet:
 
 
 def serve(service, host, lock, pidfd, host_only):
+    listener = None
+    tet = None
     try:
         service.reap_clients()
         if host_only:
             if not service.host_only:
                 raise RuntimeError("A personal host is already running")
         else:
-            LocalTet(service, host).connect()
+            tet = LocalTet(service, host)
+            tet.connect()
             if service.host_only:
                 # Only an explicit personal launch can promote an execution host.
                 service.host_only = False
@@ -520,15 +532,34 @@ def serve(service, host, lock, pidfd, host_only):
             print("Nostreka host already running at", host["origin"], flush=True)
             return
         print("Nostreka host ready at", host["origin"], flush=True)
+        if service.managed:
+            config = service.managed
+            operator = Path(config["operator"])
+            external = config["external"]
+            binding = operator / "userdata/secrets" / ("seszat.json" if external else "connect.json")
+            root = service.binary.parent
+            retry = 0
         while not stopping:
+            if service.managed and time.monotonic() >= retry:
+                if tet:
+                    tet.start_if_idle()
+                # Pairing can finish after startup. The listener also takes its
+                # own lock so a pre-existing operator cannot be duplicated.
+                if not service.tet_only and (listener is None or listener.poll() is not None) and binding.is_file():
+                    listener = subprocess.Popen(
+                        [root / "node", root / "connect/listener.mjs", operator,
+                         *(["--seszat"] if external else [])], stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                retry = time.monotonic() + 5
             if select.select([pidfd], [], [], 0.5)[0]:
                 sys.exit(service.process.wait())
     finally:
+        terminate(listener)
         if service.process is not None:
             service.shutdown()
 
 
-def main():
+def main(managed=None, config_path=None):
     args = sys.argv[1:]
     mode = args.pop(0) if args and args[0] in ("--headless", "--attach", "--pairing", "--tet") else None
     headless = mode == "--headless"
@@ -545,6 +576,14 @@ def main():
         raise RuntimeError("This helper requires private client pipes")
     os.umask(0o077)
     home, binary, project = (Path(arg).resolve() for arg in args)
+    # Clients of a managed installation may attach, never bootstrap another
+    # engine or mint a local owner session for a shared Desktop installation.
+    hosting = binary.parent.parent / "hosting.json"
+    if managed is None and mode != "--tet" and hosting.exists():
+        assigned = json.loads(hosting.read_text())
+        if home != Path(assigned["home"]) or assigned["external"] or headless:
+            raise RuntimeError("Use the configured service and its authorized client connection")
+        attach_only = True
     if not project.is_dir():
         raise RuntimeError("Expected a project directory")
     for key in list(os.environ):
@@ -558,6 +597,8 @@ def main():
             search.append(path)
     os.environ["PATH"] = os.pathsep.join(search)
     os.environ["SESZAT_HOME"] = str(home)
+    if managed and "SESZAT_PUBLIC_ORIGIN" in managed["env"]:
+        os.environ["SESZAT_PUBLIC_ORIGIN"] = managed["env"]["SESZAT_PUBLIC_ORIGIN"]
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
     if not attach_only:
@@ -569,6 +610,7 @@ def main():
         (home / "userdata").mkdir(mode=0o700, exist_ok=True)
     private(home / "userdata", stat.S_ISDIR)
     service = LocalHost(home, binary, project)
+    service.managed = managed
     if mode == "--tet":
         state = json.loads(service.state.read_text())
         service.pid, service.port, service.secret = state["pid"], state["port"], state["secret"]
@@ -581,14 +623,25 @@ def main():
     with open(home / "launch.lock", "r+" if attach_only else "a", opener=no_follow) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         settings = home / "userdata/settings.json"
-        if not attach_only and not settings.exists():
+        if not attach_only and not settings.exists() and not (managed and managed["external"]):
             settings.write_text(json.dumps({
                 "defaultRuntimeMode": "approval-required",
                 "sidebarAutoSettleAfterDays": None,
                 "sidebarAutoSettleOnMerge": False,
             }))
-        host = service.ensure(mode, host_only, tet_only)
-        if not tet_only and mode in (None, "--headless") and (home / "userdata/secrets/connect.json").is_file():
+        host = service.ensure("--attach" if attach_only else mode, host_only, tet_only)
+        if managed:
+            try:
+                if managed["environmentId"] is None:
+                    managed["environmentId"] = host["environmentId"]
+                    write_state(config_path, managed)
+                if host["environmentId"] != managed["environmentId"]:
+                    raise RuntimeError("Unexpected host identity")
+            except BaseException:
+                service.shutdown()
+                raise
+        if (not managed and not attach_only and not tet_only and mode in (None, "--headless")
+                and (home / "userdata/secrets/connect.json").is_file()):
             root = binary.parent
             subprocess.Popen([root / "node", root / "connect/listener.mjs", home],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -601,13 +654,13 @@ def main():
             if headless:
                 return serve(service, host, lock, pidfd, host_only)
             service.reap_clients()
-            if service.host_only and attach_only and not host_only:
+            if service.host_only and mode == "--attach" and not host_only:
                 raise RuntimeError("The running host has no Tet home")
             if host_only or service.host_only:
-                return service.attach(host, lock, pidfd, None, None, native=not attach_only)
+                return service.attach(host, lock, pidfd, None, None, native=mode != "--attach")
             device, pid = LocalTet(service, host, attach_only=attach_only).connect()
             with process_exit(pid) as tet_fd:
-                return service.attach(host, lock, pidfd, device, tet_fd, native=not attach_only)
+                return service.attach(host, lock, pidfd, device, tet_fd, native=mode != "--attach")
 
 
 if __name__ == "__main__":

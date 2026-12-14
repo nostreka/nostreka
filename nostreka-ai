@@ -3,6 +3,9 @@
 set -euo pipefail
 unset CDPATH
 root=$(cd "$(dirname "$0")" && pwd -P)
+if [[ ${1-} == setup || ${1-} == pair ]]; then
+  exec /usr/bin/python3 -I "$root/service.py" "$@"
+fi
 export NOSTREKA_HOME="${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}"
 case "$NOSTREKA_HOME" in /*) ;; *) NOSTREKA_HOME="$PWD/$NOSTREKA_HOME" ;; esac
 command=${1-}
@@ -10,6 +13,9 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command" in
   install)
     if [[ $# == 0 ]]; then exec /usr/bin/python3 -I "$root/install.py"; fi
+    ;;
+  update)
+    if [[ $# == 1 ]]; then exec /usr/bin/python3 -I "$root/install.py" --update "$1"; fi
     ;;
   serve)
     if [[ ${1-} == --config && $# == 2 ]]; then
@@ -32,6 +38,9 @@ case "$command" in
 esac
 cat <<'HELP'
 Usage: nostreka-ai install
+       nostreka-ai setup [--role agent|tet|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
+       nostreka-ai pair --origin HTTPS_URL
+       nostreka-ai update TAG
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT] [--connect DIR]

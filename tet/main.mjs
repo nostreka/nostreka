@@ -4,6 +4,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
@@ -57,6 +58,10 @@ async function main(path) {
   }
 
   const database = join(dirname(path), "tet.sqlite");
+  // Both the standalone and supervised entry points can reach this home.
+  // Claim it before opening the library or registering any scheduled work.
+  const owner = new DatabaseSync(database + ".lock", { timeout: 0 });
+  owner.exec("BEGIN EXCLUSIVE");
   // A separately served home can be paired while it is running. It never
   // needs to export a local API token or copy a managed browser session.
   if (!config.connectFile) {
@@ -146,6 +151,7 @@ async function main(path) {
     changed();
     await home.close();
     connectGrants?.close();
+    owner.close();
   }
   process.once("SIGTERM", close);
   process.once("SIGINT", close);

@@ -19,21 +19,28 @@ and MAR signing run locally on Linux and Apple Silicon.
 Runs on `pull_request` and `push` to `main` on `ubuntu-latest` (`contents: read`,
 no secrets): `./build.sh --prepare`, `./build-seszat.sh --upstream`, `--smoke`,
 `--package` and `--client` for `linux-x64` and `darwin-arm64`, Linux startup
-and SDK checks, and `*.test.{mjs,js}` if present. On `push` to `main`, it also
-embeds `NOSTREKA_AI_UPDATE_KEY` and `NOSTREKA_AI_BUILD=$GITHUB_RUN_NUMBER`,
-builds `python3 sources.py --ai`, and uploads `nostreka-ai-release`.
+and SDK checks, `*.test.{mjs,js}` if present, and a `Dockerfile.ai` build from
+the exact verified `nostreka-ai-linux-x64.tar.gz` (`AI_SHA256` +
+`org.opencontainers.image.revision=$GITHUB_SHA`) with a read-only isolated
+container smoke check. On `push` to `main`, it also embeds
+`NOSTREKA_AI_UPDATE_KEY` and `NOSTREKA_AI_BUILD=$GITHUB_RUN_NUMBER`, exports
+the verified image as `nostreka-ai-linux-amd64.oci.tar.gz` (checking
+`oci-layout` and `index.json`), runs `python3 sources.py --ai`, and uploads
+`nostreka-ai-release`.
 
 ## 2. Releasing `nostreka-ai` (`.github/workflows/release-ai.yml`)
 
-1. Wait for `CI` (`push`) to pass on current `main`.
-2. Dispatch **Release Nostreka AI** from `main` (default tag
+1. Wait for the latest `CI` (`push`) run on current `main` to finish green.
+2. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (default
    `ai-v0.1.0-alpha.2`).
-3. The workflow checks remote `main` HEAD and the latest green `push` CI run
-   for that exact SHA, downloads `nostreka-ai-release` via `gh run download`,
-   signs `nostreka-ai.json` in one secret-bearing step via `ai-release.mjs sign`,
-   verifies it without the private key via `ai-release.mjs verify`, publishes
-   the prerelease pinned to `GITHUB_SHA`, and reads back every asset against
-   the locally computed `SHA256SUMS`.
+3. The workflow checks remote `main` HEAD and that the latest `push` CI run for
+   that exact SHA completed with `success`, downloads `nostreka-ai-release` via
+   `gh run download`, signs `nostreka-ai.json` (covering both `.tar.gz`
+   archives) in one secret-bearing step via `ai-release.mjs sign`, verifies it
+   without the private key via `ai-release.mjs verify`, publishes both `.tar.gz`
+   archives, `nostreka-ai-linux-amd64.oci.tar.gz`, matching sources,
+   `nostreka-ai.json`, and checksums pinned to `GITHUB_SHA`, and reads back
+   every asset against the locally computed `SHA256SUMS`.
 
 ## 3. Releasing the browser (local builds + GitHub publication)
 
@@ -52,8 +59,14 @@ Publish the GitHub prerelease and verify live downloads:
 ```
 
 Verify the real GitHub redirect with Gecko on an isolated test channel, then
-commit both `update.xml` files together to `browser-updates`:
+commit both `update.xml` files together to `browser-updates` with explicit Git
+identity environment variables (so local personal emails are not committed) and
+commit signing configured:
 
 ```bash
+GIT_AUTHOR_NAME="<name>" \
+GIT_AUTHOR_EMAIL="<github-noreply-email>" \
+GIT_COMMITTER_NAME="<name>" \
+GIT_COMMITTER_EMAIL="<github-noreply-email>" \
 .github/scripts/publish-browser-release.sh promote v0.1.0-alpha.2 build/archives
 ```

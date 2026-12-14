@@ -22,6 +22,35 @@
 .compose-row :is(.primary, .stop):not(.models + *) { margin-inline-start: auto; }
 .line-sample { position: absolute; visibility: hidden; white-space: pre; max-width: 100%; overflow: hidden; }
 .prompt { flex: 1; align-self: stretch; cursor: text; }
+.prompt:has(.suggestion) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.prompt:has(.suggestion) > * { grid-area: 1 / 1; }
+.prompt:has(.suggestion) #draft .is-editor-empty:first-child::before { content: none; }
+.prompt .suggestion {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px;
+  pointer-events: none;
+  color: var(--muted);
+  line-height: 20px;
+}
+.suggestion > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.suggestion button {
+  pointer-events: auto;
+  flex: none;
+  border-radius: 5px;
+  border: 1px solid var(--edge);
+  min-height: 21px;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+.suggestion button span { display: none; }
+@media (pointer: coarse) {
+  .suggestion button { min-height: 32px; padding: 4px 9px; font-size: 13px; }
+  .suggestion button span { display: inline; }
+  .suggestion kbd { display: none; }
+}
 .compose-row.expanded .prompt { order: -1; flex: 1 0 100%; }
 .compose-row.expanded #draft { padding: 5px 9px; min-height: 31px; }
 #draft {

@@ -27,6 +27,8 @@ Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project 
 
 Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
 
+After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
+
 Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send.
 
 For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.

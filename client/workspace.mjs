@@ -173,12 +173,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       })),
       hasOlder: !!(live.hasOlder || v.prefix?.cursor),
       running: !!(v.pendingRun || live.running), activity: v.pendingRun ? v.activity : live.activity,
+      promptSuggestion: v.stream?.promptSuggestion(),
       focusId: v.focusId ?? live.focusId,
     };
   }
   function push(v) {
     if (!active(v)) return;
-    emit("view", { id: v.id, update: { type: "state", state: state(v) } });
+    const next = state(v);
+    v.lastSuggestion = next.promptSuggestion;
+    emit("view", { id: v.id, update: { type: "state", state: next } });
     v.focusId = undefined;
     delete v.live.focusId;
   }
@@ -343,7 +346,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         v.stream?.stop();
         v.stream = null;
       } else subscribe(v);
-      if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length)) push(v);
+      if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
+          v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
     if (updates?.length && catalog) {

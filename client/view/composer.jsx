@@ -39,7 +39,9 @@ function value(editor) {
   return lines.join("\n");
 }
 
-function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, offline }) {
+function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, offline, suggestion }) {
+  const [dismissed, setDismissed] = useState(null);
+  const offered = suggestion && suggestion.runId !== dismissed ? suggestion : null;
   const pasteAsText = useRef(0);
   const editor = useEditor({
     content: content(text),
@@ -89,7 +91,29 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
   useImperativeHandle(ref, () => ({
     focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
   }));
-  return <EditorContent editor={editor} className="prompt" />;
+
+  function accept() {
+    if (!offered || !editor.isEditable || editor.view.composing || value(editor)) return;
+    setDismissed(offered.runId);
+    editor.chain().focus().insertContent(content(offered.text).content).run();
+  }
+  function shortcut(event) {
+    if (!offered || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        event.nativeEvent.isComposing || event.keyCode === 229 || editor.view.composing || value(editor)) return;
+    if (event.key === "Escape") setDismissed(offered.runId);
+    else if (event.key === "Tab") accept();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  return <div className="prompt" onKeyDownCapture={shortcut}>
+    <EditorContent editor={editor} />
+    {offered && <div className="suggestion">
+      <span dir="auto" role="status">{offered.text}</span>
+      <button type="button" tabIndex={-1} onClick={accept} aria-label={"Use suggestion: " + offered.text}
+        title="Use suggestion (Tab) · Dismiss (Esc)"><kbd>Tab</kbd><span>Use</span></button>
+    </div>}
+  </div>;
 }
 
 function fileError(files, web) {
@@ -177,6 +201,8 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;
+  const suggestion = !disabled && !draft.text && !files.length && !draft.quote && !draft.source && !point
+    ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   // Measure the collapsed row even when the editor spans the full width.
   // Measuring the live editor would make it oscillate at the wrapping point.
@@ -224,7 +250,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
           action={() => request("attach")} />
         {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
           action={() => request("attachTab")} />}
-        <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending}
+        <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
           edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
         {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
         {busy ? <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} /> :

@@ -13,6 +13,28 @@ export function follow(host, threadId, focusId, update) {
   let latest;
   let rendering;
   let focus = focusId;
+  let suggestion;
+
+  async function suggestions() {
+    for await (const next of client.subscribe("orchestration.subscribePromptSuggestion", { threadId }, { signal })) {
+      if (signal.aborted) return;
+      if (!next && !suggestion) continue;
+      suggestion = next;
+      if (current) update({});
+    }
+  }
+
+  function promptSuggestion() {
+    if (!suggestion || !current || !host.config?.settings.promptSuggestionsEnabled) return;
+    const shell = host.threads.get(threadId);
+    if (!shell || shell.activeRunId || shell.pendingRuntimeRequest) return;
+    const runs = current.projection.runs;
+    const last = runs.find(run => run.id === shell.latestRunId);
+    // A queued message can be cancelled before the provider ever sees it.
+    const run = last?.status === "cancelled" && !last.startedAt
+      ? runs.findLast(r => r.startedAt) : last;
+    if (run?.status === "completed" && run.id === suggestion.runId) return suggestion;
+  }
 
   async function workDetail(id) {
     // The view supplies only an opaque key. Resolve it again after the read in
@@ -116,5 +138,7 @@ export function follow(host, threadId, focusId, update) {
     if (!signal.aborted) update({ error: "Conversation unavailable. Reopen it to try again.", readOnly: true });
     controller.abort();
   });
-  return { threadId, older, workDetail, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
+  const enabled = host.config?.settings.promptSuggestionsEnabled === true;
+  if (enabled) suggestions().catch(() => {});
+  return { threadId, older, workDetail, promptSuggestion, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
 }

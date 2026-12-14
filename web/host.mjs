@@ -211,8 +211,22 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       signal.addEventListener("abort", finish, { once: true });
     });
   }
-  async function request(client, action, { id, after, seen, method, params = {} }, signal) {
+  async function request(client, action, data, signal) {
+    const { id, after, seen, method, params = {} } = data;
     const v = views.get(id);
+    if (action === "search" || action === "resolve") {
+      if (!authorized(client)) fail(401, "Access ended.");
+      if (id !== undefined) {
+        if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
+        check(v);
+      }
+      const result = action === "search" ? await app.searchConversations(data, signal) :
+        await app.resolveConversation({ ...data, contact: contactOnly || data.contact });
+      signal.throwIfAborted();
+      if (v) check(v);
+      if (!authorized(client)) fail(401, "Access ended.");
+      return result;
+    }
     if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
     check(v);
     v.touched = Date.now();

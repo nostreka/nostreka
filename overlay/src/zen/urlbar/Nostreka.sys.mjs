@@ -1100,8 +1100,10 @@ function conversationRows(win, spaceId) {
       rows.push({ title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         status: owner.ready ? status(thread) : "offline",
-        open(hit) {
+        async open(hit) {
+          if (hit?.source === "seszat") await broker("resolve", { ref: hit });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
+          if (hit && (spaceOf(ref) !== spaceId || tetSpace(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
           if (hit?.source === "chatgpt") return openReference(win, { ref: hit, spaceId });
           return openThread(win, owner, thread.id, hit?.messageId);
@@ -1126,7 +1128,10 @@ function conversationRows(win, spaceId) {
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
     time: Date.parse(thread?.lastMessageAt || catalog.contacts?.find(c => c.spaceId === spaceId)?.lastMessageAt || earlier[0]?.createdAt) || 0,
     status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
-    open: ref => openTet(win, spaceId, ref) });
+    async open(ref) {
+      if (ref) await broker("resolve", { ref, spaceId, contact: true });
+      if (home === homeHost() && !home.denied) openTet(win, spaceId, ref);
+    } });
   return rows;
 }
 
@@ -1678,17 +1683,22 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    installPanel(win);
     installConversations(win, {
       locale: /^pl\b/i.test(Services.locale.requestedLocale)
         ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0],
       space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
+      shortcutSpace(browser) {
+        if (browser !== win.gBrowser.selectedBrowser && browser !== panels.get(win)?.browser) return;
+        const view = bound(browser)?.view;
+        if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
+      },
       spaces: () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }],
       entries: id => conversationRows(win, id),
       search: (spaceId, query) => broker("searchConversations", { spaceId, query }),
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,
     });
+    installPanel(win);
     startHost({
       initialRoutes: () => sync.initialRoutes(),
       connected,

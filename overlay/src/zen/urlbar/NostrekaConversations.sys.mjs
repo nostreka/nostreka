@@ -145,6 +145,11 @@ const styles = `
 #nostreka-recent .clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #nostreka-recent time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); flex: none; }
 #nostreka-recent .excerpt { font-size: 13px; color: var(--dim); display: flex; align-items: baseline; gap: 6px; }
+#nostreka-recent .passage {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden; overflow-wrap: anywhere; color: var(--dim); line-height: 1.45;
+}
+#nostreka-recent .announcement { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 #nostreka-recent .prefix { flex: none; color: var(--blue); font-weight: 550; white-space: nowrap; font-size: 12px; }
 #nostreka-recent .prefix.waiting { color: var(--note); }
 #nostreka-recent mark { background: var(--tint); color: var(--blue); }
@@ -155,6 +160,11 @@ const styles = `
   #nostreka-recent button.compose span { display: none; }
   #nostreka-recent .sheet-top { padding-inline: 14px; }
   #nostreka-recent .sheet-rows { padding-inline: 4px; }
+}
+@container (max-width: 360px) {
+  #nostreka-recent .sheet-row { gap: 8px; }
+  #nostreka-recent .glyph { width: 30px; height: 30px; }
+  #nostreka-recent .sheet-row + .sheet-row::before { inset-inline-start: 49px; }
 }
 `;
 
@@ -169,7 +179,7 @@ const icons = {
 };
 
 const normalized = s => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
-const keyOf = ref => JSON.stringify([ref.source, ref.environmentId, ref.threadId]);
+const keyOf = (ref, messageId) => JSON.stringify([ref.source, ref.environmentId, ref.threadId, messageId]);
 
 function calendar(locale, polish) {
   const today = new Date();
@@ -191,7 +201,7 @@ function calendar(locale, polish) {
   };
 }
 
-export function installConversations(win, { locale, space, spaces, entries, search, create, onError }) {
+export function installConversations(win, { locale, space, shortcutSpace, spaces, entries, search, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -246,7 +256,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
   const input = element("input");
   input.type = "search";
   input.maxLength = 200;
-  input.placeholder = pl ? "Szukaj w wątkach" : "Search threads";
+  input.placeholder = pl ? "Szukaj w wątkach i wiadomościach" : "Search threads and messages";
   input.setAttribute("aria-label", input.placeholder);
   const select = element("select");
   select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
@@ -255,7 +265,9 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     button("", "close", pl ? "Zamknij" : "Close", () => hide()));
   const top = element("div", "sheet-top", header, element("label", "sheet-query", icon("search"), input));
   const list = element("div", "sheet-rows");
-  const sheet = element("section", "sheet", top, list);
+  const announcement = element("div", "announcement");
+  announcement.setAttribute("role", "status");
+  const sheet = element("section", "sheet", top, list, announcement);
   sheet.setAttribute("role", "dialog");
   sheet.setAttribute("aria-label", title);
   const shade = element("div", "", sheet);
@@ -265,7 +277,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
   toggle.setAttribute("aria-controls", shade.id);
   toggle.setAttribute("aria-expanded", "false");
   let generation = 0, timer, update, results, index, active, limit;
-  let previous;
+  let previous, byThread;
 
   function hide(restore = true) {
     if (shade.hidden) return;
@@ -277,7 +289,8 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     toggle.setAttribute("aria-expanded", "false");
     input.value = "";
     list.replaceChildren();
-    results = index = active = undefined;
+    announcement.textContent = "";
+    results = index = byThread = active = undefined;
     if (restore) (previous?.isConnected ? previous : toggle).focus({ preventScroll: true });
     previous = null;
   }
@@ -287,11 +300,11 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     create(id).catch(onError);
   }
 
-  function show() {
+  function show(id = space()) {
     previous = doc.activeElement;
     shade.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
-    refresh(space());
+    refresh(id);
     input.focus({ preventScroll: true });
   }
 
@@ -308,6 +321,18 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     select.hidden = choices.length < 2;
     if (choices.some(s => s.id === id)) select.value = id;
     index = entries(select.value).sort((a, b) => b.time - a.time);
+    const current = new Map();
+    for (const row of index) {
+      for (const ref of row.refs) current.set(keyOf(ref), row);
+      if (row.tet) current.set("tet", row);
+    }
+    // Revoke pending and displayed passages if a thread or the contact disappears.
+    if (preserve && byThread) {
+      for (const key of byThread.keys()) {
+        if (!current.has(key)) { preserve = false; break; }
+      }
+    }
+    byThread = current;
     if (preserve && select.value === id) draw();
     else filter();
   }
@@ -326,12 +351,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
       try {
         const { hits, partial } = await search(select.value, query);
         if (generation !== current) return;
-        const byThread = new Map();
-        for (const hit of hits) {
-          const key = keyOf(hit.ref);
-          if (!byThread.has(key)) byThread.set(key, hit);
-        }
-        results = { byThread, partial };
+        results = { hits, partial };
       } catch {
         if (generation !== current) return;
         results = { partial: true };
@@ -348,6 +368,29 @@ export function installConversations(win, { locale, space, spaces, entries, sear
       text.slice(at + query.length));
   }
 
+  function* matches(query) {
+    const seen = new Set();
+    const matched = new Set();
+    for (const hit of results?.hits || []) {
+      const { ref } = hit;
+      const key = keyOf(ref, ref.messageId);
+      if (!ref.messageId || seen.has(key)) continue;
+      // Contact-only catalogs omit the archived Tet threads. Only a scoped
+      // contact hit can use the current space’s Tet row without a local ref.
+      const row = byThread.get(ref.source === "tet" && hit.contact ? "tet" : keyOf(ref));
+      if (!row || (hit.contact && !row.tet)) continue;
+      seen.add(key);
+      matched.add(row);
+      yield { row, hit, key };
+    }
+    for (const row of index) {
+      const byTitle = query && normalized(row.title || compose).includes(query);
+      const draft = (!query || byTitle || normalized(row.draft || "").includes(query)) && row.draft;
+      if (query && !byTitle && !draft && (matched.has(row) || !normalized(row.preview || "").includes(query))) continue;
+      yield { row, draft };
+    }
+  }
+
   function draw() {
     const query = normalized(input.value.trim());
     const when = calendar(locale, pl);
@@ -355,45 +398,40 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     const pointed = list.querySelector(".pointed")?.dataset.key;
     const focused = list.contains(doc.activeElement) && doc.activeElement.dataset.key;
     let day, count = 0;
-    for (const row of index) {
-      const name = row.title || compose;
-      const hit = results?.byThread && row.refs.map(ref => results.byThread.get(keyOf(ref))).find(Boolean);
-      const byTitle = query && normalized(name).includes(query);
-      const byDraft = query && row.draft && normalized(row.draft).includes(query);
-      const byPreview = query && normalized(row.preview || "").includes(query);
-      if (query && !byTitle && !byDraft && !byPreview && !hit) continue;
+    for (const { row, hit, key, draft } of matches(query)) {
       if (++count > limit) {
         const more = element("button", "sheet-more", pl ? "Pokaż więcej" : "Show more");
         more.onclick = () => { limit += 80; draw(); list.querySelectorAll(".sheet-row")[limit - 80]?.focus(); };
         items.append(more);
         break;
       }
-      const [group, time] = !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
+      const [group, time] = hit ? [pl ? "Wiadomości" : "Messages", ""] :
+        query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
       if (day !== group) items.append(element("h2", "", day = group));
-      const match = byTitle || byDraft ? null : hit;
-      const title = element("span", "sheet-title clip");
-      highlight(title, name, query);
-      const line = element("span", "sheet-line", title, element("time", "", time));
-      if (row.unread) {
+      const name = row.tet ? "Tet" : hit?.title || row.title || compose;
+      const heading = element("span", "sheet-title clip");
+      highlight(heading, name, query);
+      const line = element("span", "sheet-line", heading, element("time", "", time));
+      if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
         line.prepend(dot);
       }
-      const sample = element("span", "clip");
-      const draft = (!query || byDraft || byTitle) && row.draft;
-      highlight(sample, draft || match?.text || row.preview || row.source || "", query);
-      const excerpt = element("span", "excerpt", sample);
+      const sample = element("span", hit ? "passage" : "clip");
+      highlight(sample, hit ? hit.text : draft || row.preview || row.source || "", query);
+      const excerpt = hit ? sample : element("span", "excerpt", sample);
       const state = draft ? "draft" : row.status;
-      if (labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
+      if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
       const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
       if (!row.tet) glyph.append(icon(["waiting", "running"].includes(row.status) ? row.status : "chat"));
       const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
       b.type = "button";
-      b.dataset.key = row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count;
+      b.dataset.key = key || (row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count);
       b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
       b.onclick = async () => {
+        if (!list.contains(b)) return;
         hide(false);
-        try { await row.open(match?.ref); } catch { onError(); }
+        try { await row.open(hit?.ref); } catch { onError(); }
       };
       items.append(b);
     }
@@ -402,6 +440,7 @@ export function installConversations(win, { locale, space, spaces, entries, sear
       results?.partial ? (pl ? "Część historii jest niedostępna." : "Some history is unavailable.") :
       !count ? (pl ? "Brak wątków" : "No threads") : "";
     if (note) items.append(element("p", "sheet-note", note));
+    announcement.textContent = note || (query ? (pl ? "Wyniki" : "Results") + " " + Math.min(limit, count) : "");
     const top = list.scrollTop;
     list.replaceChildren(items);
     list.scrollTop = top;
@@ -428,12 +467,23 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     const delta = e.key === "ArrowUp" ? -1 : 1;
     active = ((active < 0 && delta < 0 ? 0 : active) + delta + rows.length) % rows.length;
     rows[active].classList.add("pointed");
+    announcement.textContent = rows[active].innerText;
     rows[active].scrollIntoView({ block: "nearest" });
   });
   win.addEventListener("keydown", e => {
+    const accel = win.AppConstants.platform === "macosx" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (shade.hidden && accel && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === "k" &&
+        !doc.documentElement.matches("[inDOMFullscreen], [customizing]")) {
+      const id = shortcutSpace(doc.activeElement);
+      if (!id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      show(id);
+      return;
+    }
     if (shade.hidden || e.isComposing || e.key !== "Escape") return;
     e.preventDefault();
-    e.stopPropagation();
+    e.stopImmediatePropagation();
     hide();
   }, true);
   win.addEventListener("mousedown", e => {
@@ -445,7 +495,9 @@ export function installConversations(win, { locale, space, spaces, entries, sear
     hide(false);
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
-    if (shade.hidden || update) return;
+    if (shade.hidden) return;
+    if (input.value.trim()) return refresh(select.value, true);
+    if (update) return;
     update = win.setTimeout(() => {
       update = null;
       if (!shade.hidden) refresh(select.value, true);

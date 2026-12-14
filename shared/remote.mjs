@@ -85,6 +85,7 @@ export function contactGrant(tet) {
         return call({ after, through, older });
       }
       case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
+      case "contactSearch": return call({ query: params.query });
       case "stopTet": return call({ targetRunId: params.targetRunId });
       case "sendTet": {
         const { text, quote, source, preview, files, commandId, targetRunId, queue } = params;

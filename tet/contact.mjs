@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
+import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
 import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { available } from "./catalog.mjs";
@@ -79,6 +80,27 @@ export function createContactReader({ home, lib, conversation }) {
     }
     if (params.ref !== undefined || params.threadId !== undefined || params.environmentId !== undefined) {
       fail(400, "Select a Space to open Tet.");
+    }
+    if (method === "contactSearch") {
+      const query = searchQuery(params.query);
+      let hits = [], partial = false;
+      if (ref) {
+        check();
+        try { hits = await searchThreads(home, [ref.threadId], query); }
+        catch { partial = true; }
+        check();
+      }
+      // Only include the same archived prefixes as the contact's history.
+      for (const entry of lib.threads(s)) {
+        if (entry.spaceId !== s || entry.ref.source !== "tet" || entry.isDocument) continue;
+        const live = lib.continuation(entry.ref);
+        if (ref ? live?.environmentId !== environmentId || live.threadId !== ref.threadId : live) continue;
+        for (const { message } of lib.search(s, query, { thread: entry.ref, before: 0, after: 0 })) {
+          const text = excerpt(message.text, query);
+          if (text) hits.push({ ref: message.ref, text });
+        }
+      }
+      return { hits: hits.slice(0, 50), partial: partial || hits.length > 50 };
     }
     if (method === "contact" && !ref) {
       return { ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],

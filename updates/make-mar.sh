@@ -23,12 +23,12 @@ grep -qx "MOZ_VERIFY_MAR_SIGNATURE = 1" "$obj/config/autoconf.mk"
 grep -qx "MAR_CHANNEL_ID = nostreka" "$obj/config/autoconf.mk"
 grep -qx "MOZ_UPDATE_CHANNEL = nostreka" "$obj/config/autoconf.mk"
 grep -qx "ACCEPTED_MAR_CHANNEL_IDS = nostreka" "$obj/config/autoconf.mk"
-grep -q "^\[AppUpdate\]$" "$resources/application.ini"
-python3 "$(dirname "$0")/check-build.py" "$image" "$cert"
+python3 -B "$(dirname "$0")/check-build.py" "$image" "$cert"
 certutil -d "sql:$db" -L -n "$nickname" -r | cmp "$cert" - || {
   echo "The signing certificate does not match the pinned Nostreka certificate." >&2
   exit 1
 }
+if [[ ${4-} == --check ]]; then exit 0; fi
 
 work=$(mktemp -d "$out/.mar.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT

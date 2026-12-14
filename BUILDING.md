@@ -53,12 +53,12 @@ The first command writes `build/nostreka-client/` and `build/archives/nostreka-c
 
 To enable the [in-browser installer](HOST.md#install-nostreka-ai), also run `./build-seszat.sh --package` before `./package.sh`. Leave the matching host archive and checksum in `build/archives/`. Packaging verifies the host inputs and puts its checksum in the browser. Distribute the host archive separately. For a client-only build, keep the host archive outside that directory.
 
-Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. A sidecar alone cannot authenticate a download. The Mac app is signed ad hoc and has no notarization.
+Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. A sidecar alone cannot authenticate a download. The development Mac app uses an ad hoc signature.
 
 - On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The client requires `libatomic.so.1`. The optional local host also needs `/usr/bin/python3` with `os.pidfd_open` and `libvulkan.so.1` for the Vulkan transcription backend.
 - On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The optional host uses `/usr/bin/python3` from the Command Line Tools.
 
-To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the update host and public signing certificate before building the first installation.
+To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the manifest base URL and public signing certificate before building the first installation.
 
 ## Update Zen
 
@@ -68,6 +68,8 @@ To update a test installation, quit all browser windows and replace the old appl
 4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pinned tabs, Spaces and Split View. Test replacing an older build at its original path and reconnecting to its existing host.
 
 ## Distribution
+
+For a signed release, configure the [browser update channel](updates/README.md) before building either platform. Use `./package.sh --release` in a trusted packaging job to produce the installer and signed full MAR from one staged image. On Apple silicon this requires [Developer ID and notarization](BUILDING-macOS.md#release-signing). Keep signing credentials out of build and pull request jobs.
 
 Build from a clean release commit. After building both components, run `python3 sources.py` from the same commit. It writes `build/archives/nostreka-<commit>-source.tar` and a SHA-256 checksum. Check that the commit matches `SourceStamp` in the packaged `application.ini` and the archive name in `nostreka-client/NOTICE`. Provide this archive alongside the binaries.
 

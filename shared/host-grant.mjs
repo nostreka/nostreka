@@ -115,6 +115,8 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
   if (actual !== environmentId) throw new Error("Seszat installation changed.");
   const name = credentials.name;
   if (person) {
+    const { people } = await inspectSeszat(home);
+    if (!people.some(p => p.subject === person.subject)) throw new Error("This person is no longer admitted.");
     const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId);
     return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token },
       person: { subject: session.subject, expiresAt: session.expiresAt } };
@@ -122,11 +124,13 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
   // A namespaced subject denotes a person even on a single-user server.
   const session = await auth(home, "session", "issue",
     "--label", "Connect person " + tag, "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
-  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes)) {
+  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes) ||
+      !(Date.parse(session.expiresAt) > Date.now())) {
     await auth(home, "session", "revoke", session.sessionId);
     throw new Error("Unexpected Seszat session.");
   }
-  return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token }, personal: true };
+  return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token }, personal: true,
+    expiresAt: session.expiresAt };
 }
 
 async function singleOwner(home, local, environmentId) {

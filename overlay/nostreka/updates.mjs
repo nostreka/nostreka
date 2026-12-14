@@ -2,15 +2,17 @@
 import { X509Certificate } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 
-const host = process.env.NOSTREKA_UPDATE_HOST;
+const base = process.env.NOSTREKA_UPDATE_BASE_URL;
 const file = process.env.NOSTREKA_UPDATE_CERT;
 const target = "engine/toolkit/mozapps/update/updater/nostreka.der";
 
-if (host || file) {
-  if (!host || !file || !/^[a-z0-9.-]+(:[0-9]{1,5})?$/i.test(host) ||
-      !URL.canParse(`https://${host}`) || new URL(`https://${host}`).port === "0" ||
-      /^updates\.invalid\.?(:|$)/i.test(host)) {
-    throw new Error("Provide both NOSTREKA_UPDATE_HOST (host[:port]) and NOSTREKA_UPDATE_CERT (public DER file).");
+if (base || file) {
+  const url = URL.canParse(base) && new URL(base);
+  if (!file || !url || !/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?(\/[a-zA-Z0-9._~+-]+)*\/?$/.test(base) ||
+      base.split("/").some(part => part === "." || part === "..") ||
+      url.hostname.split(".").some(label => !label || label.startsWith("-") || label.endsWith("-")) ||
+      url.port === "0" || url.hostname === "updates.invalid") {
+    throw new Error("Provide NOSTREKA_UPDATE_BASE_URL (HTTPS directory) and NOSTREKA_UPDATE_CERT (public DER file).");
   }
   const der = await readFile(file);
   const cert = new X509Certificate(der);

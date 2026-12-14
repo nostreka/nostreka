@@ -2,7 +2,7 @@ diff --git a/configs/common/mozconfig b/configs/common/mozconfig
 index bf9a206..2ad2a21 100644
 --- a/configs/common/mozconfig
 +++ b/configs/common/mozconfig
-@@ -4,24 +4,29 @@
+@@ -4,24 +4,32 @@
  
  # Browser branding
  ac_add_options --with-app-name=${binName}
@@ -14,9 +14,12 @@ index bf9a206..2ad2a21 100644
  
 -export MOZ_APP_BASENAME=Zen
 +export MOZ_APP_BASENAME=Nostreka
-+if test -n "$NOSTREKA_UPDATE_HOST"; then
++# Surfer adds https:// and the per-platform update path around updateHostname.
++if test -n "$NOSTREKA_UPDATE_BASE_URL"; then
++    update_base=${NOSTREKA_UPDATE_BASE_URL#https://}
 +    ac_add_options --enable-updater
 +else
++    update_base=updates.invalid
 +    ac_add_options --disable-updater
 +fi
  export MOZ_BRANDING_DIRECTORY=${brandingDir}
@@ -32,7 +35,7 @@ index bf9a206..2ad2a21 100644
  # Misc
 -export MOZ_SOURCE_REPO=https://github.com/zen-browser/desktop
 -export MOZ_SOURCE_CHANGESET=${changeset}
-+export MOZ_SOURCE_REPO=https://github.com/i-kacba/nostreka
++export MOZ_SOURCE_REPO=https://github.com/nostreka/nostreka
 +export MOZ_SOURCE_CHANGESET=$NOSTREKA_REVISION
  export MOZ_INCLUDE_SOURCE_INFO=1
  
@@ -142,9 +145,9 @@ index 62d8923..b467bde 100644
 +      "brandShortName": "Nostreka",
 +      "brandFullName": "Nostreka",
 +      "release": {
-+        "displayVersion": "0.1a1",
++        "displayVersion": "0.1a2",
 +        "github": {
-+          "repo": "i-kacba/nostreka"
++          "repo": "nostreka/nostreka"
 +        }
 +      }
      }
@@ -155,6 +158,6 @@ index 62d8923..b467bde 100644
      "licenseType": "MPL-2.0"
    },
 -  "updateHostname": "updates.zen-browser.app"
-+  "updateHostname": "${NOSTREKA_UPDATE_HOST:-updates.invalid}"
++  "updateHostname": "${update_base%/}"
  }
 \ No newline at end of file

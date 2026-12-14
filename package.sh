@@ -3,9 +3,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+[[ $# -le 1 ]] || { echo "Usage: ./package.sh [--mar|--release]" >&2; exit 2; }
 case "${1-}" in
-  ""|--mar) ;;
-  *) echo "Usage: ./package.sh [--mar]" >&2; exit 2 ;;
+  ""|--mar|--release) ;;
+  *) echo "Usage: ./package.sh [--mar|--release]" >&2; exit 2 ;;
 esac
 zen=$(cat zen.rev)
 engine="$PWD/build/zen-$zen/engine"
@@ -37,12 +38,38 @@ version=$(sed -n 's/^Version=//p' "$app/application.ini")
 revision=$(sed -n 's/^SourceStamp=//p' "$app/application.ini")
 firefox=$(sed -n 's/^Milestone=//p' "$app/platform.ini")
 [[ $version =~ ^[0-9a-z.]+$ && $revision =~ ^[0-9a-f]{40}$ && $firefox =~ ^[0-9.]+$ ]]
+image="$stage/image/${resources%%/*}"
+if [[ ${1-} == --release ]]; then
+  : "${NOSTREKA_UPDATE_BASE_URL:?Set the browser update base URL}"
+  : "${NOSTREKA_UPDATE_CERT:?Set the public MAR certificate path}"
+  [[ $NOSTREKA_UPDATE_CERT == /* && -s $NOSTREKA_UPDATE_CERT ]]
+  head=$(git rev-parse --verify HEAD)
+  changes=$(git status --porcelain)
+  if [[ $revision != "$head" || ${NOSTREKA_REVISION:-$head} != "$head" || -n $changes ]]; then
+    echo "Build and package the browser from the same clean release commit." >&2
+    exit 1
+  fi
+  ./updates/make-mar.sh "$engine" "$image" "$stage" --check
+fi
 runtime="$app/nostreka-client"
 if [[ -e $app/seszat || -e $runtime ]]; then
   echo 'Use a clean browser build without a bundled runtime.' >&2
   exit 1
 fi
-tar -xzf "$out/$client" -C "$app"
+# A cross-staged client must not replace browser files or introduce links.
+python3 - "$out/$client" "$app" <<'PY'
+from pathlib import Path
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    for entry in archive:
+        path = Path(entry.name)
+        if (not path.parts or path.parts[0] != "nostreka-client" or ".." in path.parts
+                or not (entry.isfile() or entry.isdir())):
+            raise SystemExit(f"Unexpected client archive entry: {entry.name}")
+    archive.extractall(sys.argv[2])
+PY
 test -x "$runtime/node"
 [[ $(cat "$runtime/platform") == "$key" ]]
 for file in install.py client/{main.mjs,view/index.html,NOTICES} LICENSE-Node node_modules/@seszat/{sdk,contracts}/package.json; do
@@ -81,28 +108,13 @@ EOF
 
 if [[ $key == darwin-* ]]; then
   file="nostreka-$version-$key.dmg"
-  bundle="$stage/image/Nostreka.app"
-  # Sign the runtime inside Resources before sealing the outer bundle.
-  find "$runtime" -type f \( -name node -o -name '*.node' -o -name '*.dylib' -o -name spawn-helper \) \
-    -exec codesign --force --sign - --timestamp=none {} +
-  # The updater has its own nested framework in builds with MAR support.
-  for helper in "$bundle"/Contents/MacOS/updater.app/Contents/Frameworks/*.framework \
-    "$bundle"/Contents/MacOS/*.app "$bundle"/Contents/Frameworks/*.framework; do
-    [[ -e $helper ]] || continue
-    codesign --force --sign - --timestamp=none "$helper"
-  done
-  codesign --force --sign - --timestamp=none "$bundle"
-  codesign --verify --deep --strict "$bundle"
-  ln -s /Applications "$stage/image/Applications"
-  hdiutil create -quiet -volname Nostreka -srcfolder "$stage/image" \
-    -format UDZO "$stage/$file"
-  hdiutil verify -quiet "$stage/$file"
+  python3 updates/package-macos.py "$engine" "$image" "$stage/$file" "${1-}"
 else
   file="nostreka-$version-$key.tar.gz"
   tar -czf "$stage/$file" -C "$stage/image" nostreka
 fi
-if [[ ${1-} == --mar ]]; then
-  ./updates/make-mar.sh "$engine" "$stage/image/${resources%%/*}" "$out"
+if [[ ${1-} == --mar || ${1-} == --release ]]; then
+  ./updates/make-mar.sh "$engine" "$image" "$out"
 fi
 mv "$stage/$file" "$out/$file"
 cd "$out"

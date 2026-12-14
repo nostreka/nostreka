@@ -9,6 +9,7 @@ if [[ $(uname -sm) != "Darwin arm64" ]]; then
 fi
 
 ./build.sh --prepare
+root=$PWD
 NOSTREKA_REVISION=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
 export NOSTREKA_REVISION
 export SURFER_PLATFORM=darwin SURFER_COMPAT=aarch64 MACH_TELEMETRY_DISABLE=1
@@ -26,6 +27,10 @@ npm run build -- --jobs 10
 cd engine
 ./mach package
 
-browser="$PWD/obj-nostreka/dist/nostreka/Nostreka.app/Contents/MacOS/nostreka"
+image="$PWD/obj-nostreka/dist/nostreka/Nostreka.app"
+if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then
+  python3 -B "$root/updates/check-build.py" "$image" "$NOSTREKA_UPDATE_CERT"
+fi
+browser="$image/Contents/MacOS/nostreka"
 lipo -verify_arch arm64 "$browser"
 echo "Run $browser"

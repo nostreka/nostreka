@@ -17,18 +17,27 @@ const styles = `
     min-width: 28px;
   }
   #nostreka-tet-button:hover, #nostreka-tet-prompt button:hover {
-    background: var(--toolbarbutton-background-color-hover);
+    background-color: var(--toolbarbutton-background-color-hover);
   }
   #nostreka-tet-button[aria-expanded="true"] {
-    background: var(--toolbarbutton-background-color-active);
+    background-color: var(--toolbarbutton-background-color-active);
   }
   #nostreka-tet-button {
     position: relative;
     flex: none;
-    padding: 0 5px;
-    min-width: 32px;
-    font-weight: 600;
+    padding: 0;
+    width: 33px;
+    height: 33px;
+    border-radius: 10px;
+    background-image: url("chrome://browser/content/zen-images/tet-small.svg");
+    background-position: center;
+    background-size: 29px;
+    background-repeat: no-repeat;
   }
+  #nostreka-tet-button[data-running] { background-image: url("chrome://browser/content/zen-images/tet-working-small.svg"); }
+  #nostreka-tet-button[data-unread] { background-image: url("chrome://browser/content/zen-images/tet-message-small.svg"); }
+  #nostreka-tet-button[data-waiting] { background-image: url("chrome://browser/content/zen-images/tet-asking-small.svg"); }
+  #nostreka-tet-button[aria-expanded="true"] { background-image: url("chrome://browser/content/zen-images/tet-looking-small.svg"); }
   #nostreka-tet-button::after {
     position: absolute;
     top: 1px;
@@ -36,15 +45,6 @@ const styles = `
     width: 7px;
     height: 7px;
     border-radius: 50%;
-  }
-  #nostreka-tet-button[data-running]::after {
-    content: "";
-    box-sizing: border-box;
-    border: 2px solid currentColor;
-    border-inline-start-color: transparent;
-    @media (prefers-reduced-motion: no-preference) {
-      animation: nostreka-working 1.15s linear infinite;
-    }
   }
   #nostreka-tet-button[data-offline] { opacity: .65; }
   #nostreka-tet-button[data-unread]::after {
@@ -108,7 +108,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
 
   const button = doc.createElement("button");
   button.id = "nostreka-tet-button";
-  button.textContent = "Tet";
   button.setAttribute("skipintoolbarset", "true");
   button.setAttribute("overflows", "false");
   button.setAttribute("aria-expanded", "false");
@@ -149,9 +148,10 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     );
     button.toggleAttribute("data-unread", !!state.unread);
     button.toggleAttribute("data-waiting", !!state.waiting);
-    if (!state.waiting) prompt.hidden = true;
+    const needsAttention = state.waiting || state.unread;
+    if (!needsAttention) prompt.hidden = true;
     else if (!waiting && (!browser || browser.hidden)) prompt.hidden = false;
-    waiting = !!state.waiting;
+    waiting = !!needsAttention;
   }
 
   function open() {

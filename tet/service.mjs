@@ -73,7 +73,8 @@ export function createHome(path, config, changed = () => {}) {
         const history = lib.threads(s).map(row => ({ ...row, live: lib.continuation(row.ref) }));
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
-        return { owner, homeEnvironmentId, spaces, assignments, history, files,
+        const contacts = spaces.map(({ id }) => ({ spaceId: id, ref: conversation.contact(id) })).filter(row => row.ref);
+        return { owner, homeEnvironmentId, spaces, assignments, history, files, contacts,
           contact: conversation.contact(s), feeds: watches.feeds, available: home.ready };
       }
       case "panel": {

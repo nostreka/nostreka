@@ -193,8 +193,10 @@ export function controls(entry) {
     descriptors.find(d => d.type === "select" && !d.role && effortIds.has(d.id));
   return descriptors.filter(d => d.role !== "mode").map(d => ({
     id: d.id, label: d.label, reasoning: d === reasoning, type: d.type,
+    speed: d.id === "serviceTier" || d.id === "fastMode",
     value: d.currentValue ?? (d.type === "boolean" ? false : d.options.find(o => o.isDefault)?.id),
-    options: d.options?.filter(o => !d.promptInjectedValues?.includes(o.id)).map(({ id, label }) => ({ id, label })),
+    options: d.options?.filter(o => !d.promptInjectedValues?.includes(o.id))
+      .map(({ id, label, isDefault }) => ({ id, label, isDefault })),
   }));
 }
 
@@ -293,7 +295,7 @@ export async function checkReplyBudget(host, { threadId, projectId = null, model
   }
 }
 
-async function backgroundModel(host, projectId, signal) {
+async function automaticModel(host, projectId, signal) {
   const { client } = host;
   let config = await client.getConfig();
   // Only hosts with routing accept the enhanced SDK's implicit complexity.
@@ -317,7 +319,7 @@ async function backgroundModel(host, projectId, signal) {
 // A launch and the initial message are one command. Retries reuse both IDs.
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
-  create = false, projectId = null, modelSelection, background = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
+  create = false, projectId = null, modelSelection, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
@@ -328,7 +330,7 @@ export async function send(host, ref, message, {
   check();
   const { threads } = host.client;
   if (create) {
-    if (background) modelSelection = await backgroundModel(host, projectId, signal);
+    if (automatic) modelSelection = await automaticModel(host, projectId, signal);
     else await checkReplyBudget(host, { projectId, modelSelection, signal });
     check();
     return threads.create({

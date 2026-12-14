@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, AppWindow, FileText, MapPin, Plus, Square, X } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
@@ -106,6 +106,7 @@ function fileError(files, web) {
 
 export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const prompt = useRef(null);
+  const row = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
@@ -121,7 +122,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   const disabled = blocked || busy || choosing || !!adding || (state.modelRequired && !state.currentModel?.available);
   const empty = !(draft.text.trim() || draft.quote || files.length || (draft.source && include));
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
-  const focus = () => prompt.current?.focus();
+  const focus = useCallback(() => prompt.current?.focus(), []);
 
   function replace(next) {
     if (draft.source !== next.source) setInclude(false);
@@ -177,6 +178,22 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
   }));
   const point = draft.point;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
+  // Measure the collapsed row even when the editor spans the full width.
+  // Measuring the live editor would make it oscillate at the wrapping point.
+  useLayoutEffect(() => {
+    const node = row.current;
+    const sample = node.querySelector(".line-sample");
+    const controls = [...node.children].filter(c => !c.matches(".line-sample, .prompt"));
+    function fit() {
+      const gap = parseFloat(getComputedStyle(node).columnGap);
+      const available = controls.reduce((width, el) => width - el.offsetWidth - gap, node.clientWidth);
+      node.classList.toggle("expanded", sample.offsetWidth + 10 > available || draft.text.includes("\n"));
+    }
+    const observer = new ResizeObserver(fit);
+    for (const element of [node, sample, ...controls]) observer.observe(element);
+    fit();
+    return () => observer.disconnect();
+  }, [draft.text.includes("\n"), busy, !!state.modelOptions, state.modelLocked]);
   const placeholder = tet ? "Message Tet…" : "Write a message…";
   return <>
     {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || "Adding files…"}</p>}
@@ -201,14 +218,15 @@ export function Composer({ ref, state, details, sent, preview, onPoint }) {
           </div>)}
         </div>}
       </div>
-      <div className="compose-row row">
+      <div className="compose-row row" ref={row}>
+        <span className="line-sample" aria-hidden="true">{draft.text.slice(0, 1000)}</span>
         <Tool icon={Plus} label="Attach files" className="attach" disabled={blocked || adding > 0}
           action={() => request("attach")} />
         {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
           action={() => request("attachTab")} />}
         <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending}
           edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
-        <Models state={state} details={details} disabled={blocked || choosing || busy} choosing={setChoosing} focus={focus} />
+        {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
         {busy ? <Tool className="stop" icon={Square} label="Stop" disabled={state.offline} action={() => request("stop")} /> :
           <Tool className="primary" icon={ArrowUp} label="Send" disabled={!!(disabled || empty || problem)} action={submit} />}
       </div>

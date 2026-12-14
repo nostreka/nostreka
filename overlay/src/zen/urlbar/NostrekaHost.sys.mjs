@@ -519,6 +519,7 @@ function receive(frame) {
         owner.threads.delete(id);
         owner.files = owner.files.filter(file => file.threadId !== id);
       }
+      if (frame.removed.length) callbacks.catalog();
       for (const thread of frame.threads) {
         const previous = owner.threads.get(thread.id);
         owner.threads.set(thread.id, thread);

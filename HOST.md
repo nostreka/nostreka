@@ -14,6 +14,8 @@ Press Ctrl+T or ⌘T and then Enter to review an empty draft. Check the project 
 
 **Chat** offers up to three model shortcuts and quick reasoning levels on supported models. Switch to **Details** to search the full list and adjust provider options. Your choice carries over to Chat and Preview. Details also shows the work log for host conversations. Expand a step to see any recorded output or patch. A message from another agent starts folded. Select the summary to read it or the thread name to visit the source.
 
+Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
+
 Drop files anywhere in the conversation, paste an image or use **Attach files** to pick several at once. Large text pastes become text files. Use Ctrl+Shift+V or ⌘⇧V to paste as plain text. Press Shift+Enter for a new line and Enter to send.
 
 For an excerpt, select text on a web page and choose **Ask about selection**. Edit the quote before sending. The optional source link excludes credentials, query strings and fragments and starts unchecked.
@@ -23,6 +25,8 @@ Pasting multiple lines into the new tab field opens a draft, even while the loca
 Set up the provider on the computer that runs the agent. For example, install the [Codex CLI](https://developers.openai.com/codex/cli/) there and run `codex login` if needed. Review the draft before choosing **Send**.
 
 ## Return to a conversation
+
+Select **Conversations** below Essentials to find a thread by title, draft or message. The list follows the time of the last message. Select **+** beside the list to open a new draft.
 
 While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
 
@@ -36,7 +40,7 @@ Each Space remembers your last choice for that host in the current browser profi
 
 ## Find a saved result
 
-Open an image or HTML result in the conversation, or select **Preview** in the header. The result fills the workspace above your draft. Select the file name to switch versions. Choose **Point out a change**, mark a spot and send your comment with a reference to that version. **Thread** returns to the messages. Interactive HTML runs in a sandbox.
+HTML results appear in the conversation. Open an image or HTML result, or select **Preview** in the header. The result fills the workspace above your draft. Select the file name to switch versions. Choose **Point out a change**, mark a spot and send your comment with a reference to that version. **Thread** returns to the messages. Interactive HTML runs in a sandbox.
 
 Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.
 

@@ -122,8 +122,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const threads = home.client.threads;
     const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = !list.some(row => row.id === threadId);
-    const background = kind === "work";
-    const modelSelection = background ? undefined : params.modelSelection;
+    const automatic = kind === "tet" || kind === "work";
+    const modelSelection = automatic ? undefined : params.modelSelection;
     check();
     const context = [];
     let title;
@@ -135,7 +135,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       const prefix = prior(s, origin);
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
     }
-    if (!background && (asking || files.length)) {
+    if ((!automatic || !create) && (asking || files.length)) {
       await checkReplyBudget(home, { threadId: create ? null : threadId, modelSelection, signal });
       check();
     }
@@ -149,7 +149,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home);
     check();
-    await send(home, ref, message, { create, title, commandId, messageId, background, modelSelection, signal });
+    await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, signal });
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;

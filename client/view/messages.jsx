@@ -6,7 +6,7 @@ import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { CopyText, openReference, Record, Tool } from "./controls.jsx";
 import { Markdown } from "./markdown.jsx";
-import { Attachment, fileKey } from "./artifacts.jsx";
+import { Attachment, fileKey, InlinePage } from "./artifacts.jsx";
 
 function Timestamp({ time }) {
   const full = date(time);
@@ -62,6 +62,10 @@ function MessageBody({ message, flags, links, group }) {
   const writable = !flags.readOnly && !flags.offline && !streaming && !historical;
   const canReact = writable && message.role === "assistant" && message.canReact !== false;
   const active = !historical && !flags.isDocument;
+  const page = files?.length === 1 && files[0];
+  if (active && message.role === "assistant" && page?.publishedHeight && !page.missing) {
+    return <InlinePage file={page} links={links} save={save} writable={writable} />;
+  }
   return <>
     <div className={"body" + (streaming ? " streaming" : "")} dir="auto">
       {group && <strong className="speaker">{message.author}{message.ambiguousAuthor && " · Author uncertain"}</strong>}

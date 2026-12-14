@@ -2,7 +2,7 @@
 import { createRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SlidersHorizontal, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { preserveReadingPosition } from "../t3/preserveReadingPosition";
 import { report, request, run } from "./ui.js";
@@ -10,28 +10,33 @@ import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { pendingRequest } from "./requests.js";
 import { menu, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { switchView, withWorkLog } from "./details.js";
+import { foldWork, switchView, withWorkLog } from "./details.js";
 import { Record, Tool } from "./controls.jsx";
 import { Message } from "./messages.jsx";
-import { WorkLog, Workspace } from "./work.jsx";
+import { TurnDivider, WorkLog, Workspace } from "./work.jsx";
 import { Composer } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
-import appIcon from "../../overlay/nostreka/nostreka.svg";
+import tetIdle from "../../overlay/src/zen/images/tet.svg";
+import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
+import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
 function Header({ state, details, select, canDetail, preview, toggle }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const subtitle = [source || host, (state.modelLocked || state.readOnly) && state.model,
+  const subtitle = tet ? offline ? "Offline" : state.requests.length ? "Waiting for you" :
+    state.running ? "Working…" : "Online" : [source || host, (state.modelLocked || state.readOnly) && state.model,
     state.archived && "Archived"].filter(Boolean).join(" · ");
   const space = state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   return <header className="top row">
-    {tet && <img src={appIcon} alt="" width="31" height="31" />}
+    {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
+      alt="" width="32" height="32" draggable={false} />}
+    {!tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
       <h1 className="truncate" title={title}>{tet ? "Tet" : title || "New conversation"}</h1>
       <div className="subtitle row">
-        <span className={offline ? "connection offline" : "connection"} />
+        {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
         <span className="truncate" title={subtitle}>{subtitle}</span>
         {space && <button title={space.name + (!tet && state.threadId ? " · Move to…" : " · Choose Space")}
           disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
@@ -52,7 +57,7 @@ function Header({ state, details, select, canDetail, preview, toggle }) {
         <button aria-pressed={details} aria-label="Details" title="Details" onClick={() => select(true)}>
           <SlidersHorizontal /><span>Details</span></button>
       </div>}
-      {toggle && <Tool icon={Eye} label="Preview" action={toggle} />}
+      {toggle && <button className="view-preview" onClick={toggle} aria-label="Preview"><Eye /><span>Preview</span></button>}
     </>}
     {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
       label={pinned ? "Return to small panel" : "Pin beside page"} action={() => request("pin", { pinned: !pinned })} />}
@@ -99,11 +104,18 @@ function Conversation({ ref, state }) {
   const [drag, setDrag] = useState(false);
   const tet = state.mode === "tet";
   const isDocument = recordKind === "page" || recordKind === "library";
-  const canDetail = !isDocument && (!readOnly || (!tet && !recordKind && !messages[0]?.historical));
+  const canDetail = !tet && !isDocument && (!readOnly || (!recordKind && !messages[0]?.historical));
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
   const history = withAnswerLabels(messages);
-  const rows = showWork ? withWorkLog(history, state.workLog) : history;
+  const allRows = showWork ? withWorkLog(history, state.workLog) : history;
+  const [lastFocus, setLastFocus] = useState();
+  if (lastFocus !== state.focusId) {
+    setLastFocus(state.focusId);
+    const fold = state.focusId && history.find(m => m.id === state.focusId)?.fold;
+    if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
+  }
+  const rows = foldWork(allRows, open);
   const updates = libraryAvailable && !!(state.jobs?.length || state.notifications?.length);
   const empty = !rows.length && !requests.length && !state.running && !updates;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
@@ -113,7 +125,7 @@ function Conversation({ ref, state }) {
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
   const preview = !!selected && selection.shown;
-  const showPreview = (key, marker) => setSelection({ key, marker, shown: true });
+  const showPreview = (key, marker, marking = false) => setSelection({ key, marker, marking, shown: true });
   const hidePreview = () => setSelection({ key: selection.key });
   const current = useRef();
   current.current = { messages, artifacts };
@@ -128,9 +140,9 @@ function Conversation({ ref, state }) {
       const matches = current.current.artifacts.filter(f => f.name === id);
       return matches.length === 1 ? matches[0] : null;
     },
-    openFile(file) {
+    openFile(file, marking = false) {
       if (!canPreview(file)) return request("openFile", { ref: file.ref });
-      showPreview(fileKey(file.ref));
+      showPreview(fileKey(file.ref), undefined, marking);
     },
     openPoint(point) {
       const key = fileKey(point.ref);
@@ -168,7 +180,7 @@ function Conversation({ ref, state }) {
     scrolled();
   }
   function showChange(group, entry) {
-    flushSync(() => setOpen(new Set([...open, group.id + ":group", entry.id])));
+    flushSync(() => setOpen(new Set([...open, group.fold?.id, group.id + ":group", entry.id])));
     const node = [...scroll.current.querySelectorAll("[data-step]")].find(el => el.dataset.step === entry.id);
     node?.scrollIntoView({ block: "center" });
     node?.focus({ preventScroll: true });
@@ -248,13 +260,15 @@ function Conversation({ ref, state }) {
             {state.hasOlder && <button className="older" disabled={offline}
               onClick={e => run(e.currentTarget, () => request("older"))}>Load earlier messages</button>}
             <div className="messages">
-              {rows.map(item => item.entries && !item.ref ?
+              {rows.map(item => item.divider ?
+                <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id)} toggle={toggle} /> :
+                item.entries && !item.ref ?
                 <WorkLog key={item.id} group={item} offline={offline} open={open} toggle={toggle} /> :
                 <Message key={rowKey(item)} message={item} flags={flags} links={links}
                   signature={signature + JSON.stringify(item)} focus={state.focusId === item.id} />)}
             </div>
             {empty && <div className="empty">{isDocument ? "Empty document" : readOnly ? "No messages available." :
-              tet ? "What’s on your mind?" : "What would you like to work on?"}</div>}
+              tet ? "What’s on your mind?" : "Send a message to start the conversation."}</div>}
             {updates && <div className="updates">
               <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
                 render={() => [...notifications(state), ...(state.jobs || []).map(job => work(job, offline))]} />
@@ -268,7 +282,8 @@ function Conversation({ ref, state }) {
       </div>
       {showWork && <Workspace state={state} select={showChange} />}
       {selected && <Preview file={selected} files={visuals} change={showPreview} shown={preview}
-        point={selection.marker || point} mark={p => {
+        marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
+        close={hidePreview} point={selection.marker || point} mark={p => {
           showPreview(selection.key);
           composer.current?.mark(p);
         }} readOnly={readOnly} />}

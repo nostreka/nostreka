@@ -8,6 +8,16 @@ function failure(entry) {
   return entry.status === "failed" || !!entry.exitCode;
 }
 
+export function TurnDivider({ fold, open, toggle }) {
+  const seconds = fold.seconds;
+  const duration = [seconds >= 3600 && Math.floor(seconds / 3600) + "h",
+    seconds >= 60 && Math.floor(seconds / 60) % 60 + "m",
+    seconds < 3600 && seconds % 60 + "s"].filter(Boolean).join(" ");
+  return <button className="turn-divider" aria-expanded={open} onClick={() => toggle(fold.id)}>
+    {fold.continued ? "Continued" : "Worked"}{seconds > 0 && " for " + duration}<ChevronRight />
+  </button>;
+}
+
 function Counts({ item }) {
   return <span className="counts">
     {item.additions != null && <span className="added">+{item.additions}</span>}

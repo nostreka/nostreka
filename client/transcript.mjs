@@ -78,7 +78,7 @@ function publication(item, threadId, documents) {
   documents.set(key(id), doc);
   const name = title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ").trim().slice(0, 120)
     .replace(/\p{Surrogate}$/u, "").trim() || "Page";
-  return { role: "assistant", text: "", attachments: [
+  return { role: "assistant", text: "", publishedHeight: Math.min(2000, Math.max(80, Math.round(page.height))), attachments: [
     { id, fileId, name: name + ".html", mimeType: "text/html", version },
   ] };
 }
@@ -238,11 +238,43 @@ function activity(item, checkpoints) {
   if (label) return { label, status };
 }
 
+// Like MessagesTimeline in T3 Code, keep the answer and every steer in place.
+// Only completed, local turns with an identifiable answer can hide interim work.
+function turnFolds({ thread, runs, visibleTurnItems }, byId) {
+  const finished = new Map(runs.filter(r => r.threadId === thread.id && r.status === "completed" &&
+    r.startedAt && r.completedAt).map(r => [r.id, r]));
+  const items = visibleTurnItems.filter(row => row.sourceThreadId === thread.id && finished.has(row.item.runId));
+  const folds = new Map();
+  for (const [id, rows] of Map.groupBy(items, row => row.item.runId)) {
+    const run = finished.get(id);
+    const end = rows.findLastIndex(({ item }) => item.type === "assistant_message" &&
+      item.delivery !== "async" && item.phase !== "commentary" && item.status === "completed" &&
+      !item.streaming && (byId.get(item.messageId)?.text ?? item.text)?.trim());
+    if (end < 0 || rows.some(({ item }) => item.streaming)) continue;
+    const finish = Date.parse(iso(run.completedAt));
+    const segment = (key, start, continued) => ({ id: "turn-" + key,
+      seconds: Math.max(0, Math.round((finish - Date.parse(iso(start))) / 1000)), continued });
+    let fold = segment(id, run.startedAt, false);
+    for (const { item } of rows.slice(0, end)) {
+      if (item.type === "user_message") {
+        if (item.messageId !== run.userMessageId) fold = segment(item.id, item.startedAt ?? item.updatedAt, true);
+        continue;
+      }
+      if (item.status !== "completed" || item.exitCode || item.type === "notification" ||
+          item.type === "compaction" || item.type === "subagent" || item.delivery === "async" ||
+          item.phase === "final_answer" || item.phase === "partial_answer" || item.reaction) continue;
+      folds.set(item, fold);
+    }
+  }
+  return folds;
+}
+
 export function transcript(projection, environmentId) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
+  const folds = turnFolds(projection, byId);
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
   const documents = new Map();
   const seen = new Set();
@@ -264,11 +296,13 @@ export function transcript(projection, environmentId) {
       const text = message?.text ?? item.text;
       const streaming = message?.streaming ?? item.streaming;
       if (item.type === "assistant_message" && !streaming && !text.trim() && !attachments?.length) continue;
-      timeline.push(viewMessage({
+      const visible = viewMessage({
         ...item, ...message, id: item.messageId, threadId: sourceThreadId,
         role: item.type === "user_message" ? "user" : "assistant",
         text, attachments, streaming, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
-      }, environmentId, item, thread.id));
+      }, environmentId, item, thread.id);
+      if (!attachments?.length && !streaming && folds.has(item)) visible.fold = folds.get(item);
+      timeline.push(visible);
       continue;
     }
     const step = activity(item, checkpoints);
@@ -276,7 +310,7 @@ export function transcript(projection, environmentId) {
       step.id = stepId(row);
       step.type = item.type;
       step.expandable = expandable(row, thread.id);
-      timeline.push({ step, createdAt: iso(item.startedAt ?? item.updatedAt) });
+      timeline.push({ step, fold: folds.get(item), createdAt: iso(item.startedAt ?? item.updatedAt) });
     }
     let result = publication(item, sourceThreadId, documents);
     if (item.type === "system_notice" || item.type === "run_interrupt_result")
@@ -291,8 +325,12 @@ export function transcript(projection, environmentId) {
         [question, answers[id]].flat().filter(value => typeof value === "string").join("\n")).join("\n\n");
       result = { role: "user", text, attachments: Object.values(attachmentsByQuestionId).flat() };
     }
-    if (result) timeline.push(viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
-      createdAt: item.completedAt ?? item.startedAt ?? item.updatedAt }, environmentId));
+    if (result) {
+      const message = viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
+        createdAt: item.completedAt ?? item.startedAt ?? item.updatedAt }, environmentId);
+      if (result.publishedHeight) message.files[0].publishedHeight = result.publishedHeight;
+      timeline.push(message);
+    }
   }
 
   // Some records (including system messages and a fresh stream event) have no turn item.
@@ -314,17 +352,19 @@ export function transcript(projection, environmentId) {
   // visible message, including inline results and inherited messages.
   const messages = [];
   const workLog = [];
-  let group;
+  let groups = [];
   for (const row of timeline) {
     if (row.step) {
-      if (!group) {
-        group = { id: row.step.id, entries: [] };
+      let group = groups.at(-1);
+      if (!group || row.fold !== group.fold) {
+        group = { id: row.step.id, entries: [], ...(row.fold && { fold: row.fold }) };
+        groups.push(group);
         workLog.push(group);
       }
       group.entries.push(row.step);
     } else {
-      if (group) group.before = row.ref;
-      group = undefined;
+      for (const group of groups) group.before = row.ref;
+      groups = [];
       messages.push(row);
     }
   }

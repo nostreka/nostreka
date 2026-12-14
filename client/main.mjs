@@ -95,6 +95,7 @@ async function command(method, args) {
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
+    case "searchConversations": return app.searchConversations(args);
     case "open": return app.open(args);
     case "close": return app.close(args.id);
     case "call": return app.call(args.id, args.method, args.params);

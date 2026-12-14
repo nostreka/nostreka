@@ -3,7 +3,8 @@
 <meta charset="utf-8">
 <title>Preview</title>
 <style>
-  body { margin: 0; background: white }
+  :root { color-scheme: light dark }
+  body { margin: 0; background: light-dark(#fff, #12151b) }
   iframe { display: block; width: 100%; height: 100dvh; border: 0 }
 </style>
 <script>
@@ -15,18 +16,38 @@
     frame.title = "Document";
     const report = `<script>
       addEventListener("scroll", () => parent.postMessage({ offsetY: Math.round(scrollY) }, "*"));
+      addEventListener("keydown", event => {
+        if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !event.isComposing &&
+            !document.fullscreenElement && !document.querySelector(":modal")) parent.postMessage({ escape: true }, "*");
+      });
       addEventListener("message", event => {
         if (event.source === parent && Number.isSafeInteger(event.data?.scroll))
           scrollTo({ top: event.data.scroll, behavior: "instant" });
       });
+      if (!document.getElementById("t3-theme")) {
+        const root = document.documentElement;
+        const observer = new ResizeObserver(() => {
+          const height = root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height;
+          parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height } }, "*");
+        });
+        observer.observe(root);
+        if (document.body) observer.observe(document.body);
+      }
     <\/script>`;
     frame.srcdoc = event.data.html + (event.data.interactive ? report : "");
     frame.onload = () => parent.postMessage({ ready: true }, "*");
     addEventListener("message", update => {
       if (update.source === parent && Number.isSafeInteger(update.data?.scroll))
         frame.contentWindow.postMessage({ scroll: update.data.scroll }, "*");
-      if (update.source === frame.contentWindow && Number.isSafeInteger(update.data?.offsetY))
-        parent.postMessage({ offsetY: update.data.offsetY }, "*");
+      if (update.source !== frame.contentWindow || !event.data.interactive || !update.data) return;
+      const { offsetY, escape, jsonrpc, method, params } = update.data;
+      if (Number.isSafeInteger(offsetY)) parent.postMessage({ offsetY }, "*");
+      if (escape === true) parent.postMessage({ escape }, "*");
+      if (jsonrpc !== "2.0") return;
+      if (event.data.inline && method === "ui/notifications/size-changed" && Number.isFinite(params?.height))
+        parent.postMessage({ height: params.height }, "*");
+      if (method === "ui/open-link" && typeof params?.url === "string" && params.url.length <= 8192)
+        parent.postMessage({ link: params.url }, "*");
     });
     document.body.append(frame);
   }

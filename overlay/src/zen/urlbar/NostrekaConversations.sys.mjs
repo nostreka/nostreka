@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MPL-2.0
+
+const styles = `
+/* A default Zen Space follows the browser gradient until its first custom color. */
+:root[zen-default-theme="true"]:not([privatebrowsingmode]) .zen-browser-generic-background {
+  --nostreka-sky: radial-gradient(ellipse 102% 78% at -16% 1%, #535c74 0, #343b50 33%, transparent 64%),
+                  linear-gradient(165deg, #262d40, #171b28 63%, #1a1d2b);
+  --zen-main-browser-background: var(--nostreka-sky) !important;
+  --zen-main-browser-background-toolbar: var(--nostreka-sky) !important;
+}
+:root[zen-default-theme="true"]:not([privatebrowsingmode]) #navigator-toolbox {
+  color-scheme: dark;
+  color: #f4f6fd;
+  --toolbox-textcolor: #f4f6fd !important;
+  --toolbar-color: #f4f6fd !important;
+  --toolbar-text-color: #f4f6fd !important;
+  --toolbar-field-color: #f4f6fd !important;
+  --toolbarbutton-icon-fill: #f4f6fd !important;
+  --toolbar-color-scheme: dark !important;
+  --toolbarbutton-background-color-hover: #f1f5ff14;
+  --toolbarbutton-background-color-active: #e2ebff28;
+}
+:root[zen-default-theme="true"] #urlbar:not([breakout-extend]) #urlbar-background {
+  background: #0b0f2030 !important;
+  box-shadow: inset 0 1px 1px #080f2312, inset 0 -1px #e6efff12 !important;
+}
+:root[zen-default-theme="true"] .zen-essentials-container .tab-background {
+  background-color: #ffffff13 !important;
+}
+:root[zen-default-theme="true"] .zen-essentials-container .tabbrowser-tab:is(:hover,[selected]) .tab-background {
+  background-color: #ffffff29 !important;
+}
+:is(#nostreka-conversations, #nostreka-recent) {
+  -moz-window-dragging: no-drag;
+  font: 400 13px/1.35 "Inter", system-ui, sans-serif;
+  text-align: start;
+}
+:is(#nostreka-conversations, #nostreka-recent) :is(button,input,select) {
+  appearance: none;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+  min-height: 0;
+}
+:is(#nostreka-conversations, #nostreka-recent) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  border-radius: 8px;
+  text-align: start;
+}
+:is(#nostreka-conversations, #nostreka-recent) button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+:is(#nostreka-conversations, #nostreka-recent) svg {
+  display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+#nostreka-conversations {
+  position: relative; z-index: 2; display: flex; flex: none; align-items: center; margin: 4px 0 9px;
+  min-height: 39px; border-radius: 10px; color: var(--toolbox-textcolor, inherit);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+#nostreka-conversations:has([aria-expanded=true]) { background: color-mix(in srgb, currentColor 14%, transparent); }
+#nostreka-conversations button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+#nostreka-conversations button:first-child {
+  flex: 1; justify-content: start; gap: 9px; padding: 10px; font-size: 13px; font-weight: 595; letter-spacing: -.01em;
+}
+#nostreka-conversations button:first-child svg { width: 18px; height: 18px; }
+:root[zen-default-theme=true] #nostreka-conversations button:first-child svg { color: #c4d7ff; }
+#nostreka-conversations button:last-child { width: 28px; height: 28px; margin-inline-end: 6px; flex: none; }
+:root:not([zen-sidebar-expanded=true]) #nostreka-conversations button:last-child,
+:root:not([zen-sidebar-expanded=true]) #nostreka-conversations button span,
+:root:is([inDOMFullscreen],[customizing]) :is(#nostreka-conversations, #nostreka-recent) { display:none; }
+:root:not([zen-sidebar-expanded=true]) #nostreka-conversations button:first-child { padding-inline: 0; justify-content: center; }
+#nostreka-recent {
+  --ink: light-dark(#202630,#edf0f5); --dim: light-dark(#616b7c,#a6b0c1);
+  --line: light-dark(#e4e6ec,#303744); --pale: light-dark(#f6f7fa,#20252f);
+  --tint: light-dark(#eef3fe,#253755); --blue: light-dark(#245aea,#90b3ff); --note: light-dark(#8b4c00,#ffca88);
+  position: absolute; inset: 0; z-index: 6; background: #111b3236; overflow: hidden;
+  border-radius: var(--zen-native-inner-radius, 12px); isolation: isolate; display: flex;
+  color: var(--ink);
+}
+#nostreka-recent[hidden], #nostreka-recent [hidden] { display: none; }
+:root[zen-right-side=true] #nostreka-recent { justify-content: flex-end; }
+#nostreka-recent * { box-sizing: border-box; min-width: 0; }
+#nostreka-recent .sheet {
+  background: light-dark(white,#171b22); height: 100%; width: min(528px,100%); box-shadow: 10px 0 42px #04112423, 1px 0 0 #73809f38;
+  display: flex; flex-direction: column; container-type: inline-size;
+}
+#nostreka-recent .sheet-top { padding: 21px 19px 0 24px; display: flex; flex-direction: column; gap: 17px; }
+#nostreka-recent :is(.sheet-header,.sheet-query,.sheet-line) { display: flex; align-items: center; gap: 9px; }
+#nostreka-recent h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.035em; flex: 1; }
+#nostreka-recent select { font-size: 13px; width: min(118px,26%); cursor: pointer; appearance: auto; }
+#nostreka-recent .sheet-top button { padding: 6px; min-height: 30px; color: var(--dim); }
+#nostreka-recent .sheet-top button:hover { color: var(--ink); background: color-mix(in srgb, currentColor 7%, transparent); }
+#nostreka-recent button.compose { background: var(--tint); color: var(--blue); padding-inline: 10px; font-weight: 560; }
+#nostreka-recent .sheet-query {
+  color: var(--dim); background: var(--pale); padding: 0 11px; height: 41px;
+  border: 1px solid var(--line); margin-right: 5px; border-radius: 11px;
+}
+#nostreka-recent .sheet-query:focus-within { border-color: color-mix(in srgb,var(--blue),var(--line) 38%); box-shadow: 0 0 0 3px var(--tint); }
+#nostreka-recent .sheet-query:focus-within svg { color: var(--blue); }
+#nostreka-recent input { font: inherit; outline: none; font-size: 14px; flex: 1; color: var(--ink); }
+#nostreka-recent input::placeholder { color: var(--dim); opacity: 1; }
+#nostreka-recent .sheet-rows { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 13px 26px; scroll-padding: 8px; scrollbar-width: thin; }
+#nostreka-recent h2 { color: var(--dim); font-size: 12px; font-weight: 595; margin: 19px 11px 6px; }
+#nostreka-recent .sheet-row {
+  display: flex; gap: 13px; width: 100%; justify-content: start; border-radius: 12px; padding: 13px 11px; position: relative; min-height: 69px;
+}
+#nostreka-recent .sheet-row + .sheet-row::before { content:""; position: absolute; inset: 0 11px auto 62px; height: 1px; background: var(--line); opacity: .7; }
+#nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible) { background: var(--pale); }
+#nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible)::before,
+#nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible) + .sheet-row::before { opacity: 0; }
+#nostreka-recent .glyph { width: 38px; height: 38px; display: grid; place-items: center; flex: none; border-radius: 11px; background: var(--pale); color: var(--dim); }
+#nostreka-recent .glyph svg { width: 19px; height: 19px; }
+#nostreka-recent .glyph.running { color: var(--blue); background: var(--tint); }
+#nostreka-recent .glyph.waiting { color: var(--note); background: light-dark(#fff5e3,#3a3024); }
+#nostreka-recent .glyph.tet { background: transparent center / contain no-repeat url("chrome://browser/content/zen-images/tet.svg"); }
+#nostreka-recent .words { flex: 1; display: grid; gap: 5px; }
+#nostreka-recent .sheet-title { flex: 1; font-size: 14.5px; letter-spacing: -.018em; font-weight: 595; }
+#nostreka-recent .clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nostreka-recent time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); flex: none; }
+#nostreka-recent .excerpt { font-size: 13px; color: var(--dim); display: flex; align-items: baseline; gap: 6px; }
+#nostreka-recent .prefix { flex: none; color: var(--blue); font-weight: 550; white-space: nowrap; font-size: 12px; }
+#nostreka-recent .prefix.waiting { color: var(--note); }
+#nostreka-recent mark { background: var(--tint); color: var(--blue); }
+#nostreka-recent .unread { background: var(--blue); width: 7px; height: 7px; border-radius: 50%; }
+#nostreka-recent .sheet-note { margin: 18px 10px; color: var(--dim); text-align: center; font-size: 13px; }
+#nostreka-recent .sheet-more { width: 100%; color: var(--blue); padding: 10px; }
+@container (max-width: 470px) {
+  #nostreka-recent button.compose span { display: none; }
+  #nostreka-recent .sheet-top { padding-inline: 14px; }
+  #nostreka-recent .sheet-rows { padding-inline: 4px; }
+}
+`;
+
+const icons = {
+  chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
+  plus: "M5 12h14M12 5v14",
+  close: "M6 6l12 12M18 6 6 18",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
+  chat: "M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z",
+  running: "M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",
+  waiting: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1",
+};
+
+const normalized = s => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
+const keyOf = ref => JSON.stringify([ref.source, ref.environmentId, ref.threadId]);
+
+function calendar(locale, polish) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const week = new Date(today);
+  week.setDate(today.getDate() - 6);
+  const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
+  const date = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" });
+  const month = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
+  return value => {
+    if (!value) return [polish ? "Szkice" : "Drafts", ""];
+    if (value >= today) return [polish ? "Dzisiaj" : "Today", clock.format(value)];
+    if (value >= yesterday) return [polish ? "Wczoraj" : "Yesterday", clock.format(value)];
+    if (value >= week) return [polish ? "Ostatnie 7 dni" : "Last 7 days", date.format(value)];
+    const label = month.format(value);
+    return [label.charAt(0).toUpperCase() + label.slice(1), date.format(value)];
+  };
+}
+
+export function installConversations(win, { locale, space, spaces, entries, search, create, onError }) {
+  const doc = win.document;
+  const essentials = doc.getElementById("zen-essentials");
+  const area = doc.getElementById("zen-tabbox-wrapper");
+  if (!essentials || !area) return;
+  const pl = /^pl\b|-PL$/i.test(locale);
+  const title = pl ? "Rozmowy" : "Conversations";
+  const compose = pl ? "Nowa rozmowa" : "New conversation";
+  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", offline: "Offline" } :
+    { draft: "Draft", waiting: "Waiting for you", running: "Working", offline: "Offline" };
+  const path = "http://www.w3.org/2000/svg";
+  function element(tag, name, ...children) {
+    const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    if (name) node.className = name;
+    node.append(...children);
+    return node;
+  }
+  function icon(name) {
+    const svg = doc.createElementNS(path, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const line = doc.createElementNS(path, "path");
+    line.setAttribute("d", icons[name]);
+    svg.append(line);
+    return svg;
+  }
+  function button(name, symbol, label, action, text = false) {
+    const b = element("button", name, icon(symbol));
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.setAttribute("tooltiptext", label);
+    if (text) b.append(element("span", "", label));
+    b.addEventListener("click", action);
+    return b;
+  }
+  const style = element("style", "", styles);
+  doc.head.append(style);
+  const toggle = button("", "chats", title, () => shade.hidden ? show() : hide(), true);
+  const door = element("div", "", toggle, button("", "plus", compose, () => start(space())));
+  door.id = "nostreka-conversations";
+  door.setAttribute("skipintoolbarset", "true");
+  for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
+  essentials.after(door);
+
+  const input = element("input");
+  input.type = "search";
+  input.maxLength = 200;
+  input.placeholder = pl ? "Szukaj w rozmowach" : "Search conversations";
+  input.setAttribute("aria-label", input.placeholder);
+  const select = element("select");
+  select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
+  const header = element("div", "sheet-header", element("h1", "", title), select,
+    button("compose", "plus", compose, () => start(select.value), true),
+    button("", "close", pl ? "Zamknij" : "Close", () => hide()));
+  const top = element("div", "sheet-top", header, element("label", "sheet-query", icon("search"), input));
+  const list = element("div", "sheet-rows");
+  const sheet = element("section", "sheet", top, list);
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-label", title);
+  const shade = element("div", "", sheet);
+  shade.id = "nostreka-recent";
+  shade.hidden = true;
+  area.append(shade);
+  toggle.setAttribute("aria-controls", shade.id);
+  toggle.setAttribute("aria-expanded", "false");
+  let generation = 0, timer, update, results, index, active, limit;
+  let previous;
+
+  function hide(restore = true) {
+    if (shade.hidden) return;
+    generation++;
+    win.clearTimeout(timer);
+    win.clearTimeout(update);
+    update = null;
+    shade.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    input.value = "";
+    list.replaceChildren();
+    results = index = active = undefined;
+    if (restore) (previous?.isConnected ? previous : toggle).focus({ preventScroll: true });
+    previous = null;
+  }
+
+  function start(id) {
+    hide(false);
+    create(id).catch(onError);
+  }
+
+  function show() {
+    previous = doc.activeElement;
+    shade.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    refresh(space());
+    input.focus({ preventScroll: true });
+  }
+
+  function refresh(id = select.value, preserve = false) {
+    const choices = spaces();
+    if (select.length !== choices.length || choices.some((s, i) =>
+        select.options[i].value !== s.id || select.options[i].textContent !== s.name)) {
+      select.replaceChildren(...choices.map(s => {
+        const o = element("option", "", s.name);
+        o.value = s.id;
+        return o;
+      }));
+    }
+    select.hidden = choices.length < 2;
+    if (choices.some(s => s.id === id)) select.value = id;
+    index = entries(select.value).sort((a, b) => b.time - a.time);
+    if (preserve && select.value === id) draw();
+    else filter();
+  }
+
+  function filter() {
+    win.clearTimeout(timer);
+    const query = input.value.trim();
+    const current = ++generation;
+    active = -1;
+    limit = 80;
+    results = null;
+    list.scrollTop = 0;
+    draw();
+    if (query.length < 2) return;
+    timer = win.setTimeout(async () => {
+      try {
+        const { hits, partial } = await search(select.value, query);
+        if (generation !== current) return;
+        const byThread = new Map();
+        for (const hit of hits) {
+          const key = keyOf(hit.ref);
+          if (!byThread.has(key)) byThread.set(key, hit);
+        }
+        results = { byThread, partial };
+      } catch {
+        if (generation !== current) return;
+        results = { partial: true };
+      }
+      draw();
+    }, 240);
+  }
+
+  function highlight(node, text, query) {
+    const at = query && normalized(text).indexOf(query);
+    if (!query || at < 0) { node.textContent = text; return; }
+    const start = node.classList.contains("sheet-title") ? 0 : Math.max(0, at - 24);
+    node.append((start ? "…" : "") + text.slice(start, at), element("mark", "", text.slice(at, at + query.length)),
+      text.slice(at + query.length));
+  }
+
+  function draw() {
+    const query = normalized(input.value.trim());
+    const when = calendar(locale, pl);
+    const items = doc.createDocumentFragment();
+    const pointed = list.querySelector(".pointed")?.dataset.key;
+    const focused = list.contains(doc.activeElement) && doc.activeElement.dataset.key;
+    let day, count = 0;
+    for (const row of index) {
+      const name = row.title || compose;
+      const hit = results?.byThread && row.refs.map(ref => results.byThread.get(keyOf(ref))).find(Boolean);
+      const byTitle = query && normalized(name).includes(query);
+      const byDraft = query && row.draft && normalized(row.draft).includes(query);
+      const byPreview = query && normalized(row.preview || "").includes(query);
+      if (query && !byTitle && !byDraft && !byPreview && !hit) continue;
+      if (++count > limit) {
+        const more = element("button", "sheet-more", pl ? "Pokaż więcej" : "Show more");
+        more.onclick = () => { limit += 80; draw(); list.querySelectorAll(".sheet-row")[limit - 80]?.focus(); };
+        items.append(more);
+        break;
+      }
+      const [group, time] = !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
+      if (day !== group) items.append(element("h2", "", day = group));
+      const match = byTitle || byDraft ? null : hit;
+      const title = element("span", "sheet-title clip");
+      highlight(title, name, query);
+      const line = element("span", "sheet-line", title, element("time", "", time));
+      if (row.unread) {
+        const dot = element("span", "unread");
+        dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
+        line.prepend(dot);
+      }
+      const sample = element("span", "clip");
+      const draft = (!query || byDraft || byTitle) && row.draft;
+      highlight(sample, draft || match?.text || row.preview || row.source || "", query);
+      const excerpt = element("span", "excerpt", sample);
+      const state = draft ? "draft" : row.status;
+      if (labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
+      const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
+      if (!row.tet) glyph.append(icon(["waiting", "running"].includes(row.status) ? row.status : "chat"));
+      const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
+      b.type = "button";
+      b.dataset.key = row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count;
+      b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
+      b.onclick = async () => {
+        hide(false);
+        try { await row.open(match?.ref); } catch { onError(); }
+      };
+      items.append(b);
+    }
+    const pending = query.length >= 2 && !results;
+    const note = pending ? (pl ? "Szukam w wiadomościach…" : "Searching messages…") :
+      results?.partial ? (pl ? "Część historii jest niedostępna." : "Some history is unavailable.") :
+      !count ? (pl ? "Brak rozmów" : "No conversations") : "";
+    if (note) items.append(element("p", "sheet-note", note));
+    const top = list.scrollTop;
+    list.replaceChildren(items);
+    list.scrollTop = top;
+    active = -1;
+    if (pointed || focused) {
+      const rows = [...list.querySelectorAll(".sheet-row")];
+      if (pointed) {
+        active = rows.findIndex(b => b.dataset.key === pointed);
+        rows[active]?.classList.add("pointed");
+      }
+      if (focused) (rows.find(b => b.dataset.key === focused) || input).focus({ preventScroll: true });
+    }
+  }
+
+  input.addEventListener("input", filter);
+  select.addEventListener("change", () => refresh());
+  input.addEventListener("keydown", e => {
+    if (e.isComposing || !["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const rows = [...list.querySelectorAll(".sheet-row")];
+    if (!rows.length) return;
+    if (e.key === "Enter") return rows[Math.max(0, active)].click();
+    rows[active]?.classList.remove("pointed");
+    const delta = e.key === "ArrowUp" ? -1 : 1;
+    active = ((active < 0 && delta < 0 ? 0 : active) + delta + rows.length) % rows.length;
+    rows[active].classList.add("pointed");
+    rows[active].scrollIntoView({ block: "nearest" });
+  });
+  win.addEventListener("keydown", e => {
+    if (shade.hidden || e.isComposing || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    hide();
+  }, true);
+  win.addEventListener("mousedown", e => {
+    if (!shade.hidden && !door.contains(e.target) && !sheet.contains(e.target)) hide(false);
+  }, true);
+  win.addEventListener("TabSelect", () => hide(false));
+  win.addEventListener("unload", () => hide(false), { once: true });
+  win.addEventListener("NostrekaFilesChanged", () => {
+    if (shade.hidden || update) return;
+    update = win.setTimeout(() => {
+      update = null;
+      if (!shade.hidden) refresh(select.value, true);
+    }, 140);
+  });
+}

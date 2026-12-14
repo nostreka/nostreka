@@ -24,6 +24,7 @@ import {
 } from "./NostrekaHost.sys.mjs";
 
 import { installTet } from "./NostrekaTet.sys.mjs";
+import { installConversations } from "./NostrekaConversations.sys.mjs";
 import { sync } from "./NostrekaSync.sys.mjs";
 import {
   initBrowser,
@@ -72,9 +73,10 @@ function needsHome(view, source = catalog) {
       ref.environmentId === view.environmentId)));
 }
 
-function isTet(owner, threadId) {
-  return !!threadId && catalog?.contact?.environmentId === owner.environmentId &&
-    catalog.contact.threadId === threadId;
+function tetSpace(owner, threadId) {
+  if (!threadId || !catalog) return;
+  const matches = ref => ref?.environmentId === owner.environmentId && ref.threadId === threadId;
+  return catalog.contacts?.find(row => matches(row.ref))?.spaceId || (matches(catalog.contact) && "personal");
 }
 
 function tabs(win) {
@@ -649,6 +651,18 @@ async function handle(entry, method, params) {
     case "draft":
       if (!view.sending) saveDraft(entry, edited(view, params, false));
       return;
+    case "modelFavorites": {
+      if (!tab || view.mode === "tet") break;
+      const pref = "nostreka.modelFavorites." + encodeURIComponent(view.account || "local") + "." +
+        encodeURIComponent(view.environmentId);
+      const ids = new Set(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
+      if (/^[A-Za-z0-9_-]{43}$/.test(params.id) && typeof params.favorite === "boolean") {
+        if (params.favorite) ids.add(params.id);
+        else ids.delete(params.id);
+        Services.prefs.setStringPref(pref, JSON.stringify([...ids]));
+      }
+      return [...ids];
+    }
     case "chooseModel": {
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
@@ -764,7 +778,7 @@ function catalogChanged() {
   for (const win of windows) {
     const tet = panels.get(win);
     tet?.status({ offline: !owner?.ready || !catalog?.available,
-      waiting: !!(unread || thread?.pendingRuntimeRequest), unread: !!unread, running: !!(thread && busy(thread)) });
+      waiting: !!thread?.pendingRuntimeRequest, unread: !!unread, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
@@ -905,7 +919,7 @@ function changed(owner, thread) {
 function showWork(owner, thread) {
   if (
     !owner?.ready ||
-    isTet(owner, thread.id) ||
+    tetSpace(owner, thread.id) ||
     thread.createdBy === "system" ||
     thread.nested
   ) {
@@ -988,10 +1002,92 @@ function openTabFor(win, owner, threadId, except) {
   );
 }
 
+// Never persist the list. The latest tab state is authoritative even when the
+// user already sent or cleared a draft from an earlier close of that thread.
+function conversationRows(win, spaceId) {
+  const rows = [];
+  const id = ref => JSON.stringify([ref.environmentId, ref.threadId]);
+  const homes = new Map(catalog?.assignments.map(row => [id(row.ref), row.spaceId]));
+  const history = catalog?.history.filter(row => row.spaceId === spaceId && !row.isDocument) || [];
+  const linked = new Map(history.filter(row => row.live).map(row => [id(row.live), row]));
+  const local = new Map();
+  function collect(view, open) {
+    if (!view || view.attachmentId || view.mode || view.originRef && !view.threadId) return;
+    const owner = ownerOf(view);
+    if (!owner || owner.denied || (homes.get(id(view)) || view.spaceId || "personal") !== spaceId) return;
+    if (view.threadId) {
+      if (local.has(id(view)) || !owner.threads.has(view.threadId)) return;
+      local.set(id(view), null);
+    }
+    if (!view.sealedDraft || view.sealedPending) return;
+    try {
+      const { text, quote, files } = draft(view);
+      const sample = text?.trim() || quote || files?.[0]?.name;
+      if (!sample) return;
+      const row = { draft: sample, open };
+      if (view.threadId) local.set(id(view), row);
+      else rows.push({ ...row, source: owner.name, refs: [], time: 0 });
+    } catch { /* A locked profile still has its thread list. */ }
+  }
+  for (const tab of tabs(win)) collect(viewFor(tab), () => focusTab(win, tab));
+  for (const closed of SessionStore.getClosedTabDataForWindow(win)) {
+    const saved = closed.state?.extData?.[sessionKey];
+    if (!saved) continue;
+    try {
+      const view = JSON.parse(saved);
+      collect(view, () => {
+        const owner = ownerOf(view);
+        if (owner && !owner.denied) SessionStore.undoCloseById(closed.closedId, false, win);
+      });
+    } catch { /* Ignore incomplete session data. */ }
+  }
+  for (const owner of allHosts()) {
+    if (owner.denied) continue;
+    for (const thread of owner.threads.values()) {
+      if (thread.nested || thread.createdBy === "system" || tetSpace(owner, thread.id)) continue;
+      const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
+      const key = id(ref);
+      const past = linked.get(key);
+      if ((homes.get(key) || "personal") !== spaceId) continue;
+      const saved = local.get(key);
+      rows.push({ title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
+        time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
+        status: owner.ready ? status(thread) : "offline",
+        open(hit) {
+          if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
+          if (saved && !hit) return saved.open();
+          if (hit?.source === "chatgpt") return openReference(win, { ref: hit, spaceId });
+          return openThread(win, owner, thread.id, hit?.messageId);
+        } });
+    }
+  }
+  const home = hostFor(catalog?.homeEnvironmentId);
+  if (!home || home.denied) return rows;
+  for (const row of history) {
+    if (row.ref.source !== "chatgpt" || row.live && hostFor(row.live.environmentId)?.threads.has(row.live.threadId)) continue;
+    rows.push({ title: row.title, source: "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
+      open: ref => openReference(win, { ref: ref || row.ref, spaceId }) });
+  }
+  const contact = catalog.contacts?.find(row => row.spaceId === spaceId)?.ref ||
+    (spaceId === "personal" && catalog.contact);
+  const thread = home.threads.get(contact?.threadId);
+  const earlier = history.filter(row => row.ref.source === "tet");
+  const panel = { account: home.account, environmentId: home.environmentId, spaceId };
+  let sample;
+  try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
+  rows.push({ title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
+    refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
+    time: Date.parse(thread?.lastMessageAt || earlier[0]?.createdAt) || 0,
+    status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
+    open: ref => openTet(win, spaceId, ref) });
+  return rows;
+}
+
 async function openThread(win, owner, threadId, focusId) {
   const thread = owner?.threads.get(threadId);
   if (!owner || !windows.has(win) || !thread) return;
-  if (isTet(owner, threadId)) return openTet(win, "personal", { threadId, messageId: focusId });
+  const space = tetSpace(owner, threadId);
+  if (space) return openTet(win, space, focusId ? { threadId, messageId: focusId } : undefined);
   const existing = openTabFor(win, owner, threadId);
   if (existing) {
     await focusTab(win, existing);
@@ -1503,6 +1599,16 @@ export function initWindow(win) {
       restore(tab);
     }
     installPanel(win);
+    installConversations(win, {
+      locale: /^pl\b/i.test(Services.locale.requestedLocale)
+        ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0],
+      space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
+      spaces: () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }],
+      entries: id => conversationRows(win, id),
+      search: (spaceId, query) => broker("searchConversations", { spaceId, query }),
+      create: id => openDraft(win, "", {}, id),
+      onError: unavailable,
+    });
     startHost({
       connected,
       disconnected,
@@ -1658,14 +1764,15 @@ function localMatches(query, win) {
   }
   for (const owner of allHosts())
     for (const thread of owner.threads.values()) {
-      if (!thread.nested && thread.title.toLowerCase().includes(text) && thread.createdBy !== "system") {
+      if (!thread.nested && thread.title.toLowerCase().includes(text) && thread.createdBy !== "system" &&
+          !tetSpace(owner, thread.id)) {
         const group = threadGroup(thread, cutoff);
         matches.push({
           label: thread.title,
           icon,
           current: group === "Conversation",
           archived: group === "Archived",
-          recent: Date.parse(thread.updatedAt),
+          recent: Date.parse(thread.lastMessageAt),
           thread,
           owner,
           command: (window) =>
@@ -1829,7 +1936,7 @@ export function conversationActions(query, win) {
     actions.push({ label: query.trim() ? "Search conversation history" : "Spaces",
       icon, command: window => openSpaces(window, "personal", "history", query.trim()),
       extraPayload: { prettyName: query.trim() ? "Search in Spaces" : "History, notes and files" } });
-    if (!query.trim()) actions.push({ label: "Tet", icon, command: window => openTet(window),
+    if (!query.trim()) actions.push({ label: "Tet", icon: "chrome://browser/content/zen-images/tet-small.svg", command: window => openTet(window),
       extraPayload: { prettyName: "Quick reply" } });
   }
   return actions.concat(setup, matches).slice(0, 7);

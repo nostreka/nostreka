@@ -42,7 +42,18 @@
 .image-canvas, .page-canvas { position: relative; min-height: 0; }
 .image-canvas { display: flex; align-self: center; justify-self: center; max-width: 100%; max-height: 100%; }
 .image-canvas img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
-.page-canvas iframe { display: block; border: 0; width: 100%; height: 100%; background: white; }
+.page-canvas iframe, .inline-frame iframe { display: block; border: 0; width: 100%; height: 100%; background: var(--paper); }
+.inline-page { margin: 0 -8px; }
+.inline-frame { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.inline-frame .preview-message { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.inline-frame .preview-message button { margin: 0; }
+.inline-page .result-actions { padding: 2px 6px; gap: 2px; color: var(--muted); flex-wrap: wrap; }
+.result-actions button { min-height: 28px; padding: 4px 8px; font-size: 13px; font-weight: 480; border-radius: 18px; color: var(--ink); }
+.result-actions button:first-child { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.result-actions button:first-child:hover:enabled { background: var(--line); }
+.result-actions .tool { width: 28px; }
+.result-actions svg { width: 14px; height: 14px; }
+.result-actions button:hover:enabled { color: var(--ink); }
 .preview-message { place-self: center; color: var(--muted); text-align: center; }
 .preview-message button { margin-top: 12px; }
 .mark-hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); pointer-events: none; padding: 6px 12px; border-radius: 20px; font-size: 13px; white-space: nowrap; background: var(--ink); color: var(--paper); }

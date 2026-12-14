@@ -12,7 +12,10 @@ function summary(thread) {
     pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
-    lastMessageId: latestVisibleMessage?.messageId, lastRole: latestVisibleMessage?.role, settledAt, archivedAt };
+    lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
+    lastMessageAt: latestVisibleMessage?.updatedAt ?? thread.latestUserAuthoredMessageAt ?? createdAt,
+    preview: latestVisibleMessage?.text.replace(/\[[^\]\n]+\]\(t3-context:\/\/[^)]+\)/g, "")
+      .replace(/\s+/gu, " ").trim().slice(0, 200), settledAt, archivedAt };
 }
 
 function projects(rows = []) {

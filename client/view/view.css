@@ -3,18 +3,19 @@
 @import "@fontsource-variable/schibsted-grotesk";
 @import "./conversation.css";
 @import "./composer.css";
+@import "./models.css";
 @import "./artifacts.css";
 @import "./work.css";
 
 :root {
   color-scheme: light dark;
-  --ink: light-dark(#171c24, #edf1fa);
-  --paper: light-dark(#fff, #171b22);
-  --raised: light-dark(#fff, #1d232d);
-  --muted: light-dark(#616b7c, #a6b0c1);
-  --line: light-dark(#e0e6ef, #303949);
+  --ink: light-dark(#171c24, #f1f5fc);
+  --paper: light-dark(#fff, #12151b);
+  --raised: light-dark(#fff, #1e2531);
+  --muted: light-dark(#5c697d, #aab8cf);
+  --line: light-dark(#e0e6ef, #313c4c);
   --edge: light-dark(#c2cbd9, #4a566a);
-  --fog: light-dark(#f3f6fb, #232a35);
+  --fog: light-dark(#f3f6fb, #202837);
   --accent: #245aea;
   --blue: light-dark(var(--accent), #90b3ff);
   --tint: light-dark(#eef3fe, #253755);
@@ -124,7 +125,7 @@ main { display: flex; flex-direction: column; height: 100dvh; }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 article { scroll-margin-block: 24px; }
 article.user { align-self: end; width: fit-content; max-width: 80%; }
-.user .body { padding: 11px 15px; border-radius: 18px 18px 5px 18px; color: var(--blue-ink); background: var(--tint); }
+.user .body { padding: 12px; border-radius: 20px 20px 5px 20px; color: #fff; background: var(--accent); }
 .system { color: var(--muted); font-size: 14px; }
 .target { outline: 2px solid var(--blue); outline-offset: 5px; border-radius: 10px; }
 .body { display: grid; gap: 10px; }

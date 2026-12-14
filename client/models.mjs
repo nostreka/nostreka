@@ -5,6 +5,8 @@ import { accepts, controls, matches, models, validOptions } from "../shared/sesz
 const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 const modelId = ({ provider, entry }) => key([provider.instanceId, entry.slug]);
 const levels = ["low", "medium", "high"];
+const drivers = new Set(["codex", "claudeAgent", "antigravity", "cursor", "openCode", "kiro",
+  "openai", "anthropic", "openrouter", "ollama", "muse", "pi", "fx"]);
 
 function quickPicks(rows) {
   const preferred = rows.filter(row => row.preferred);
@@ -42,10 +44,14 @@ export function picker(host, { projectId, runtimeMode, inherited, choice, creati
   const shortcuts = quickPicks(rows);
   const modelOptions = rows.map(row => {
     const quick = shortcuts.indexOf(row);
-    const info = { id: modelId(row), ...row.info, quick };
+    const { shortName, subProvider, isLegacy, badge } = row.entry;
+    const { driver, instanceId } = row.provider;
+    const info = { id: modelId(row), ...row.info, quick, shortName, subProvider, isLegacy, badge,
+      providerId: key(instanceId), driver: drivers.has(driver) ? driver : undefined };
     if (quick >= 0 && row.provider.driver === "codex") {
       const effort = controls(row.entry).find(c => c.reasoning);
-      if (effort) info.quickEffort = { id: key(effort.id), options: effort.options.filter(o => levels.includes(o.id)) };
+      if (effort) info.quickEffort = { id: key(effort.id),
+        options: levels.flatMap(level => effort.options.filter(o => o.id === level)) };
     }
     return info;
   });

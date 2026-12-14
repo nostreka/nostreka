@@ -80,6 +80,55 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
   function currentSpace(v) {
     return v.ref && placement.get(threadKey(v.ref)) || v.spaceId || "personal";
   }
+
+  // A restored tab or a cross-thread link may name the live thread behind
+  // the contact before the home has advertised it to the shell.
+  function resolveContact(v) {
+    if (v.mode !== "thread" || !v.ref || !catalog) return;
+    const contact = catalog.contacts?.find(row => same(row.ref, v.ref));
+    if (!contact && !same(catalog.contact, v.ref)) return;
+    v.mode = "tet";
+    v.spaceId = contact?.spaceId || "personal";
+    v.choice = undefined;
+  }
+
+  async function searchConversations({ spaceId, query }) {
+    if (typeof query !== "string" || query.length < 2 || query.length > 200) fail(400, "Invalid query.");
+    const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000)]);
+    const currentHome = homeConfig;
+    if (home && catalog && !homeOffline) {
+      const { hits, gaps } = await library("search", spaceId, { query }, signal);
+      if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
+      return { partial: !!gaps.length, hits: hits.filter(h => h.ref.messageId && h.ref.source !== "library")
+        .map(({ ref, text }) => ({ ref, text: text.slice(0, 600) })) };
+    }
+    // A standalone profile has no Tet index. Keep even a direct search scoped
+    // to the same visible thread shells that populate the conversation list.
+    const hits = [];
+    let partial = !!home;
+    await Promise.all([...hosts.values()].filter(granted).map(async host => {
+      if (!host.ready || !host.config?.environment.capabilities.scopedThreadSearch) {
+        partial = true;
+        return;
+      }
+      const { environmentId, generation } = host;
+      const threadIds = [...host.threads.values()].filter(row => !row.nested &&
+        (placement.get(threadKey({ environmentId, threadId: row.id })) || "personal") === spaceId)
+        .map(row => row.id);
+      if (!threadIds.length) return;
+      try {
+        const { matches } = await host.client.threads.search({ query, threadIds, limit: 50 });
+        if (!host.ready || hosts.get(environmentId) !== host || host.generation !== generation) return;
+        for (const { threadId, messageId, snippet } of matches) {
+          if (!threadIds.includes(threadId) || !messageId) continue;
+          hits.push({ ref: { ...liveRef(environmentId, threadId), messageId }, text: snippet });
+        }
+      } catch { partial = true; }
+    }));
+    signal.throwIfAborted();
+    if (currentHome !== homeConfig) fail(409, "Access changed.");
+    return { hits: hits.filter(visible), partial };
+  }
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
   }
@@ -88,7 +137,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && !v.prefix));
   }
   function choiceFor(v, host, choice = v.choice) {
-    if (v.mode === "spaces" || readOnly(v) || v.live.modelLocked) return { view: {} };
+    if (v.mode !== "thread" || readOnly(v) || v.live.modelLocked) return { view: {} };
     const creating = !v.ref || (!direct(v) && !host?.threads.has(v.ref.threadId) && !v.live.modelSelection);
     if (!host?.ready || !granted(host) || (!creating && (!v.live.modelSelection || !readable(v.ref)))) {
       return { view: { modelRequired: true } };
@@ -208,6 +257,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const { owner, ...metadata } = next;
     emit("catalog", { catalog: metadata });
     for (const v of views.values()) {
+      resolveContact(v);
       if (!next.spaces.some(space => space.id === currentSpace(v))) {
         close(v.id, true);
         continue;
@@ -288,7 +338,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         continue;
       }
       if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
-      if (v.mode !== "spaces" && host.pools === undefined) loadLimits(host);
+      if (v.mode === "thread" && host.pools === undefined) loadLimits(host);
       if (!host.ready) {
         v.stream?.stop();
         v.stream = null;
@@ -317,17 +367,18 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
-    if (choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
+    if (v.mode === "thread" && choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
       if (choice.options.some(o => typeof o?.id !== "string" || !["string", "boolean"].includes(typeof o.value))) {
         fail(400, "Invalid model options.");
       }
       v.choice = { id: choice.id, options: choice.options.map(({ id, value }) => ({ id, value })) };
     }
     views.set(id, v);
-    if (v.mode !== "spaces") loadLimits(hosts.get(environmentId));
+    if (v.mode === "thread") loadLimits(hosts.get(environmentId));
     if (home && !catalog) await refresh().catch(() => {});
     ensure(v);
     if (catalog) {
+      resolveContact(v);
       if (v.mode === "tet" || originRef) await history(v);
       if (v.mode !== "thread") await panel(v);
     }
@@ -526,7 +577,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       }
       case "chooseModel": {
         const host = online(hosts, v.environmentId);
-        if (v.sending || v.live.modelLocked || readOnly(v) || v.mode === "spaces" ||
+        if (v.sending || v.live.modelLocked || readOnly(v) || v.mode !== "thread" ||
             (needsHome(v) && (!catalog || homeOffline))) fail(409, "Cannot change the model here.");
         const { id, option } = params;
         const options = v.choice?.id === id ? v.choice.options.filter(o => o.id !== option?.id) : [];
@@ -607,5 +658,5 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     for (const id of views.keys()) close(id);
     home?.close();
   }
-  return { setHome, suspendHome, changed, open, close, update, call, file, dispose };
+  return { setHome, suspendHome, changed, open, close, update, call, file, searchConversations, dispose };
 }

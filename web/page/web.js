@@ -203,7 +203,8 @@ function renderNav(data) {
   const actions = get("shortcuts");
   actions.replaceChildren(button("New conversation", newConversation, "", "add"));
   if (nav.home) {
-    const contact = button("Tet", () => open({ mode: "tet" }), "", "panel");
+    const contact = button("Tet", () => open({ mode: "tet" }));
+    contact.prepend(Object.assign(el("img"), { src: "/tet-small.svg", alt: "", width: 21, height: 21 }));
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
     const library = button("History and files", () => open({ mode: "spaces" }), "", "search");
     if (current.mode === "tet") contact.ariaCurrent = "page";
@@ -388,6 +389,16 @@ bind(async (method, params) => {
   switch (method) {
     case "ready": return current;
     case "draft": return edit(params);
+    case "modelFavorites": {
+      const name = slot + ".modelFavorites." + current.environmentId;
+      const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
+      if (params.id) {
+        if (params.favorite) ids.add(params.id);
+        else ids.delete(params.id);
+        localStorage.setItem(name, JSON.stringify([...ids]));
+      }
+      return [...ids];
+    }
     case "chooseModel": {
       active.choice = await call(method, params);
       edit(draft());

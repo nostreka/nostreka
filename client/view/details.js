@@ -5,13 +5,30 @@ export function withWorkLog(messages, groups) {
   const rows = [];
   let index = 0;
   for (const message of messages) {
-    const ref = groups[index]?.before;
-    if (ref && message.ref?.source === "seszat" && message.ref.threadId === ref.threadId &&
-        message.id === ref.messageId) rows.push(groups[index++]);
+    while (groups[index]?.before && message.ref?.source === "seszat" &&
+        message.ref.threadId === groups[index].before.threadId &&
+        message.id === groups[index].before.messageId) rows.push(groups[index++]);
     rows.push(message);
   }
-  if (groups[index] && !groups[index].before) rows.push(groups[index]);
+  while (groups[index] && !groups[index].before) rows.push(groups[index++]);
   return rows;
+}
+
+export function foldWork(rows, open) {
+  const shown = new Set();
+  const result = [];
+  for (const row of rows) {
+    const fold = row.fold;
+    if (fold) {
+      if (!shown.has(fold.id)) {
+        shown.add(fold.id);
+        result.push({ divider: fold, id: fold.id });
+      }
+      if (!open.has(fold.id)) continue;
+    }
+    result.push(row);
+  }
+  return result;
 }
 
 // Keep the same passage in view when work above it appears or disappears.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, FileCode2, FileText, Image, MapPin, Maximize2, X } from "lucide-react";
-import { request, run } from "./ui.js";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, X } from "lucide-react";
+import { confirm, el, request, run } from "./ui.js";
 import { Tool } from "./controls.jsx";
 import { fileLabel, saveVersion } from "./content.js";
 
@@ -83,7 +83,55 @@ export function Attachment({ file, links, save }) {
   </div>;
 }
 
-function Canvas({ file, marking, point, mark, cancel }) {
+function Page({ file, html, frame, resize, close, ready, offset }) {
+  const sent = useRef(false);
+  useLayoutEffect(() => {
+    const node = frame.current;
+    function update(event) {
+      if (event.source !== node.contentWindow || !event.data) return;
+      const { height, offsetY, link, escape } = event.data;
+      if (event.data.ready === true) ready?.();
+      if (Number.isSafeInteger(offsetY)) offset?.(Math.max(0, offsetY));
+      if (Number.isFinite(height) && height > 0) resize?.(Math.min(20000, Math.max(80, Math.ceil(height))));
+      if (document.activeElement !== node || document.querySelector("dialog[open]")) return;
+      if (escape) close?.();
+      if (typeof link !== "string" || link.length > 8192 || !URL.canParse(link)) return;
+      const url = new URL(link);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+      confirm("Open link?", [el("p", "", url.href)], "Open", () => request("openLink", { url: url.href }));
+    }
+    window.addEventListener("message", update);
+    return () => window.removeEventListener("message", update);
+  }, [frame, resize, close, ready, offset]);
+  return <iframe ref={frame} title={file.name} src="./preview.html" sandbox="allow-scripts" referrerPolicy="no-referrer"
+    onLoad={event => {
+      if (sent.current) return;
+      sent.current = true;
+      event.currentTarget.contentWindow.postMessage({ html, interactive: !!file.publishedHeight, inline: !!resize }, "*");
+    }} />;
+}
+
+export function InlinePage({ file, links, save, writable }) {
+  const { node, html, error, retry } = useFile(file, { inline: true });
+  const [height, resize] = useState(file.publishedHeight);
+  const frame = useRef(null);
+  return <section className="inline-page" ref={node} aria-label={fileLabel(file)}>
+    <div className="inline-frame" style={{ height: error ? "auto" : height }}>
+      {html != null ? <Page file={file} html={html} frame={frame} resize={resize} /> :
+        <div className="preview-message" role="status">{error || "Loading " + fileLabel(file) + "…"}
+          {error && <button className="secondary" onClick={retry}>Retry</button>}</div>}
+    </div>
+    <div className="result-actions row">
+      <button onClick={() => links.openFile(file)}><Eye />Preview</button>
+      {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />Point out a change</button>}
+      <Tool icon={Maximize2} label="Open file separately" action={() => request("openFile", { ref: file.ref })} />
+      {save && <Tool icon={Bookmark} label="Save this version to Files"
+        action={() => saveVersion(file, file.ref, links.messages())} />}
+    </div>
+  </section>;
+}
+
+function Canvas({ file, marking, point, mark, cancel, close }) {
   const { url, html, error, retry } = useFile(file);
   const [broken, setBroken] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -91,17 +139,6 @@ function Canvas({ file, marking, point, mark, cancel }) {
   const canvas = useRef(null);
   const frame = useRef(null);
   const scroll = useRef(0);
-  useEffect(() => {
-    function onScroll(event) {
-      if (!frame.current || event.source !== frame.current.contentWindow) return;
-      if (event.data?.ready === true) setLoaded(true);
-      if (!Number.isSafeInteger(event.data?.offsetY)) return;
-      scroll.current = Math.max(0, event.data.offsetY);
-      canvas.current.style.setProperty("--scroll", scroll.current + "px");
-    }
-    window.addEventListener("message", onScroll);
-    return () => window.removeEventListener("message", onScroll);
-  }, []);
   useEffect(() => {
     if (loaded && point) frame.current?.contentWindow.postMessage({ scroll: point.offsetY }, "*");
   }, [loaded, point]);
@@ -133,11 +170,10 @@ function Canvas({ file, marking, point, mark, cancel }) {
       setDimensions({ width: "min(100cqw, " + w + "px, " + (100 * w / h) + "cqh)", aspectRatio: w / h });
       setLoaded(true);
     }} onError={() => setBroken(true)} /> :
-      <iframe ref={frame} title={file.name} src="./preview.html" sandbox="allow-scripts" referrerPolicy="no-referrer"
-        onLoad={event => {
-          if (loaded) return;
-          event.currentTarget.contentWindow.postMessage({ html, interactive: !file.historical && !!file.version }, "*");
-        }} />}
+      <Page file={file} html={html} frame={frame} ready={() => setLoaded(true)} close={close} offset={y => {
+        scroll.current = y;
+        canvas.current.style.setProperty("--scroll", y + "px");
+      }} />}
     {marking && loaded && <button className="mark-target" aria-label="Select a point for feedback"
       ref={target} onClick={pick} onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); cancel(); }
@@ -148,9 +184,7 @@ function Canvas({ file, marking, point, mark, cancel }) {
   </div>;
 }
 
-export function Preview({ file, files, shown, change, point, mark, readOnly }) {
-  const [marking, setMarking] = useState(false);
-  useEffect(() => { if (!shown || readOnly) setMarking(false); }, [shown, readOnly]);
+export function Preview({ file, files, shown, change, point, mark, marking, setMarking, close, readOnly }) {
   const key = fileKey(file.ref);
   return <section className="artifact" aria-label="Artifact preview" inert={!shown} aria-hidden={!shown}>
     <div className="row artifact-bar">
@@ -159,7 +193,6 @@ export function Preview({ file, files, shown, change, point, mark, readOnly }) {
         <span className="truncate">{fileLabel(file)}</span>
         {files.length > 1 && <><ChevronDown />
           <select aria-label="Choose an artifact or version" value={key} onChange={event => {
-            setMarking(false);
             change(event.target.value);
           }}>{files.map(f => <option key={fileKey(f.ref)} value={fileKey(f.ref)}>{fileLabel(f)}</option>)}</select>
         </>}
@@ -173,7 +206,7 @@ export function Preview({ file, files, shown, change, point, mark, readOnly }) {
     </div>
     <div className="stage">
       <Canvas key={key} file={file} point={point?.ref && fileKey(point.ref) === key ? point : undefined}
-        marking={marking} mark={selection => { setMarking(false); mark(selection); }} cancel={() => setMarking(false)} />
+        marking={marking} mark={mark} cancel={() => setMarking(false)} close={close} />
       {marking && <div className="mark-hint" role="status">Select a point to comment on</div>}
     </div>
   </section>;

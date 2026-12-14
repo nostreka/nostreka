@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+.messages .turn-divider { justify-content: flex-start; font-size: 14px; font-weight: 450; color: var(--muted); min-height: 36px; padding: 4px 0 8px; gap: 4px; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); border-radius: 0; }
+.messages .turn-divider:hover:enabled { color: var(--ink); background: transparent; }
+.turn-divider svg { width: 14px; height: 14px; }
+.turn-divider[aria-expanded=true] svg { transform: rotate(90deg); }
 .work-log { color: var(--muted); font-size: 13px; }
 .work-log .step { width: 100%; justify-content: start; gap: 9px; padding: 5px 6px; font-size: 13px; font-weight: 450; line-height: 1.5; text-align: start; min-height: 32px; border-radius: 8px; }
 .work-log .step:hover:enabled, .work-log [aria-expanded=true] { color: var(--ink); }

@@ -222,7 +222,9 @@ function Conversation({ ref, state }) {
     scrolled();
   }
   function showChange(group, entry) {
-    flushSync(() => setOpen(new Set([...open, group.fold?.id, group.id + ":group", entry.id])));
+    const next = new Set(open).add(entry.id);
+    if (group.fold) next.add(group.fold.id);
+    flushSync(() => setOpen(next));
     const node = [...scroll.current.querySelectorAll("[data-step]")].find(el => el.dataset.step === entry.id);
     node?.scrollIntoView({ block: "center" });
     node?.focus({ preventScroll: true });
@@ -250,8 +252,11 @@ function Conversation({ ref, state }) {
   useLayoutEffect(() => {
     const node = scroll.current;
     const stop = preserveReadingPosition(node, () => !following.current);
-    const observer = new ResizeObserver(() => {
-      if (following.current && !isDocument) bottom();
+    const observer = new ResizeObserver(entries => {
+      if (!following.current || isDocument) return;
+      // Loading an expanded command or diff can make a short thread scrollable.
+      if (entries.every(entry => entry.target !== node) && node.querySelector(".step-body")) scrolled();
+      else bottom();
     });
     observer.observe(node);
     observer.observe(node.firstElementChild);

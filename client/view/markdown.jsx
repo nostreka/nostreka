@@ -84,7 +84,7 @@ const components = {
 };
 const Block = memo(function Block({ source, colorize }) {
   // The stream splitter includes the blank line that terminates a paragraph.
-  if (/^\p{L}[\p{L}\p{N} ,.!?…]*\n*$/u.test(source) && !/www\./i.test(source)) return <p>{source.trimEnd()}</p>;
+  if (/^\p{L}[\p{L}\p{N}\p{Pd} ,.!?…]*\n*$/u.test(source) && !/www\./i.test(source)) return <p>{source.trimEnd()}</p>;
   return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
     rehypePlugins={colorize ? [highlight] : []}
     urlTransform={url => url}>{source}</ReactMarkdown>;
@@ -100,7 +100,7 @@ export const Markdown = memo(function Markdown({ text, streaming, links }) {
   const blocks = useMemo(() => {
     if (streaming) return splitMarkdownBlocks(text) ?? [text];
     // Isolate long paragraphs and code fences, but avoid starting a parser per short paragraph.
-    if (text.length < 8192) return [text];
+    if (text.length < 8192 || !text.includes("\n")) return [text];
     const parts = splitMarkdownBlocks(text);
     return parts && parts.length * 1024 <= text.length ? parts : [text];
   }, [text, streaming]);

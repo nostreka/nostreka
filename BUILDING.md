@@ -69,11 +69,14 @@ To update a test installation, quit all browser windows and replace the old appl
 
 ## Distribution
 
-Build from a clean release commit. After building both components, run `python3 sources.py` from the same commit. It writes `build/archives/nostreka-<commit>-source.tar` and a SHA-256 checksum. Check that the commit matches `SourceStamp` in the packaged `application.ini` and the archive name in `nostreka-client/NOTICE`. Provide this archive alongside the binaries.
+Build from a clean release commit. Run the matching command from that commit for each component you distribute. Publish its source archive and SHA-256 checksum from `build/archives/` alongside the binaries.
 
-The source archive includes the committed tree with the standalone Seszat patch. Its `upstream/` directory contains the pinned Zen tree, verified Firefox source, verified Seszat release files and manifest, and checksum-verified lamejs source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
+- For Nostreka AI, run `python3 sources.py --ai`. Check that `nostreka-ai-<commit>-source.tar` matches the name in `nostreka-ai/NOTICE`. This step requires no browser build.
+- For the browser, run `python3 sources.py` after building the browser. Check that `nostreka-<commit>-source.tar` matches the name in `nostreka-client/NOTICE` and that the commit matches `SourceStamp` in the packaged `application.ini`.
 
-To build from an unpacked archive, set `NOSTREKA_REVISION` to the 40-character commit from its name before running the build commands above. The scripts use the network for Git checkouts, dependencies and toolchains. You can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/` after preparation.
+Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
+
+To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. The scripts use the network for Git checkouts, dependencies and toolchains. For the browser, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/` after preparation.
 
 ### Replacing a media library
 

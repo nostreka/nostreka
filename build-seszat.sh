@@ -13,6 +13,13 @@ case "$mode" in
   ''|--upstream|--prepare|--smoke|--package|--restage|--client) ;;
   *) echo 'Usage: ./build-seszat.sh [--upstream|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
+if [[ -z $mode || $mode == --package || $mode == --restage ]]; then
+  revision=${NOSTREKA_REVISION:-}
+  if [[ -z $revision && -e .git ]]; then revision=$(git rev-parse --verify HEAD); fi
+  if [[ ! $revision =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'Expected a 40-character commit ID in NOSTREKA_REVISION.' >&2; exit 1
+  fi
+fi
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
   Darwin-arm64) native=darwin-arm64; sha=(shasum -a 256) ;;
@@ -126,6 +133,20 @@ else
   cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
   cp shared/*.mjs "$stage/shared/"
   cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
+  cat > "$stage/NOTICE" <<EOF
+Nostreka AI revision: $revision
+Corresponding source archive: nostreka-ai-$revision-source.tar
+Download the source archive alongside this release at
+https://github.com/nostreka/nostreka/releases
+
+Nostreka AI uses @breezystack/lamejs 1.2.7 under the GNU LGPL version 3.
+See COPYING and COPYING.LESSER. To use a modified, compatible build, replace
+the compiled files in node_modules/@breezystack/lamejs/ and restart the host.
+The library source is in upstream/lamejs-1.2.7.tar.gz in the source archive.
+
+See LICENSE, T3-LICENSE, LICENSE-Node, client/NOTICES, tet/NOTICE,
+tet/LICENSE-Nod and the licenses in each package.
+EOF
   bash seszat/inputs.sh > "$stage/inputs.sha256"
 fi
 cp install.py LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"

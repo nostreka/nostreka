@@ -122,9 +122,11 @@ export function follow(host, threadId, focusId, update) {
   }
 
   async function stream() {
-    for await (const { state } of client.threads.subscribe(threadId, { signal, acceptBoundedSnapshot: true })) {
+    const options = { signal, acceptBoundedSnapshot: true, acceptCompactTurnItems: true, acceptDedupedBodies: true };
+    for await (const { item, state } of client.threads.subscribe(threadId, options)) {
       if (signal.aborted) return;
-      if (!state.projection) continue;
+      // The completion marker repeats the last projection, including its entire transcript.
+      if (!state.projection || item.kind === "synchronized") continue;
       if (state.projection.thread.id !== threadId || state.projection.thread.deletedAt) {
         controller.abort();
         update({ removed: true });

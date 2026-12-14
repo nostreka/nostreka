@@ -184,10 +184,11 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
         spaceId, originRef, focusId, section, projectId, choice, chatModes });
-      v.state ??= initial;
+      // A panel update may precede the contact subscription during open.
+      if (!v.state || (initial.contactOnly && !v.state.contactOnly)) v.state = initial;
       // A quick projection fits in the opening reply. For a slow read, let the
       // page show loading and continue with the normal long poll.
-      if (signal && mode === "thread" && threadId && !originRef && v.state.loading) {
+      if (signal && v.state.loading && (contactOnly || (mode === "thread" && threadId && !originRef))) {
         await wait(v, signal, 250, () => !v.state.loading);
       }
       return snapshot(v);

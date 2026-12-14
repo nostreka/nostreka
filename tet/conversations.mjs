@@ -136,7 +136,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (asking) {
       await checkReplyBudget(home, { threadId: create ? null : threadId, signal });
       check();
-      const result = await memory.ask(s, text, { signal });
+      const result = await memory.ask(s, text, { signal, visibleThreads: params.visibleThreads });
       check();
       context.push(["memory", "Answer and sources", memoryContext(result)]);
     }

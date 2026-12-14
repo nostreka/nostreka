@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { connectHost, fail, liveRef, online } from "../shared/seszat.mjs";
+import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { createLibrary } from "./library.mjs";
@@ -57,7 +57,7 @@ export function createHome(path, config, changed = () => {}) {
 
   async function call(method, s, p, signal) {
     signal.throwIfAborted();
-    if (home.denied) fail(403, "Access to your home ended.");
+    if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     switch (method) {
@@ -96,8 +96,8 @@ export function createHome(path, config, changed = () => {}) {
         catalog.requireAccess(s, ref);
         return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" || conversation.isContact(ref) };
       }
-      case "search": return memory.search(s, p.query, { thread: p.thread, signal });
-      case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, signal }));
+      case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads, signal });
+      case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);

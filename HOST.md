@@ -125,7 +125,9 @@ Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the ho
 }
 ```
 
-Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url`. The default check interval is one hour. Set `allowBackgroundInference` to `true` only if you want the helper writer to run a temporary model on that host.
+Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Set `allowBackgroundInference` to `true` only if you want the helper writer to run a temporary model on that host.
+
+To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call`. The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
 

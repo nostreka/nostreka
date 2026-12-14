@@ -1,7 +1,7 @@
-import { fail } from '../shared/seszat.mjs';
+import { fail, granted } from '../shared/seszat.mjs';
 import { createWatches } from './watches.mjs';
-import { maxReleases } from './helpers.mjs';
 
+const pageSize = 25;
 const writerSchema = {
   type: 'object', additionalProperties: false, required: ['from', 'exclude', 'select'],
   properties: {
@@ -24,15 +24,18 @@ function configure(feeds) {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname) &&
       ['http:', 'https:'].includes(endpoint.protocol);
     if (!local && !github) throw bad;
-    if (github) endpoint.search = '?per_page=100';
+    if (github) endpoint.search = `?per_page=${pageSize}`;
     sources.set(id, { id, name, endpoint, github, everyMs });
   }
   return sources;
 }
 
-async function readFeed({ endpoint, github }, signal) {
+async function readFeed({ endpoint, github }, signal, previous) {
   const url = new URL(endpoint);
   const releases = [];
+  const cursor = { since: previous?.cursor?.since ?? Math.floor(Date.now() / 1000) * 1000, head: [], prereleases: [] };
+  const known = new Set(previous?.ids);
+  const overlap = new Set(previous?.cursor?.head ?? previous?.ids);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
   for (let page = 1; ; page++) {
     deadline.throwIfAborted();
@@ -44,17 +47,30 @@ async function readFeed({ endpoint, github }, signal) {
     const rows = await response.json();
     if (!Array.isArray(rows)) throw new Error('Invalid release feed');
     if (!github) return rows;
+    let reached = false;
     for (const row of rows) {
-      if (row.draft === true || row.prerelease === true) continue;
-      if (row.draft !== false || row.prerelease !== false || !Number.isSafeInteger(row.id) ||
-          !Number.isFinite(Date.parse(row.published_at))) throw new Error('Incomplete GitHub release');
-      releases.push({ id: String(row.id), version: row.tag_name, url: row.html_url, at: Date.parse(row.published_at) });
+      if (row.draft === true) continue;
+      const at = Date.parse(row.published_at);
+      if (row.draft !== false || typeof row.prerelease !== 'boolean' || !Number.isSafeInteger(row.id) ||
+          !Number.isFinite(at)) throw new Error('Incomplete GitHub release');
+      const id = String(row.id);
+      if (page === 1) {
+        cursor.head.push(id);
+        if (row.prerelease) cursor.prereleases.push(id);
+      }
+      if (overlap.has(id)) reached = true;
+      if (row.prerelease) continue;
+      // An old release can re-enter the page. A promotion we observed as a prerelease is different.
+      if (previous?.cursor && at < cursor.since && !known.has(id) && !previous.cursor.prereleases.includes(id)) continue;
+      releases.push({ id, version: row.tag_name, url: row.html_url, at });
     }
-    // Build subsequent requests from the configured endpoint. Never follow a server-supplied URL.
+    // GitHub caps history at 1,000. Walk back to the last successful check, never to the first tag.
     if (!/rel="next"/.test(response.headers.get('link'))) break;
-    if (page * 100 >= maxReleases) throw new Error('Release feed too large');
+    if (!rows.length) throw new Error('Empty GitHub release page');
+    if (!previous || reached) break;
+    if (page * pageSize >= 1000) throw new Error('Incomplete GitHub release history');
   }
-  return releases.sort((a, b) => b.at - a.at);
+  return { rows: releases.sort((a, b) => b.at - a.at), cursor };
 }
 
 export function createFollowUps(db, {
@@ -81,7 +97,7 @@ export function createFollowUps(db, {
   let listening = null;
 
   function homeReady() {
-    return !signal.aborted && host.ready && !host.denied;
+    return !signal.aborted && host.ready && granted(host);
   }
 
   function generationReady(state) {
@@ -99,7 +115,7 @@ export function createFollowUps(db, {
 
   async function requireReady() {
     signal.throwIfAborted();
-    if (host.denied) fail(403, 'Host access is unavailable.');
+    if (!granted(host)) fail(403, 'Host access is unavailable.');
     if (!await verifiedReady()) fail(503, host.name + ' is offline.');
   }
 
@@ -147,7 +163,7 @@ export function createFollowUps(db, {
   const watches = createWatches(db, {
     quietHours, schedule, unschedule,
     allowed: async ({ spaceId, ref, feedId }) => await verifiedReady() && sources.has(feedId) && await allowed({ spaceId, ref }),
-    readFeed: ({ feedId }) => readFeed(sources.get(feedId), rpcSignal()),
+    readFeed: ({ feedId }, previous) => readFeed(sources.get(feedId), rpcSignal(), previous),
     helperAllowed: async ({ action }) => {
       if (!await verifiedReady()) return false;
       if (action !== 'write') return true;
@@ -243,7 +259,7 @@ export function createFollowUps(db, {
   };
   return {
     ...watches,
-    feeds: [...sources.values()].map(({ id, name }) => ({ id, name })),
+    feeds: [...sources.values()].map(({ id, name, github }) => ({ id, name, github })),
     restore: async () => { if (await verifiedReady()) return watches.restore(); },
     check: async id => (await verifiedReady() ? watches.check(id) : { result: 'skipped' }),
     create: action(watches.create), pause: action(watches.pause), resume: action(watches.resume),

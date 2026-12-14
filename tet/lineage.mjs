@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { fail, liveRef } from "../shared/seszat.mjs";
+import { fail, granted, liveRef } from "../shared/seszat.mjs";
 
 // A delegation follows the thread that started the work, including after a
 // move. Only SDK shells supply parent links. A fork has its own Space.
@@ -8,7 +8,7 @@ export async function listThreads(host) {
   const rows = await host.client.threads.list({
     includeArchived: true, includeOlderSettled: true, includeSubagents: true,
   });
-  if (!host.ready || host.denied || host.config !== config) fail(503, "The connection changed.");
+  if (!host.ready || !granted(host) || host.config !== config) fail(503, "The connection changed.");
   const parents = new Map();
   for (const { id, lineage, delegatedFrom, deletedAt } of rows) {
     if (deletedAt) continue;
@@ -25,14 +25,14 @@ export async function listThreads(host) {
 }
 
 function known(host, id) {
-  return host?.ready && !host.denied && host.lineage?.config === host.config && host.lineage?.parents.has(id);
+  return host?.ready && granted(host) && host.lineage?.config === host.config && host.lineage?.parents.has(id);
 }
 
 export async function loadThreads(hosts, refs) {
   const needed = new Set();
   for (const ref of refs) {
     const host = hosts.get(ref.environmentId);
-    if (host?.ready && !host.denied && !known(host, ref.threadId)) needed.add(host);
+    if (host?.ready && granted(host) && !known(host, ref.threadId)) needed.add(host);
   }
   await Promise.all([...needed].map(listThreads));
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isDeepStrictEqual } from 'node:util';
+import { granted } from '../shared/seszat.mjs';
 import { listThreads, listed, loadThreads } from './lineage.mjs';
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ł', 'l');
@@ -157,8 +158,9 @@ export function createMemory({ lib, hosts, home }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal }, manual = false) {
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads }, manual = false) {
     signal?.throwIfAborted();
+    const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
     const terms = queries.map(fold);
     // Brief progress updates can separate a question from the reply that resolves it.
     const around = manual ? { before: 1, after: 1 } : { before: 3, after: 3 };
@@ -208,7 +210,9 @@ export function createMemory({ lib, hosts, home }) {
     const selected = thread ? [hosts.get(thread.environmentId)].filter(Boolean) : [...hosts.values()];
     async function discover(host) {
       const { environmentId, client, auth, config } = host;
-      if (host.denied) return gaps.add('A source is unavailable.');
+      const permitted = allowed && new Set(allowed.get(environmentId)?.map(ref => ref.threadId));
+      if (permitted && !permitted.size) return;
+      if (!granted(host)) return gaps.add('A source is unavailable.');
       sessions.set(environmentId, { host, client, auth, config });
       const gap = `${host.name} could not be fully searched.`;
       if (!host.ready) return gaps.add(gap);
@@ -219,6 +223,7 @@ export function createMemory({ lib, hosts, home }) {
         await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
         signal?.throwIfAborted();
         const visible = shells.filter(row => !row.deletedAt && (!thread || row.id === thread.threadId) &&
+          (!permitted || permitted.has(row.id)) &&
           canRead(liveRef(environmentId, row.id)));
         if (!visible.length) {
           if (thread) gaps.add('The conversation is unavailable.');
@@ -315,7 +320,7 @@ export function createMemory({ lib, hosts, home }) {
     const config = home.config;
     function authorized() {
       signal?.throwIfAborted();
-      if (!home.ready || home.denied || client !== home.client || auth !== home.auth || config !== home.config ||
+      if (!home.ready || !granted(home) || client !== home.client || auth !== home.auth || config !== home.config ||
         hosts.get(home.environmentId) !== home) {
         fail('The memory host is unavailable.', 503);
       }

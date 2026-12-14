@@ -61,8 +61,10 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
   });
   const control = new AbortController();
   const guarded = person || personal;
+  let expiry;
   const host = { environmentId, name, url, auth, client, person, personal, ready: false, denied: false, generation: null,
     close() {
+      clearTimeout(expiry);
       control.abort();
       host.ready = false;
       host.generation = null;
@@ -70,6 +72,18 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
       return client.close();
     },
   };
+  function checkExpiry() {
+    if (control.signal.aborted) return;
+    const left = Date.parse(person.expiresAt) - Date.now();
+    if (left > 0) {
+      // The Mac can sleep through the deadline. Recheck the wall clock on wake.
+      expiry = setTimeout(checkExpiry, Math.min(left, 60_000)).unref();
+      return;
+    }
+    host.denied = true;
+    void host.close().catch(() => {});
+    onChange(host);
+  }
   async function observe() {
     try {
       for await (const state of client.subscribeState(control.signal)) {
@@ -113,16 +127,26 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
       }
     }
   }
-  void observe();
-  void client.connect().catch(() => {}); // The SDK reports failures and retries via subscribeState.
+  if (person) queueMicrotask(checkExpiry);
+  if (granted(host)) {
+    void observe();
+    void client.connect().catch(() => {}); // The SDK reports failures and retries via subscribeState.
+  }
+  return host;
+}
+
+export function granted(host) {
+  return !!host && !host.denied && (!host.person || Date.parse(host.person.expiresAt) > Date.now());
+}
+
+function requireOnline(host) {
+  if (!granted(host)) fail(403, "Host access is unavailable.");
+  if (!host.ready) fail(503, host.name + " is offline. Your draft is still here.");
   return host;
 }
 
 export function online(hosts, environmentId) {
-  const host = hosts.get(environmentId);
-  if (!host || host.denied) fail(403, "Host access is unavailable.");
-  if (!host.ready) fail(503, host.name + " is offline. Your draft is still here.");
-  return host;
+  return requireOnline(hosts.get(environmentId));
 }
 
 export function liveRef(environmentId, threadId = randomUUID()) {
@@ -280,11 +304,16 @@ export async function send(host, ref, message, {
   create = false, projectId = null, modelId, title, commandId, messageId, delivery = "auto", targetRunId, signal,
 } = {}) {
   const { threadId } = ref;
-  if (ref.environmentId !== host.environmentId || !host.ready) fail(503, "Reconnect to the host.");
+  if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
+  const check = () => {
+    signal?.throwIfAborted();
+    requireOnline(host);
+  };
+  check();
   const { threads } = host.client;
   if (create) {
     const modelSelection = await initialModel(host, projectId, modelId, signal);
-    signal?.throwIfAborted();
+    check();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
       modelSelection,
@@ -293,9 +322,9 @@ export async function send(host, ref, message, {
   }
   const { thread } = await threads.get(threadId);
   if (delivery === "auto" && !thread.activeRunId) checkUsage(await host.client.getConfig(), thread.modelSelection);
-  signal?.throwIfAborted();
-  if (thread.archivedAt) await threads.unarchive(threadId);
-  if (thread.settledAt) await threads.unsettle(threadId);
+  if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
+  if (thread.settledAt) { check(); await threads.unsettle(threadId); }
+  check();
   return threads.send(threadId, {
     ...message, commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
   });

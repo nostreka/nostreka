@@ -256,7 +256,8 @@ export function spacesView(main, initial) {
     state = next;
     const space = currentSpace(state);
     const available = state.libraryAvailable && !state.offline && space;
-    const sourceChange = previous && JSON.stringify(currentSpace(previous)) !== JSON.stringify(space);
+    const sourceChange = previous && (previous.accessRevision !== state.accessRevision ||
+      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space));
     if (previous && (!available || sourceChange)) reset();
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {

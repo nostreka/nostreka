@@ -117,14 +117,17 @@ function addWatch(state, message) {
   for (const source of state.feeds) feed.add(new Option(source.name, source.id));
   const reminder = field("Reminder text", true);
   reminder.rows = 4;
+  const details = el("small", "", "Tet checks recent GitHub releases. It may miss older drafts or prereleases that become stable outside that list.");
   function fill() {
-    reminder.value = "Bring me back to this message when the next public release of " +
-      feed.selectedOptions[0].text + " ships.";
+    const source = state.feeds[feed.selectedIndex];
+    details.hidden = !source.github;
+    const kind = source.github ? "stable GitHub release" : "public release";
+    reminder.value = `Bring me back to this message when the next ${kind} of ${source.name} ships.`;
   }
   feed.addEventListener("change", fill);
   fill();
   confirm("Watch the next release", [
-    el("p", "snippet", message.text), feed, reminder,
+    el("p", "snippet", message.text), feed, reminder, details,
     el("p", "", "Tet will remind you in " + state.spaceName + " with a link to this message. If the home host sleeps, checks resume when it wakes."),
   ], "Start watching", async () => {
     if (!reminder.value.trim()) throw new Error("Enter the reminder text.");

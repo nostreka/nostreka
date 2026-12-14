@@ -71,10 +71,11 @@ export function connections({ emit, native, changed }) {
         // all shells once per connection, never for a transcript while typing.
         const threads = await client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true });
         if (signal.aborted) break;
+        const prior = host.threads;
         host.threads = new Map(threads.map(row => [row.id, summary(row)]));
         host.projects = projects(current.projects);
         emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects });
-        changed(host);
+        changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
       } else {
         const rows = new Map(previous.threads.map(row => [row.id, row]));
         const updates = [];

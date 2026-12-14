@@ -85,9 +85,16 @@ export function createWatches(db, hooks) {
     }
   }
 
-  async function read(source) {
+  async function read(source, row) {
     try {
-      return snapshot(source.feedId, await hooks.readFeed(source));
+      const saved = row && JSON.parse(row.knownIds);
+      // Complete feeds and existing watches store just the list of stable IDs.
+      const previous = Array.isArray(saved) ? { ids: saved } : saved;
+      const feed = await hooks.readFeed(source, previous);
+      const result = snapshot(source.feedId, feed.rows ?? feed);
+      const ids = previous?.ids ?? result.ids;
+      const checkpoint = feed.cursor ? { ids, cursor: feed.cursor } : ids;
+      return { ...result, knownIds: ids, checkpoint: JSON.stringify(checkpoint) };
     } catch {
       throw failure(503, unavailable);
     }
@@ -136,7 +143,7 @@ export function createWatches(db, hooks) {
       db.prepare(`INSERT OR REPLACE INTO tet_watches
         (id, spaceId, ref, feedId, agreement, status, knownIds, evidence, lastCheckedAt)
         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`).run(id, source.spaceId, JSON.stringify(source.ref),
-        source.feedId, input.agreement, JSON.stringify(baseline.ids), baseline.evidence, timestamp());
+        source.feedId, input.agreement, baseline.checkpoint, baseline.evidence, timestamp());
       return activate(get(id));
     });
   }
@@ -148,7 +155,7 @@ export function createWatches(db, hooks) {
           !await allowed(scope(row))) throw failure(404, 'Watch unavailable');
       if (row.status === status || ['delivered', 'cancelled'].includes(row.status)) return view(row);
       if (status === 'active') {
-        await read(scope(row));
+        await read(scope(row), row);
         if (!await allowed(scope(row))) throw failure(404, 'Source unavailable');
         return activate(row);
       }
@@ -184,23 +191,24 @@ export function createWatches(db, hooks) {
     if (!await allowed(source) || !stillActive()) return skipped;
     let feed;
     try {
-      feed = await read(source);
+      feed = await read(source, row);
     } catch {
       if (!stillActive()) return skipped;
       db.prepare('UPDATE tet_watches SET risk = ?, lastCheckedAt = ? WHERE id = ?').run(unavailable, timestamp(), id);
       return { result: 'unknown' };
     }
     if (!await allowed(source) || !stillActive()) return skipped;
-    const input = { knownIds: JSON.parse(row.knownIds), releaseIds: feed.ids };
+    const input = { knownIds: feed.knownIds, releaseIds: feed.ids };
     const match = await compare(row.spaceId, input, async () => await allowed(source) && stillActive());
     if (!await allowed(source) || !stillActive()) return skipped;
     const release = feed.releases.find(item => item.id === match.id);
     const quiet = release && isQuietTime(hooks.quietHours, now());
     const delivered = release && !quiet;
     const updated = db.prepare(`UPDATE tet_watches SET lastCheckedAt = ?, risk = NULL, evidence = ?,
-      helperVersion = ?, status = ?, release = ?, revision = revision + 1
+      helperVersion = ?, status = ?, release = ?, knownIds = ?, revision = revision + 1
       WHERE id = ? AND status = 'active' AND revision = ?`).run(timestamp(), feed.evidence, match.helperVersion,
-      delivered ? 'delivered' : 'active', delivered ? JSON.stringify(release) : null, id, row.revision);
+      delivered ? 'delivered' : 'active', delivered ? JSON.stringify(release) : null,
+      match.result === 'unchanged' ? feed.checkpoint : row.knownIds, id, row.revision);
     if (!updated.changes) return skipped;
     if (!delivered) return { result: quiet ? 'quiet' : match.result };
     await change(id, () => removeSchedule(id));

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Package one committed browser revision and its corresponding upstream sources."""
+"""Package a browser or Nostreka AI revision with its upstream sources."""
 
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -33,38 +34,39 @@ def digest(path, algorithm="sha256"):
     return value.hexdigest()
 
 
-def build():
+def build(ai):
     revision = git("rev-parse", "--verify", "HEAD")
-    prefix = f"nostreka-{revision}"
+    prefix = f"nostreka-ai-{revision}" if ai else f"nostreka-{revision}"
     timestamp = int(git("show", "-s", "--format=%ct", revision))
-    zen = git("show", revision + ":zen.rev")
     inputs = Path(os.environ.get("SESZAT_INPUTS", ROOT / "upstream"))
     sums = inputs / "SHA256SUMS"
     pinned = git("show", revision + ":seszat/SHA256SUMS")
-    if sums.read_text().strip() != pinned:
+    if not sums.is_file() or sums.read_bytes() != (pinned + "\n").encode():
         raise SystemExit("Unexpected Seszat release manifest")
     sources = [sums]
     for line in pinned.splitlines():
         checksum, filename = line.split()
         archive = inputs / filename
-        if digest(archive) != checksum:
+        if not archive.is_file() or digest(archive) != checksum:
             raise SystemExit(f"Unexpected Seszat release archive {filename}")
         sources.append(archive)
-    expected, name = git("show", revision + ":overlay/nostreka/firefox.sha512").split()
-    browser = BUILD / f"zen-{zen}"
-    firefox = browser / ".surfer/engine" / name
-    if not firefox.is_file() or digest(firefox, "sha512") != expected:
-        raise SystemExit(f"Build the browser first. Missing or incorrect {name}")
 
     out = BUILD / "archives"
-    out.mkdir(exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         result = stage / f"{prefix}-source.tar"
         git("archive", "--prefix=" + prefix + "/", "-o", result, revision)
-        archive = stage / f"zen-{zen}.tar.gz"
-        git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen)
-        sources.extend([firefox, archive])
+        if not ai:
+            zen = git("show", revision + ":zen.rev")
+            expected, name = git("show", revision + ":overlay/nostreka/firefox.sha512").split()
+            browser = BUILD / f"zen-{zen}"
+            firefox = browser / ".surfer/engine" / name
+            if not firefox.is_file() or digest(firefox, "sha512") != expected:
+                raise SystemExit(f"Build the browser first. Missing or incorrect {name}")
+            archive = stage / f"zen-{zen}.tar.gz"
+            git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen)
+            sources.extend([firefox, archive])
 
         for library, (source, checksum) in LIBRARIES.items():
             archive = stage / f"{library}.tar.gz"
@@ -90,4 +92,6 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ai", action="store_true", help="Package Nostreka AI without Zen or Firefox")
+    build(parser.parse_args().ai)

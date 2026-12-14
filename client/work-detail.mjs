@@ -69,20 +69,27 @@ export function workSections(id, item) {
   function add(label, value, diff = false) {
     if (!value || value.includes("\0")) return;
     const text = stripVTControlCharacters(value);
-    if (!text.trim() || sensitive(text)) return;
+    if (!text.trim()) return;
+    if (sensitive(text)) {
+      result.withheld = true;
+      return;
+    }
     if (text.length > sectionLimit || text.includes("… output truncated for transport")) result.truncated = true;
     result.sections.push({ label, text: text.slice(0, sectionLimit).toWellFormed(), ...(diff && { diff }) });
   }
   if (item.type === "command_execution" || item.type === "dynamic_tool") {
     const command = item.type === "command_execution";
-    if (sensitive(item.toolName) || sensitive(command ? item.input : JSON.stringify(item.input))) return result;
+    if (sensitive(item.toolName) || sensitive(command ? item.input : JSON.stringify(item.input)))
+      return { ...result, withheld: true };
     add(command ? "Command" : "Input", command ? item.input : toolText(item.input, result));
     add("Output", command ? item.output : toolText(item.output, result));
   } else if (item.type === "file_change") {
-    if (!sensitive(item.fileName) && !item.changes?.some(file => sensitive(file.path) || sensitive(file.oldPath)))
-      add("Diff", fileDiff(item), true);
+    if (sensitive(item.fileName) || item.changes?.some(file => sensitive(file.path) || sensitive(file.oldPath)))
+      return { ...result, withheld: true };
+    add("Diff", fileDiff(item), true);
   } else if (item.type === "file_search" || item.type === "web_search") {
     add("Search", item.pattern ?? item.patterns?.join("\n"));
+    if (result.withheld) return result;
     add("Results", item.results?.slice(0, 50).map(row => row.fileName ?? row.title ?? row.url).join("\n"));
     if (item.results?.length > 50) result.truncated = true;
   }

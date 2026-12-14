@@ -15,15 +15,17 @@ export function withWorkLog(messages, groups) {
 }
 
 export function foldWork(rows, open) {
-  const shown = new Set();
+  const shown = new Map();
   const result = [];
   for (const row of rows) {
     const fold = row.fold;
     if (fold) {
       if (!shown.has(fold.id)) {
-        shown.add(fold.id);
-        result.push({ divider: fold, id: fold.id });
+        const divider = { ...fold, steps: 0 };
+        shown.set(fold.id, divider);
+        result.push({ divider, id: fold.id });
       }
+      if (row.entries) shown.get(fold.id).steps += row.entries.length;
       if (!open.has(fold.id)) continue;
     }
     result.push(row);

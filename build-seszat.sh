@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# --upstream builds the pinned Seszat release once for both packages.
+# --upstream downloads the pinned Seszat release for both packages.
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.4
+release=1.2.5
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -47,25 +47,18 @@ input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
 if [[ $mode == --upstream ]]; then
-  revision=4a62c0b4cccd1558395e5d2f68fbe3acc469508b
-  source_archive=seszat-$release-source.tar.gz
+  url=https://github.com/nostreka/seszat/releases/download/v$release
   temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
   trap 'rm -rf -- "$temp"' EXIT
   (
     cd "$temp"
-    # npm pack preserves restrictive file modes in the release checksums.
-    umask 022
-    curl --fail --location --retry 2 -o "$source_archive" \
-      "https://codeload.github.com/nostreka/seszat/tar.gz/$revision"
-    grep -F "  $source_archive" "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -
-    mkdir src
-    tar -xzf "$source_archive" -C src --strip-components=1
-    (cd src && pnpm install --frozen-lockfile && pnpm run build && pnpm run pack)
-    mv src/artifacts/*.tgz .
+    while read -r _ archive; do
+      curl --fail --location --retry 2 -o "$archive" "$url/$archive"
+    done < "$root/seszat/SHA256SUMS"
     "${sha[@]}" -c "$root/seszat/SHA256SUMS"
   )
   mkdir -p "$input_dir"
-  cp "$temp/$source_archive" "$temp"/*.tgz seszat/SHA256SUMS "$input_dir/"
+  cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
   exit 0
 fi
 if [[ $mode == --client ]]; then

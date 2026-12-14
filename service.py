@@ -57,6 +57,9 @@ def identity(home, initializing=None):
     if not data.exists() or not any(data.iterdir()):
         require(not (home / "service.json").exists(), "Missing host data.")
         return None
+    check_lock(home / "userdata/server-owner.sqlite",
+               "Another server owns this installation or its lock is unavailable. "
+               "Let work finish and close the previous host before setup.")
     marker = data / "environment-id"
     state = data / "state.sqlite"
     value = marker.read_text().strip() if marker.is_file() else None
@@ -64,8 +67,16 @@ def identity(home, initializing=None):
             "Incomplete installation. Check the original data directory.")
     if not state.exists():
         return value
-    with closing(database(state)) as db:
+    # Apple SQLite cannot open a checkpointed WAL database read-only when
+    # its sidecars are gone. Immutable readers ignore pending transactions,
+    # so only use one for an idle database without a journal.
+    def journaled():
+        return any(p.name in ("state.sqlite-wal", "state.sqlite-journal") for p in data.iterdir())
+
+    cold = not journaled()
+    with closing(database(state, immutable=cold)) as db:
         format_id = db.execute("PRAGMA application_id").fetchone()[0]
+        require(not cold or not journaled(), "Host data changed during setup. Retry when idle.")
         if value == initializing and format_id == 0 and not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
             return value
         require(format_id == 0x535A5431,
@@ -73,8 +84,9 @@ def identity(home, initializing=None):
     return value
 
 
-def database(path):
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)
+def database(path, *, immutable=False):
+    uri = path.as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
+    return sqlite3.connect(uri, uri=True, timeout=0)
 
 
 def check_lock(lock, message):
@@ -87,9 +99,6 @@ def check_lock(lock, message):
 
 
 def available_port(home, port, *, fresh=False):
-    check_lock(home / "userdata/server-owner.sqlite",
-               "Another server owns this installation or its lock is unavailable. "
-               "Let work finish and close the previous host before setup.")
     runtime = read(home / "userdata/server-runtime.json")
     # A recorded PID may belong to another process after a crash. Check the
     # engine's ownership lock and actual endpoint, never signal that PID.

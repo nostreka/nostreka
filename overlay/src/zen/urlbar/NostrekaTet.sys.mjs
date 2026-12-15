@@ -2,99 +2,6 @@
 
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 
-const styles = `
-  #nostreka-tet-button, #nostreka-tet-prompt button {
-    appearance: none;
-    -moz-window-dragging: no-drag;
-    border: 0;
-    border-radius: var(--toolbarbutton-border-radius, 6px);
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    margin: 0;
-    padding: 0 7px;
-    min-height: 28px;
-    min-width: 28px;
-  }
-  #nostreka-tet-button:hover, #nostreka-tet-prompt button:hover {
-    background-color: var(--toolbarbutton-background-color-hover);
-  }
-  #nostreka-tet-button[aria-expanded="true"] {
-    background-color: var(--toolbarbutton-background-color-active);
-  }
-  #nostreka-tet-button {
-    position: relative;
-    flex: none;
-    padding: 0;
-    width: 33px;
-    height: 33px;
-    border-radius: 10px;
-    background-image: url("chrome://browser/content/zen-images/tet-small.svg");
-    background-position: center;
-    background-size: 29px;
-    background-repeat: no-repeat;
-  }
-  #nostreka-tet-button[data-running] { background-image: url("chrome://browser/content/zen-images/tet-working-small.svg"); }
-  #nostreka-tet-button[data-unread] { background-image: url("chrome://browser/content/zen-images/tet-message-small.svg"); }
-  #nostreka-tet-button[data-waiting] { background-image: url("chrome://browser/content/zen-images/tet-asking-small.svg"); }
-  #nostreka-tet-button[aria-expanded="true"] { background-image: url("chrome://browser/content/zen-images/tet-looking-small.svg"); }
-  #nostreka-tet-button::after {
-    position: absolute;
-    top: 1px;
-    right: 0;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-  }
-  #nostreka-tet-button[data-offline] { opacity: .65; }
-  #nostreka-tet-button[data-unread]::after {
-    content: "";
-    background: light-dark(#245aea, #90b3ff);
-  }
-  #nostreka-tet-button[data-waiting]::after {
-    content: "?";
-    width: 12px;
-    height: 12px;
-    font: 700 10px/12px system-ui;
-    background: #ffdf80;
-    color: #412d0f;
-  }
-  #nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned]) {
-    position: absolute;
-    z-index: 4;
-    top: 8px;
-    left: 8px;
-    border-radius: 14px;
-    box-shadow: 0 8px 36px #09152833, 0 0 0 1px #151c2d20;
-    background: light-dark(white, #12151b);
-  }
-  :root[zen-right-side="true"] :is(#nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned])) {
-    left: auto;
-    right: 8px;
-  }
-  #nostreka-tet-prompt {
-    display: flex;
-    padding: 4px;
-    color: light-dark(#171c24, #edf1fa);
-  }
-  #nostreka-tet-browser:not([data-pinned]) {
-    width: min(400px, 100% - 16px);
-    height: min(560px, 100% - 16px);
-  }
-  #nostreka-tet-browser[data-pinned] {
-    flex: none;
-    width: min(52%, clamp(340px, 35%, 480px));
-    margin-left: var(--zen-element-separation);
-    border-radius: var(--zen-native-inner-radius);
-  }
-  #nostreka-tet-browser[data-pinned]:dir(rtl) { order: -1; }
-  :root:not([zen-single-toolbar="true"]) #nostreka-tet-button,
-  :root:is([inDOMFullscreen], [customizing]) :is(#nostreka-tet-browser, #nostreka-tet-prompt),
-  #nostreka-tet-prompt[hidden], #nostreka-tet-browser[hidden] {
-    display: none;
-  }
-`;
-
 export function installTet(win, { created, removed, opened, dismissed, pinChanged }) {
   if (PrivateBrowsingUtils.isWindowPrivate(win)) return null;
 
@@ -102,9 +9,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
   const toolbar = doc.getElementById("zen-sidebar-top-buttons-customization-target");
   const area = doc.getElementById("zen-tabbox-wrapper");
   const mac = win.AppConstants.platform === "macosx";
-  const style = doc.createElement("style");
-  style.textContent = styles;
-  doc.head.append(style);
 
   const button = doc.createElement("button");
   button.id = "nostreka-tet-button";
@@ -238,7 +142,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
   function destroy() {
     if (signal.aborted) return;
     listeners.abort();
-    style.remove();
     button.remove();
     prompt.remove();
     if (browser) {

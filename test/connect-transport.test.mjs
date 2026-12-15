@@ -7,7 +7,7 @@ import { encryptedChannel } from "../shared/channel.mjs";
 const random = () => randomBytes(32).toString("base64url");
 
 // Pair the real AES-GCM endpoints over controllable links, with no network or timers to mock.
-async function pair(t) {
+async function pair(t, deviceOptions) {
   const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
   const host = {}, device = {};
   function start(link, peer, side) {
@@ -19,7 +19,9 @@ async function pair(t) {
       stop() { link.closed = true; link.finish(); },
     });
     t.after(() => link.stop());
-    link.channel = encryptedChannel({ ...grant, side }, link, { Peer: null, onopen: ready.resolve });
+    link.channel = encryptedChannel({ ...grant, side }, link, {
+      Peer: null, onopen: ready.resolve, ...(side === "device" && deviceOptions),
+    });
     return ready.promise;
   }
   const both = Promise.all([start(host, device, "host"), start(device, host, "device")]);
@@ -30,6 +32,27 @@ async function pair(t) {
   device.relayed(true);
   return { host, device };
 }
+
+// Losing the relay after delivery could time out a short request without trying a direct path.
+test("brief navigation tries WebRTC when its relay disappears", { timeout: 5000 }, async t => {
+  const negotiation = Promise.withResolvers(), delivered = Promise.withResolvers();
+  let attempts = 0;
+  class Peer {
+    constructor() {
+      attempts++;
+      negotiation.resolve();
+      throw new Error("No ICE implementation in this test.");
+    }
+  }
+  const { host, device } = await pair(t, { brief: true, Peer });
+  host.channel.onmessage = delivered.resolve;
+  await device.channel.send({ request: 1, action: "navigation" });
+  await delivered.promise;
+  assert.equal(attempts, 0);
+  device.relayed(false);
+  await negotiation.promise;
+  assert.equal(attempts, 1);
+});
 
 // Losing the last ACK must neither dispatch the command twice nor block its next binary chunk.
 test("relay rebind reuses ciphertext and acknowledges a duplicate", { timeout: 5000 }, async t => {

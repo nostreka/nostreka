@@ -294,6 +294,10 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     relayed = value;
     if (path !== "direct") switchTo(value ? "relay" : null);
   };
+  function startDirect() {
+    brief = false;
+    void rtc.start();
+  }
   function waitForDirect() {
     clearTimeout(retry);
     retry = setTimeout(() => {
@@ -307,12 +311,15 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     relayed = false;
     if (path === "direct") return;
     switchTo(null);
-    void rtc.start();
+    startDirect();
     waitForDirect();
   };
   const started = performance.now();
   const timer = setInterval(() => {
     if (!live() || (!ready && performance.now() - started > 15000)) return link.stop();
+    // A short navigation request can skip WebRTC only while the relay works.
+    // Even after the request was acknowledged, its reply may still need a path.
+    if (brief && ready && !path && performance.now() - started >= 1000) startDirect();
     for (const lane of lanes) {
       const item = lane.window.values().next().value;
       if (!item) continue;
@@ -320,6 +327,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
       if (age > 15000) return link.stop(4008, "stalled");
       if (path === "direct" && performance.now() - item.last > 2000) rtc.drop();
       else if (path === "relay" && performance.now() - item.last >= 1000) {
+        if (brief) startDirect();
         // The relay can shed a frame under pressure, or its ACK can be lost.
         // Retry only the oldest gap and reuse the exact authenticated bytes.
         item.last = performance.now();

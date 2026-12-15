@@ -26,12 +26,41 @@ let closing = false;
 
 // Only chrome can call these commands. The web page has no HTTP API, access
 // token or capability to choose a host, executable, local path or SDK method.
+const queued = new Map();
+let blocked = false;
+
+function flush() {
+  blocked = false;
+  for (const [key, frame] of queued) {
+    queued.delete(key);
+    const json = JSON.stringify(frame);
+    const bytes = Buffer.allocUnsafe(4 + Buffer.byteLength(json));
+    bytes.writeUInt32LE(bytes.length - 4);
+    bytes.write(json, 4);
+    if (!process.stdout.write(bytes)) {
+      blocked = true;
+      process.stdout.once("drain", flush);
+      break;
+    }
+  }
+}
+
 function write(frame) {
   if (closing) return;
-  const payload = Buffer.from(JSON.stringify(frame));
-  const size = Buffer.alloc(4);
-  size.writeUInt32LE(payload.length);
-  process.stdout.write(Buffer.concat([size, payload]));
+  // Move replacement states to the tail so they never overtake a reply or access change.
+  let key = frame;
+  if (frame.event === "view") {
+    const prior = queued.get(frame.id)?.update.state;
+    queued.delete(frame.id);
+    if (frame.update.type === "state") {
+      key = frame.id;
+      const { state } = frame.update;
+      if (prior?.focusId && prior.threadId === state.threadId && prior.environmentId === state.environmentId)
+        state.focusId ??= prior.focusId;
+    }
+  }
+  queued.set(key, frame);
+  if (!blocked) flush();
 }
 
 function emit(event, data = {}) {
@@ -50,7 +79,8 @@ const pool = connections({ native, emit,
   changed: (...args) => app.changed(...args),
 });
 const app = workspace({ native, emit, hosts: pool.hosts });
-const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome);
+const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome,
+  lost => emit("directory", { lost }));
 
 function privateFile(filename) {
   const stat = lstatSync(filename, { throwIfNoEntry: false });
@@ -93,12 +123,12 @@ async function command(method, args) {
     case "configure": return configure(args.path);
     case "checkRoutes":
       if (!managed) throw new Error();
-      return checkRoutes(managed, args.routes);
+      return checkRoutes(managed, args.routes, args.directory);
     case "routes":
       if (managed) throw new Error();
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-      return updateRoutes(args.routes, verified, selectedHome);
+      return updateRoutes(args.routes, verified, selectedHome, args.directory);
     case "localProviders": {
       const host = localService?.host;
       if (managed || !host?.ready || host !== pool.hosts.get(host.environmentId) ||
@@ -169,8 +199,8 @@ input.on("line", line => {
     return;
   }
   const { id, method, args } = frame;
-  command(method, args).then(value => write({ id, value }), error => {
-    const safe = [400, 401, 403, 404, 409, 413, 502, 503].includes(error.status);
+  updateRoutes.command(method, args ?? {}, () => command(method, args)).then(value => write({ id, value }), error => {
+    const safe = [400, 401, 403, 404, 409, 413, 426, 429, 502, 503].includes(error.status);
     const message = error.name === "AbortError" ? "Stopped." :
       safe ? error.message : "The request could not be completed. Check your connection and try again.";
     write({ id, error: message, status: safe ? error.status : 502 });
@@ -178,6 +208,7 @@ input.on("line", line => {
 });
 input.on("close", async () => {
   closing = true;
+  queued.clear();
   listener.close();
   updateRoutes([]);
   app.dispose();

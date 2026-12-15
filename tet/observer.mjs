@@ -6,7 +6,8 @@ const research = `What could genuinely help this person now? Look for an error, 
 a forgotten loose end or a useful development in something they care about. Several similar requests
 can support offering a shortcut. Never infer a new standing instruction or duty. An ordinary exchange
 often needs no follow-up. For a requested watch, compare against the agreed condition. Consider only
-the supplied facts. Return the evidence numbers for each independent finding, what changed, why it
+the supplied facts. When there is no separate conversation, the evidence is the conversation in order.
+Return the evidence numbers for each independent finding, what changed, why it
 matters now, and the limits of the evidence. A failed read cannot establish no change. Return no
 finding for weak, repeated, already handled or unrelated material.`;
 const report = z.strictObject({

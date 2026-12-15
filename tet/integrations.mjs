@@ -143,8 +143,10 @@ async function session(bank, signal, work) {
     if (deadline.aborted) fail(504, "The integration did not answer in time.");
     fail(502, "The integration did not answer.");
   } finally {
-    await transport.terminateSession().catch(() => {});
-    await client.close().catch(() => {});
+    // Abort a slow DELETE through guardedFetch without holding up the caller.
+    const cleanup = setTimeout(() => stop.abort(), 2000).unref();
+    void transport.terminateSession().catch(() => {}).then(() => client.close())
+      .catch(() => {}).finally(() => clearTimeout(cleanup));
   }
 }
 

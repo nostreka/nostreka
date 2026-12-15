@@ -207,11 +207,13 @@ function library(state) {
     list.replaceChildren(el("p", "muted", "Loading files…"));
     try {
       const items = await request("library");
+      const entries = items.map(item => ({ item,
+        search: [item.title, item.text, item.statement, ...item.versions.map(v => v.name)].join(" ").toLocaleLowerCase() }));
       const show = () => {
         list.replaceChildren();
         const q = filter.value.toLocaleLowerCase();
-        for (const item of items) {
-          if (![item.title, item.text, item.statement, ...item.versions.map(v => v.name)].join(" ").toLocaleLowerCase().includes(q)) continue;
+        for (const { item, search } of entries) {
+          if (!search.includes(q)) continue;
           const open = button(item.title, () => item.kind === "note" ? inspect(item) : request("openSaved", { id: item.id }),
             "file grow", item.kind === "note" ? "bookmark" : "file");
           list.append(el("section", "item", el("div", "row", open,
@@ -273,8 +275,11 @@ export function spacesView(main, initial) {
       button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
     const current = content.querySelector("input[type=search]");
-    if (section === "history" && current && !sourceChange && previous?.query === state.query &&
-        previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length) return;
+    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length) {
+      if (section === "history" && previous.query === state.query) return;
+      if (section === "files" && previous.libraryRevision === state.libraryRevision &&
+          JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) return;
+    }
     const focused = document.activeElement === current;
     show(section);
     if (current && previous?.query === state.query && previous?.section === state.section) {

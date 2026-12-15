@@ -24,11 +24,6 @@ export function observePlaces(changed) {
   return () => PlacesUtils.observers.removeListener(events, listener);
 }
 
-function address(value, excluded) {
-  const url = destination(value);
-  return url && !excluded.has(new URL(url).origin) ? url : null;
-}
-
 async function collectBookmarks(db, excluded) {
   const children = new Map();
   await db.executeCached(`SELECT b.guid, b.type, b.title, p.url, parent.guid AS parentGuid
@@ -41,7 +36,7 @@ async function collectBookmarks(db, excluded) {
     const item = { parentGuid, type };
     if (type !== separator) item.title = (row.getResultByName("title") || "").slice(0, 4096);
     if (type === link) {
-      item.url = address(row.getResultByName("url"), excluded);
+      item.url = destination(row.getResultByName("url"), false, excluded);
       if (!item.url) return;
     }
     if (!children.has(parentGuid)) children.set(parentGuid, []);
@@ -70,19 +65,25 @@ async function collectHistory(db, excluded) {
   await db.executeCached(`SELECT p.id, p.url, p.title, v.visit_date, v.visit_type
     FROM moz_places p JOIN moz_historyvisits v ON p.id = v.place_id
     WHERE v.visit_type IN (${transitions.join(",")}) AND p.hidden = 0
-    ORDER BY p.id, v.visit_date / 1000, v.visit_type`, null, row => {
+    ORDER BY p.id, v.visit_date, v.visit_type`, null, row => {
     const time = Math.floor(row.getResultByName("visit_date") / 1000);
     if (!(time > 0) || time > now) return;
     const id = row.getResultByName("id");
     if (id !== previous) {
       previous = id;
-      const url = address(row.getResultByName("url"), excluded);
+      const url = destination(row.getResultByName("url"), false, excluded);
       page = url && (pages[url] ??= { title: (row.getResultByName("title") || "").slice(0, 4096), visits: [] });
     }
     if (!page) return;
     const transition = row.getResultByName("visit_type");
-    const last = page.visits.at(-1);
-    if (last?.[0] !== time || last[1] !== transition) page.visits.push([time, transition]);
+    // Microsecond order can interleave transitions within a millisecond.
+    // Keep that small group sorted and unique for the shared baseline.
+    const visits = page.visits;
+    let i = visits.length;
+    while (i && visits[i - 1][0] === time && visits[i - 1][1] > transition) i--;
+    if (i && visits[i - 1][0] === time && visits[i - 1][1] === transition) return;
+    if (i === visits.length) visits.push([time, transition]);
+    else visits.splice(i, 0, [time, transition]);
   });
   return pages;
 }
@@ -169,9 +170,14 @@ function mergeBookmarks(base, local, remote) {
 
 // Visits are identified by URL, millisecond and transition. A clear only
 // removes visits that this device had seen before it went offline.
+function visitKey([time, transition]) {
+  // The accepted Date range extends beyond safe integer packing.
+  return time < 2 ** 49 ? time * 16 + transition : BigInt(time) * 16n + BigInt(transition);
+}
+
 function difference(visits, previous) {
-  const seen = new Set(previous?.map(String));
-  return visits.filter(visit => !seen.has(String(visit)));
+  const seen = new Set(previous?.map(visitKey));
+  return visits.filter(visit => !seen.has(visitKey(visit)));
 }
 
 function mergeHistory(base, local, remote) {
@@ -186,7 +192,7 @@ function mergeHistory(base, local, remote) {
       difference(difference(current?.visits ?? [], old?.visits), latest?.visits));
     if (visits.length) {
       const title = current && current.title !== old?.title ? current.title : latest?.title ?? "";
-      pages[url] = { title, visits: visits.sort(([a, x], [b, y]) => a - b || x - y) };
+      pages[url] = { ...latest, title, visits: visits.sort(([a, x], [b, y]) => a - b || x - y) };
     } else delete pages[url];
   }
   return pages;
@@ -197,13 +203,13 @@ export function mergePlaces(name, base, current, received, excluded) {
   if (name === "bookmarks") {
     for (const [id, row] of Object.entries(received)) {
       check(validId(id) && row && [folder, link, separator].includes(row.type));
-      if (row.type === link) check(row.url && address(row.url, excluded) === row.url);
+      if (row.type === link) check(row.url && destination(row.url, false, excluded) === row.url);
       if (!roots.includes(id) && row.type !== separator) check(validTitle(row.title));
     }
     return mergeBookmarks(base, current, received);
   }
   for (const [url, page] of Object.entries(received)) {
-    check(url && address(url, excluded) === url && validTitle(page?.title) && Array.isArray(page.visits));
+    check(url && destination(url, false, excluded) === url && validTitle(page?.title) && Array.isArray(page.visits));
     for (const visit of page.visits) {
       check(Array.isArray(visit) && visit.length === 2 && Number.isSafeInteger(visit[0]) &&
         visit[0] > 0 && visit[0] < 8640000000000000 && transitions.includes(visit[1]));
@@ -273,22 +279,28 @@ async function applyHistory(local, next) {
     // A page that loses every synced visit goes in one batch, unless Places
     // also keeps downloads, embeds or undated visits for it.
     const db = await PlacesUtils.promiseDBConnection();
-    const other = new Set((await db.executeCached(`SELECT DISTINCT p.url FROM moz_places p
-      JOIN moz_historyvisits v ON v.place_id = p.id WHERE v.visit_type NOT IN (${transitions.join(",")})
-      OR v.visit_date < 1000 OR v.visit_date > :limit`, { limit: Date.now() * 1000 + 999 }))
-      .map(row => row.getResultByName("url")));
+    const other = new Set();
+    const limit = Date.now() * 1000 + 999;
+    for (let i = 0; i < cleared.length; i += 500) {
+      const urls = cleared.slice(i, i + 500);
+      await db.executeCached(`SELECT DISTINCT p.url FROM moz_places p
+        JOIN moz_historyvisits v ON v.place_id = p.id
+        WHERE p.url_hash IN (SELECT hash(value) FROM carray(:urls)) AND p.url IN carray(:urls)
+          AND (v.visit_type NOT IN (${transitions.join(",")}) OR v.visit_date < 1000 OR v.visit_date > :limit)`,
+        { urls, limit }, row => other.add(row.getResultByName("url")));
+    }
     cleared = cleared.filter(url => !other.has(url));
     for (let i = 0; i < cleared.length; i += 500) await history.remove(cleared.slice(i, i + 500));
   }
   const batch = new Set(cleared);
   for (const [url, page] of removals) {
     if (batch.has(url)) continue;
-    const kept = new Set(next[url]?.visits.map(String));
+    const kept = new Set(next[url]?.visits.map(visitKey));
     // One call per run of removed visits of one transition with no kept visit between them.
     const runs = [], open = new Map();
     for (const visit of [...page.visits].sort(([a, x], [b, y]) => a - b || x - y)) {
       const [time, transition] = visit;
-      if (kept.has(String(visit))) open.delete(transition);
+      if (kept.has(visitKey(visit))) open.delete(transition);
       else if (open.has(transition)) open.get(transition)[1] = time;
       else {
         const run = [time, time, transition];
@@ -300,7 +312,7 @@ async function applyHistory(local, next) {
     for (const [begin, end, transition] of runs) {
       // Places stores microseconds and accepts only inclusive Date bounds.
       // An exact visit at the next millisecond may need to be put back.
-      adjacent ||= kept.has(String([end + 1, transition]));
+      adjacent ||= kept.has(visitKey([end + 1, transition]));
       await history.removeVisitsByFilter({ url, transition, beginDate: new Date(begin), endDate: new Date(end + 1) });
     }
     if (adjacent) {

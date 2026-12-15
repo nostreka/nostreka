@@ -11,6 +11,31 @@ import { available } from "./catalog.mjs";
 export function createContactReader({ home, lib, conversation }) {
   const { client, environmentId } = home;
 
+  async function checkMessage(threadId, messageId, check) {
+    let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
+    check();
+    available(projection.thread.id === threadId && !projection.thread.deletedAt);
+    const visited = new Set();
+    for (;;) {
+      const hasMessage = projection.messages.some(row => row.threadId === threadId && row.id === messageId);
+      const isTargetItem = row => row.sourceThreadId === threadId && (row.item.messageId ?? row.sourceItemId) === messageId;
+      if (hasMessage || projection.visibleTurnItems.some(isTargetItem)) {
+        // Only expand omitted detail for this entry, then apply full transcript visibility rules.
+        const entry = await expandTranscript(client, projection, isTargetItem);
+        check();
+        return available(transcript(entry, environmentId, home.person?.subject).messages.some(row => row.id === messageId));
+      }
+      available(historyCursor && !visited.has(historyCursor));
+      visited.add(historyCursor);
+      const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor, throughEntryId: messageId });
+      check();
+      if (page.detached) fail(409, "Reopen the conversation to refresh its history.");
+      projection = { ...projection, messages: page.messages ?? [], visibleTurnItems: page.items,
+        turnItems: page.items.map(row => row.item) };
+      historyCursor = page.hasMoreHistory ? page.nextCursor : null;
+    }
+  }
+
   async function view(ref, state, { through, older }, check) {
     const { threadId } = ref;
     const visited = new Set();
@@ -62,12 +87,9 @@ export function createContactReader({ home, lib, conversation }) {
         const target = { ...ref, messageId, fileId };
         available(lib.spaceOf(target) === s);
         if (fileId) await read("contactFile", space, { messageId, fileId }, signal);
-        else if (messageId) {
-          // The SDK's message search omits reminders and other application events.
-          const page = await read("contact", space, { through: messageId }, signal);
-          available(page.messages.some(message => message.id === messageId));
-        }
+        else if (messageId) await checkMessage(id, messageId, check);
         check();
+        available(lib.spaceOf(target) === s);
         return { ref: target, spaceId: s, contact: true };
       }
       const archived = { source: "tet", environmentId: env, threadId: id, messageId, fileId };
@@ -93,7 +115,7 @@ export function createContactReader({ home, lib, conversation }) {
       // Only include the same archived prefixes as the contact's history.
       for (const entry of lib.threads(s)) {
         if (entry.spaceId !== s || entry.ref.source !== "tet" || entry.isDocument) continue;
-        const live = lib.continuation(entry.ref);
+        const live = entry.live;
         if (ref ? live?.environmentId !== environmentId || live.threadId !== ref.threadId : live) continue;
         for (const { message } of lib.search(s, query, { thread: entry.ref, before: 0, after: 0 })) {
           const text = excerpt(message.text, query);

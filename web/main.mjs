@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { once } from "node:events";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { parseArgs } from "node:util";
 import { fail } from "../shared/seszat.mjs";
@@ -8,18 +8,16 @@ import { owner } from "../connect/owner.mjs";
 import { readConfig } from "../tet/devices.mjs";
 import { sessions } from "./access.mjs";
 import { attach, connect } from "./host.mjs";
-import { previewPolicy } from "../client/pages.mjs";
+import { previewPolicy, publicAsset, serveAsset } from "../client/pages.mjs";
 
-function assets() {
+function assets(connect) {
   const result = new Map();
-  const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2" };
   for (const dir of ["../client/view/", "./page/"]) {
     const base = new URL(dir, import.meta.url);
     for (const name of readdirSync(base)) {
       if (dir.startsWith("..") && ["file.html", "file.js", "file.css", "bridge.js", "index.html"].includes(name)) continue;
-      const type = types[name.split(".").at(-1)];
-      if (typeof type !== "string") continue;
-      result.set(name === "index.html" ? "/" : "/" + name, { type, bytes: readFileSync(new URL(name, base)) });
+      const asset = publicAsset(name, new URL(name, base), connect);
+      if (asset) result.set(name === "index.html" ? "/" : "/" + name, asset);
     }
   }
   return result;
@@ -65,11 +63,8 @@ async function callTet(req, res, path, signal) {
 }
 
 function listen(origin, clients, host, authorized, operator, binding, checkAccess) {
-  const files = assets();
-  const index = files.get("/");
-  const page = index.bytes.toString().replace('name="connect" content=""',
-    'name="connect" content="' + (operator?.origin ?? "") + '"');
-  index.bytes = Buffer.from(page);
+  const files = assets(operator?.origin);
+  const page = files.get("/").identity.bytes.toString();
   return createServer({ maxHeaderSize: 8192, requestTimeout: 60_000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -96,10 +91,7 @@ function listen(origin, clients, host, authorized, operator, binding, checkAcces
         return await callTet(req, res, operator.tetConfig, abort.signal);
       }
       const asset = files.get(req.url);
-      if (req.method === "GET" && asset) {
-        res.writeHead(200, { "Content-Type": asset.type + "; charset=utf-8" });
-        return res.end(asset.bytes);
-      }
+      if (req.method === "GET" && asset) return serveAsset(req, res, asset);
       if (operator && req.method === "POST" && req.url === "/connect") {
         if (req.headers.origin !== operator.origin ||
             req.headers["content-type"] !== "application/x-www-form-urlencoded" ||
@@ -137,7 +129,7 @@ function listen(origin, clients, host, authorized, operator, binding, checkAcces
       if (!authorized(client)) fail(401, "Access ended.");
       const running = host();
       if (!running) fail(503, "This host is offline.");
-      const value = action === "open" ? await running.open(client, data) :
+      const value = action === "open" ? await running.open(client, data, abort.signal) :
         await running.request(client, action, data, abort.signal);
       checkAccess();
       if (!authorized(client)) fail(401, "Access ended.");

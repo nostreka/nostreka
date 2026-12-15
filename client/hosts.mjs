@@ -93,6 +93,8 @@ export function connections({ emit, native, changed }) {
         host.threads = new Map(threads.map(row => [row.id, summary(row)]));
         host.projects = projects(current.projects);
         emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects });
+        host.onSnapshot?.();
+        host.onSnapshot = null;
         changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
       } else {
         const rows = new Map(previous.threads.map(row => [row.id, row]));
@@ -135,11 +137,11 @@ export function connections({ emit, native, changed }) {
     const existing = hosts.get(environmentId);
     if (existing && existing.person?.subject !== spec.person?.subject) detach(environmentId);
     else if (existing) {
-      if (!existing.suspended && existing.url === url && existing.auth.token === auth.token) return;
-      suspend(environmentId);
+      if (!existing.suspended && !existing.parked && existing.url === url && existing.auth.token === auth.token) return;
+      if (!existing.parked) suspend(environmentId);
     }
     const host = connectHost(spec, current => {
-      if (hosts.get(environmentId) !== current) return;
+      if (hosts.get(environmentId) !== current || current.parked) return;
       host.controller?.abort();
       host.limitRequest = null;
       host.pools = undefined;
@@ -171,6 +173,7 @@ export function connections({ emit, native, changed }) {
     });
     host.threads = new Map();
     host.routeId = routeId;
+    host.onSnapshot = spec.onSnapshot;
     host.projects = [];
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
@@ -179,7 +182,16 @@ export function connections({ emit, native, changed }) {
     emit("registered", { environmentId, url, name, account, routeId });
   }
 
-  // Renewal rotates the credential while retaining the same user's open views and drafts.
+  // Keep the summary and draft namespace while the remote SDK is idle.
+  function park(environmentId) {
+    const host = hosts.get(environmentId);
+    if (!host?.ready || !host.routeId) return false;
+    host.parked = true;
+    host.controller?.abort();
+    void host.close();
+    return true;
+  }
+
   function suspend(environmentId) {
     const host = hosts.get(environmentId);
     if (!host || host.suspended) return;
@@ -214,5 +226,5 @@ export function connections({ emit, native, changed }) {
     }
     return client.threads.dispatch(command);
   }
-  return { hosts, register, suspend, detach, dispatch };
+  return { hosts, register, park, suspend, detach, dispatch };
 }

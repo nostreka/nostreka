@@ -40,31 +40,50 @@ async function cipher(secret) {
 }
 
 // Every write advances the epoch, so a pinned reader refuses an older box.
-async function seal(name, field, { secret, binding, epoch }, data) {
+async function seal(client, name, field, { secret, binding, epoch, index }, data) {
   const access = Object.fromEntries(Object.entries(field.keys).map(([id, entry]) => [id, entry.grant]));
-  const bytes = utf8.encode(JSON.stringify({ access, binding, epoch: epoch + 1, data }));
+  const key = await cipher(secret);
+  const context = purpose(name, field.generation, "data");
+  const content = await client.sealPages(key, context, field, index, data);
+  const bytes = utf8.encode(JSON.stringify({ access, binding, epoch: epoch + 1, ...content }));
   checkSize(bytes.length);
   const zipped = await transform(bytes, new CompressionStream("gzip"));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   field.iv = encode(iv);
   field.box = encode(await crypto.subtle.encrypt({
-    name: "AES-GCM", iv, additionalData: utf8.encode(purpose(name, field.generation, "data")),
-  }, await cipher(secret), zipped));
+    name: "AES-GCM", iv, additionalData: utf8.encode(context),
+  }, key, zipped));
 }
 
-async function open(name, field, secret) {
+// A rotation rebuilds every envelope. Stop before discarding fields written
+// by a newer client, including fields inside the collection's sealed index.
+function checkFields(value, allowed) {
+  if (Object.keys(value).some(key => !allowed.includes(key))) {
+    throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
+  }
+}
+
+async function open(client, name, field, secret) {
+  checkFields(field, ["generation", "keys", "iv", "box", "pages", "recovery"]);
+  const key = await cipher(secret);
+  const context = purpose(name, field.generation, "data");
   const zipped = await crypto.subtle.decrypt({
-    name: "AES-GCM", iv: decode(field.iv), additionalData: utf8.encode(purpose(name, field.generation, "data")),
-  }, await cipher(secret), decode(field.box));
+    name: "AES-GCM", iv: decode(field.iv), additionalData: utf8.encode(context),
+  }, key, decode(field.box));
   const bytes = await transform(zipped, new DecompressionStream("gzip"));
-  const { access, binding, epoch, data } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  checkFields(record, ["access", "binding", "epoch", "data", "index"]);
+  const { access, binding, epoch, data, index } = record;
+  if (index ? !field.pages || data !== undefined : field.pages || data === undefined) invalid();
   if (!Number.isSafeInteger(epoch) || epoch < 1 || typeof binding !== "string" || !binding) invalid();
   // A sidebar-only client cannot insert its own recipient during a rotation.
   for (const [id, entry] of Object.entries(field.keys)) {
+    checkFields(entry, ["grant", "sender", "box"]);
     if (!Object.hasOwn(access, id) || access[id] !== entry.grant) invalid();
   }
   return {
-    data, secret, binding, epoch, generation: field.generation, iv: field.iv,
+    data: index ? await client.openPages(key, context, field.pages, index) : data,
+    index, secret, binding, epoch, generation: field.generation, iv: field.iv,
     rotate: Object.keys(access).length !== Object.keys(field.keys).length,
   };
 }
@@ -73,7 +92,7 @@ export async function readCollection(client, name, field, previous) {
   const entry = field.keys[client.id];
   if (!entry) invalid();
   const secret = await client.unwrap(entry, purpose(name, field.generation, entry.grant));
-  const opened = await open(name, field, secret);
+  const opened = await open(client, name, field, secret);
   // The envelope and grant ID are visible to every sidebar reader. Only the
   // collection's readers know its binding. Pin it before sending local data.
   // A read result is a pin. Within one epoch only that exact box is accepted.
@@ -98,13 +117,13 @@ async function rotateKey(client, name, state, devices, opened, data) {
     if (!device || !Object.hasOwn(state.devices, id)) invalid();
     await wrap(client, name, field, device, secret, grant);
   }
-  await seal(name, field, { secret, binding: opened?.binding ?? crypto.randomUUID(), epoch: opened?.epoch ?? 0 }, data);
+  await seal(client, name, field, { secret, binding: opened?.binding ?? crypto.randomUUID(), epoch: opened?.epoch ?? 0 }, data);
   state[name] = field;
 }
 
 export async function writeCollection(client, name, state, devices, opened, data) {
   if (opened.rotate) return rotateKey(client, name, state, devices, opened, data);
-  await seal(name, state[name], opened, data);
+  await seal(client, name, state[name], opened, data);
 }
 
 export async function grantCollection(client, name, state, device) {
@@ -120,7 +139,7 @@ export async function grantCollection(client, name, state, device) {
   const opened = await readCollection(client, name, field);
   if (opened.rotate) throw Object.assign(new Error("Refresh access"), { status: 409 });
   await wrap(client, name, field, device, opened.secret);
-  await seal(name, field, opened, opened.data);
+  await seal(client, name, field, opened, opened.data);
 }
 
 export async function revokeCollection(client, name, state, id, remaining) {
@@ -152,24 +171,28 @@ export async function restoreKeys(client, state, device, extra) {
     const key = extra?.[name];
     if (!field) continue;
     // A sidebar member can replace the collection and keep its generation.
-    const opened = key && key.generation === field.generation && await open(name, field, key.secret).catch(() => null);
+    const opened = key && key.generation === field.generation && await open(client, name, field, key.secret).catch(error => {
+      if (error.status === 426 || error.status === 413) throw error;
+      return null;
+    });
     if (!opened || opened.rotate) {
       missing.push(name);
       continue;
     }
     await wrap(client, name, field, device, key.secret);
-    await seal(name, field, opened, opened.data);
+    await seal(client, name, field, opened, opened.data);
   }
   return missing;
 }
 
-export function destination(value, allowLocal) {
+export function destination(value, allowLocal, excluded) {
   try {
     const url = new URL(value);
     if (
       !["http:", "https:"].includes(url.protocol) ||
       url.username ||
       url.password ||
+      excluded?.has(url.origin) ||
       (url.pathname === "/sign-in" && url.hash) ||
       url.searchParams.get("nostreka") === "1" ||
       url.pathname.startsWith("/api/nostreka/files/") ||
@@ -185,13 +208,24 @@ export function destination(value, allowLocal) {
 // Keep records added elsewhere in the gap where they arrived. A deliberate
 // move among known siblings wins over an older order of those same siblings.
 export function order(base, local, latest) {
-  const result = [...local];
+  // Link each insertion after its anchor, including repeated anchors in latest.
   const known = new Set(base || []);
-  let after = 0;
-  for (const id of latest || []) {
-    const index = result.indexOf(id);
-    if (index >= 0) after = index + 1;
-    else if (!known.has(id)) result.splice(after++, 0, id);
+  const positions = new Map();
+  const head = {};
+  let tail = head;
+  for (const id of local) {
+    tail = tail.next = { id };
+    if (!positions.has(id)) positions.set(id, tail);
   }
+  let after = head;
+  for (const id of latest || []) {
+    if (positions.has(id)) after = positions.get(id);
+    else if (!known.has(id)) {
+      after = after.next = { id, next: after.next };
+      positions.set(id, after);
+    }
+  }
+  const result = [];
+  for (let node = head.next; node; node = node.next) result.push(node.id);
   return result;
 }

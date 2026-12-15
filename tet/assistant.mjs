@@ -46,11 +46,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
 
+  const canOfferWork = () => work.list().some(host => host.ready && host.result);
+  const needsRefresh = () => !!registration && !pending.size && canOfferWork() !== offersWork;
+
   // A registration belongs to the authenticated SDK client. The SDK restores
   // it on reconnect. A failed handshake must never open a plain work thread.
   function register(threads) {
     if (!home.client.applicationAgents) fail(503, "Update the host and Tet to use personal agents.");
-    const canWork = work.list().some(host => host.ready && host.result);
+    const canWork = canOfferWork();
     // The manifest is shared by all Spaces. Refresh it between turns only,
     // never detach a tool callback from another conversation in progress.
     if (registration && (canWork === offersWork || !threads || pending.size ||
@@ -102,13 +105,16 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const messages = [];
     let lastAt = 0;
     const observed = [];
-    for (const row of projection.messages.slice(-20)) {
+    const rows = projection.messages.slice(-20);
+    const ids = rows.filter(row => row.role === "user").map(row => row.id);
+    const lengths = new Map(sql.all`SELECT messageId,length FROM tet_requests
+      WHERE messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.map(row => [row.messageId, row.length]));
+    for (const row of rows) {
       if (row.threadId !== ref.threadId || row.streaming || row.notification || row.context?.guest) continue;
       let text = row.text;
       if (row.role === "user") {
-        const input = sql.get`SELECT length FROM tet_requests WHERE messageId=${row.id}`;
-        if (!input) continue;
-        text = text.slice(0, input.length);
+        if (!lengths.has(row.id)) continue;
+        text = text.slice(0, lengths.get(row.id));
       } else if (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId) continue;
       if (!row.applicationEvent) {
         lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
@@ -195,10 +201,10 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return { agentId, context: context(s, true) };
   }
 
-  function visible(s, ref, item) {
+  function visible(s, ref, item, open = matters.list(s)) {
     if (item.source !== "seszat") return true;
     return same(item, ref) || (visibility.get(ref.messageId) ?? []).some(other => same(item, other)) ||
-      matters.list(s).some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
+      open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
   }
 
   async function perform(s, ref, words, name, args, id, signal) {
@@ -209,8 +215,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       subject = matters.list(s).find(row => row.id === args.id) ??
         (await watches.list(s)).find(row => row.id === args.id && visible(s, ref, row.ref));
     } else if (name === "steer_work" || name === "stop_work") {
-      subject = (await call("panel", s, {}, signal)).jobs.find(row => same(row.ref, args) &&
-        row.runId === args.runId && row.running && visible(s, ref, row.ref));
+      const target = liveRef(args.environmentId, args.threadId);
+      if (lib.spaceOf(target) === s) {
+        const job = target.environmentId === home.environmentId
+          ? !home.tetOnly && await conversation.job(s, target)
+          : (await work.call(target.environmentId, "jobs", { space: s })).find(row =>
+            row.ref?.source === "seszat" && same(row.ref, target));
+        if (job?.running && job.runId === args.runId && lib.spaceOf(target) === s && visible(s, ref, target)) subject = job;
+      }
     } else if (name === "start_work") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
       if (subject && !subject.result) fail(503, "Update the work host to return results.");
@@ -280,9 +292,10 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     switch (name) {
       case "home": {
         const panel = await call("panel", s, {}, signal);
-        return { ...context(s), helpers: panel.helpers,
-          watches: panel.watches.filter(row => visible(s, ref, row.ref)),
-          jobs: panel.jobs.filter(row => visible(s, ref, row.ref)) };
+        const data = context(s);
+        const permitted = row => visible(s, ref, row.ref, data.matters);
+        return { ...data, helpers: panel.helpers,
+          watches: panel.watches.filter(permitted), jobs: panel.jobs.filter(permitted) };
       }
       case "ask_memory": return memoryContext(await memory.ask(s, args.question, { signal, visibleThreads,
         thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined }));
@@ -311,7 +324,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
-    prepare, background: { ...matters, deliverRelease }, afterMessage: matters.afterMessage,
+    prepare, needsRefresh, background: { ...matters, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },
     sync() {
       if (home.ready && home.client.applicationAgents && sql.get`SELECT 1 FROM tet_contacts LIMIT 1`) {

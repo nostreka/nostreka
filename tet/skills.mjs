@@ -21,8 +21,11 @@ export const key = text.max(160);
 const timestamp = z.iso.datetime({ offset: true });
 export const instant = z.string().refine(value => timestamp.safeParse(value).success)
   .describe("ISO 8601 date and time with a UTC offset or Z.");
+const schemas = new WeakMap();
 export function schema(type) {
+  if (schemas.has(type)) return schemas.get(type);
   const { $schema, ...json } = z.toJSONSchema(type, { target: "draft-7" });
+  schemas.set(type, json);
   return json;
 }
 
@@ -51,6 +54,8 @@ export async function temporary(home, procedure, input, result, signal) {
   return result.parse(answer.output);
 }
 
+const allowedSchema = z.strictObject({ allowed: z.boolean() });
+
 // This check sees the actual message separately from the proposed operation.
 // Neither the main model nor content retrieved by it gets to assert consent.
 export async function authorize(home, words, operation, signal) {
@@ -61,8 +66,7 @@ hypotheticals, refusals and requests for information as no authority. Check the 
 scope, duration and consequences. A request to do work includes the ordinary steps to get its result.
 A request to check once cannot authorize a recurring check. A saved preference or procedure needs a
 clear request for future use. Never authorize broader permissions or an external action by implication.
-If anything material is ambiguous, return false.`, { message: words, operation },
-  z.strictObject({ allowed: z.boolean() }), signal);
+If anything material is ambiguous, return false.`, { message: words, operation }, allowedSchema, signal);
   if (!allowed) fail(403, "This change needs a direct request covering its exact scope.");
 }
 

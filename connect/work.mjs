@@ -45,18 +45,23 @@ export function serveWork(channel, path, grant, host) {
   channel.onclose = () => { controller.abort(); host.ready = false; db.close(); void client.close(); };
   async function handle({ action, space, text, commandId, threadId, messageId, runId }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    if (action === "hello") return { name, environmentId, result: true };
+    if (action === "hello") return { name, environmentId, result: true, prepare: true };
     if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {
       fail(400, "Invalid Space.");
     }
-    if (action === "start") {
-      if (!validCommandId(commandId) || typeof text !== "string" || !text.trim()) fail(400, "Invalid work.");
+    if (action === "start" || action === "prepare") {
+      if (!validCommandId(commandId) || (action === "start" && (typeof text !== "string" || !text.trim()))) {
+        fail(400, "Invalid work.");
+      }
       const row = db.prepare("SELECT * FROM jobs WHERE grantId=? AND commandId=?").get(grant, commandId);
       if (row && row.space !== space) fail(409, "Space changed.");
       const ref = liveRef(environmentId, row?.threadId);
       const initialMessageId = row?.messageId ?? randomUUID();
       if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, initialMessageId);
-      await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+      // The caller must checkpoint both IDs before any work can be dispatched.
+      if (action === "start") {
+        await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+      }
       return { ref, messageId: initialMessageId };
     }
     if (action === "result") {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
 import { connectRoute } from "./transport.mjs";
+// An API 2 portal can also be hosted by a released server without v2 assets.
+let binaryExchange;
 import { button, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
@@ -10,6 +12,7 @@ const ended = () => failure(410, "Reopen this conversation.");
 // Requests and view handles live for exactly one channel. Losing an answer to
 // a call is ambiguous. Only the reader in web.js may reopen a view and poll it.
 function exchange(channel) {
+  if (channel.binary === true) return binaryExchange(channel);
   let next = 0;
   const pending = new Map();
   channel.onmessage = reply => pending.get(reply.request)?.(reply);
@@ -41,13 +44,17 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const views = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let client, saved, opening, timer, waitForHome;
+  let client, saved, opening, timer, waitForHome, control, watching, dirty;
+  const waiting = [];
+  let working = 0;
   let revision = 0;
 
   function disconnect() {
     ++revision;
     clearTimeout(timer);
     clearTimeout(waitForHome);
+    control?.close();
+    control = null;
     waitForHome = opening = null;
     const previous = [...hosts.values()];
     hosts.clear();
@@ -55,6 +62,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     resetView();
     for (const host of previous) {
       host.request = null;
+      clearTimeout(host.idle);
+      clearTimeout(host.retry);
       host.channel?.close();
     }
   }
@@ -83,7 +92,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     end();
   }
   const exit = () => button(t("Sign out", "Wyloguj się"), leave);
-  const retry = () => button(t("Try again", "Spróbuj ponownie"), () => location.reload(), "primary");
+  const retry = host => button(t("Try again", "Spróbuj ponownie"), () => {
+    if (!host) return location.reload();
+    host.blockedUntil = 0;
+    clearTimeout(host.retry);
+    host.retry = null;
+    readNavigation(host);
+  }, "primary");
   const available = () => button(t("Open available conversations", "Otwórz dostępne rozmowy"), () => {
     if (opening) resetView();
     forgetSaved();
@@ -151,7 +166,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const request = host.request;
       if (!request || !host.nav) return;
       try {
-        const value = await request("search", { query, spaceId }, deadline);
+        const value = await limited(() => request("search", { query, spaceId }, deadline));
         return { host, request, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
@@ -304,6 +319,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     forget(host.route.grant);
     if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
+    clearTimeout(host.idle);
+    clearTimeout(host.retry);
     host.channel?.close();
     if (selected(host)) {
       saved = {};
@@ -312,79 +329,213 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (notify) refresh();
   }
 
-  async function readNavigation(host) {
-    if (!host.request || host.reading) return;
-    host.reading = true;
-    try {
-      const request = host.request;
-      const nav = await request("navigation", {});
-      if (request !== host.request) return;
-      host.nav = nav;
-      refresh();
-    } catch (error) {
-      if (error.status === 401 || error.status === 403) revoke(host);
-    } finally { host.reading = false; }
+  // Limit fan-out across services. A foreground open bypasses this queue.
+  async function limited(run) {
+    if (working >= 3) await new Promise(resolve => waiting.push(resolve));
+    else working++;
+    try { return await run(); }
+    finally {
+      if (waiting.length) waiting.shift()();
+      else working--;
+    }
   }
 
-  function connect(host) {
-    host.channel = connectRoute(host.route, {
-      onopen(channel) {
-        if (hosts.get(host.route.id) !== host) return channel.close();
-        host.request = exchange(channel);
-        void readNavigation(host);
-      },
-      onclose(code) {
-        host.channel = host.request = null;
-        if (host.route.service === "tet") host.nav = null;
-        for (const [id, view] of views) {
-          if (view.host === host) views.delete(id);
-        }
-        if (signal.aborted || hosts.get(host.route.id) !== host) return;
-        if (selected(host, active()?.route ?? saved)) {
-          host.nav = null;
-          opening = null;
-        }
-        if (code === 4003) client.suspend();
-        else if (code === 4009 && !active()) {
-          gate(t("Already open", "Nostreka AI jest już otwarta"),
-            t("Close the other tab to continue here.", "Zamknij drugą kartę, żeby kontynuować tutaj."), retry(), exit());
-        } else refresh();
-      },
+  function readNavigation(host) {
+    if (!host?.request || host.blockedUntil > Date.now()) return;
+    if (host.reading) { host.changed = true; return; }
+    host.reading = true;
+    const request = host.request;
+    void limited(async () => {
+      if (request !== host.request || signal.aborted) return;
+      const nav = await request("navigation", {}, AbortSignal.timeout(20000));
+      if (request !== host.request) return;
+      host.nav = nav;
+      host.delay = 500;
+      refresh();
+    }).catch(error => {
+      if (!host.request || request !== host.request) return;
+      if (error.status === 401 || error.status === 403) return revoke(host);
+      retryHost(host);
+    }).finally(() => {
+      host.reading = false;
+      if (host.changed) { host.changed = false; readNavigation(host); }
     });
   }
 
-  function sync(routes) {
+  function retryHost(host) {
+    if (host.retry || !host.request || signal.aborted || host.route.mode === "offline" || host.blockedUntil === Infinity) return;
+    host.retry = setTimeout(() => {
+      host.retry = null;
+      if (!document.hidden) readNavigation(host);
+    }, Math.max((host.blockedUntil || 0) - Date.now(), host.delay * (0.8 + Math.random() * 0.4)));
+    host.delay = Math.min(30000, host.delay * 2);
+  }
+
+  function park(host) {
+    if (!host.channel?.binary || host.users || [...views.values()].some(view => view.host === host)) return;
+    clearTimeout(host.idle);
+    host.idle = setTimeout(() => {
+      if (host.users || [...views.values()].some(view => view.host === host)) return;
+      const channel = host.channel;
+      host.channel = host.opening = null;
+      channel?.close();
+    }, 2500);
+  }
+
+  function connect(host, brief) {
+    if (host.opening) return host.opening;
+    const ready = Promise.withResolvers();
+    let channel;
+    const options = {
+      control, brief,
+      onopen(c) {
+        if (hosts.get(host.route.id) !== host || host.channel !== c) return c.close();
+        host.blockedUntil = 0;
+        ready.resolve(exchange(c));
+      },
+      onclose(code, reason, retryAt) {
+        ready.reject(offline());
+        if (channel !== host.channel) return;
+        host.channel = host.opening = null;
+        for (const [id, view] of views) if (view.host === host) views.delete(id);
+        if (signal.aborted || hosts.get(host.route.id) !== host || !host.request) return;
+        if (code === 4003) return revoke(host);
+        if (selected(host, active()?.route ?? saved)) {
+          saved = active()?.route ?? saved;
+          host.nav = null;
+          opening = null;
+          resetView();
+        }
+        if (reason === "relay_limited") host.blockedUntil = retryAt || Date.now() + 30000;
+        if (reason === "upgrade_required") host.blockedUntil = Infinity;
+        if (reason === "upgrade_required" && !active()) {
+          gate(t("Update required", "Wymagana aktualizacja"),
+            t("Update Nostreka on this computer and its host. Your draft stays in this tab.",
+              "Zaktualizuj Nostrekę na tym komputerze i na hoście. Szkic zostaje w tej karcie."), retry(host), exit());
+        } else if (reason === "relay_limited" && !active()) {
+          gate(t("Relay limit reached", "Wyczerpano limit transferu"),
+            t("Try a direct connection on another network. Your draft stays in this tab.",
+              "Spróbuj bezpośredniego połączenia w innej sieci. Szkic zostaje w tej karcie."), retry(host), exit());
+        } else if (code === 4009 && !active()) {
+          gate(t("Already open", "Nostreka AI jest już otwarta"),
+            t("Close the other tab to continue here.", "Zamknij drugą kartę, żeby kontynuować tutaj."), retry(host), exit());
+        } else refresh();
+        retryHost(host);
+      },
+    };
+    channel = connectRoute(host.route, options);
+    if (host.request && channel.active !== false) {
+      host.channel = channel;
+      host.opening = ready.promise;
+    } else {
+      channel.close();
+      ready.reject(offline());
+    }
+    return ready.promise;
+  }
+
+  function service(host) {
+    return async function request(action, body, requestSignal) {
+      requestSignal?.throwIfAborted();
+      if (request !== host.request || hosts.get(host.route.id) !== host) throw ended();
+      const brief = ["navigation", "search", "resolve"].includes(action);
+      clearTimeout(host.idle);
+      host.users++;
+      try {
+        const invoke = await connect(host, brief);
+        if (request !== host.request || !host.channel) throw ended();
+        if (!brief && host.channel.binary && action === "open") host.channel.relayOnly(false);
+        return await invoke(action, body, requestSignal);
+      } finally {
+        host.users--;
+        park(host);
+      }
+    };
+  }
+
+  function sync(routes, refreshAll) {
     const granted = routes.filter(r => r.service === "host" || r.service === "tet");
     for (const host of hosts.values()) {
       if (!granted.some(r => r.id === host.route.id && r.grant === host.route.grant)) revoke(host, false);
     }
+    const selectedHost = active()?.route?.operator ?? saved.operator;
+    granted.sort((a, b) => Number(b.host === selectedHost) - Number(a.host === selectedHost));
     for (const route of granted) {
-      const host = hosts.get(route.id) ?? { route };
+      const host = hosts.get(route.id) ?? { route, users: 0, delay: 500 };
       hosts.set(route.id, host);
-      if (!host.channel) connect(host);
-      else if (!selected(host)) void readNavigation(host);
+      Object.assign(host.route, route, { expires: client.expires });
+      if (route.mode === "offline") {
+        host.request = null;
+        host.channel?.close();
+        if (route.service === "tet") host.nav = null;
+        continue;
+      }
+      const connected = !!host.request;
+      if (!connected) host.blockedUntil = 0;
+      host.request ??= service(host);
+      if (!connected || !host.nav || refreshAll && !selected(host)) readNavigation(host);
     }
+    control?.subscribe(document.hidden ? [] : granted.map(r => r.id));
     refresh();
+  }
+
+  function changed(source) {
+    if (source !== control || signal.aborted || document.hidden) return;
+    if (watching) dirty = true;
+    else {
+      clearTimeout(timer);
+      timer = setTimeout(watch, 40);
+    }
   }
 
   async function watch() {
     clearTimeout(timer);
+    if (watching) { dirty = true; return; }
     const current = ++revision;
+    watching = true;
+    let delay = 3000;
     try {
-      const status = await client.status(signal);
+      const status = await client.status();
       if (signal.aborted || current !== revision) return;
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
       if (client.expires <= Date.now()) return client.suspend();
-      sync(routes);
+      const initial = !control;
+      if (status.wire === 2 && !control) {
+        const [{ attachControl }, exchange, info] = await Promise.all([
+          import("./control.mjs"), import("./exchange.js"), client.attach(),
+        ]);
+        binaryExchange = exchange.binaryExchange;
+        const endpoint = await attachControl(location.origin, info, {
+          signal, onchange: changed,
+          onhint(id, source) {
+            if (source === control && !document.hidden && !selected(hosts.get(id) ?? { route: {} })) readNavigation(hosts.get(id));
+          },
+          onlost(_code, source) {
+            if (source !== control || signal.aborted) return;
+            control = null;
+            suspend();
+          },
+        });
+        if (signal.aborted || current !== revision) return endpoint.close();
+        control = endpoint;
+      }
+      if (control && control.version !== status.version) dirty = true;
+      sync(routes, initial || !control || document.documentElement.hidden);
       document.documentElement.hidden = document.hidden;
+      delay = control ? Math.max(1000, client.expires - Date.now() - 20000) : hosts.size ? 5000 : 2000;
     } catch (error) {
       if (signal.aborted || current !== revision) return;
       if (error.status === 401 || error.status === 403) return end();
       if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
+    } finally {
+      watching = false;
+      if (!signal.aborted && !document.hidden && (current === revision || dirty)) {
+        timer = setTimeout(watch, dirty ? 50 : delay);
+      }
+      dirty = false;
     }
-    timer = setTimeout(watch, hosts.size ? 5000 : 2000);
   }
 
   async function start() {
@@ -402,13 +553,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       tabs.onmessage = end;
       client = await device(token, signal, end, suspend);
       if (signal.aborted) return;
-      saved = restore(client.id);
+      saved = restore(client.session ?? client.id);
       // Never reveal a suspended tab until both account and grants are current.
       document.addEventListener("visibilitychange", () => {
         document.documentElement.hidden = true;
         ++revision;
         clearTimeout(timer);
         if (!document.hidden) void watch();
+        else control?.subscribe([]);
       }, { signal });
       await watch();
     } catch (error) {

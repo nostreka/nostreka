@@ -51,7 +51,7 @@ function icon(value) {
 
 // Use the same small allowlist on both sides of the encrypted transport. Zen's
 // native applier runs with browser privileges and must never receive arbitrary URLs.
-function clean(id, record, allowLocal = false) {
+function clean(id, record, allowLocal = false, excluded) {
   const d = record?.data;
   if (!d) return null;
   const { kind } = record;
@@ -119,7 +119,7 @@ function clean(id, record, allowLocal = false) {
   }
   if (kind === "tab" && (d.essential || workspaceUuid)) {
     const target = reference(d.thread || d.file);
-    const url = target ? null : destination(d.url, allowLocal);
+    const url = target ? null : destination(d.url, allowLocal, excluded);
     if (!target && !url) return null;
     return {
       kind,
@@ -167,12 +167,30 @@ function reconcile(items) {
   return items;
 }
 
+const knownKinds = new Set(["layout", "space", "folder", "split", "tab"]);
+
+function needsUpdate() {
+  throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
+}
+
 export function checkedItems(input) {
   const items = {};
   for (const [id, record] of Object.entries(input)) {
     if (id !== "layout" && !valid(id)) throw new Error("Invalid sidebar identifier");
+    if (record && !knownKinds.has(record.kind)) needsUpdate();
     const value = clean(id, record);
     if (record !== null && !value) throw new Error("Invalid sidebar record");
+    // Never let an older client silently erase a newer client's fields. Only
+    // allowlisted data may reach the privileged browser applier.
+    if (record && (Object.keys(record).some(key => !Object.hasOwn(value, key)) ||
+        Object.keys(record.data).some(key =>
+          !Object.hasOwn(value.data, key) &&
+          !(record.kind === "space" && key === "nostrekaFiles") &&
+          !(record.kind === "folder" && key === "live")) ||
+        ["thread", "file"].some(key => value.data[key] &&
+          Object.keys(record.data[key]).some(field => !Object.hasOwn(value.data[key], field))))) {
+      needsUpdate();
+    }
     items[id] = value;
   }
   if (!items.layout?.data.spaces.length) throw new Error("Incomplete sidebar");
@@ -208,6 +226,7 @@ export async function collect() {
 // Zen import keeps local web addresses. Connect never publishes them or host origins.
 export function project(source, { references, importing = false }) {
   const model = ZenSpacesSyncModel.projectSidebar(source);
+  const excluded = importing ? null : new Set(allHosts().map(host => host.origin));
   const result = {};
   for (const [id, record] of model) {
     if (id === "layout") {
@@ -222,14 +241,8 @@ export function project(source, { references, importing = false }) {
     }
     const ref = references?.get(id);
     if (ref) record.data[ref.attachmentId ? "file" : "thread"] = ref;
-    const value = clean(id, record, importing);
-    if (
-      value &&
-      (importing ||
-        !value.data.url ||
-        !allHosts().some((host) => host.origin === new URL(value.data.url).origin))
-    )
-      result[id] = value;
+    const value = clean(id, record, importing, excluded);
+    if (value) result[id] = value;
   }
   if (!result.layout?.data.spaces.length) throw new Error("Missing Spaces");
   return reconcile(result);

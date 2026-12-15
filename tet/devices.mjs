@@ -38,23 +38,25 @@ export function readConfig(path) {
 }
 
 // Use the initialized home database. A changed config must never retarget a grant.
-function database(path) {
+function database(path, shared) {
   const file = join(dirname(path), "tet.sqlite");
   requirePrivate(file);
-  return new DatabaseSync(file, { timeout: 5000 });
+  return shared ?? new DatabaseSync(file, { timeout: 5000 });
 }
 
 export function grantDigest({ owner, homeEnvironmentId }, authorization) {
   return createHash("sha256").update(JSON.stringify([owner, homeEnvironmentId, authorization])).digest();
 }
 
-export function openDevices(path) {
-  const db = database(path);
+export function openDevices(path, shared) {
+  const db = database(path, shared);
   db.exec("CREATE TABLE IF NOT EXISTS tet_devices (tag TEXT PRIMARY KEY, digest BLOB UNIQUE)");
   const active = db.prepare("SELECT tag FROM tet_devices WHERE digest=?");
+  const version = db.prepare("PRAGMA data_version");
   return {
+    version: () => version.get().data_version,
     has: digest => !!active.get(digest),
-    close: () => db.close(),
+    close() { if (!shared) db.close(); },
   };
 }
 

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { connections } from "../client/hosts.mjs";
 import { workspace } from "../client/workspace.mjs";
+import { canonicalBase64 } from "../client/transcript.mjs";
 import { busy, fail } from "../shared/seszat.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -41,11 +42,12 @@ export async function attach(home, hostOnly, environmentId, ended) {
   } finally { clearTimeout(timer); }
 }
 
-export function upload({ name, mime, base64, path }) {
+export function upload({ name, mime, base64, path, stream, size }) {
   if (path !== undefined || typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}]/u.test(name) ||
-      typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime) ||
-      typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
-      Buffer.from(base64, "base64").toString("base64") !== base64) fail(400, "Invalid file upload.");
+      typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime)) fail(400, "Invalid file upload.");
+  if (stream instanceof ReadableStream) return { name, mime, size, stream };
+  if (typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
+      !canonicalBase64(base64)) fail(400, "Invalid file upload.");
   return { name, mime, base64 };
 }
 
@@ -61,8 +63,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   let catalog;
   let unread = 0;
   let revision = 0;
+  let cachedNavigation;
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
-  const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload, native: async () => {} });
+  const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload });
   try {
     for (const { environmentId, name, url, auth, person, local } of hosts) {
       pool.register({ environmentId, name, url, auth, person, personal: !person, local });
@@ -100,9 +103,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       default: return;
     }
     revision++;
+    cachedNavigation = undefined;
     for (const v of views.values()) v.wake?.();
   }
   function navigation() {
+    return cachedNavigation ??= buildNavigation();
+  }
+  function buildNavigation() {
     const threads = [];
     const environments = [];
     if (contactOnly) return { environments, threads, home: true, homeId: primary, unread,
@@ -181,7 +188,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (originRef && !catalog) fail(503, "History is offline.");
     if (views.size >= 64) fail(429, "Close an unused page first.");
     const id = randomUUID();
-    const v = { id, client, version: 1, touched: Date.now() };
+    const v = { id, client, version: 1, touched: Date.now(), originRef };
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
@@ -193,7 +200,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       if (signal && v.state.loading && (contactOnly || (mode === "thread" && threadId && !originRef))) {
         await wait(v, signal, 250, () => !v.state.loading);
       }
-      return snapshot(v);
+      const checkpoint = (v.state.mode === "thread" && !originRef) || catalog?.postCheckpoints === true;
+      return { ...snapshot(v), checkpoint };
     } catch (error) {
       close(v);
       throw error;
@@ -214,7 +222,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       signal.addEventListener("abort", finish, { once: true });
     });
   }
-  async function request(client, action, data, signal) {
+  async function request(client, action, data, signal, transfer) {
     const { id, after, seen, method, params = {} } = data;
     const v = views.get(id);
     if (action === "search" || action === "resolve") {
@@ -243,13 +251,31 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (action !== "call") fail(404, "Unknown request.");
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
-    const call = (name, data) => app.call(id, name, data);
+    const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (method === "prepareSend" || method === "sendOutcome") {
+      if (contactOnly && (params.method !== "send" || (method === "sendOutcome" && params.kind !== "tet"))) {
+        fail(403, "Contact only.");
+      }
+      const scope = pending => createHash("sha256").update(JSON.stringify([client.id, host?.person?.subject,
+        tet?.owner, environmentId, mode, spaceId, v.originRef, pending])).digest("hex");
+      if (method === "prepareSend") {
+        const pending = await call(method, params);
+        check(v);
+        return { ...pending, scope: scope(pending) };
+      }
+      const { scope: expected, ...pending } = params;
+      if (expected !== scope(pending)) fail(403, "This send belongs to another session.");
+      const result = await call(method, pending);
+      check(v);
+      return result;
+    }
+    let callParams = params;
     if (contactOnly) {
       if (!["send", "stop", "cancelQueued", "focusMessage", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
       if (method === "send") {
         const { text, files = [], point, reply, quote, source, targetRunId, queue } = params;
         if (!Array.isArray(files)) fail(400, "Invalid attachments.");
-        params = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
+        callParams = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
       }
       if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
     }
@@ -277,14 +303,14 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { ref } = params;
         const target = await call("reference", { ref });
         check(v);
-        return app.file({ ref: target.ref, spaceId: target.spaceId });
+        return app.file({ ref: target.ref, spaceId: target.spaceId }, transfer);
       }
       case "openSaved":
-        return app.file({ item: { id: params.id, versionId: params.versionId }, spaceId });
+        return app.file({ item: { id: params.id, versionId: params.versionId }, spaceId }, transfer);
       // Only the conversation view's operations are reachable. A web upload
       // supplies bytes, never a native file-picker path or an executable.
       case "send": case "askMemory": {
-        await call(method, params);
+        await call(method, callParams);
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
@@ -299,7 +325,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     }
   }
   const clean = setInterval(() => {
-    for (const v of views.values()) if (!authorized(v.client) || Date.now() - v.touched > 90_000) close(v);
+    const access = new Map();
+    const now = Date.now();
+    for (const v of views.values()) {
+      const { id } = v.client;
+      if (!access.has(id)) access.set(id, authorized(v.client));
+      if (!access.get(id) || now - v.touched > 90_000) close(v);
+    }
   }, 1500);
   function closeAll() {
     firstShell.resolve();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, dropGrants, host, managed, offerHost,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, dropGrants, ensureClient, host, managed, offerHost,
   protectLocal, readLocal, receiveGrants, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect } from "./NostrekaConnect.sys.mjs";
@@ -16,6 +16,10 @@ import { canonicalJSON } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mj
 export const statusTopic = "nostreka-connect-changed";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
+
+function statusKey({ version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun }) {
+  return JSON.stringify([version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun]);
+}
 
 function validWebAccess(services) {
   return services.length > 0 &&
@@ -37,12 +41,21 @@ class SidebarSync {
   #queue = Promise.resolve();
   #queued = 0;
   #dirty = false;
+  #attached = false;
+  #instance;
+  #changesPending = false;
   #collecting = false;
   #stopping = false;
   #roster = [];
   #routes = [];
   #changes = new Set();
   #verified;
+  #statusKey;
+  #refreshing;
+  #stopPlaces;
+  #applyingPlaces;
+  #watchingNetwork = false;
+  #failures = 0;
 
   status = "off";
   pairingError = false;
@@ -63,8 +76,8 @@ class SidebarSync {
   get hasHomePin() { return usingConnect && !!this.#local?.verified?.tet; }
   get recoveryMissing() { return this.#local?.recoveryMissing ?? []; }
   get renewRecovery() {
-    if (!this.recovery || !this.#latest || !this.canApprove) return false;
-    return collections.some(name => {
+    if (!this.recovery || !this.#latest || !this.canApprove) return [];
+    return collections.filter(name => {
       const field = this.#latest.state[name];
       return field?.keys?.[this.#client.id] && field.recovery !== this.#latest.state.recovery;
     });
@@ -118,36 +131,67 @@ class SidebarSync {
 
   #status(status) {
     this.status = status;
+    this.#observe();
     Services.obs.notifyObservers(null, statusTopic);
   }
 
   init(win) {
     this.#loading ??= this.#restore().catch(() => this.#status("locked"));
     for (const type of ["TabOpen", "TabClose", "TabPinned", "TabUnpinned", "TabMove", "ZenWorkspacesUIUpdate"]) {
-      win.addEventListener(type, () => this.changed());
+      win.addEventListener(type, this.#sidebarChanged);
     }
     return this.#loading;
   }
 
+  #sidebarChanged = () => {
+    if (this.sharing) this.changed();
+  };
+
+  #networkChanged = () => {
+    this.#failures = 0;
+    this.#watch?.abort();
+    this.#schedule(0);
+  };
+
+  #observe() {
+    const active = this.connected && !this.#stopping && this.status !== "denied";
+    // Pausing the sidebar leaves device grants active. While offline the
+    // network notification is the only wake-up for their next status check.
+    const network = active && (!this.#local.paused || Services.io.offline);
+    if (network !== this.#watchingNetwork) {
+      this.#watchingNetwork = network;
+      if (network) Services.obs.addObserver(this.#networkChanged, "network:offline-status-changed");
+      else Services.obs.removeObserver(this.#networkChanged, "network:offline-status-changed");
+    }
+    if (active && this.sharing) {
+      if (this.#stopPlaces) return;
+      this.#stopPlaces = observePlaces(name => {
+        if (this.#applyingPlaces === name || !this.access(name).enabled) return;
+        this.#changes.add(name);
+        this.#dirty = true;
+        this.changed();
+      });
+      Services.obs.addObserver(this.#sidebarChanged, "zen-sidebar-data-collected");
+      for (const pref of preferences) Services.prefs.addObserver(pref, this.#sidebarChanged);
+    } else if (this.#stopPlaces) {
+      this.#stopPlaces();
+      this.#stopPlaces = null;
+      Services.obs.removeObserver(this.#sidebarChanged, "zen-sidebar-data-collected");
+      for (const pref of preferences) Services.prefs.removeObserver(pref, this.#sidebarChanged);
+    }
+  }
+
   async #restore() {
-    const stopObserving = observePlaces(name => {
-      if (!this.sharing || !this.access(name).enabled) return;
-      this.#changes.add(name);
-      this.#dirty = true;
-      this.changed();
-    });
-    Services.obs.addObserver(() => this.changed(), "zen-sidebar-data-collected");
-    Services.obs.addObserver(() => this.changed(), "network:offline-status-changed");
-    for (const pref of preferences) Services.prefs.addObserver(pref, () => this.changed());
     Services.obs.addObserver(() => {
       this.#stopping = true;
-      stopObserving();
+      this.#observe();
       this.#watch?.abort();
       clearTimeout(this.#timer);
     }, "quit-application-granted");
     if (!(await IOUtils.exists(file))) return;
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
     this.#client = await Connect.restore(credentials);
+    this.#instance = credentials.instance;
     this.#local = local;
     this.#changes = new Set(collections);
     if (this.connected) {
@@ -160,6 +204,7 @@ class SidebarSync {
     const value = protectLocal({ credentials: this.#client.credentials(), local });
     await IOUtils.writeJSON(file, { value }, { tmpPath: file + ".tmp" });
     await IOUtils.setPermissions(file, 0o600);
+    this.#instance = this.#client.credentials().instance;
   }
 
   // A device approval, key rotation and the sidebar merge all update one
@@ -179,6 +224,7 @@ class SidebarSync {
   begin(server, name, signal) {
     return this.#run(async () => {
       if (this.#client || this.status !== "off") throw new Error("Already connected");
+      ensureClient();
       this.#client = await Connect.begin(server, name.trim(), signal);
       this.#local = { active: false, joinPending: true, items: {}, revision: 0, issued: {} };
       await this.#save();
@@ -221,6 +267,7 @@ class SidebarSync {
       if (sidebar && this.sidebar) {
         this.#local.joinPending = false;
         this.#local.paused = false;
+        this.#observe();
         this.#changes = new Set(collections);
         await this.#save();
         this.changed();
@@ -278,13 +325,15 @@ class SidebarSync {
     if (!same(routes, this.#routes)) this.#verified = null;
     this.#routes = routes;
     const local = this.#local;
-    let modified = local.sidebar !== result.sidebar || local.manager !== result.manager;
+    let modified = local.sidebar !== result.sidebar || local.manager !== result.manager ||
+      this.#instance !== result.instance;
     if (local.pair && this.#roster.some(d => d.id === local.pair.id && !d.pending)) {
       delete local.pair;
       modified = true;
     }
     local.sidebar = result.sidebar;
     local.manager = result.manager;
+    this.#observe();
     for (const id of Object.keys(local.operators ?? {})) {
       if (this.#roster.some(d => d.id === id && d.operator && !d.pending && d.approvedBy === this.#client.id)) continue;
       await dropGrants(this.#client.id, id);
@@ -314,23 +363,69 @@ class SidebarSync {
         }
       }
     }
+    this.#statusKey = statusKey(result);
     if (!managed) {
       try {
-        await connectRoutes({ ...await this.initialRoutes(), routes: await this.#client.routes(result) });
+        const directory = await this.#endpoint(result, this.#attached);
+        const snapshot = { ...await this.initialRoutes(), routes: await this.#client.routes(result), directory };
+        this.#attached = await connectRoutes(snapshot) === true;
+        if (directory && !this.#attached) this.#schedule(3000);
         this.routeError = false;
       } catch {
+        this.#attached = false;
         this.routeError = true;
-        await connectRoutes(await this.initialRoutes()).catch(() => {});
+        // A transient failure must leave saved assignments and drafts intact.
+        // Control loss already suspends the affected channels at the broker.
+        this.#schedule(3000);
       }
     }
   }
 
+  async #endpoint(status, attached) {
+    if (status.wire !== 2) return;
+    const client = this.#client;
+    const { version, instance } = status;
+    // The local broker never receives the enrollment or sync credential.
+    const info = attached ? undefined : await client.attach();
+    if (info && info.instance !== instance) throw new Error("Connect installation changed.");
+    return { origin: client.origin, device: client.id, version, instance, info };
+  }
+
+  directoryChanged(lost) {
+    if (lost) this.#attached = false;
+    if (!this.connected || this.#stopping || this.status === "denied") return;
+    this.#changesPending = true;
+    this.#watch?.abort();
+    this.#schedule(60);
+  }
+
   refresh() {
+    if (this.#failures || Services.io.offline) return;
+    return this.#refreshing ??= this.#refresh().finally(() => { this.#refreshing = null; });
+  }
+
+  async #refresh() {
+    const watch = this.#watch;
+    let status;
+    if (watch) {
+      // Check for new approvals without interrupting an unchanged sidebar read.
+      const client = this.#client;
+      try {
+        status = await client.status();
+      } catch (error) {
+        if (error.status !== 401) throw error;
+        if (client !== this.#client) return;
+        return this.#run(() => {
+          if (client === this.#client && this.status !== "denied") return this.#deny();
+        });
+      }
+      if (watch !== this.#watch || watch.signal.aborted || statusKey(status) === this.#statusKey) return;
+    }
     return this.#run(async () => {
       if (!this.connected) return;
       if (this.status === "denied") return this.#cleanup();
       try {
-        await this.#members(await this.#client.status());
+        await this.#members(status ?? await this.#client.status());
       } catch (error) {
         if (error.status === 401) return this.#deny();
         throw error;
@@ -344,7 +439,8 @@ class SidebarSync {
     }
     const status = await this.#client.status();
     await this.#members(status);
-    const verified = await broker("checkRoutes", { routes: await this.#client.routes(status) });
+    const verified = await broker("checkRoutes", { routes: await this.#client.routes(status),
+      directory: await this.#endpoint(status, false) });
     if (!verified?.hosts?.length) throw new Error("No matching hosts.");
     verified.hosts.sort((a, b) => a.routeId.localeCompare(b.routeId));
     return verified;
@@ -623,7 +719,10 @@ class SidebarSync {
   }
 
   async #deny() {
+    this.#attached = false;
     this.#local.denied = true;
+    this.#statusKey = null;
+    this.#failures = 0;
     this.#verified = null;
     this.#routes = [];
     this.recovery = false;
@@ -660,6 +759,7 @@ class SidebarSync {
       clearTimeout(this.#timer);
       await IOUtils.remove(file, { ignoreAbsent: true });
       this.#client = this.#local = this.#latest = null;
+      this.#statusKey = null;
       this.#roster = [];
       this.pairingError = false;
       this.#status("off");
@@ -670,12 +770,14 @@ class SidebarSync {
     if (!this.connected || this.#stopping || this.#collecting || this.status === "denied") return;
     this.#dirty = true;
     this.#watch?.abort();
-    this.#schedule(400);
+    if (!this.#failures) this.#schedule(400);
   }
 
   #schedule(delay) {
     clearTimeout(this.#timer);
-    if (!this.#stopping) {
+    if (this.#stopping) return;
+    this.#observe();
+    if (!Services.io.offline || this.status === "denied") {
       this.#timer = setTimeout(() => this.#run(() => this.#sync()), delay);
     }
   }
@@ -689,13 +791,20 @@ class SidebarSync {
         if (this.pendingRevocations) this.#schedule(5000);
         return;
       }
-      await this.#members(await this.#client.status());
+      if (Services.io.offline) return this.#schedule(0);
+      this.#changesPending = false;
+      const status = await this.#client.status();
+      await this.#members(status);
       if (this.sharing) await this.#exchange();
       else {
         this.#dirty = false;
         this.#status("ready");
         delay = 15000;
       }
+      this.#failures = 0;
+      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations) return;
+      if (this.#changesPending) delay = 60;
+      else if (this.pendingRevocations || this.routeError) delay = 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
       if (this.#watch?.signal.aborted) {
@@ -707,9 +816,12 @@ class SidebarSync {
         await this.#deny();
         return;
       } else {
-        if (!this.#local.denied) this.#status(error.status === 413 ? "full" : "offline");
+        if (!this.#local.denied) {
+          this.#status(({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
+        }
         this.#dirty = true;
-        delay = 5000;
+        const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
+        delay = backoff * (0.8 + Math.random() * 0.4);
       }
     } finally {
       this.#watch = null;
@@ -722,7 +834,7 @@ class SidebarSync {
       throw new Error("Stale sidebar");
     }
     const { state } = update;
-    if (state.version !== undefined && state.version !== 1) throw new Error("Update Nostreka to sync.");
+    if (state.version !== undefined && state.version !== 1) throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
     // Operators may create an empty encrypted group before its first browser joins.
     if (Object.keys(state.items).length || this.#local.revision) state.items = checkedItems(state.items);
     return update;
@@ -762,7 +874,12 @@ class SidebarSync {
             this.#dirty = true;
             return;
           }
-          base = await applyPlaces(name, current, merged) ?? merged;
+          this.#applyingPlaces = name;
+          try {
+            base = await applyPlaces(name, current, merged) ?? merged;
+          } finally {
+            this.#applyingPlaces = null;
+          }
         }
         places[name] = { ...baseline, base };
       });
@@ -771,7 +888,7 @@ class SidebarSync {
   }
 
   async #exchange() {
-    const wait = this.#latest && !this.#dirty && !this.#queued;
+    const wait = !this.#attached && !this.routeError && this.#latest && !this.#dirty && !this.#queued;
     this.#dirty = false;
     if (wait) this.#watch = new AbortController();
     const update = await this.#client.read(this.#latest?.revision ?? 0, this.#watch?.signal);

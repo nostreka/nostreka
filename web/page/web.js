@@ -16,11 +16,13 @@ opening.role = "status";
 opening.hidden = true;
 document.querySelector("main").before(opening);
 let key = isPortal ? null : sessionStorage.getItem(slot);
+let login;
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
 let lastThread;
 let search;
+let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
 root.dataset.theme = localStorage.getItem("nostreka.theme") || "";
@@ -39,6 +41,7 @@ function resetView() {
   opening.hidden = true;
   view?.controller.abort();
   view = nav = current = null;
+  threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear" });
   reset();
   document.title = "Nostreka AI";
@@ -54,6 +57,7 @@ function resetView() {
 
 function clear(message = "") {
   resetView();
+  forgetSends();
   delete get("actions").dataset.request;
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
   sessionStorage.removeItem(slot);
@@ -67,11 +71,11 @@ function clear(message = "") {
     "Approve this browser on the host to read conversations and run agents.", start);
 }
 
-async function post(action, data = {}, signal) {
+async function post(action, data = {}, signal, keepalive = false) {
   if (portal) return portal.post(action, data, signal);
   const credential = key;
   const response = await fetch("/api/" + action, {
-    method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal,
+    method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal, keepalive,
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + credential },
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
@@ -101,6 +105,7 @@ async function signIn(begin, ticket) {
     sessionStorage.setItem(slot, key);
     const session = await post(begin ? "begin" : "session", { ticket });
     if (session.approved) {
+      login = session.id;
       if (connect) localStorage.setItem(slot, key);
       const route = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
       try { return await open(route); }
@@ -148,6 +153,7 @@ function draft() {
 }
 
 function edit(next) {
+  if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
   drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant });
   if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
@@ -162,12 +168,12 @@ function edit(next) {
 }
 
 function browse(show) {
+  const drawer = show && narrow.matches;
+  get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
     if (nav && current) recent();
   }
-  const drawer = show && narrow.matches;
-  get("desk").classList.toggle("browse", drawer);
   document.querySelector("main").inert = drawer;
   get("shortcuts").inert = drawer;
   if (show) {
@@ -179,12 +185,14 @@ function browse(show) {
 
 function compact(enabled) {
   get("desk").classList.toggle("compact", enabled);
+  if (enabled) clearSearch();
   const control = get("collapse");
   control.title = control.ariaLabel = enabled ? t("Expand sidebar", "Rozwiń panel") : t("Collapse sidebar", "Zwiń panel");
+  if (!enabled && nav && current) recent();
 }
 
-function age(date) {
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 60000));
+function age(timestamp) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
   if (!Number.isFinite(minutes)) return "";
   if (minutes < 1) return t("now", "teraz");
   if (minutes < 60) return minutes + t("m", " min");
@@ -193,6 +201,11 @@ function age(date) {
 }
 
 function recent() {
+  const desk = get("desk");
+  if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
+    if (!listSignature) get("recent").replaceChildren();
+    return;
+  }
   const query = get("filter").value.trim();
   if (query) return showSearch(query);
   if (search) clearSearch();
@@ -201,6 +214,9 @@ function recent() {
   const running = t("In progress", "W toku");
   const recent = t("Recent", "Ostatnie");
   const summary = current.mode === "tet" && !narrow.matches && document.activeElement !== get("filter");
+  const signature = JSON.stringify([summary, current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  if (listSignature === signature && list.childElementCount) return;
+  listSignature = signature;
   get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
   const archived = t("Archived", "Archiwum");
   const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
@@ -223,14 +239,14 @@ function recent() {
         }
         if (summary) b.append(icon("terminal"));
         b.append(title);
-        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
+        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
         if (row.unread) {
           title.classList.add("unread");
           b.append(el("span", "dot"));
         }
         if (row.waiting) b.append(el("span", "waiting", "?"));
         else if (row.running) b.append(el("span", "working-ring"));
-        else if (!summary && row.date) b.append(el("time", "", age(row.date)));
+        else if (!summary && row.date) b.append(el("time", "", age(row.timestamp)));
         const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
           row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
         if (status) {
@@ -303,7 +319,7 @@ function showSearch(query) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
-    if (normalize(row.title || untitled).includes(term)) titles.push(row);
+    if (row.searchTitle.includes(term)) titles.push(row);
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
@@ -438,9 +454,23 @@ function pruneDrafts(data) {
 function renderNav(data) {
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
-  nav = data;
-  nav.threads.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  const hosts = data.environments.map(host => [host.environmentId, host.name]);
+  const signature = JSON.stringify([hosts, data.threads]);
+  if (threadSignature !== signature) {
+    threadSignature = signature;
+    listSignature = undefined;
+    const rows = data.threads.map(row => ({ ...row, timestamp: Date.parse(row.date),
+      searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
+    nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
+  } else nav = { ...data, threads: nav.threads };
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  recent();
+  const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
+  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, nav.split, working]);
+  if (shortcutSignature === shortcuts && actions.childElementCount) return;
+  shortcutSignature = shortcuts;
   actions.replaceChildren();
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
@@ -458,7 +488,6 @@ function renderNav(data) {
     browse(true);
   }, "", "terminal");
   list.title = threads;
-  const working = nav.threads.filter(t => t.running && !t.waiting).length;
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
@@ -467,9 +496,6 @@ function renderNav(data) {
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);
   }
-  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
-  recent();
 }
 
 function theme() {
@@ -485,7 +511,7 @@ function theme() {
 }
 
 function rememberThread({ threadId, environmentId }) {
-  if (!threadId || current.mode !== "thread" || view.route.originRef || view.route.threadId) return;
+  if (!threadId || view.pending || current.mode !== "thread" || view.route.originRef || view.route.threadId) return;
   const content = draft();
   drafts.delete(view.draft);
   sessionStorage.removeItem(view.draft);
@@ -494,6 +520,83 @@ function rememberThread({ threadId, environmentId }) {
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
   edit(content);
+}
+
+function forgetSends(grant) {
+  for (const name of Object.keys(sessionStorage)) {
+    if (name.startsWith(slot + ".send.") && (!grant || JSON.parse(sessionStorage.getItem(name)).grant === grant)) {
+      sessionStorage.removeItem(name);
+    }
+  }
+}
+
+function sendKey(active) {
+  const destination = active.draft.slice((slot + ".draft.").length);
+  return slot + ".send." + JSON.stringify([login, destination, active.route.projectId]);
+}
+
+function saveSend(active, pending) {
+  if (pending) sessionStorage.setItem(sendKey(active), JSON.stringify(pending));
+  else sessionStorage.removeItem(sendKey(active));
+  active.pending = pending;
+}
+
+const uncertain = () => new Error(t("No confirmation received. Check the conversation before sending again.",
+  "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem."));
+
+// This is a read on the original view's host. Even a successful reservation
+// leaves the draft in place until the original message or run is visible.
+async function recoverSend(active) {
+  const { pending } = active;
+  if (!pending?.checkpoint || active.sending || active.checking) return;
+  active.checking = true;
+  try {
+    const { value } = await post("call", { id: active.id, method: "sendOutcome", params: pending.checkpoint },
+      active.controller.signal);
+    if (!value) throw uncertain();
+    if (view !== active || pending !== active.pending) return;
+    saveSend(active, null);
+    if (pending.method === "startWork") return value;
+    active.choice = null;
+    if (pending.method === "send" && !pending.edited) {
+      edit({ text: "" });
+      publish({ type: "draft", draft: draft() });
+    }
+    if (current.mode === "thread" && !active.route.originRef && !active.route.threadId) {
+      rememberThread(value);
+      if (current.threadId !== value.threadId) await open(active.route);
+    }
+    return value;
+  } catch {
+    if (view === active && active.pending === pending) report(uncertain());
+  } finally { active.checking = false; }
+}
+
+async function submit(active, method, params, call) {
+  if (!active.checkpoint) return call(method, params);
+  if (active.sending || active.checking) throw uncertain();
+  const operationId = crypto.randomUUID();
+  const operation = { operationId, method, grant: active.route.grant };
+  saveSend(active, operation);
+  active.sending = true;
+  try {
+    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId });
+    if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
+    saveSend(active, { ...active.pending, checkpoint });
+    const sent = await call(method, params, operationId);
+    saveSend(active, null);
+    return sent;
+  } catch (error) {
+    if (view !== active) throw error;
+    if (!active.pending?.checkpoint || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
+      saveSend(active, null);
+      throw error;
+    }
+    active.sending = false;
+    const result = await recoverSend(active);
+    if (result) return result;
+    throw uncertain();
+  } finally { active.sending = false; }
 }
 
 function update(data, opening) {
@@ -516,7 +619,7 @@ async function open(route, reconnect = false) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
-    nav = portal.navigation();
+    const nav = portal.navigation();
     const saved = localStorage.getItem(slot + ".defaultHost");
     const environmentId = saved || nav.defaultEnvironmentId;
     if (!nav.environments.some(h => h.ready && h.environmentId === environmentId)) {
@@ -560,11 +663,18 @@ async function open(route, reconnect = false) {
     return open({ ...route, environmentId: value.state.environmentId }, reconnect);
   }
   const last = view;
+  // The old composer's unmount happens after the bridge switches draft keys.
+  if (last) publish({ type: "flushDraft" });
   if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   route.environmentId = value.state.environmentId;
-  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice };
+  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
+    binary: value.binary === true, checkpoint: value.checkpoint === true };
+  if (view.checkpoint) {
+    view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
+    if (view.pending && !view.pending.checkpoint) saveSend(view, null);
+  }
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
   get("gate").hidden = true;
   get("desk").hidden = false;
@@ -575,6 +685,7 @@ async function open(route, reconnect = false) {
     opened = true;
   }
   if (choice !== generation) return;
+  void recoverSend(view);
   void observe(view);
   return true;
 }
@@ -587,6 +698,7 @@ async function observe(active) {
       const { value } = await post("poll", { id, after, seen }, controller.signal);
       if (active !== view) break;
       update(value);
+      if (offline || value.navigation) void recoverSend(active);
       if (offline && !value.state) publish({ type: "state", state: current });
       offline = false;
     } catch (error) {
@@ -647,7 +759,7 @@ function addFiles(incoming, restore) {
 
 function showFile(file) {
   const type = file.mime.split(";")[0].toLowerCase();
-  const bytes = Uint8Array.fromBase64(file.base64);
+  const bytes = file.bytes ?? Uint8Array.fromBase64(file.base64);
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   const download = el("a", "", "Save a copy");
   download.href = url;
@@ -709,8 +821,8 @@ async function openReference({ ref, spaceId, contact }, signal) {
 
 bind(async (method, params) => {
   const active = view;
-  const call = async (method, params) => {
-    const { value } = await post("call", { id: active.id, method, params });
+  const call = async (method, params, operationId) => {
+    const { value } = await post("call", { id: active.id, method, params, operationId }, active.controller.signal);
     if (active !== view) throw new DOMException("View changed", "AbortError");
     return value;
   };
@@ -723,7 +835,7 @@ bind(async (method, params) => {
       return;
     case "threads": return browse(true);
     case "newOnComputer": return chooseComputer();
-    case "draft": return edit(params);
+    case "draft": if (active) edit(params); return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
       const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
@@ -753,19 +865,25 @@ bind(async (method, params) => {
       const selected = generation;
       const files = [];
       for (const { name, mime, file } of params.files || []) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        files.push({ name, mime, base64: bytes.toBase64() });
+        if (active.binary) files.push({ name, mime, file });
+        else {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          files.push({ name, mime, base64: bytes.toBase64() });
+        }
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       const { text, point, reply, quote, source, targetRunId, queue } = params;
-      const sent = await call(method, { text, point, reply, quote, source, files, targetRunId, queue });
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
+      if (view !== active) return;
       active.choice = null;
       rememberThread(sent);
       edit({ text: "" });
       return;
     }
+    case "startWork": return submit(active, method, params, call);
     case "askMemory": {
-      const sent = await call(method, params);
+      const sent = await submit(active, method, params, call);
+      if (view !== active) return;
       active.choice = null;
       rememberThread(sent);
       edit(draft());
@@ -781,6 +899,7 @@ bind(async (method, params) => {
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "switchSpace": {
+      publish({ type: "flushDraft" });
       const content = draft();
       const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
         originRef: current.mode === "tet" ? undefined : view.route.originRef });
@@ -848,7 +967,7 @@ window.addEventListener("pagehide", () => {
   if (portal) drafts.clear();
   if (view) {
     view.controller.abort();
-    post("close", { id: view.id }).catch(() => {});
+    post("close", { id: view.id }, undefined, true).catch(() => {});
   }
   get("desk").hidden = true;
 });
@@ -864,11 +983,13 @@ if (isPortal) {
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       clearSearch();
+      forgetSends(grant);
       for (const [key, draft] of drafts) if (!grant || draft.grant === grant) drafts.delete(key);
       if (lastThread?.grant === grant) lastThread = null;
       if (!grant || view?.route.grant === grant) sessionStorage.removeItem(slot + ".route");
     },
     restore(id) {
+      login = id;
       slot = "nostreka.portal." + id;
       return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
     },

@@ -8,6 +8,19 @@ if [[ $(uname -sm) != "Darwin arm64" ]]; then
   exit 1
 fi
 
+if [[ -z ${NOSTREKA_JOBS-} ]]; then
+  cores=$(sysctl -n hw.ncpu)
+  mem_bytes=$(sysctl -n hw.memsize)
+  mem_jobs=$((mem_bytes / 2147483648))
+  (( mem_jobs < 1 )) && mem_jobs=1
+  NOSTREKA_JOBS=$(( cores < mem_jobs ? cores : mem_jobs ))
+fi
+if [[ ! $NOSTREKA_JOBS =~ ^[1-9][0-9]*$ ]]; then
+  echo "Use a positive integer for NOSTREKA_JOBS." >&2
+  exit 1
+fi
+export NOSTREKA_JOBS
+
 ./build.sh --prepare
 root=$PWD
 NOSTREKA_REVISION=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
@@ -23,7 +36,7 @@ npm ci --no-fund --no-audit
 npm run download
 (cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
 npm run import
-npm run build -- --jobs 10
+npm run build -- --jobs "$NOSTREKA_JOBS"
 cd engine
 ./mach package
 

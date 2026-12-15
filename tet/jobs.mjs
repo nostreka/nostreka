@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { AuthOrchestrationReadScope, sessionGrantsScope } from "@seszat/contracts";
+import { AuthOrchestrationReadScope, isListedThreadLineage, sessionGrantsScope } from "@seszat/contracts";
 import { granted } from "../shared/seszat.mjs";
 
 const MAX_HISTORY_PAGES = 50;
@@ -133,6 +133,11 @@ export async function workResult(host, target = {}, signal) {
     if (target.statusOnly && run.status === "completed") status = "completed";
     if (status) {
       if (await verifyAccess(host, generation, signal) === null) return unknown();
+      if (target.statusOnly) {
+        const { archivedAt, lineage, title } = projection.thread;
+        if (archivedAt || !isListedThreadLineage(lineage)) return unknown();
+        return { runId: run.id, status, title };
+      }
       return { runId: run.id, status };
     }
 

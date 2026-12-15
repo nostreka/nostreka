@@ -49,6 +49,8 @@ window.addEventListener("DOMContentLoaded", () => {
     locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
     denied: "Access was removed. Disconnect before signing in again.",
     full: "The shared data is too large for this Connect server.",
+    upgrade: "Update Nostreka to sync this account. Your local changes are saved.",
+    limited: "Connect reached a limit. Your changes stay on this computer and sync will retry.",
   };
   let step = "sign-in";
   let recovery = false;
@@ -82,13 +84,14 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function poll() {
-    if (controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (Services.io.offline) return;
     polling = refresh();
     await polling;
     polling = null;
     if (!controller.signal.aborted && !busy) {
       update();
-      timer = setTimeout(poll, 2000);
+      if (!document.hidden) timer = setTimeout(poll, 5000);
     }
   }
 
@@ -110,6 +113,7 @@ window.addEventListener("DOMContentLoaded", () => {
         409: "Access changed. Check the request and try again.",
         410: "This request expired. Start again.",
         413: messages.full,
+        426: messages.upgrade,
         429: "Too many attempts. Please wait before trying again.",
       }[e.status] || "Couldn’t save the change. Check your connection and try again.";
     } finally {
@@ -480,7 +484,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const missing = sync.recoveryMissing.map(name => collections[name]);
     message("missing", missing.length ? `Recovery didn’t include ${missing.join(" and ")}. Ask another manager for access.` : "");
     get("recovery").hidden = !allowed || !sync.canApprove || !sync.sharing;
-    get("renew").hidden = !sync.renewRecovery;
+    const renew = sync.renewRecovery.map(name => collections[name]);
+    get("renew").hidden = !renew.length;
+    message("renew", renew.length ? `Create a new recovery key to include ${renew.join(" and ")} after the encryption keys changed.` : "");
     if (get("recovery").hidden) clearKey();
   }
   for (const name of ["sidebar", ...Object.keys(collections)]) {
@@ -647,16 +653,15 @@ window.addEventListener("DOMContentLoaded", () => {
       : !sync.canApprove ? t("Link this host from a profile that can manage devices.", "Połącz ten komputer z profilu, który może zarządzać urządzeniami.")
       : pair ? "" : t("Link your local host to Connect, then grant access in Devices.", "Połącz ten komputer z Connect i przyznaj dostęp w zakładce Urządzenia."));
   }
-  function refreshLocal() {
-    Hosts.refreshLocalHost();
-    renderLocalHost();
+  async function refreshLocal() {
+    await Hosts.refreshLocalHost();
+    if (!controller.signal.aborted) renderLocalHost();
   }
   get("install").addEventListener("click", () => {
     if (!Hosts.canInstallLocalHost) return openTab("install");
     run(async () => {
       try {
-        const installed = await Hosts.installLocalHost(window);
-        if (installed && !controller.signal.aborted) refreshLocal();
+        await Hosts.installLocalHost(window);
       } catch (e) {
         // Only the installer’s local, user-facing diagnostics belong here.
         error = /^(Choose the Nostreka AI archive|To install Apple’s Command Line Tools|To run conversations on this computer, install Python)/.test(e.message)
@@ -811,7 +816,12 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
   Services.obs.addObserver(update, statusTopic);
-  window.addEventListener("focus", refreshLocal);
+  function resumePolling() {
+    clearTimeout(timer);
+    if (!document.hidden) poll();
+  }
+  document.addEventListener("visibilitychange", resumePolling);
+  window.addEventListener("online", resumePolling);
   window.addEventListener("unload", () => {
     size.disconnect();
     clearTimeout(timer);
@@ -821,7 +831,6 @@ window.addEventListener("DOMContentLoaded", () => {
     Services.obs.removeObserver(update, statusTopic);
   }, { once: true });
   pairing(false);
-  refreshLocal();
   renderServers();
   show(window.arguments[0].hosts ? "hosts" : "computers");
   if (window.arguments[0].providers && !providers.hidden) {

@@ -423,34 +423,55 @@ export function transcript(projection, environmentId, subject) {
   };
 }
 
+async function parallel(items, limit, run) {
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next++;
+      await run(items[index], index);
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(items.length, limit) }, worker));
+  } finally { next = items.length; }
+}
+
 // Resolve only transcript rows whose useful content was withheld. Most tools also
 // have outputOmitted set, but their raw output does not belong in the conversation.
-export async function expandTranscript(client, projection, select = () => true) {
+export async function expandTranscript(client, projection, select = () => true, cache) {
   const local = new Map(projection.messages.map(message => [message.id, message]));
   const replacements = new Map();
-  const rows = [];
-  for (const row of projection.visibleTurnItems) {
+  const rows = projection.visibleTurnItems.slice();
+  const missing = [];
+  for (const [index, row] of rows.entries()) {
     const { item, sourceThreadId, sourceItemId } = row;
     const tool = visibleTool(item);
     const omitted = isMessage(item) && item.textOmitted;
     const result = tool && resultOf(item.output);
     const needsOutput = tool && tool !== "execute" && item.outputOmitted && !result;
     const needsRevision = result?.htmlRender && !result.htmlRender.fileId && item.input?.truncated;
-    if (!select(row) || !(omitted || needsOutput || needsRevision)) {
-      rows.push(row);
-      continue;
-    }
+    if (!select(row) || !(omitted || needsOutput || needsRevision)) continue;
     const message = omitted && sourceThreadId === projection.thread.id && local.get(item.messageId);
-    const detail = message ? { ...item, text: message.text, textOmitted: undefined } :
-      (await client.threads.getTurnItem(sourceThreadId, sourceItemId)).item;
-    if (!detail || detail.threadId !== sourceThreadId || detail.id !== sourceItemId ||
-        detail.type !== item.type || detail.messageId !== item.messageId ||
-        detail.toolName !== item.toolName || detail.textOmitted)
-      throw new Error("This part of the conversation is unavailable.");
-    const expanded = tool && result ? { ...detail, output: item.output } : detail;
-    rows.push({ ...row, item: expanded });
-    if (sourceThreadId === projection.thread.id) replacements.set(item.id, expanded);
+    const key = cache && !message && item.status === "completed" && !item.streaming &&
+      JSON.stringify([sourceThreadId, sourceItemId, item.id, item.updatedAt, item.status]);
+    function replace(detail) {
+      if (!detail || detail.threadId !== sourceThreadId || detail.id !== sourceItemId ||
+          detail.type !== item.type || detail.messageId !== item.messageId ||
+          detail.toolName !== item.toolName || detail.textOmitted)
+        throw new Error("This part of the conversation is unavailable.");
+      const expanded = tool && result ? { ...detail, output: item.output } : detail;
+      rows[index] = { ...row, item: expanded };
+      if (sourceThreadId === projection.thread.id) replacements.set(item.id, expanded);
+    }
+    if (message) replace({ ...item, text: message.text, textOmitted: undefined });
+    else if (key && cache.has(key)) replace(cache.get(key));
+    else missing.push(async () => {
+      const { item: detail } = await client.threads.getTurnItem(sourceThreadId, sourceItemId);
+      replace(detail);
+      if (key && detail.status === "completed" && !detail.streaming) cache.set(key, detail);
+    });
   }
+  if (missing.length) await parallel(missing, 6, fetch => fetch());
   if (rows.every((row, i) => row === projection.visibleTurnItems[i])) return projection;
   return { ...projection, visibleTurnItems: rows,
     turnItems: projection.turnItems.map(item => replacements.get(item.id) ?? item) };
@@ -495,7 +516,7 @@ async function findFile(client, ref) {
   }
 }
 
-export async function readAttachment(host, ref) {
+export async function readAttachment(host, ref, { write, signal } = {}) {
   try {
     const { client } = host;
     const base = origin(host);
@@ -512,7 +533,7 @@ export async function readAttachment(host, ref) {
     const asset = /^\/api\/assets\/[\w-]+\.[\w-]+\/([\w-]+)\.[a-z0-9]+$/i.exec(relativeUrl);
     if (asset?.[1] !== file.id) throw new Error();
     const response = await host.fetch(base + relativeUrl, {
-      redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+      redirect: "error", credentials: "omit", signal: deadline(signal),
     });
     if (response.status !== 200 || !response.body) throw new Error();
     const chunks = [];
@@ -520,27 +541,44 @@ export async function readAttachment(host, ref) {
     for await (const chunk of response.body) {
       size += chunk.length;
       if (size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) throw new Error();
-      chunks.push(chunk);
+      if (write) await write(chunk);
+      else chunks.push(chunk);
     }
     if (!sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope)) throw new Error();
-    return { id: file.id, name: file.name, mime: file.mime, base64: Buffer.concat(chunks).toString("base64") };
+    const metadata = { id: file.id, name: file.name, mime: file.mime };
+    return write ? { ...metadata, size } : { ...metadata, base64: Buffer.concat(chunks).toString("base64") };
   } catch {
     // Signed URLs and server diagnostics must stay out of the view.
     throw new Error("Attachment unavailable or larger than 50 MiB.");
   }
 }
 
-export async function outgoing(files = [], host) {
+function deadline(signal) {
+  const timeout = AbortSignal.timeout(60000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+// Reject nonzero padding bits as well as stray padding and non-alphabet characters.
+export function canonicalBase64(value) {
+  if (value.length % 4) return false;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (padding === 2 && !/[AQgw]/.test(value.at(-3))) return false;
+  if (padding === 1 && !/[AEIMQUYcgkosw048]/.test(value.at(-2))) return false;
+  return !/[^A-Za-z0-9+/]/.test(value.slice(0, value.length - padding));
+}
+
+export async function outgoing(files = [], host, signal) {
   if (!files.length) return [];
-  const uploads = files.map(({ name, mime, base64 }) => {
-    if (typeof base64 !== "string" || typeof name !== "string" || typeof mime !== "string")
+  const uploads = files.map(({ name, mime, base64, stream, size }) => {
+    const binary = stream instanceof ReadableStream;
+    if ((!binary && typeof base64 !== "string") || typeof name !== "string" || typeof mime !== "string")
       throw new Error("Invalid attachment.");
     const mimeType = mime.toLowerCase() || "application/octet-stream";
     const type = isProviderSendTurnSupportedImageMimeType(mimeType) ? "image" : "file";
-    const sizeBytes = Buffer.byteLength(base64, "base64");
+    const sizeBytes = binary ? size : Buffer.byteLength(base64, "base64");
     const input = { name, mimeType, type, sizeBytes };
     if (!validUpload(input) || /[\\/\p{Cc}]/u.test(name) ||
-        Buffer.from(base64, "base64").toString("base64") !== base64)
+        (!binary && !canonicalBase64(base64)))
       throw new Error("Invalid attachment. Use a file up to 50 MiB or an image up to 10 MiB.");
     return input;
   });
@@ -550,18 +588,22 @@ export async function outgoing(files = [], host) {
   const base = origin(host);
   const attachments = [];
   try {
-    for (const [index, input] of uploads.entries()) {
-      const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input);
+    // Binary files share an ordered channel. Start each timeout only when its bytes can arrive.
+    const limit = files.some(file => file.stream instanceof ReadableStream) ? 1 : 4;
+    await parallel(uploads, limit, async (input, index) => {
+      signal?.throwIfAborted();
+      const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input, signal);
       if (!validId(attachmentId) || !attachmentId.startsWith("pending-") ||
           !/^\/api\/attachments\/upload\/[\w-]+\.[\w-]+$/.test(relativeUrl))
         throw new Error();
+      const { stream, base64 } = files[index];
       const response = await host.fetch(base + relativeUrl, {
-        method: "POST", body: Buffer.from(files[index].base64, "base64"),
-        redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+        method: "POST", body: stream instanceof ReadableStream ? stream : Buffer.from(base64, "base64"), duplex: "half",
+        redirect: "error", credentials: "omit", signal: deadline(signal),
       });
       if (response.status !== 204) throw new Error();
-      attachments.push({ ...input, id: attachmentId });
-    }
+      attachments[index] = { ...input, id: attachmentId };
+    });
   } catch {
     throw new Error("Could not upload the attachment. Check your connection and try again.");
   }

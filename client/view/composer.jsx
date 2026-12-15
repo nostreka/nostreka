@@ -44,7 +44,10 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
   const [dismissed, setDismissed] = useState(null);
   const offered = suggestion && suggestion.runId !== dismissed ? suggestion : null;
   const pasteAsText = useRef(0);
-  const editor = useEditor({
+  const handlers = useRef();
+  handlers.current = { add, files, offline, edit };
+  // Prompt is keyed by draft version. Typing updates the editor's own document.
+  const [options] = useState(() => ({
     content: content(text),
     injectCSS: false,
     extensions: [Document, Paragraph, Text, UndoRedo.configure({ newGroupDelay: COMPOSER_UNDO_GROUP_DELAY }),
@@ -59,6 +62,7 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
         return false;
       },
       handlePaste(view, event) {
+        const { add, files, offline } = handlers.current;
         const data = event.clipboardData;
         if (!data) return false;
         event.preventDefault();
@@ -84,8 +88,9 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
         return true;
       },
     },
-    onUpdate({ editor }) { edit(value(editor)); },
-  });
+    onUpdate({ editor }) { handlers.current.edit(value(editor)); },
+  }));
+  const editor = useEditor(options);
   useLayoutEffect(() => { editor.setEditable(!readOnly, false); }, [editor, readOnly]);
   useImperativeHandle(ref, () => ({
     focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
@@ -198,8 +203,29 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
   const empty = !draft.text.trim() && !hasContext;
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
   const focus = useCallback(() => prompt.current?.focus(), []);
+  const pending = useRef(null);
+  const flushDraft = useCallback(() => {
+    if (!pending.current) return;
+    const { timer, next } = pending.current;
+    pending.current = null;
+    clearTimeout(timer);
+    request("draft", next).catch(report);
+  }, []);
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", flushDraft, true);
+    return () => {
+      window.removeEventListener("pagehide", flushDraft, true);
+      flushDraft();
+    };
+  }, [flushDraft]);
 
   function replace(next) {
+    // A native attachment or quote can arrive while the editor has newer text.
+    if (pending.current && (next.files?.length || next.quote || next.source)) {
+      next = { ...next, text: pending.current.next.text };
+      pending.current.next = next;
+    }
+    flushDraft();
     if (draft.source !== next.source || draft.quote !== next.quote) setInclude(false);
     if (draft.text !== next.text) setVersion(v => v + 1);
     setDraft(next);
@@ -209,7 +235,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
     const next = { ...draft, ...patch };
     setDraft(next);
     setError("");
-    request("draft", next).catch(report);
+    clearTimeout(pending.current?.timer);
+    pending.current = { next, timer: patch.text ? setTimeout(flushDraft, 250) : undefined };
+    if (!patch.text) flushDraft();
   }
   function remove(patch) {
     if ("source" in patch) setInclude(false);
@@ -226,6 +254,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
     setAdding(n => n + 1);
     setError("");
     try {
+      flushDraft();
       await request("attachFiles", { files: incoming });
       focus();
     } catch (reason) {
@@ -264,6 +293,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
       const restore = { text: text ?? "", reply, quote, source: quoteSource, point };
       let restored;
       try {
+        flushDraft();
         restored = await request("attachFiles", { files: incoming, restore });
       } catch (reason) {
         if (!queuedRunId || reason.name === "AbortError") throw reason;
@@ -285,6 +315,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
     submitting.current = true;
     setSending(true);
     try {
+      flushDraft();
       await request("send", payload);
       setVersion(v => v + 1);
       setDraft({ text: "" });
@@ -300,7 +331,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
   }
 
   useImperativeHandle(ref, () => ({
-    currentDraft: () => draft, replace, add, restore, focus,
+    currentDraft: () => draft, replace, add, restore, focus, flushDraft,
     reply(reply) {
       if (submitting.current) return;
       if (draft.reply) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
@@ -330,7 +361,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
     return () => observer.disconnect();
   }, [draft.text.includes("\n")]);
   const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") : t("Write a message…", "Napisz wiadomość…");
-  return <section className="composer" aria-label="Message composer">
+  return <section className="composer" aria-label="Message composer" onBlur={flushDraft}>
     <div className="compose-row" ref={row}>
       <div className="context stack" inert={sending}>
         {draft.reply && <div className="row">
@@ -360,9 +391,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
       <div className="compose-leading row">
         <Tool icon={Plus} label={t("Attach files", "Dołącz pliki")} disabled={blocked || adding > 0}
           onPointerDown={event => event.preventDefault()}
-          action={() => request("attach")} />
+          action={() => { flushDraft(); return request("attach"); }} />
         {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
-          action={() => request("attachTab")} />}
+          action={() => { flushDraft(); return request("attachTab"); }} />}
       </div>
       <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
         edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />

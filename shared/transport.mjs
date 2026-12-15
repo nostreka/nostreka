@@ -3,8 +3,8 @@
 const utf8 = new TextEncoder();
 const text = new TextDecoder("utf-8", { fatal: true });
 const random = () => crypto.getRandomValues(new Uint8Array(32));
-const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-const decode = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+export const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+export const decode = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const directChunk = 12 * 1024;
 // WebSocket relays allow 64 KiB frames. Keep 32 outstanding frames below the 2 MiB relay limit.
@@ -20,26 +20,98 @@ async function keys(route, local, remote) {
   return Promise.all([derive(local, remote), derive(remote, local)]);
 }
 
+// Both protocol versions exchange encrypted descriptions and use one reliable
+// ordered data channel. Only the device offers, including after a path failure.
+export function directPath(route, Peer, { signal, receive, up, down }) {
+  const offerer = route.side === "device";
+  let peer, data, attempt, negotiation, retry, disabled, closed, failures = 0;
+  function drop() {
+    clearTimeout(negotiation);
+    clearTimeout(retry);
+    const old = peer;
+    peer = data = attempt = null;
+    void old?.close();
+    if (closed) return;
+    if (old) down();
+    if (offerer && Peer && !disabled) {
+      const ms = Math.min(60000, 4000 * 2 ** Math.min(failures++, 4));
+      retry = setTimeout(negotiate, ms * (0.75 + Math.random() / 2));
+    }
+  }
+  async function negotiate(offer) {
+    if (!Peer || disabled || closed || (offerer ? offer || peer : !offer)) return;
+    if (peer) drop();
+    const id = attempt = offer?.id ?? encode(random());
+    try {
+      const pc = peer = new Peer({ iceServers: route.stun ? [{ urls: route.stun }] : [], iceUseDefaultStunServer: false });
+      negotiation = setTimeout(drop, 15000);
+      const failed = () => { if (pc === peer) drop(); };
+      pc.onconnectionstatechange = () => {
+        if (["closed", "failed", "disconnected"].includes(pc.connectionState)) failed();
+      };
+      const dc = data = pc.createDataChannel("nostreka", { negotiated: true, id: 0 });
+      dc.binaryType = "arraybuffer";
+      dc.onmessage = event => { if (pc === peer) receive(event.data); };
+      dc.onerror = dc.onclose = failed;
+      dc.onopen = () => {
+        if (pc !== peer) return;
+        failures = 0;
+        clearTimeout(negotiation);
+        up();
+      };
+      if (offer) await pc.setRemoteDescription(offer.description);
+      await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer());
+      if (pc.iceGatheringState !== "complete") await new Promise(resolve => {
+        const timer = setTimeout(resolve, 4000);
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === "complete") { clearTimeout(timer); resolve(); }
+        };
+      });
+      if (pc !== peer) return;
+      const { type, sdp } = pc.localDescription;
+      await signal({ id, description: { type, sdp } });
+    } catch { if (id === attempt) drop(); }
+  }
+  return {
+    start: () => negotiate(),
+    drop,
+    close() { closed = true; drop(); },
+    onlyRelay(value) { disabled = !!value; if (disabled) drop(); else void negotiate(); },
+    description(message) {
+      if (!offerer && message.description?.type === "offer") void negotiate(message);
+      else if (offerer && peer && message.id === attempt && message.description?.type === "answer") {
+        const pc = peer;
+        pc.setRemoteDescription(message.description).catch(() => { if (pc === peer) drop(); });
+      }
+    },
+    send(frame) {
+      if (data?.readyState !== "open") return false;
+      try { data.send(frame.buffer); return true; } catch { drop(); return false; }
+    },
+  };
+}
+
 // A grant binds one service on one host to one device. The relay can interrupt
 // a session, but cannot open it, substitute SDP or replay a previous session.
-export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath } = {}) {
+export function connectRoute(route, options = {}) {
+  const { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath, control, offer } = options;
+  if (control && (offer || route.mode !== "legacy")) return control.open(route, options, offer);
+  if (!control && route.mode && route.mode !== "legacy") throw new Error("Missing control channel.");
   const socket = new WebSocket(route.origin.replace(/^http/, "ws") + "/v1/relay");
   socket.binaryType = "arraybuffer";
   const nonce = encode(random());
   const offerer = route.side === "device";
   let encrypt, decrypt, ready = false, closed = false, stream = Promise.resolve(), queue = Promise.resolve();
-  let peer, data, attempt, negotiation, retry, forceRelay = false, sequence = 0, incoming = 0;
+  let sequence = 0, incoming = 0;
+  const rtc = directPath(route, Peer, { signal, receive: raw => receive(raw, true),
+    up: () => setPath("direct"), down: fallback });
   let parts = [], size = 0, path = "relay", last = Date.now();
   const window = new Map(), buffered = new Map();
   const channel = {
     onmessage: null, onclose: null,
     get path() { return path; },
     close: () => close(),
-    relayOnly(value) {
-      forceRelay = !!value;
-      if (forceRelay) dropPeer();
-      else if (ready) void negotiate();
-    },
+    relayOnly(value) { rtc.onlyRelay(value); },
     send(value) {
       const bytes = utf8.encode(JSON.stringify(value));
       if (bytes.length > maxMessage) return Promise.reject(new Error("Message too large."));
@@ -48,14 +120,13 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
         for (let i = 0; i < bytes.length; i += chunk) {
           while (!closed && window.size >= 32) await delay(5);
           if (closed || !ready) throw new Error("Disconnected.");
+          if (sequence === 0xffffffff) throw new Error("Rekey required.");
           const n = ++sequence;
           const frame = await pack(i + chunk >= bytes.length ? 2 : 1, n, bytes.subarray(i, i + chunk));
           if (closed) throw new Error("Disconnected.");
-          const direct = chunk === directChunk && data?.readyState === "open";
+          const direct = chunk === directChunk && rtc.send(frame);
           window.set(n, { frame, direct, at: Date.now() });
-          if (direct) {
-            try { data.send(frame.buffer); } catch { dropPeer(); }
-          } else socket.send(frame);
+          if (!direct) socket.send(frame);
         }
       });
       queue = sent.catch(() => close());
@@ -67,7 +138,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     closed = true;
     clearInterval(check);
     window.clear(); buffered.clear(); parts = [];
-    dropPeer();
+    rtc.close();
     socket.close();
     channel.onclose?.();
     onclose?.(code);
@@ -91,11 +162,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   function setPath(next) {
     if (next !== path) { path = next; onpath?.(path); }
   }
-  function dropPeer() {
-    clearTimeout(negotiation); clearTimeout(retry);
-    const old = peer;
-    peer = data = attempt = null;
-    void old?.close();
+  function fallback() {
     if (closed) return;
     setPath("relay");
     // Retry only already numbered fragments, inside this authenticated session.
@@ -104,56 +171,16 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
       item.direct = false;
       socket.send(item.frame);
     }
-    if (offerer && Peer && !forceRelay) retry = setTimeout(negotiate, 12_000);
   }
-  async function negotiate(offer) {
-    if (!Peer || forceRelay || closed || (offerer ? offer || peer : !offer)) return;
-    if (peer) dropPeer();
-    const id = attempt = offer?.id ?? encode(random());
-    try {
-      const pc = peer = new Peer({ iceServers: route.stun ? [{ urls: route.stun }] : [], iceUseDefaultStunServer: false });
-      negotiation = setTimeout(dropPeer, 15_000);
-      const failed = () => { if (pc === peer) dropPeer(); };
-      pc.onconnectionstatechange = () => {
-        if (["closed", "failed", "disconnected"].includes(pc.connectionState)) failed();
-      };
-      // A negotiated, reliable ordered channel avoids an extra DCEP exchange.
-      const dc = data = pc.createDataChannel("nostreka", { negotiated: true, id: 0 });
-      dc.binaryType = "arraybuffer";
-      dc.onmessage = event => { if (pc === peer) receive(event.data, true); };
-      dc.onerror = dc.onclose = failed;
-      dc.onopen = () => {
-        if (pc !== peer) return;
-        clearTimeout(negotiation);
-        setPath("direct");
-      };
-      // Exchange complete descriptions. The relay stays usable during gathering.
-      if (offer) await pc.setRemoteDescription(offer.description);
-      await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer());
-      if (pc.iceGatheringState !== "complete") await new Promise(resolve => {
-        const timer = setTimeout(resolve, 4000);
-        pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === "complete") { clearTimeout(timer); resolve(); }
-        };
-      });
-      if (pc !== peer) return;
-      const { type, sdp } = pc.localDescription;
-      await signal({ id, description: { type, sdp } });
-    } catch { if (id === attempt) dropPeer(); }
-  }
-  async function control(message) {
+  async function signaling(message) {
     if (message.hello === (offerer ? "host" : "device") && !ready) {
       ready = true;
-      void negotiate();
+      void rtc.start();
       const opening = onopen?.(channel);
       if (!offerer) await opening; // The service binds handlers before its first request.
       else Promise.resolve(opening).catch(() => close());
-    } else if (ready && message.description?.type === "offer" && !offerer) {
-      void negotiate(message);
-    } else if (ready && offerer && peer && message.id === attempt && message.description?.type === "answer") {
-      const pc = peer;
-      pc.setRemoteDescription(message.description).catch(() => { if (pc === peer) dropPeer(); });
-    } else if (message.ping) void signal({ pong: message.ping });
+    } else if (ready && message.description) rtc.description(message);
+    else if (message.ping) void signal({ pong: message.ping });
   }
   async function accept(raw, direct) {
     if (!decrypt) {
@@ -170,15 +197,15 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     if (closed) return;
     if (!direct) last = Date.now();
     const type = frame[0], n = new DataView(frame.buffer).getUint32(1);
-    if (type === 0 && !direct) return control(JSON.parse(text.decode(frame.subarray(5))));
+    if (type === 0 && !direct) return signaling(JSON.parse(text.decode(frame.subarray(5))));
     if (!ready) throw new Error();
-    if (type === 3 && !direct) {
+    if (type === 3) {
       if (n > sequence) throw new Error();
       for (const i of window.keys()) if (i <= n) window.delete(i);
       return;
     }
     if ((type !== 1 && type !== 2) || n > incoming + 32) throw new Error();
-    if (n <= incoming) return;
+    if (n <= incoming) return socket.send(await pack(3, incoming, new Uint8Array()));
     buffered.set(n, frame);
     while (buffered.has(incoming + 1)) {
       const part = buffered.get(++incoming);
@@ -208,7 +235,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     if (!ready) return;
     if (now - last > 10_000) void signal({ ping: now });
     const oldest = window.values().next().value;
-    if (oldest?.direct && now - oldest.at > 2000) dropPeer();
+    if (oldest?.direct && now - oldest.at > 2000) rtc.drop();
   }, 1000);
   return channel;
 }

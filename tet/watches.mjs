@@ -63,8 +63,11 @@ export function createWatches(db, hooks) {
     agreement TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
     knownIds TEXT NOT NULL, evidence TEXT NOT NULL, lastCheckedAt TEXT NOT NULL,
     risk TEXT, helperVersion TEXT, release TEXT, readAt TEXT, scheduled INTEGER NOT NULL DEFAULT 1
-  )`);
-  const get = id => db.prepare('SELECT * FROM tet_watches WHERE id = ?').get(id);
+  );
+  CREATE INDEX IF NOT EXISTS tet_watch_space ON tet_watches(spaceId,status);
+  CREATE INDEX IF NOT EXISTS tet_scheduled ON tet_watches(scheduled) WHERE scheduled = 1`);
+  const sql = db.createTagStore();
+  const get = id => sql.get`SELECT * FROM tet_watches WHERE id = ${id}`;
   const pending = new Map();
 
   // Serialize changes to the same external registration. A slow feed read never blocks cancellation.
@@ -76,9 +79,10 @@ export function createWatches(db, hooks) {
     return task;
   }
 
+  const configured = hooks.configured ?? (() => true);
   async function allowed(source) {
     try {
-      return await hooks.allowed(source) === true;
+      return configured(source.feedId) && await hooks.allowed(source) === true;
     } catch {
       return false;
     }
@@ -90,6 +94,7 @@ export function createWatches(db, hooks) {
       // Complete feeds and existing watches store just the list of stable IDs.
       const previous = Array.isArray(saved) ? { ids: saved } : saved;
       const feed = await hooks.readFeed(source, previous);
+      if (feed.notModified && previous) return null;
       const result = snapshot(source.feedId, feed.rows ?? feed);
       const ids = previous?.ids ?? result.ids;
       const checkpoint = feed.cursor ? { ids, cursor: feed.cursor } : ids;
@@ -119,12 +124,12 @@ export function createWatches(db, hooks) {
       // A stale wake is inert. Restore will retry cleanup.
       return;
     }
-    if (row.status === 'pending') db.prepare('DELETE FROM tet_watches WHERE id = ?').run(id);
-    else db.prepare('UPDATE tet_watches SET scheduled = 0 WHERE id = ?').run(id);
+    if (row.status === 'pending') sql.run`DELETE FROM tet_watches WHERE id = ${id}`;
+    else sql.run`UPDATE tet_watches SET scheduled = 0 WHERE id = ${id}`;
   }
 
   async function activate(row) {
-    db.prepare('UPDATE tet_watches SET scheduled = 1 WHERE id = ?').run(row.id);
+    sql.run`UPDATE tet_watches SET scheduled = 1 WHERE id = ${row.id}`;
     try {
       await schedule(row);
       if (!await allowed(scope(row))) throw failure(404, 'Source unavailable');
@@ -132,8 +137,8 @@ export function createWatches(db, hooks) {
       await removeSchedule(row.id);
       throw failure(503, 'Tet could not register the release check');
     }
-    db.prepare(`UPDATE tet_watches SET status = 'active', risk = NULL, revision = revision + 1
-      WHERE id = ?`).run(row.id);
+    sql.run`UPDATE tet_watches SET status = 'active', risk = NULL, revision = revision + 1
+      WHERE id = ${row.id}`;
     return view(get(row.id));
   }
 
@@ -146,10 +151,10 @@ export function createWatches(db, hooks) {
       if (row && row.status !== 'pending') return view(row);
       const baseline = await read(source);
       if (!await allowed(source)) throw failure(404, 'Source unavailable');
-      db.prepare(`INSERT OR REPLACE INTO tet_watches
+      sql.run`INSERT OR REPLACE INTO tet_watches
         (id, spaceId, ref, feedId, agreement, status, knownIds, evidence, lastCheckedAt)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`).run(id, source.spaceId, JSON.stringify(source.ref),
-        source.feedId, input.agreement, baseline.checkpoint, baseline.evidence, timestamp());
+        VALUES (${id}, ${source.spaceId}, ${JSON.stringify(source.ref)}, ${source.feedId}, ${input.agreement},
+          'pending', ${baseline.checkpoint}, ${baseline.evidence}, ${timestamp()})`;
       return activate(get(id));
     });
   }
@@ -165,15 +170,15 @@ export function createWatches(db, hooks) {
         if (!await allowed(scope(row))) throw failure(404, 'Source unavailable');
         return activate(row);
       }
-      db.prepare(`UPDATE tet_watches SET status = ?, risk = NULL, revision = revision + 1
-        WHERE id = ? AND status IN ('active', 'paused')`).run(status, id);
+      sql.run`UPDATE tet_watches SET status = ${status}, risk = NULL, revision = revision + 1
+        WHERE id = ${id} AND status IN ('active', 'paused')`;
       await removeSchedule(id);
       return view(get(id));
     });
   }
 
   async function restore() {
-    const rows = db.prepare('SELECT id FROM tet_watches WHERE scheduled = 1').all();
+    const rows = sql.all`SELECT id FROM tet_watches WHERE scheduled = 1`;
     for (const { id } of rows) {
       await change(id, async () => {
         const row = get(id);
@@ -182,8 +187,8 @@ export function createWatches(db, hooks) {
         try {
           await schedule(row, true);
         } catch {
-          db.prepare(`UPDATE tet_watches SET risk = ? WHERE id = ? AND status = 'active'`)
-            .run('Tet could not restore the release schedule. A reminder may be delayed.', id);
+          sql.run`UPDATE tet_watches SET risk = 'Tet could not restore the release schedule. A reminder may be delayed.'
+            WHERE id = ${id} AND status = 'active'`;
         }
       });
     }
@@ -201,53 +206,79 @@ export function createWatches(db, hooks) {
       feed = await read(source, row);
     } catch {
       if (!stillActive()) return skipped;
-      db.prepare('UPDATE tet_watches SET risk = ?, lastCheckedAt = ? WHERE id = ?').run(unavailable, timestamp(), id);
+      if (row.risk === unavailable) return skipped;
+      sql.run`UPDATE tet_watches SET risk = ${unavailable}, lastCheckedAt = ${timestamp()}, revision = revision + 1
+        WHERE id = ${id}`;
       return { result: 'unknown' };
     }
     if (!await allowed(source) || !stillActive()) return skipped;
+    if (!feed) {
+      if (!row.risk) {
+        sql.run`UPDATE tet_watches SET lastCheckedAt = ${timestamp()} WHERE id = ${id} AND status = 'active' AND revision = ${row.revision}`;
+        return { result: 'unchanged' };
+      }
+      sql.run`UPDATE tet_watches SET risk = NULL, lastCheckedAt = ${timestamp()}, revision = revision + 1 WHERE id = ${id}`;
+      return { result: 'recovered' };
+    }
     const input = { knownIds: feed.knownIds, releaseIds: feed.ids };
     const match = await compare(row.spaceId, input, async () => await allowed(source) && stillActive());
     if (!await allowed(source) || !stillActive()) return skipped;
     const release = feed.releases.find(item => item.id === match.id);
     const quiet = release && isQuietTime(hooks.quietHours, now());
     const delivered = release && !quiet;
-    const updated = db.prepare(`UPDATE tet_watches SET lastCheckedAt = ?, risk = NULL, evidence = ?,
-      helperVersion = ?, status = ?, release = ?, knownIds = ?, revision = revision + 1
-      WHERE id = ? AND status = 'active' AND revision = ?`).run(timestamp(), feed.evidence, match.helperVersion,
-      delivered ? 'delivered' : 'active', delivered ? JSON.stringify(release) : null,
-      match.result === 'unchanged' ? feed.checkpoint : row.knownIds, id, row.revision);
+    const checkpoint = match.result === 'unchanged' ? feed.checkpoint : row.knownIds;
+    if (!delivered && !row.risk && row.evidence === feed.evidence && row.knownIds === checkpoint &&
+        row.helperVersion === match.helperVersion) {
+      sql.run`UPDATE tet_watches SET lastCheckedAt = ${timestamp()} WHERE id = ${id} AND status = 'active' AND revision = ${row.revision}`;
+      return { result: quiet ? 'quiet' : match.result };
+    }
+    const updated = sql.run`UPDATE tet_watches SET lastCheckedAt = ${timestamp()}, risk = NULL, evidence = ${feed.evidence},
+      helperVersion = ${match.helperVersion}, status = ${delivered ? 'delivered' : 'active'},
+      release = ${delivered ? JSON.stringify(release) : null}, knownIds = ${checkpoint}, revision = revision + 1
+      WHERE id = ${id} AND status = 'active' AND revision = ${row.revision}`;
     if (!updated.changes) return skipped;
-    if (!delivered) return { result: quiet ? 'quiet' : match.result };
+    if (!delivered) return { result: row.risk ? 'recovered' : quiet ? 'quiet' : match.result };
     await change(id, () => removeSchedule(id));
     return { result: 'delivered' };
   }
 
-  async function visible(spaceId, inbox) {
-    const rows = db.prepare(`SELECT * FROM tet_watches WHERE spaceId = ? AND status != 'pending'
-      ORDER BY rowid`).all(spaceId);
-    const result = [];
-    for (const row of rows) {
-      if (inbox && !row.release) continue;
-      if (!await allowed(scope(row))) continue;
-      result.push(inbox ? {
-        id: row.id, watchId: row.id, spaceId, ref: JSON.parse(row.ref), agreement: row.agreement,
-        release: JSON.parse(row.release), createdAt: row.lastCheckedAt, readAt: row.readAt,
-      } : view(row));
+  async function panel(spaceId = 'personal') {
+    const rows = sql.all`SELECT * FROM tet_watches WHERE spaceId = ${spaceId} AND status != 'pending'
+      ORDER BY rowid`;
+    const access = new Map();
+    const watches = [], notifications = [];
+    for (let i = 0; i < rows.length; i += 8) {
+      const batch = rows.slice(i, i + 8);
+      const visible = await Promise.all(batch.map(row => {
+        if (!configured(row.feedId)) return false;
+        // The serialized ref includes the source namespace as well as environment, thread and message.
+        if (!access.has(row.ref)) access.set(row.ref, allowed(scope(row)));
+        return access.get(row.ref);
+      }));
+      for (const [index, row] of batch.entries()) {
+        if (!visible[index]) continue;
+        const watch = view(row);
+        watches.push(watch);
+        if (row.release) notifications.push({
+          id: row.id, watchId: row.id, spaceId, ref: watch.ref, agreement: row.agreement,
+          release: JSON.parse(row.release), createdAt: row.lastCheckedAt, readAt: row.readAt,
+        });
+      }
     }
-    return result;
+    return { watches, notifications };
   }
 
   async function readNotification(id, spaceId = 'personal') {
     const row = get(id);
     if (!row?.release || row.spaceId !== spaceId || !await allowed(scope(row))) return false;
-    db.prepare('UPDATE tet_watches SET readAt = COALESCE(readAt, ?) WHERE id = ?').run(timestamp(), id);
+    sql.run`UPDATE tet_watches SET readAt = COALESCE(readAt, ${timestamp()}) WHERE id = ${id}`;
     return true;
   }
 
   return {
     create, restore, check, helpers, readNotification,
-    list: (spaceId = 'personal') => visible(spaceId, false),
-    notifications: (spaceId = 'personal') => visible(spaceId, true),
+    panel,
+    list: async spaceId => (await panel(spaceId)).watches,
     pause: (id, spaceId) => manage(id, 'paused', spaceId),
     resume: (id, spaceId) => manage(id, 'active', spaceId),
     cancel: (id, spaceId) => manage(id, 'cancelled', spaceId),

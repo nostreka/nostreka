@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { webSecret } from "../shared/transport.mjs";
 import { spawn } from "node:child_process";
-import { mkdirSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -32,6 +32,25 @@ function removeBinding(file, previous) {
   unlinkSync(file);
 }
 
+// Pin upgraded v1 bindings under the same lock as unpair. Another process
+// may have installed a different key while we were waiting for the server.
+export function pinBinding(file, saved, client) {
+  if (!file || saved.credentials.instance || !client.credentials().instance) return;
+  using lock = new DatabaseSync(file + ".pair.lock", { timeout: 1000 });
+  lock.exec("BEGIN EXCLUSIVE");
+  const current = binding(file);
+  const credentials = client.credentials();
+  if (current?.credentials.publicKey !== credentials.publicKey) throw new Error("Binding changed.");
+  if (!current.credentials.instance) {
+    const temp = file + "." + randomUUID();
+    writeFileSync(temp, JSON.stringify({ ...current, credentials }), { mode: 0o600, flag: "wx", flush: true });
+    try { renameSync(temp, file); } catch (error) { unlinkSync(temp); throw error; }
+  } else if (current.credentials.instance !== credentials.instance || current.credentials.salt !== credentials.salt) {
+    throw new Error("Connect installation changed.");
+  }
+  saved.credentials = credentials;
+}
+
 export async function grants(saved, client, signal) {
   const status = await client.status(signal);
   if (status.status !== "connected") return { pending: [], list: [] };
@@ -41,24 +60,30 @@ export async function grants(saved, client, signal) {
   }
   const pending = status.routes.filter(r => r.host === client.id && r.pending);
   const list = await client.routes(status);
-  if (!status.webSessions) return { pending, list };
+  if (!status.webSessions) return { pending, list, status, self };
   // Only a manager-authenticated web grant can back a tab. An operator,
   // native client or tools grant is never enough, even on the same account.
   const serving = list.filter(r => !r.web);
   if (status.webSessions.length) {
     const key = await crypto.subtle.importKey("pkcs8", Buffer.from(saved.credentials.privateKey, "base64url"),
       { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
-    for (const { id, source, service, publicKey, device, token, expires } of status.webSessions) {
-      if (!list.some(r => r.web && r.side === "host" && r.id === source && r.service === service) ||
+    for (const { id, source, service, publicKey, device, token, expires, login } of status.webSessions) {
+      const grant = list.find(r => r.web && r.side === "host" && r.id === source && r.service === service);
+      if (!grant ||
           !["host", "tet"].includes(service) || !Number.isSafeInteger(expires) || expires <= Date.now() ||
           expires > Date.now() + 310_000 || createHash("sha256").update(publicKey).digest("base64url") !== device) continue;
       const route = { id, host: client.id, device, service, token, expires, web: true,
         origin: client.origin, stun: status.stun, side: "host" };
+      // A reopened tab has a different ECDH key. Receipts stay bound to the
+      // verified login and manager-approved grant, independently of that key.
+      if (typeof login === "string" && /^[\w-]{43}$/.test(login)) {
+        route.scope = createHmac("sha256", grant.secret).update("nostreka/web/2/" + login).digest("base64url");
+      }
       route.secret = await webSecret(key, publicKey, route);
       serving.push(route);
     }
   }
-  return { pending, list: serving };
+  return { pending, list: serving, status, self };
 }
 
 function listen(home, external) {
@@ -114,7 +139,7 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     if (previous) removeBinding(file, previous);
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-    if (!owner && !managed) listen(home, external);
+    if (hostOnly && !managed) listen(home, external);
   }
   return { client, save };
 }

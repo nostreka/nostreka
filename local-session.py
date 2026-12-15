@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Start a personal Seszat host and attach local clients to it and Tet."""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
@@ -266,17 +266,25 @@ class LocalHost:
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
         ))
 
-    def revoke(self, session_id, *, pairing=False):
+    @contextmanager
+    def revoker(self):
         # The Seszat revoke CLI trusts the recorded port. Use the same verified TCP
         # connection for the request instead. The browser never sees this authority.
         with closing(self.connect()) as connection:
             verify(connection, self.secret)
             admin = self.issue("--scope", "access:write", "--ttl", "10s")
-            path, field = ("pairing-links", "id") if pairing else ("clients", "sessionId")
-            request(connection, f"/api/auth/{path}/revoke",
-                    body=json.dumps({field: session_id}),
-                    headers={"Content-Type": "application/json",
-                             "Authorization": "Bearer " + admin["token"]})
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer " + admin["token"]}
+
+            def revoke(session_id, *, pairing=False):
+                path, field = ("pairing-links", "id") if pairing else ("clients", "sessionId")
+                request(connection, f"/api/auth/{path}/revoke",
+                        body=json.dumps({field: session_id}), headers=headers)
+
+            yield revoke
+
+    def revoke(self, session_id, *, pairing=False):
+        with self.revoker() as revoke:
+            revoke(session_id, pairing=pairing)
 
     def pairing(self, host, command):
         """One short-lived pairing key per approval. Only a public label is retained."""
@@ -320,16 +328,20 @@ class LocalHost:
         # A dead monitor (or a dead server during revoke) leaves only a session ID.
         # Live monitors keep their own file locked, including during normal revoke.
         self.clients.mkdir(exist_ok=True)
-        for path in self.clients.iterdir():
-            try:
-                with path.open() as client:
-                    # After a server restart all previous clients are disconnected.
-                    if self.process is None:
-                        fcntl.flock(client, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    self.revoke(path.name)
-                    path.unlink(missing_ok=True)
-            except (FileNotFoundError, BlockingIOError):
-                continue
+        with ExitStack() as sweep:
+            revoke = None
+            for path in self.clients.iterdir():
+                try:
+                    with path.open() as client:
+                        # After a server restart all previous clients are disconnected.
+                        if self.process is None:
+                            fcntl.flock(client, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if revoke is None:
+                            revoke = sweep.enter_context(self.revoker())
+                        revoke(path.name)
+                        path.unlink(missing_ok=True)
+                except (FileNotFoundError, BlockingIOError):
+                    continue
 
     def check_tet_grant(self, config):
         # Only send a bearer on the connection that answered the readiness challenge.
@@ -359,7 +371,7 @@ class LocalHost:
                             select.select(watched, [], [], 0)[0]):
                         raise RuntimeError("Local session unavailable")
                     # Only the native browser can host agent tabs.
-                    frame = {**host, "access": session["token"], "tet": tet}
+                    frame = {**host, "access": session["token"], "expiresAt": session["expiresAt"], "tet": tet}
                     if native:
                         frame["browserProof"] = hmac.new(
                             self.secret.encode(), ("browser:" + session["sessionId"]).encode(),
@@ -369,10 +381,11 @@ class LocalHost:
                     pipe.flush()
                     # EOF makes the browser request a fresh frame after either service
                     # exits or before its own bearer expires.
-                    watched.append(sys.stdin)
+                    watched.extend([sys.stdin, self.wakeup])
                     renew_at = expires(session) - 30
                     while not stopping and time.time() < renew_at:
-                        if select.select(watched, [], [], 0.5)[0]:
+                        timeout = max(0, min(renew_at - time.time(), 3600))
+                        if select.select(watched, [], [], timeout)[0]:
                             break
             finally:
                 if not select.select([pidfd], [], [], 0)[0]:
@@ -515,7 +528,8 @@ class LocalTet:
                 deadline = expires(config)
                 with process_exit(child.pid) as child_fd:
                     while not stopping and time.time() < deadline:
-                        if select.select([host_fd, child_fd], [], [], 1)[0]:
+                        timeout = max(0, min(deadline - time.time(), 3600))
+                        if select.select([host_fd, child_fd, self.service.wakeup], [], [], timeout)[0]:
                             return
             finally:
                 terminate(child)
@@ -552,17 +566,18 @@ def serve(service, host, lock, pidfd, host_only):
             retry = 0
         while not stopping:
             if service.managed and time.monotonic() >= retry:
-                if tet:
-                    tet.start_if_idle()
+                started = tet and tet.start_if_idle()
                 # Pairing can finish after startup. The listener also takes its
                 # own lock so a pre-existing operator cannot be duplicated.
-                if not service.tet_only and (listener is None or listener.poll() is not None) and binding.is_file():
+                if (external or service.host_only) and (listener is None or listener.poll() is not None) and binding.is_file():
                     listener = subprocess.Popen(
                         [root / "node", root / "connect/listener.mjs", operator,
                          *(["--seszat"] if external else [])], stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                retry = time.monotonic() + 5
-            if select.select([pidfd], [], [], 0.5)[0]:
+                    started = True
+                retry = time.monotonic() + (5 if started else 15)
+            timeout = max(0, retry - time.monotonic()) if service.managed else None
+            if pidfd in select.select([pidfd, service.wakeup], [], [], timeout)[0]:
                 sys.exit(service.process.wait())
     finally:
         terminate(listener)
@@ -571,6 +586,20 @@ def serve(service, host, lock, pidfd, host_only):
 
 
 def main(managed=None, config_path=None):
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as wakeup, os.fdopen(writer, "wb") as notify:
+        os.set_blocking(reader, False)
+        os.set_blocking(writer, False)
+        previous = signal.set_wakeup_fd(notify.fileno())
+        try:
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(sig, stop)
+            return run(wakeup, managed, config_path)
+        finally:
+            signal.set_wakeup_fd(previous)
+
+
+def run(wakeup, managed, config_path):
     args = sys.argv[1:]
     mode = args.pop(0) if args and args[0] in ("--headless", "--attach", "--pairing", "--tet") else None
     headless = mode == "--headless"
@@ -610,8 +639,6 @@ def main(managed=None, config_path=None):
     os.environ["SESZAT_HOME"] = str(home)
     if managed and "SESZAT_PUBLIC_ORIGIN" in managed["env"]:
         os.environ["SESZAT_PUBLIC_ORIGIN"] = managed["env"]["SESZAT_PUBLIC_ORIGIN"]
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, stop)
     if not attach_only:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = home.stat()
@@ -622,6 +649,7 @@ def main(managed=None, config_path=None):
     private(home / "userdata", stat.S_ISDIR)
     service = LocalHost(home, binary, project)
     service.managed = managed
+    service.wakeup = wakeup
     if mode == "--tet":
         state = json.loads(service.state.read_text())
         service.pid, service.port, service.secret = state["pid"], state["port"], state["secret"]

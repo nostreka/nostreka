@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. The 0.1a3 release includes the Seszat 1.2.5 engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. The 0.1a4 release includes the Seszat 1.2.5 engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -8,7 +8,7 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.3](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.3). Verify the archive against the release checksum before extracting it. The same package works with or without the browser.
+Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.4](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.4). Verify the archive against the release checksum before extracting it. The same package works with or without the browser.
 
 For a background service, extract it, enter `nostreka-ai/` and run:
 
@@ -283,7 +283,7 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-For the integrated portal, use [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) with the web client and operators from Nostreka AI 0.1a3. On the Connect server, point `CONNECT_AI_DIR` at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Update the operator on each work host and Tet home to support Connect API 2. Connect 0.1.0 cannot restore drafts after a tab wakes up.
+For the integrated portal, use [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) with the web client and operators from Nostreka AI 0.1a4. On the Connect server, point `CONNECT_AI_DIR` at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Update the operator on each work host and Tet home to support Connect API 2. Connect 0.1.0 cannot restore drafts after a tab wakes up.
 
 Set up [Web access](connect/README.md#open-a-personal-host-on-the-web) once for your account. Grant **Tet** for the assistant and **Conversations and agents** on each computer whose threads you want to open. Existing web approvals apply to every browser signed in to that account. Review them before upgrading.
 

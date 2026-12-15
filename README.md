@@ -10,14 +10,14 @@
   <a href="LICENSE">MPL 2.0</a>
 </p>
 
-Nostreka puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
+[Nostreka](https://nostreka.com/) puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
 
-## Nostreka 0.1a3
+## Nostreka 0.1a4
 
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
-- [Browser · v0.1.0-alpha.3](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.3) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.3](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.3) includes [Seszat](https://github.com/nostreka/seszat) 1.2.5, Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- [Browser · v0.1.0-alpha.4](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.4) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
+- [Nostreka AI · ai-v0.1.0-alpha.4](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.4) includes [Seszat](https://github.com/nostreka/seszat) 1.2.5, Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
 
 Each release includes a [matching source archive](BUILDING.md#distribution) and `SHA256SUMS`. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
 

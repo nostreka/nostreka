@@ -213,6 +213,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;
+      if (error.message === "No application Codex instance is available. Enable one with a clean Codex home and an eligible model.") {
+        fail(503, "Tet needs an available application Codex instance. Check its profile and model access. Your draft is still here.");
+      }
       fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
     }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;

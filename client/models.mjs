@@ -87,7 +87,7 @@ function select(host, { projectId, runtimeMode, preferred, inherited, choice, cr
   });
   // A second instance can offer the same model through a different account.
   // Count configured providers before filtering out failed or offline routes.
-  const enabled = host.config.providers.filter(p => p.enabled && p.installed);
+  const enabled = host.config.providers.filter(p => !p.applicationOnly && p.enabled && p.installed);
   const initial = creating ? preferred : inherited;
   const selectedIndex = initial ? rows.findIndex(row => matches(row, initial)) :
     creating && enabled.length === 1 ? rows.findIndex(row => row.preferred) : -1;

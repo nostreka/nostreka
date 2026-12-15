@@ -5,6 +5,7 @@ import { WS_METHODS } from "@seszat/contracts";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { findFile, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { connectHome, followContact } from "./home.mjs";
+import { allowedModes, childRequests, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
@@ -204,10 +205,11 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     const archive = v.originRef?.source === "chatgpt";
-    const { modelSelection, ...live } = v.live;
+    const { modelSelection, activeModel, ...live } = v.live;
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
-      ...live, ...v.panel, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
+      ...live, ...v.panel, inspectable: direct(v) && !!v.stream && !live.modelLocked,
+      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
       notifications: v.panel.notifications?.filter(visible),
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
@@ -224,6 +226,10 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !catalog.contactOnly && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
+        if (message.queuedRunId && direct(v) && host?.config) {
+          const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
+          return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
+        }
         const ref = message.agentRef;
         if (!ref) return message;
         if (!readable(ref)) return { ...message, agentRef: undefined };
@@ -630,7 +636,6 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       v.pending = null;
       if (!work) {
         v.ref = ref;
-        v.choice = null;
         subscribe(v);
       }
       push(v);
@@ -649,7 +654,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     const queue = input.queue === true;
     if (queue && (steering || asking || !v.ref)) fail(409, "Cannot queue this message.");
     function checkTarget() {
-      if (steering && (asking || !v.ref || !targetRunId || v.live.steerRunId !== targetRunId)) {
+      if (steering && (asking || !v.ref || !targetRunId || view.queueNext || v.live.steerRunId !== targetRunId)) {
         fail(409, "This run ended. Your draft is still here.");
       }
     }
@@ -742,7 +747,6 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       if (spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.pending = null;
-      v.choice = null;
       subscribe(v);
       scheduleRefresh();
     } finally {
@@ -753,6 +757,63 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         push(v);
       }
     }
+  }
+
+  async function respond(v, params, cancel) {
+    const { requestId, threadId, answers, decision, feedback, files = [], questionIds = [], dismiss } = params;
+    const space = currentSpace(v);
+    const signal = AbortSignal.any([v.cancel.signal, access.signal, ...(cancel ? [cancel] : [])]);
+    const host = v.contactOnly ? null : online(hosts, v.environmentId);
+    const generation = host?.generation;
+    const child = params.parentThreadId !== undefined;
+    const parent = child ? params.parentThreadId : threadId;
+    function check() {
+      signal.throwIfAborted();
+      ensure(v);
+      if (!threadId || !parent || v.ref?.threadId !== parent || currentSpace(v) !== space || readOnly(v) ||
+          (child && (!direct(v) || !host || v.live.archived || v.live.modelLocked || !v.stream)) ||
+          (v.contactOnly ? !catalog?.tetQuestions || v.contactOffline || homeOffline :
+            host !== online(hosts, v.environmentId) || host.generation !== generation || !host.threads.has(parent)))
+        fail(409, "This conversation changed.");
+    }
+    async function pending() {
+      check();
+      const requests = child ? await childRequests(host, parent, threadId) : v.live.requests;
+      check();
+      const row = requests.find(r => r.id === requestId);
+      if (!row) fail(409, "This request changed.");
+      return row;
+    }
+    const row = await pending();
+    if (!Array.isArray(files) || !Array.isArray(questionIds) || files.length !== questionIds.length ||
+        files.length > 100) fail(400, "Invalid attachments.");
+    if (row.kind === "approval") {
+      if (!host || dismiss || files.length || !row.options.some(o => o.decision === decision))
+        fail(409, "This approval changed.");
+      await host.client.threads.respondToRequest(threadId, { requestId, decision, feedback });
+      return;
+    }
+    if (decision || row.kind !== "question" || (dismiss && (!row.dismissible || files.length || answers)) ||
+        questionIds.some(id => !row.questions.some(q => q.id === id)))
+      fail(409, "This question changed.");
+    // File objects supplied by a view are never grants to read paths on this machine.
+    const uploads = await Promise.all(files.map(({ name, mime, base64, size, stream }) =>
+      pickedFile({ name, mime, base64, size, stream })));
+    check();
+    if (v.contactOnly) {
+      return library("respondTet", space, { targetThreadId: threadId, requestId, answers,
+        questionIds, files: uploads, dismiss }, signal);
+    }
+    if (dismiss) {
+      await host.client.threads.dismissUserInput(threadId, requestId);
+      return;
+    }
+    const attachments = await outgoing(uploads, host, signal);
+    const attachmentsByQuestionId = Object.groupBy(attachments, (_, i) => questionIds[i]);
+    if (uploads.length) await pending();
+    else check();
+    await host.client.threads.respondToRequest(threadId, { requestId, answers, feedback,
+      ...(attachments.length && { attachmentsByQuestionId }) });
   }
 
   async function call(id, method, params = {}, transfer) {
@@ -789,6 +850,34 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         const result = await pickedFile(params.file);
         ensure(v);
         return result;
+      }
+      case "inspectThread": case "changePermissions": {
+        const { threadId, childId, mode } = params;
+        const host = online(hosts, v.environmentId);
+        const { generation } = host;
+        const accessSignal = AbortSignal.any([signal, access.signal]);
+        const stream = v.stream;
+        const writable = () => !readOnly(v) && !v.live.archived && !v.live.error;
+        function current() {
+          accessSignal.throwIfAborted();
+          ensure(v);
+          const projection = stream?.projection();
+          if (!direct(v) || !projection || v.stream !== stream || threadId !== v.ref?.threadId ||
+              v.live.modelLocked || projection.thread.id !== threadId || host.generation !== generation ||
+              host.client.threads !== thread() || host.threads.get(threadId).nested) fail(409, "Conversation changed.");
+          return projection;
+        }
+        const projection = current();
+        if (method === "inspectThread") {
+          const panel = await inspect(host, projection, childId, writable(), accessSignal);
+          current();
+          return panel;
+        }
+        if (!writable() || !(await allowedModes(host, projection.thread, accessSignal)).includes(mode) ||
+            current().thread.runtimeMode !== params.previous || !writable() ||
+            (mode === "full-access" && params.confirm !== true)) fail(409, "Permission mode unavailable.");
+        await thread().setRuntimeMode(threadId, mode);
+        return;
       }
       case "workDetail": {
         const stream = v.stream;
@@ -843,14 +932,18 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
           choice = modeChoice(choiceFor(v, host).view, mode);
           if (!choice) fail(409, "This mode is unavailable.");
         } else if (id !== "") {
-          const options = v.choice && v.choice.id === id ? v.choice.options.filter(o => o.id !== option?.id) : [];
-          if (option) options.push({ id: option.id, value: option.value });
-          choice = { id, options };
+          const options = params.options ?? (v.choice?.id === id ? v.choice.options : []);
+          if (!Array.isArray(options) || options.length > 100 || options.some(o => typeof o?.id !== "string"))
+            fail(400, "Invalid model options.");
+          const changes = option ? [...options.filter(o => o.id !== option.id), option] : options;
+          choice = { id, options: changes.map(({ id, value }) => ({ id, value })) };
         }
-        if (choice && !choiceFor(v, host, choice).view.currentModel?.available) {
+        const { view } = choiceFor(v, host, choice);
+        if (choice && !view.currentModel?.available) {
           push(v);
           fail(409, "This model or option is unavailable.");
         }
+        if (params.preview) return { choice, currentModel: view.currentModel };
         v.choice = choice;
         push(v);
         return choice;
@@ -870,12 +963,23 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         }
         return;
       }
-      case "cancelQueued": {
+      case "editQueued": case "cancelQueued": {
         const { targetRunId, messageId } = params;
         const message = v.live.messages.find(row => row.id === messageId);
         if (!v.ref || readOnly(v) || v.live.archived || !targetRunId ||
             message?.queuedRunId !== targetRunId || !same(message.ref, v.ref))
           fail(409, "This message is no longer queued.");
+        if (method === "editQueued") {
+          const { text } = params;
+          const original = v.stream?.projection()?.messages.find(row => row.id === messageId && row.threadId === v.ref.threadId);
+          if (!direct(v) || !original || typeof text !== "string" || !text.trim() || text.length > 120000 ||
+              params.original !== message.text || !original.text.startsWith(message.text))
+            fail(409, "This message changed. Review the queue.");
+          // Keep the host's context links, model selection and attachments on this run.
+          await thread().dispatch({ type: "queued-run.edit", commandId: randomUUID(), threadId: v.ref.threadId,
+            runId: targetRunId, text: text + original.text.slice(message.text.length) });
+          return;
+        }
         if (v.contactOnly) return action("cancelQueuedTet", { targetRunId, messageId });
         await thread().cancelQueuedRun(v.ref.threadId, targetRunId);
         return;
@@ -888,14 +992,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         }
         await thread().stop(v.ref.threadId);
         return;
-      case "respond": {
-        const { requestId, decision, answers, feedback } = params;
-        const request = v.live.requests.find(row => row.id === requestId);
-        if (!request || (request.kind === "approval" &&
-            !request.options.some(option => option.decision === decision))) fail(409, "This request changed.");
-        await thread().respondToRequest(v.ref.threadId, { requestId, decision, answers, feedback });
-        return;
-      }
+      case "respond": return respond(v, params, transfer?.signal);
       case "react": {
         const row = v.live.messages.find(m => m.id === params.ref?.messageId && same(m.ref, params.ref));
         return react(v, row, params.reaction);

@@ -7,21 +7,22 @@ import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { preserveReadingPosition } from "../t3/preserveReadingPosition";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
-import { pendingRequest } from "./requests.js";
+import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { Record, Tool } from "./controls.jsx";
 import { Message } from "./messages.jsx";
 import { ReplySelection } from "./replies.jsx";
-import { TurnDivider, WorkLog, Workspace } from "./work.jsx";
-import { Composer } from "./composer.jsx";
+import { Panel } from "./panel.jsx";
+import { TurnDivider, WorkLog } from "./work.jsx";
+import { Composer, Queue } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
   const webThread = !tet && state.platform === "web";
@@ -60,13 +61,15 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
       </div>
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
+      {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
       {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
           <MessageSquare /><span>{chat}</span></button>
         <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
           <SquareTerminal /><span>Pro</span></button>
       </div>}
-      {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
+      {togglePanel && <Tool className="toggle-panel" label={t("Subagents and workspace", "Subagenci i obszar roboczy")}
+        icon={PanelRight} aria-pressed={panel} action={togglePanel} />}
     </>}
     {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
       label={pinned ? t("Return to small panel", "Wróć do małego panelu") : t("Pin beside page", "Przypnij obok strony")} action={() => request("pin", { pinned: !pinned })} />}
@@ -75,7 +78,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus }) {
   </header>;
 }
 
-function Status({ state, details, isDocument, showRequest, focus }) {
+function Status({ state, isDocument, focus }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
   const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
@@ -85,13 +88,11 @@ function Status({ state, details, isDocument, showRequest, focus }) {
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
-        requests.length ? showRequest && <button className="reply-prompt" onClick={showRequest}><MessageSquare />
-          {requests[0].kind === "approval" ? t("Go to request", "Przejdź do prośby") : t("Go to question", "Przejdź do pytania")}
-          </button> :
+        requests.length ? null :
           running ? <p className="working">{label}</p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
-                state.modelOptions?.length ? t("Choose a model in Pro.", "Wybierz model w widoku Pro.") :
+                state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
                 t("No models available here.", "Brak dostępnych modeli w tym wątku.")}{" "}
               {(model || !state.modelOptions?.length) &&
                 <button className="accent" onClick={e => run(e.currentTarget, () => providers(state, focus))}>{connectProvider}</button>}
@@ -104,24 +105,12 @@ function rowKey(item) {
   return ref ? JSON.stringify([ref.source, ref.environmentId, ref.threadId, item.id]) : item.id;
 }
 
-const wide = matchMedia("(min-width: 1031px)");
-
 function Conversation({ ref, state }) {
   const container = useRef(null);
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const scroll = useRef(null);
   const composer = useRef(null);
   const focusComposer = () => composer.current?.focus();
-  const pending = useRef(null);
-  const [requestVisible, setRequestVisible] = useState(false);
-  useLayoutEffect(() => {
-    if (!requests.length) return;
-    // A question can be taller than the space above the mobile keyboard.
-    const observer = new IntersectionObserver(([entry]) => setRequestVisible(entry.isIntersecting),
-      { root: scroll.current });
-    observer.observe(pending.current);
-    return () => observer.disconnect();
-  }, [requests.length]);
   const previous = useRef();
   const following = useRef(true);
   const observedEnd = useRef(0);
@@ -140,18 +129,37 @@ function Conversation({ ref, state }) {
   const canDetail = !tet && !isDocument && (!readOnly || (!recordKind && !messages[0]?.historical));
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
-  const [wideScreen, setWideScreen] = useState(wide.matches);
-  useLayoutEffect(() => {
-    const resize = () => setWideScreen(wide.matches);
-    wide.addEventListener("change", resize);
-    return () => wide.removeEventListener("change", resize);
+  const [wide, setWide] = useState(false);
+  const [panel, setPanel] = useState();
+  const [full, setFull] = useState(false);
+  const canInspect = showWork && state.inspectable;
+  const panelOpen = canInspect && (panel ?? wide);
+  const panelRef = useRef(null);
+  const openTeam = useCallback(() => {
+    setPanel(true);
+    requestAnimationFrame(() => panelRef.current?.roster());
   }, []);
-  const history = withAnswerLabels(messages);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 830));
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, []);
+  const queue = state.inspectable && !state.archived && !state.readOnly ? messages.filter(m => m.queuedRunId) : [];
+  const remaining = [];
+  const events = new Map();
+  for (const n of state.notifications ?? []) {
+    if (n.readAt) continue;
+    if (tet && n.eventId && messages.some(m => m.eventId === n.eventId)) events.set(n.eventId, n.id);
+    else remaining.push(n);
+  }
+  const history = withAnswerLabels(events.size ? messages.map(m =>
+    events.has(m.eventId) ? { ...m, notificationId: events.get(m.eventId) } : m) : messages);
   const reading = state.mode === "thread" && !state.loading && !offline && !state.error && state.reading;
   const resume = visible && entering.current && following.current && !state.focusId && !focused.current &&
     !requests.length && reading;
   const focusId = state.focusId ?? (resume && !resume.earlier ? resume.first : undefined);
-  const allRows = showWork ? withWorkLog(history, state.workLog) : history;
+  const combined = showWork ? withWorkLog(history, state.workLog) : history;
+  const allRows = queue.length ? combined.filter(m => !m.queuedRunId) : combined;
   const [lastFocus, setLastFocus] = useState();
   if (lastFocus !== focusId) {
     setLastFocus(focusId);
@@ -159,7 +167,7 @@ function Conversation({ ref, state }) {
     if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
   }
   const rows = foldWork(allRows, open);
-  const updates = libraryAvailable && !!(state.jobs?.length || state.notifications?.length);
+  const updates = libraryAvailable && !!(state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
     threadId: state.threadId, spaceName: currentSpace(state)?.name };
@@ -168,6 +176,15 @@ function Conversation({ ref, state }) {
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
   const preview = !!selected && !!selection.shown;
+  const overlay = panelOpen && !preview && (full || !wide);
+  useLayoutEffect(() => {
+    if (overlay) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
+  }, [overlay]);
+  function closePanel() {
+    setPanel(false);
+    setFull(false);
+    requestAnimationFrame(() => container.current?.querySelector(".toggle-panel")?.focus());
+  }
   const previewOrigin = useRef(null);
   function showPreview(key, marker, marking = false) {
     previewOrigin.current ??= document.activeElement;
@@ -229,13 +246,6 @@ function Conversation({ ref, state }) {
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
     scrolled();
   }
-  function showRequest() {
-    if (preview) flushSync(hidePreview);
-    pending.current.scrollIntoView({ block: "start" });
-    const field = pending.current.querySelector("input:enabled,textarea:enabled,button:enabled");
-    field?.focus({ preventScroll: true });
-    field?.scrollIntoView({ block: "nearest" });
-  }
   const toggle = useCallback(id => {
     flushSync(() => setOpen(current => {
       const next = new Set(current);
@@ -244,16 +254,6 @@ function Conversation({ ref, state }) {
     }));
     scrolled();
   }, []);
-  function showChange(group, entry) {
-    const next = new Set(open).add(entry.id);
-    if (group.fold) next.add(group.fold.id);
-    flushSync(() => setOpen(next));
-    const node = [...scroll.current.querySelectorAll("[data-step]")].find(el => el.dataset.step === entry.id);
-    node?.scrollIntoView({ block: "center" });
-    node?.focus({ preventScroll: true });
-    scrolled();
-  }
-
   useLayoutEffect(() => {
     // A mobile keyboard can cover the layout viewport even when using dvh.
     const viewport = window.visualViewport;
@@ -306,7 +306,7 @@ function Conversation({ ref, state }) {
   }, [resume?.earlier]);
 
   useLayoutEffect(() => {
-    if (!reading?.at || !visible || !latest || preview || resume?.earlier || focused.current) return;
+    if (!reading?.at || !visible || !latest || preview || overlay || resume?.earlier || focused.current) return;
     const frame = requestAnimationFrame(() => {
       const node = scroll.current;
       if (document.hidden || !node.clientHeight || node.closest("[inert], [hidden]") ||
@@ -314,7 +314,7 @@ function Conversation({ ref, state }) {
       request("visit", { threadId: state.threadId, at: reading.at }).catch(() => {});
     });
     return () => cancelAnimationFrame(frame);
-  }, [reading?.at, state.threadId, visible, latest, preview, resume?.earlier]);
+  }, [reading?.at, state.threadId, visible, latest, preview, overlay, resume?.earlier]);
 
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -334,12 +334,9 @@ function Conversation({ ref, state }) {
     } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
       node.scrollTop += before.element.getBoundingClientRect().top - before.top;
     } else if (following.current && !isDocument) {
-      if (requests.length && (returning || requests.some(r => !before?.requests.includes(r.id)))) {
-        pending.current.scrollIntoView({ block: "start" });
-        scrolled();
-      } else bottom();
+      bottom();
     }
-    previous.current = { first: rowKey(rows[0] ?? {}), requests: requests.map(r => r.id) };
+    previous.current = { first: rowKey(rows[0] ?? {}) };
   }, [state, visible]);
 
   useImperativeHandle(ref, () => ({
@@ -348,7 +345,10 @@ function Conversation({ ref, state }) {
       const element = scroll.current.querySelector("article");
       if (element) Object.assign(previous.current, { element, top: element.getBoundingClientRect().top });
     },
-    focus() { if (readOnly) scroll.current.focus(); else composer.current?.focus(); },
+    focus() {
+      if (readOnly) scroll.current.focus();
+      else if (!container.current.querySelector("footer .answering")) composer.current?.focus();
+    },
     draft(next) { composer.current?.replace(next); },
     flushDraft() { composer.current?.flushDraft(); },
     currentDraft() { return composer.current?.currentDraft(); },
@@ -361,11 +361,30 @@ function Conversation({ ref, state }) {
   });
   const scene = preview ? " previewing" : showWork ? " detailed" : "";
   return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "")}
-    onDragEnter={drop.onDragEnter} onDragOver={drop.onDragOver} onDragLeave={drop.onDragLeave}
+    onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
+    onDragOver={e => {
+      if (e.target.closest(".pro-panel") || container.current.querySelector("footer .answering")) {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      } else drop.onDragOver(e);
+    }} onDragLeave={drop.onDragLeave}
     onDropCapture={e => {
       if (e.dataTransfer.types.includes("Files")) {
+        if (e.target.closest(".request-stack")) { setDrag(false); return; }
         e.stopPropagation();
+        if (e.target.closest(".pro-panel") || container.current.querySelector("footer .answering")) {
+          e.preventDefault();
+          setDrag(false);
+          return;
+        }
         drop.onDrop(e);
+      }
+    }}
+    onKeyDownCapture={event => {
+      // ProseMirror may consume Escape after a preview point focuses the draft.
+      if (preview && event.target.closest("#draft") && event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        hidePreview();
       }
     }}
     onKeyDown={event => {
@@ -375,50 +394,60 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
+      panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : setPanel(true) : null}
       toggle={visuals.length ? preview ? hidePreview : () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
-    <div className="workspace-area">
-      <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
-        <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
-          aria-label={isDocument ? t("Document", "Dokument") : t("Conversation", "Rozmowa")}>
-          <div className="column">
-            {state.hasOlder && <button className="older" disabled={offline}
-              onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
-            <div className="messages">
-              {rows.map(item => item.divider ?
-                <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id)} toggle={toggle} /> :
-                item.entries && !item.ref ?
-                <WorkLog key={item.id} group={item} offline={offline} open={open} toggle={toggle} /> :
-                <Message key={rowKey(item)} message={item} flags={flags} links={links}
-                  signature={signature} focus={state.focusId === item.id} />)}
+    <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
+      <div className="main-thread" inert={!!overlay}>
+        <div className="workspace-area">
+          <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
+            <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
+              aria-label={isDocument ? t("Document", "Dokument") : t("Conversation", "Rozmowa")}>
+              <div className="column">
+                {state.hasOlder && <button className="older" disabled={offline}
+                  onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
+                <div className="messages">
+                  {rows.map(item => item.divider ?
+                    <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id) || item.divider.inspecting}
+                      toggle={item.divider.inspecting ? () => toggle(item.id + ":closed") : toggle} /> :
+                    item.entries && !item.ref ?
+                    <WorkLog key={item.id} group={item} team={canInspect ? openTeam : null} offline={offline} open={open} toggle={toggle} /> :
+                    <Message key={rowKey(item)} message={item} flags={flags} links={links}
+                      signature={signature} focus={state.focusId === item.id} />)}
+                </div>
+                {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
+                  isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
+                  tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
+                {updates && <div className="updates">
+                  <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
+                    render={() => [...notifications({ notifications: remaining }), ...(state.jobs || []).map(job => work(job, offline))]} />
+                </div>}
+              </div>
             </div>
-            {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
-              isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
-              tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
-            {updates && <div className="updates">
-              <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
-                render={() => [...notifications(state), ...(state.jobs || []).map(job => work(job, offline))]} />
-            </div>}
-            <fieldset ref={pending} className="pending" disabled={offline || readOnly}>
-              {requests.map(item => <Record key={item.id} identity={JSON.stringify(item)} render={() => pendingRequest(item)} />)}
-            </fieldset>
+            {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
+            {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
           </div>
+          {preview && <Preview file={selected} files={visuals} change={showPreview}
+            marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
+            close={hidePreview} point={selection.marker || point} mark={p => {
+              showPreview(selection.key);
+              composer.current?.mark(p);
+            }} readOnly={readOnly} />}
         </div>
-        {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
-        {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
+        <footer className="column">
+          <Status state={state} focus={focusComposer} isDocument={isDocument} />
+          <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
+          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview} leavePreview={hidePreview} />
+          {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
+            preview={ref => showPreview(fileKey(ref))} />}
+        </footer>
       </div>
-      {showWork && wideScreen && <Workspace state={state} select={showChange} />}
-      {preview && <Preview file={selected} files={visuals} change={showPreview}
-        marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
-        close={hidePreview} point={selection.marker || point} mark={p => {
-          showPreview(selection.key);
-          composer.current?.mark(p);
-        }} readOnly={readOnly} />}
+      {state.inspectable && <Panel ref={panelRef} key={state.accessRevision} state={state} shown={panelOpen && !preview}
+        active={panelOpen && !preview && visible} full={full} maximize={() => setFull(!full)} close={closePanel}
+        comment={!readOnly && !offline ? (path, line) => {
+          if (overlay) closePanel();
+          composer.current?.comment(path, line);
+        } : null} />}
     </div>
-    <footer className="column">
-      <Status state={state} focus={focusComposer} details={detailed} isDocument={isDocument} showRequest={preview || !requestVisible ? showRequest : null} />
-      {!readOnly && <Composer ref={composer} state={state} details={detailed} sent={bottom} onPoint={setPoint} jump={links.jump}
-        preview={ref => showPreview(fileKey(ref))} />}
-    </footer>
     {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;
 }

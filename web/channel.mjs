@@ -38,9 +38,10 @@ export function servePage(channel, device, host, tet, current = () => true) {
     let reply;
     try {
       const call = binary && action === "call" && data.method;
-      if ((call === "send" || call === "askMemory") && data.params?.files !== undefined &&
-          (!Array.isArray(data.params.files) || call !== "send")) fail(400, "Invalid attachments.");
-      if (call === "send" && data.params?.files?.length) {
+      const uploading = call === "send" || call === "respond";
+      if ((uploading || call === "askMemory") && data.params?.files !== undefined &&
+          (!Array.isArray(data.params.files) || !uploading)) fail(400, "Invalid attachments.");
+      if (uploading && data.params?.files?.length) {
         if (uploads >= 4) fail(429, "Too many uploads.");
         try { controller.upload = receiveFiles(data.params.files, signal); }
         catch { fail(400, "Invalid attachments."); }

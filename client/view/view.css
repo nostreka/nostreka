@@ -3,9 +3,11 @@
 @import "@fontsource-variable/schibsted-grotesk";
 @import "./conversation.css";
 @import "./composer.css";
+@import "./requests.css";
 @import "./models.css";
 @import "./artifacts.css";
 @import "./work.css";
+@import "./panel.css";
 @import "./replies.css";
 
 :root {
@@ -198,15 +200,8 @@ ol.record-list { padding-inline-start: 22px; }
 .result strong { color: var(--blue); }
 .snippet { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .updates, .pending { display: grid; gap: 10px; }
-.job, .notification, .request { border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
-.request, .notification { display: grid; gap: 12px; border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); }
-.request { align-items: start; }
-.request pre { white-space: pre-wrap; }
-.request .row { align-items: flex-start; }
-.request > fieldset > button { justify-self: end; }
-.option { display: flex; gap: 10px; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; }
-.option:has(input:checked) { background: var(--tint); border-color: var(--blue); }
-.option input { margin-top: 4px; }
+.job, .notification { border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+.notification { display: grid; gap: 12px; border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); }
 nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .library h2 { margin-block: 8px; }
 .library .muted { margin-block: 16px; }

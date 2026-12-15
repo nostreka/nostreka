@@ -557,7 +557,6 @@ async function recoverSend(active) {
     if (view !== active || pending !== active.pending) return;
     saveSend(active, null);
     if (pending.method === "startWork") return value;
-    active.choice = null;
     if (pending.method === "send" && !pending.edited) {
       edit({ text: "" });
       publish({ type: "draft", draft: draft() });
@@ -603,8 +602,10 @@ function update(data, opening) {
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
-    current = { ...data.state, platform: "web", multipleHosts: (data.navigation || nav)?.environments.length > 1 };
+    current = { ...data.state, platform: "web",
+      multipleHosts: (data.navigation || nav)?.environments.length > 1 };
     rememberThread(current);
+    current.draftScope = view.draft;
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
@@ -847,6 +848,7 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
+      if (params.preview) return call(method, params);
       if (params.setMode) {
         const choice = await call(method, params);
         const name = chatModesKey(current.environmentId);
@@ -861,10 +863,12 @@ bind(async (method, params) => {
     }
     case "attach": return attach();
     case "attachFiles": return addFiles(params.files, params.restore);
-    case "send": {
+    case "respond": case "send": {
       const selected = generation;
       const files = [];
-      for (const { name, mime, file } of params.files || []) {
+      for (const entry of params.files || []) {
+        const { name, mime, file } = method === "respond" ?
+          { file: entry, name: entry.name, mime: entry.type || "application/octet-stream" } : entry;
         if (active.binary) files.push({ name, mime, file });
         else {
           const bytes = new Uint8Array(await file.arrayBuffer());
@@ -872,10 +876,10 @@ bind(async (method, params) => {
         }
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
+      if (method === "respond") return call(method, { ...params, files });
       const { text, point, reply, quote, source, targetRunId, queue } = params;
       const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
       if (view !== active) return;
-      active.choice = null;
       rememberThread(sent);
       edit({ text: "" });
       return;
@@ -884,7 +888,6 @@ bind(async (method, params) => {
     case "askMemory": {
       const sent = await submit(active, method, params, call);
       if (view !== active) return;
-      active.choice = null;
       rememberThread(sent);
       edit(draft());
       return;

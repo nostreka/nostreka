@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { subscribe } from "./bridge.js";
+import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { spacesView } from "./spaces.js";
 import { button, el, report, request, reset, t } from "./ui.js";
@@ -27,6 +28,7 @@ function replace() {
 }
 
 function render(state) {
+  if (previous && state.accessRevision !== previous.accessRevision) clearAnswers();
   const changed = !previous || previous.mode !== state.mode ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);
@@ -55,6 +57,7 @@ subscribe(event => {
   if (cleared) return;
   if (event.type === "clear") {
     cleared = true;
+    clearAnswers();
     pendingState = pendingDraft = null;
     replace();
     document.title = "Nostreka";

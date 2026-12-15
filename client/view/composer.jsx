@@ -110,7 +110,7 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
       event.preventDefault();
       event.stopPropagation();
       if (event.shiftKey || event.altKey) editor.commands.splitBlock();
-      else if (!event.repeat) submit(value(editor));
+      else if (!event.repeat) submit(value(editor), event.metaKey || event.ctrlKey);
       return;
     }
     if (!offered || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || value(editor)) return;
@@ -131,7 +131,7 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
   </div>;
 }
 
-function fileError(files, web) {
+export function fileError(files, web) {
   const mb = 1024 * 1024;
   if (files.length > 100) return "Attach up to 100 files at a time.";
   const images = files.filter(f => /^image\/(?:gif|webp|jpeg|png)$/i.test(f.mime || f.type));
@@ -176,7 +176,56 @@ function DraftPreview({ images, index, select, remove }) {
   </dialog>;
 }
 
-export function Composer({ ref, state, details, sent, preview, onPoint, jump }) {
+export function Queue({ messages, state, composer }) {
+  const [edit, setEdit] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const disabled = saving || state.offline || state.archived || state.readOnly;
+  function change(next) {
+    setEdit(next);
+    setError("");
+  }
+  async function save() {
+    if (disabled || !edit?.text.trim()) return;
+    setSaving(true);
+    try {
+      await request("editQueued", edit);
+      change(null);
+    } catch (reason) { setError(reason.message); }
+    finally { setSaving(false); }
+  }
+  if (!messages.length && !edit) return null;
+  const queued = messages.some(m => m.queuedRunId === edit?.targetRunId);
+  return <section className="outbox" aria-label={t("Queued messages", "Kolejka wiadomości")}>
+    {edit ? <>
+      <div className="row">
+        <small className="grow truncate">{[t("Editing", "Edytujesz"), edit.model].filter(Boolean).join(" · ")}</small>
+        <button onClick={() => change(null)} disabled={saving}>{t("Cancel", "Anuluj")}</button>
+        <button className="accent" disabled={disabled || !edit.text.trim() || !queued} onClick={save}>{t("Save", "Zapisz")}</button>
+      </div>
+      <textarea autoFocus value={edit.text} maxLength={120000} disabled={saving} aria-label={t("Queued message", "Wiadomość w kolejce")}
+        onChange={e => change({ ...edit, text: e.target.value })} onKeyDown={e => {
+          if (e.nativeEvent.isComposing || saving) return;
+          if (e.key === "Escape") { e.preventDefault(); change(null); }
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (queued) save(); }
+        }} />
+      {!queued && <small className="warning">{t("No longer queued. Copy your edits before closing.",
+        "Wiadomość opuściła kolejkę. Skopiuj zmiany przed zamknięciem.")}</small>}
+      {error && <small role="alert" className="warning">{error}</small>}
+    </> : messages.map(m => {
+      const title = m.text || m.files[0]?.name || m.quote || m.reply?.text;
+      const start = () => change({ messageId: m.id, targetRunId: m.queuedRunId, original: m.text, text: m.text, model: m.queuedModel });
+      return <div key={m.id} className="row">
+        <small className="truncate">{[t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
+        <button className="grow truncate" title={title} onClick={start} disabled={disabled}>{title}</button>
+        <button className="accent" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
+        <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, true)} />
+      </div>;
+    })}
+  </section>;
+}
+
+export function Composer({ ref, state, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const row = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
@@ -193,9 +242,10 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
   const index = images.findIndex(f => f.id === previewId);
   const web = state.platform === "web";
   const tet = state.mode === "tet";
-  const busy = state.running || state.requests.length > 0;
-  const steer = state.steerRunId;
-  const canQueue = state.running && !!state.threadId && !state.requests.length;
+  const busy = state.running;
+  const canQueue = busy && !!state.threadId;
+  const steer = !state.queueNext && state.steerRunId || undefined;
+  const next = canQueue && !steer;
   const blocked = state.offline || sending || state.readOnly;
   const unavailable = state.modelRequired && !state.currentModel?.available;
   const disabled = blocked || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
@@ -307,7 +357,9 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
       requestAnimationFrame(focus);
     } finally { setAdding(n => n - 1); }
   }
-  async function submit(text = draft.text, queue = canQueue && !steer) {
+  async function submit(text = draft.text, enqueue = false) {
+    const queue = next || (canQueue && enqueue);
+    if (queue && unavailable) return;
     if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
     const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer };
     if (!include) delete payload.source;
@@ -338,10 +390,17 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
       change({ reply });
       focus();
     },
+    comment(path, line) {
+      if (submitting.current) return;
+      const excerpt = [path, "> " + line].join("\n");
+      if (draft.quote || draft.source) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
+      change({ quote: excerpt });
+      focus();
+    },
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;
-  const suggestion = !busy && !disabled && !draft.text && !hasContext && !draft.source && !point
+  const suggestion = !busy && !state.requests.length && !disabled && !draft.text && !hasContext && !draft.source && !point
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   // Measure the collapsed row even when the editor spans the full width.
@@ -351,7 +410,7 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
     const slot = node.querySelector(".inline-space");
     const sample = slot.firstElementChild;
     function fit() {
-      node.classList.toggle("expanded", draft.text.includes("\n") ||
+      node.classList.toggle("expanded", draft.text.includes("\n") || slot.clientWidth < 106 ||
         sample.getBoundingClientRect().width > slot.getBoundingClientRect().width);
     }
     const observer = new ResizeObserver(fit);
@@ -398,13 +457,14 @@ export function Composer({ ref, state, details, sent, preview, onPoint, jump }) 
       <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
         edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
       <div className="compose-actions row">
-        {!tet && <Models state={state} details={details} disabled={blocked || busy} choosing={setChoosing} focus={focus} />}
-        {canQueue && steer && !empty && <Tool icon={ListPlus} label={t("Queue message", "Dodaj do kolejki")}
+        {!tet && <Models state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+        {canQueue && steer && !empty && <Tool icon={ListPlus} label={t("Queue message", "Dodaj do kolejki") + " (Ctrl / ⌘ + Enter)"}
           disabled={!!(disabled || problem || unavailable)} action={() => submit(draft.text, true)} />}
-        {(!busy || ((steer || canQueue) && !empty)) && <Tool className="primary"
+        {(!busy || ((steer || canQueue) && !empty)) && <Tool className={next ? "primary next-turn" : "primary"}
           label={steer ? t("Steer", "Doprecyzuj") : canQueue ? t("Queue message", "Dodaj do kolejki") : t("Send", "Wyślij")}
-          disabled={!!(disabled || empty || problem)} action={submit}>
-          {steer ? <CornerUpRight aria-hidden="true" /> : canQueue ? <ListPlus aria-hidden="true" /> :
+          disabled={!!(disabled || empty || problem)} action={submit}
+          onClick={event => submit(draft.text, event.ctrlKey || event.metaKey)}>
+          {steer ? <CornerUpRight aria-hidden="true" /> : canQueue ? <><ListPlus aria-hidden="true" /><span>{t("Queue", "Do kolejki")}</span></> :
             <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5V2.5M3 6.5l4-4 4 4" /></svg>}
         </Tool>}
         {busy && (!state.contactOnly || steer) && <Tool className="stop" label={t("Stop", "Zatrzymaj")} disabled={state.offline}

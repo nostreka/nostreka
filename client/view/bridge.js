@@ -9,7 +9,7 @@ export function subscribe(observer) {
 }
 
 export async function call(method, params = {}) {
-  if (method === "attachFiles") {
+  if (method === "attachFiles" || (method === "respond" && params.files?.length)) {
     const active = generation;
     const files = [];
     for (const file of params.files) {
@@ -17,7 +17,7 @@ export async function call(method, params = {}) {
       if (active !== generation) throw new DOMException("View changed", "AbortError");
       files.push({ name: file.name, mime: file.type || "application/octet-stream", base64: bytes.toBase64() });
     }
-    params = { files, restore: params.restore };
+    params = { ...params, files };
   }
   const requestId = crypto.randomUUID();
   return new Promise((resolve, reject) => {

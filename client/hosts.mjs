@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { WS_METHODS } from "@seszat/contracts";
+import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
@@ -22,7 +23,7 @@ function summary(thread) {
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
     lastMessageAt: last ? new Date(last).toISOString() : createdAt,
-    preview: latestVisibleMessage?.text.replace(/\[[^\]\n]+\]\(t3-context:\/\/[^)]+\)/g, "")
+    preview: answerText(latestVisibleMessage?.id, latestVisibleMessage?.text)?.replace(/\[[^\]\n]+\]\(t3-context:\/\/[^)]+\)/g, "")
       .replace(/\s+/gu, " ").trim().slice(0, 200), settledAt, archivedAt };
 }
 

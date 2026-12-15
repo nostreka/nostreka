@@ -53,10 +53,17 @@ export function picker(host, v, creating, choice) {
   const inherited = v.live.modelSelection;
   const { chatModes } = v;
   const preferred = host.projectModels?.get(projectId) ?? host.config.settings.defaultModelSelection;
-  const inputs = [host.config, host.pools, projectId, runtimeMode, preferred, inherited, creating, choice, chatModes];
+  const inputs = [host.config, host.pools, projectId, runtimeMode, preferred, inherited, creating, choice, chatModes, v.live.activeModel];
   const cached = v.picker;
   if (cached && Date.now() < cached.expires && inputs.every((value, i) => value === cached.inputs[i])) return cached.result;
   const result = select(host, { projectId, runtimeMode, preferred, inherited, creating, choice, chatModes });
+  // Steering has no model parameter. A different choice needs its own turn.
+  const active = v.live.activeModel;
+  if (active && result.selection) {
+    const signature = ({ instanceId, model, options = [] }) =>
+      key([instanceId, model, options.map(({ id, value }) => [id, value]).sort()]);
+    result.view.queueNext = signature(active) !== signature(result.selection);
+  }
   let expires = Infinity;
   for (const model of result.view.modelOptions) {
     if (model.resetsAt) {
@@ -85,7 +92,7 @@ function select(host, { projectId, runtimeMode, preferred, inherited, choice, cr
   const selectedIndex = initial ? rows.findIndex(row => matches(row, initial)) :
     creating && enabled.length === 1 ? rows.findIndex(row => row.preferred) : -1;
   const view = { modelOptions, modelId: choice?.id || "", currentModel: null, modelRequired: true,
-    chatModes: modesFor(modelOptions, modelOptions[selectedIndex], chatModes) };
+    chatModes: modesFor(modelOptions, modelOptions[rows.findIndex(row => matches(row, preferred))] ?? modelOptions[selectedIndex], chatModes) };
   let base = initial;
   if (creating) {
     const normal = modeChoice(view, "Normal");

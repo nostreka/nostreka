@@ -1,22 +1,120 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-  <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
-  <symbol id="download" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 16v4q0 1 1 1h14q1 0 1-1v-4"/></symbol>
-  <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></symbol>
-  <symbol id="sidebar" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></symbol>
-  <symbol id="back" viewBox="0 0 24 24"><path d="M21 12H3m8-8-8 8 8 8"/></symbol>
-  <symbol id="forward" viewBox="0 0 24 24"><path d="M3 12h18m-8-8 8 8-8 8"/></symbol>
-  <symbol id="reload" viewBox="0 0 24 24"><path d="M20 3v6h-6m5.5-.5a8.6 8.6 0 1 0 .45 6.5"/></symbol>
-  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></symbol>
-  <symbol id="menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
-  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
-  <symbol id="thread" viewBox="0 0 24 24"><path d="M10 19H5l-3 2V7q0-3 3-3h14q3 0 3 3v9q0 3-3 3H9"/><path d="M7 9h10M7 14h6"/></symbol>
-  <symbol id="book" viewBox="0 0 24 24"><path d="M4 3v18M9 3v18m4-17 7 16"/></symbol>
-  <symbol id="peak" viewBox="0 0 32 24"><path d="M1 22 12 3l11 19H1Zm16-12 4-6 10 18H20M8 10l4 2 3-3"/></symbol>
-  <symbol id="send" viewBox="0 0 24 24"><path d="M12 21V3m-8 8 8-8 8 8"/></symbol>
-  <symbol id="waves" viewBox="0 0 24 24"><path d="M2 7q2 2 5 0t5 0 5 0 5 0M2 12q2 2 5 0t5 0 5 0 5 0M2 17q2 2 5 0t5 0 5 0 5 0"/></symbol>
-  <symbol id="reset" viewBox="0 0 24 24"><path d="M4 3v6h6M4 9a8.5 8.5 0 1 1 .2 6.5"/></symbol>
-  <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
-  <symbol id="shrink" viewBox="0 0 24 24"><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></symbol>
-  <symbol id="right" viewBox="0 0 24 24"><path d="M4 12h16M13 5l7 7-7 7"/></symbol>
-  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="external" viewBox="0 0 24 24">
+    <path d="M6 18 18 6M6 6h12v12"/>
+  </symbol>
+  <symbol id="github" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 .3a12 12 0 0 0-3.79 23.39c.6.1.82-.26.82-.58l-.02-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.4-1.34-1.77-1.34-1.77-1.09-.74.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.3 3.5.99.1-.78.42-1.3.76-1.6-2.67-.3-5.48-1.33-5.48-5.94 0-1.31.47-2.38 1.24-3.22-.12-.3-.53-1.53.12-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.88.12 3.18a4.63 4.63 0 0 1 1.24 3.22c0 4.62-2.81 5.63-5.49 5.93.43.37.82 1.1.82 2.22l-.02 3.32c0 .32.22.69.83.57A12 12 0 0 0 12 .3Z"/>
+  </symbol>
+  <symbol id="globe" viewBox="0 0 24 24">
+    <path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20ZM2 12h20m-10-10c6 5 6 15 0 20-6-5-6-15 0-20"/>
+  </symbol>
+  <symbol id="theme" viewBox="0 0 24 24" stroke-width="1.75">
+    <circle cx="12" cy="12" r="8.6"/>
+    <path d="M12 3.4a8.6 8.6 0 1 1 0 17.2Z" fill="currentColor" stroke="none"/>
+  </symbol>
+  <symbol id="download" viewBox="0 0 24 24">
+    <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+  </symbol>
+  <symbol id="play" viewBox="0 0 24 24">
+    <path d="M7 4.8v14.4q0 1.2 1.1.6l11.6-7.2q.9-.6 0-1.2L8.1 4.2Q7 3.6 7 4.8Z" fill="currentColor" stroke-width=".8"/>
+  </symbol>
+  <symbol id="pause" viewBox="0 0 24 24">
+    <path d="M8 5v14m8-14v14" stroke-width="3.6"/>
+  </symbol>
+  <symbol id="sidebar" viewBox="0 0 24 24">
+    <path d="M4 3.5h16q2 0 2 2v13q0 2-2 2H4q-2 0-2-2v-13q0-2 2-2M9 4v16"/>
+  </symbol>
+  <symbol id="back" viewBox="0 0 24 24">
+    <path d="M20 12H4m7-7-7 7 7 7"/>
+  </symbol>
+  <symbol id="forward" viewBox="0 0 24 24">
+    <path d="M4 12h16m-7-7 7 7-7 7"/>
+  </symbol>
+  <symbol id="reload" viewBox="0 0 24 24">
+    <path d="M20 11a8 8 0 1 0-2 7m2-13v6h-6"/>
+  </symbol>
+  <symbol id="split" viewBox="0 0 24 24">
+    <path d="M12 4v16M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2"/>
+  </symbol>
+  <symbol id="menu" viewBox="0 0 24 24">
+    <path d="M4 6h16M4 12h16M4 18h16"/>
+  </symbol>
+  <symbol id="chevron" viewBox="0 0 24 24">
+    <path d="m9 6 6 6-6 6"/>
+  </symbol>
+  <symbol id="chat" viewBox="0 0 24 24">
+    <path d="M7 18H5l-3 3V6q0-3 3-3h14q3 0 3 3v9q0 3-3 3H7ZM7 9h10m-10 4h6"/>
+  </symbol>
+  <symbol id="plus" viewBox="0 0 24 24">
+    <path d="M4 12h16m-8-8v16"/>
+  </symbol>
+  <symbol id="code" viewBox="0 0 24 24">
+    <path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/>
+  </symbol>
+  <symbol id="check" viewBox="0 0 24 24" stroke-width="2">
+    <path d="m4 12 5 5L20 6"/>
+  </symbol>
+  <symbol id="send" viewBox="0 0 24 24">
+    <path d="M12 21V4m-7 7 7-7 7 7"/>
+  </symbol>
+  <symbol id="cursor" viewBox="0 0 25 29">
+    <path fill="#285ef0" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 2 4.5 23 10 17.8l4.8 9 5-2.65L15 15l7.8-.9Z"/>
+  </symbol>
+  <symbol id="close" viewBox="0 0 24 24">
+    <path d="m6 6 12 12M6 18 18 6"/>
+  </symbol>
+
+  <symbol id="server-iso" viewBox="0 0 270 310" fill="none">
+    <defs>
+      <pattern id="band" width="3.6" height="3.6" patternUnits="userSpaceOnUse" patternTransform="rotate(31)"><path d="M1 0v3.6" stroke="#7186a8" opacity=".72" stroke-width=".92"/></pattern>
+      <g id="unit" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
+        <path d="M24 64 139 2l107 58v31l-114 63L24 96z" fill="var(--surf)"/>
+        <path d="m24 64 108 58 114-62m-114 62v32"/>
+        <path d="m132 122 114-62v31l-114 63z" fill="url(#band)"/>
+        <path d="m53 59 85-46 12 6-84 47zm12 8 88-47" opacity=".45"/>
+        <path d="m36 77 51 27v8L36 85zm5 3v7m4-5v7m4-5v7m4-5v7m4-5v7m4-5v7m4-5v8m4-5.5v7.5m4-5.5v7.5m4-5v7m4-5v7" stroke-width=".94"/>
+        <ellipse cx="116" cy="128" rx="3.46" ry="4.3" transform="rotate(-27 116 128)" fill="var(--highlight)" stroke="var(--highlight)"/>
+        <circle cx="105" cy="122" r="2.1" fill="var(--surf)"/>
+      </g>
+    </defs>
+    <g stroke="currentColor" opacity=".37" stroke-width=".9" stroke-dasharray="2.6 4.2"><path d="M12 244 264 106M18 121l236 127M132 45v241M24 35v191M246 15v191M139 8v101"/></g>
+    <use href="#unit" x="0" y="115"/>
+    <use href="#unit" x="0" y="71"/>
+    <use href="#unit" x="0" y="27"/>
+    <g transform="matrix(.96 .53 -.96 .53 136 64)">
+      <rect x="4" y="4" width="46" height="46" rx="3" fill="var(--highlight)"/>
+      <rect x="11" y="11" width="32" height="32" rx="2" fill="none" stroke="var(--surf)" stroke-width="1.25"/>
+      <circle cx="17" cy="17" r="2" fill="var(--surf)"/>
+      <path d="M5 10H-3m8 7H-3m8 7H-3m8 7H-3m8 7H-3m8 7H-3M49 10h8m-8 7h8m-8 7h8m-8 7h8m-8 7h8m-8 7h8M10 5v-8m7 8v-8m7 8v-8m7 8v-8m7 8v-8m7 8v-8M10 49v8m7-8v8m7-8v8m7-8v8m7-8v8m7-8v8" stroke="var(--highlight)" stroke-width="2.4"/>
+    </g>
+    <path d="M38 138v-6l83 44v7zM39 184v-6l81 43v6z" fill="var(--highlight)" opacity=".8"/>
+    <path d="m27 222 103 55 113-62" stroke="currentColor" opacity=".32"/>
+    <path d="M72 172 5 209m178 41 80 46" stroke="currentColor" opacity=".55" stroke-dasharray="2 5"/>
+  </symbol>
+  <symbol id="tab-iso" viewBox="0 0 270 310" fill="none">
+    <defs>
+      <g id="tab-window" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
+        <path d="M3 9Q3 0 12 0h152l6 4v131q0 11-11 11H10l-7-5z" fill="url(#band)"/>
+        <rect x="7" y="4" width="168" height="145" rx="9" fill="var(--surf)"/>
+        <path d="M7 25h168M49 25v124"/>
+        <g fill="currentColor" stroke="none"><circle cx="18" cy="14" r="2.3"/><circle cx="26" cy="14" r="2.3"/><circle cx="34" cy="14" r="2.3"/></g>
+        <rect x="76" y="11" width="72" height="7" rx="2.5" opacity=".65"/>
+        <path d="M15 38h26m-26 8h26m-26 8h20m-20 25h19m-19 8h24m-24 8h22M15 137h24" opacity=".76"/>
+        <rect x="12" y="61" width="32" height="11" rx="2" fill="var(--highlight)" stroke="none"/>
+      </g>
+    </defs>
+    <path d="M2 85 225 211M65 70l195 109M37 18v208m167-97v169M77 21v178m156-129v214M6 191l202 113M26 160l224 125" stroke="currentColor" opacity=".4" stroke-dasharray="2 4"/>
+    <use href="#tab-window" transform="matrix(.96 .51 0 1 77 4)"/>
+    <use href="#tab-window" transform="matrix(.96 .51 0 1 46 23)"/>
+    <use href="#tab-window" transform="matrix(.96 .51 0 1 15 42)"/>
+    <g transform="matrix(.96 .51 0 1 15 42)">
+      <rect x="83" y="42" width="81" height="30" rx="7" fill="var(--highlight)"/>
+      <path d="M91 53h64m-64 8h41" fill="none" stroke="var(--surf)" stroke-width="1.4"/>
+      <path d="M59 86h96M59 95h61M59 104h78" stroke="currentColor" stroke-width="1.4"/>
+      <rect x="58" y="116" width="106" height="24" rx="6" stroke="currentColor" stroke-width="1.3"/>
+      <path d="M65 128h10m-5-5v10" stroke="currentColor" stroke-width="1.3"/>
+      <circle cx="152" cy="128" r="6" fill="var(--highlight)"/>
+    </g>
+    <path d="M12 34 71 3m110 283 78-42" stroke="currentColor" stroke-dasharray="2 5" opacity=".65"/>
+  </symbol>
 </svg>

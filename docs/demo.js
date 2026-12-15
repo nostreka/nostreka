@@ -1,149 +1,216 @@
-const demo = document.querySelector("#demo");
-const browser = demo.querySelector(".browser");
-const source = document.querySelector("#source");
-const thread = document.querySelector("#thread");
-const model = document.querySelector("#model");
-const pageTab = document.querySelector("#page-tab");
-const threadTab = document.querySelector("#thread-tab");
-const mapTab = document.querySelector("#map-tab");
-const expand = document.querySelector("#expand");
-const ask = document.querySelector("#ask");
-const send = document.querySelector("#send");
-const reply = document.querySelector("#reply");
-const passage = document.querySelector(".passage");
-const highlight = document.querySelector("#excerpt");
-const quote = thread.querySelector("blockquote");
-const ocean = document.querySelector(".ocean");
-const landDescription = ocean.getAttribute("aria-label");
-const tide = document.querySelector(".tide");
-const slider = document.querySelector("#level");
-const meters = document.querySelector("#meters");
-const count = document.querySelector("#count");
+// The demo runs entirely in this page, including the three filter checks.
+const browser = document.querySelector("#browser");
+const agentTab = browser.querySelector(".agent-tab");
+const filters = [...browser.querySelectorAll("[data-scene]")];
+const rows = [...browser.querySelectorAll("[data-room]")];
+const schedule = browser.querySelector(".showcase");
+const pointer = browser.querySelector(".pointer");
+const checks = browser.querySelector(".checks");
+const count = checks.querySelector(".count");
+const diffButton = browser.querySelector(".change-file");
+const diff = browser.querySelector("#change");
+const claim = browser.querySelector("[data-claim]");
+const owner = browser.querySelector("[data-state]");
+const play = document.querySelector(".watch");
+const playLabel = play.querySelector("span");
+const playText = playLabel.textContent;
+const claimText = claim.textContent;
+const agentName = owner.textContent;
+const desktop = matchMedia("(min-width: 990px)");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-const splitLevel = 12;
-let animation;
-let previousView = "page";
+const curves = browser.querySelector(".curves");
+for (let i = 0; i < 15; i++) {
+  const ring = document.createElement("i");
+  ring.style.setProperty("--z", i);
+  curves.append(ring);
+}
 
-function setLevel(level) {
-  slider.value = level;
-  slider.style.setProperty("--progress", `${level / slider.max * 100}%`);
-  meters.textContent = `${level ? "+" : ""}${level} m`;
-  const split = level >= splitLevel;
-  ocean.setAttribute("aria-label", split ? ocean.dataset.flooded : landDescription);
-  demo.classList.toggle("split-island", split);
-  const islands = split ? count.dataset.two : count.dataset.one;
-  if (islands !== count.textContent) count.textContent = islands;
-  slider.setAttribute("aria-valuetext", `${meters.textContent}, ${islands}`);
-
-  // The dry landscape stays in place. Each of the 4 × 5 frames adds one metre of water.
-  tide.style.visibility = level ? "visible" : "hidden";
-  if (level) {
-    const index = level - 1;
-    tide.style.backgroundPosition = `${index % 4 * 100 / 3}% ${Math.floor(index / 4) * 25}%`;
+function selectStage(stage) {
+  schedule.dataset.stage = stage;
+  for (const button of filters) {
+    button.setAttribute("aria-pressed", button.dataset.scene === stage);
+  }
+  for (const row of rows) {
+    row.hidden = stage !== "all" && row.dataset.room !== stage;
   }
 }
 
-function showChange() {
-  cancelAnimationFrame(animation);
-  const start = slider.valueAsNumber;
-  const end = start < splitLevel ? splitLevel : 0;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    setLevel(end);
+function showDiff(open) {
+  diff.hidden = !open;
+  diffButton.setAttribute("aria-expanded", open);
+}
+
+function showBrowser() {
+  const target = browser.offsetHeight + 38 < innerHeight ? browser : agentTab;
+  const bounds = target.getBoundingClientRect();
+  if (bounds.bottom > innerHeight - 8 || bounds.top < 6) {
+    target.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "instant" : "smooth" });
+  }
+}
+
+function setOwner(user) {
+  browser.classList.toggle("owned", user);
+  owner.textContent = user ? owner.dataset.owner : agentName;
+  claim.textContent = user ? claim.dataset.reset : claimText;
+}
+
+function report(passed) {
+  count.textContent = passed + "/3";
+  checks.classList.toggle("incomplete", passed < 3);
+}
+
+// Each test moves the pointer, then applies the filter and checks the visible rows.
+const stages = ["hall", "garden", "all"];
+let step = -1;
+let timer;
+
+function point() {
+  if (step < 0 || step > stages.length * 2) return;
+  const stage = step === 0 ? "all" : stages[Math.floor((step - 1) / 2)];
+  const area = agentTab.getBoundingClientRect();
+  const target = filters.find(button => button.dataset.scene === stage).getBoundingClientRect();
+  const x = target.left - area.left + target.width * 0.6;
+  const y = target.top - area.top + target.height * 0.75;
+  pointer.style.transform = "translate(" + x + "px, " + y + "px)";
+}
+
+function stop(paused = false) {
+  clearTimeout(timer);
+  timer = undefined;
+  browser.classList.remove("pointing");
+  if (!paused) {
+    step = -1;
+    browser.classList.remove("before");
+  }
+  play.classList.remove("playing");
+  playLabel.textContent = paused ? play.dataset.resume : playText;
+}
+
+function advance() {
+  if (step > stages.length * 2) {
+    stop();
     return;
   }
-
-  const began = performance.now();
-  function frame(now) {
-    const progress = Math.min(1, (now - began) / 800);
-    const level = Math.round(start + (end - start) * progress);
-    if (level !== slider.valueAsNumber) setLevel(level);
-    if (progress < 1) animation = requestAnimationFrame(frame);
+  browser.classList.toggle("before", step === 0);
+  browser.classList.toggle("pointing", step > 0);
+  point();
+  if (step > 0 && step % 2 === 0) {
+    const stage = stages[step / 2 - 1];
+    selectStage(stage);
+    const visible = rows.filter(row => !row.hidden);
+    const expected = stage === "all" ? 4 : 2;
+    if (visible.length === expected && visible.every(row => stage === "all" || row.dataset.room === stage)) {
+      report(step / 2);
+    }
   }
-  animation = requestAnimationFrame(frame);
+  timer = setTimeout(() => {
+    step++;
+    advance();
+  }, step % 2 ? 705 : 1050);
 }
 
-function view(pane) {
-  cancelAnimationFrame(animation);
-  const expanded = pane === "map";
-  if (expanded) previousView = browser.dataset.view;
-  browser.dataset.view = pane;
-  source.hidden = pane === "reply" || expanded;
-  thread.hidden = pane === "page" || expanded;
-  model.hidden = pane === "draft";
-  ask.hidden = pane === "draft";
-  send.hidden = pane !== "draft";
-  reply.hidden = pane !== "reply";
-  pageTab.setAttribute("aria-pressed", pane === "page");
-  threadTab.setAttribute("aria-pressed", !thread.hidden);
-  mapTab.setAttribute("aria-pressed", expanded);
-  expand.setAttribute("aria-pressed", expanded);
+play.addEventListener("click", () => {
+  if (timer !== undefined) {
+    stop(true);
+    return;
+  }
+  if (step < 0) {
+    step = 0;
+    setOwner(false);
+    showDiff(desktop.matches);
+    selectStage("all");
+    report(0);
+  }
+  play.classList.add("playing");
+  playLabel.textContent = play.dataset.pause;
+  showBrowser();
+  advance();
+});
+
+claim.addEventListener("click", () => {
+  stop();
+  const reset = browser.classList.contains("owned");
+  setOwner(!reset);
+  if (reset) {
+    selectStage("all");
+    report(3);
+    showDiff(desktop.matches);
+  }
+  showBrowser();
+});
+
+for (const button of filters) {
+  button.addEventListener("click", () => {
+    if (step >= 0) stop();
+    selectStage(button.dataset.scene);
+    showBrowser();
+  });
 }
 
-function toggleMap() {
-  const opening = browser.dataset.view !== "map";
-  view(opening ? "map" : previousView);
-  if (opening) expand.focus({ preventScroll: true });
-  else if (model.hidden) send.focus({ preventScroll: true });
-  browser.scrollIntoView({ block: "nearest" });
+const views = browser.querySelectorAll("[data-view]");
+for (const button of views) {
+  button.addEventListener("click", () => {
+    for (const view of views) view.setAttribute("aria-pressed", view === button);
+    browser.classList.toggle("chat-mode", button.dataset.view === "chat");
+    point();
+  });
 }
 
-// Use an actual text selection when present, with the marked excerpt ready for one tap.
-document.addEventListener("selectionchange", () => {
-  const selection = document.getSelection();
-  const selected = !selection.isCollapsed && passage.contains(selection.anchorNode) &&
-    passage.contains(selection.focusNode);
-  passage.classList.toggle("selecting", selected);
-  if (selected) {
-    quote.textContent = selection.toString().trim() || highlight.textContent;
-  }
+diffButton.addEventListener("click", () => {
+  showDiff(diff.hidden);
+  point();
 });
-passage.addEventListener("pointerdown", () => {
-  if (browser.dataset.view === "page") quote.textContent = highlight.textContent;
+desktop.addEventListener("change", () => showDiff(desktop.matches));
+window.addEventListener("resize", point);
+showDiff(desktop.matches);
+browser.inert = false;
+
+function pause() {
+  if (timer !== undefined) stop(true);
+}
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") pause();
 });
-highlight.addEventListener("click", () => {
-  const selection = document.getSelection();
-  if (selection.isCollapsed) selection.selectAllChildren(highlight);
-});
-ask.addEventListener("click", () => {
-  view("draft");
-  send.focus({ preventScroll: true });
-  browser.scrollIntoView({ block: "nearest" });
-});
-send.addEventListener("click", () => {
-  view("reply");
-  setLevel(0);
-  slider.focus({ preventScroll: true });
-  browser.scrollIntoView({ block: "nearest" });
-});
-document.querySelector("#show").addEventListener("click", () => {
-  showChange();
-  browser.scrollIntoView({ block: "nearest" });
-});
-document.querySelector("#close").addEventListener("click", () => {
-  view("page");
-  ask.focus();
-});
-pageTab.addEventListener("click", () => view("page"));
-threadTab.addEventListener("click", () => view("reply"));
-mapTab.addEventListener("click", toggleMap);
-expand.addEventListener("click", toggleMap);
-browser.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
-  if (browser.dataset.view === "map") toggleMap();
-  else if (!thread.hidden) {
-    view("page");
-    ask.focus();
-  }
-});
-slider.addEventListener("pointerdown", () => cancelAnimationFrame(animation));
-slider.addEventListener("input", () => {
-  cancelAnimationFrame(animation);
-  setLevel(slider.valueAsNumber);
-});
-document.querySelector("#reset").addEventListener("click", () => {
-  cancelAnimationFrame(animation);
-  setLevel(0);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) pause();
 });
 
-quote.textContent = highlight.textContent;
-setLevel(slider.valueAsNumber);
+const downloads = document.querySelector("#downloads");
+document.querySelector(".download").addEventListener("click", event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  pause();
+  downloads.showModal();
+});
+downloads.querySelector(".close").addEventListener("click", () => downloads.close());
+downloads.addEventListener("click", event => {
+  if (event.target !== downloads) return;
+  const rect = downloads.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom) downloads.close();
+});
+
+const theme = document.querySelector(".theme");
+function setTheme(dark) {
+  document.documentElement.classList.toggle("night", dark);
+  theme.setAttribute("aria-pressed", dark);
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#090a0d" : "#fcfcfc";
+}
+
+// Keep the chosen theme when following the language link in this tab.
+try {
+  setTheme(sessionStorage.getItem("theme") !== "light");
+} catch {
+  // Storage may be disabled.
+}
+theme.addEventListener("click", () => {
+  const dark = !document.documentElement.classList.contains("night");
+  setTheme(dark);
+  try {
+    sessionStorage.setItem("theme", dark ? "dark" : "light");
+  } catch {
+    // Switching themes also works without storage.
+  }
+});

@@ -17,7 +17,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.6 release](https://github.com/nostreka/seszat/releases/tag/v1.2.6) for the browser client and the optional host.
+Use Bash and curl to download the pinned [Seszat v1.2.7 release](https://github.com/nostreka/seszat/releases/tag/v1.2.7) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream

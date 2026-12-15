@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError } from "./composer.jsx";
@@ -48,11 +48,10 @@ function problem(q, field) {
     return t("Answer this question.", "Odpowiedz na to pytanie.");
 }
 
-function Pending({ item, state, scope, expanded, show, hide, child }) {
-  const drafts = state.answerDrafts ?? localDrafts;
+function Pending({ item, state, answers, expanded, show, hide, child }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
-  const [draft, setDraft] = useState(() => drafts.get(scope)?.get(item.id) ?? start(item));
+  const [draft, setDraft] = useState(() => answers.get(item.id) ?? start(item));
   const { index, fields } = draft;
   const q = questions[index];
   const field = fields[index];
@@ -72,8 +71,7 @@ function Pending({ item, state, scope, expanded, show, hide, child }) {
   const custom = q?.allowCustomAnswer !== false;
   function change(next) {
     setError("");
-    if (!drafts.has(scope)) drafts.set(scope, new Map());
-    drafts.get(scope).set(item.id, next);
+    answers.set(item.id, next);
     setDraft(next);
   }
   function update(patch) {
@@ -88,7 +86,7 @@ function Pending({ item, state, scope, expanded, show, hide, child }) {
     setError("");
     try {
       await request("respond", { requestId: item.id, threadId: state.threadId, parentThreadId: state.parentThreadId, ...params });
-      drafts.get(scope)?.delete(item.id);
+      answers.set(item.id, null);
       // Stay disabled until the host removes the request, even on a delayed poll.
       if (panel.current?.isConnected && expanded) hide();
     } catch (reason) {
@@ -238,32 +236,41 @@ function Pending({ item, state, scope, expanded, show, hide, child }) {
 export function Requests({ state, composer, child = false, preview = false, leavePreview }) {
   const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
-  const [active, setActive] = useState(null);
-  const seen = useRef(new Set());
+  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, leavePreview }} />;
+}
+
+function RequestList({ requests, scope, drafts, state, child, composer, preview, leavePreview }) {
+  // A reconnect can start with an empty loading snapshot. Only the next live
+  // snapshot can tell us whether the same request is still waiting.
+  const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
+  const [active, setActive] = useState(saved.active);
   const expanded = !preview && requests.some(r => r.id === active);
-  useLayoutEffect(() => {
+  function select(id) {
+    saved.active = id;
+    setActive(id);
+  }
+  useEffect(() => {
     if (state.loading || state.offline) return;
     const ids = new Set(requests.map(r => r.id));
-    const saved = drafts.get(scope);
-    if (saved) {
-      for (const id of saved.keys()) if (!ids.has(id)) saved.delete(id);
-      if (!saved.size) drafts.delete(scope);
-    }
-    const next = requests.find(r => !seen.current.has(r.id));
-    seen.current = ids;
-    if (active && !ids.has(active)) setActive(null);
+    const { answers } = saved;
+    for (const id of answers.keys()) if (!ids.has(id)) answers.delete(id);
+    const next = requests.find(r => !answers.has(r.id));
+    for (const id of ids) if (!answers.has(id)) answers.set(id, null);
+    if (ids.size) drafts.set(scope, saved);
+    else drafts.delete(scope);
+    if (active && !ids.has(active)) select(null);
     if (!next || expanded || preview) return;
-    const d = composer?.current?.currentDraft();
+    const d = composer?.current?.currentDraft() ?? state.draft;
     if (child || (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
-        document.activeElement === document.body && !document.querySelector("dialog[open]"))) setActive(next.id);
-  }, [requests, state.loading, state.offline, scope]);
+        document.activeElement === document.body && !document.querySelector("dialog[open]"))) select(next.id);
+  }, [requests, state.loading, state.offline]);
   function hide() {
-    setActive(null);
+    select(null);
     if (!child) requestAnimationFrame(() => composer.current?.focus());
   }
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
-    {requests.map(item => <Pending key={item.id} item={item} state={state} scope={scope} child={child}
-      expanded={expanded && active === item.id} show={() => { if (preview) leavePreview(); setActive(item.id); }} hide={hide} />)}
+    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} child={child}
+      expanded={expanded && active === item.id} show={() => { if (preview) leavePreview(); select(item.id); }} hide={hide} />)}
   </div>;
 }

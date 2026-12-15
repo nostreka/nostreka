@@ -57,12 +57,13 @@ export function createHome(path, config, changed = () => {}) {
   const catalog = createCatalog(lib, hosts);
   const memory = createMemory({ lib, hosts, home });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call });
+  assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
+      if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !conversation.isContact(ref)) return false;
       await catalog.message(spaceId, ref);
-      return true;
+      return lib.spaceOf(ref) === spaceId;
     },
   });
   assistant.attach(watches);
@@ -191,7 +192,7 @@ export function createHome(path, config, changed = () => {}) {
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "cancel": return watches[method](p.id, s);
-      case "stopWork": return control(s, p, true);
+      case "stopWork": return assistant.background.controlJob(s, p, true);
     }
     if (space.archived) fail(409, "Restore this Space to make changes.");
     switch (method) {
@@ -234,7 +235,7 @@ export function createHome(path, config, changed = () => {}) {
         lib.assign(result.ref, s);
         return modified(result);
       }
-      case "steerWork": return control(s, p, false);
+      case "steerWork": return assistant.background.controlJob(s, p, false);
       default: fail(400, "Unknown home request.");
     }
   }

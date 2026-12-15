@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
-import { readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { follow } from "./thread.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
@@ -80,8 +80,13 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (host.threads.get(threadId).nested) fail(404, "Conversation unavailable.");
     if (messageId !== undefined) {
       if (typeof messageId !== "string" || !messageId) fail(400, "Invalid message.");
-      const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
-      if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
+      try {
+        const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+        if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
+      } catch (error) {
+        // An inline HTML publication is anchored by its visible turn item, which has no chat message.
+        if (error._tag !== "SeszatMessageNotFoundError" || !await findFile(host.client, ref)) throw error;
+      }
     }
     if (!readable(ref) || host !== online(hosts, environmentId) || host.generation !== generation) fail(403, "Access changed.");
     return { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };

@@ -2,6 +2,7 @@
 import { build } from "esbuild";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { compress } from "./pages.mjs";
 
 const outdir = resolve(process.argv[2]);
 process.chdir(import.meta.dirname);
@@ -39,3 +40,12 @@ for (const dir of [...packages].sort()) {
   notices.push(name + " " + version, ...files.map(file => readFileSync(join(dir, file), "utf8")));
 }
 writeFileSync(join(outdir, "../NOTICES"), notices.join("\n\n"));
+
+// Both the desktop broker and the web host serve this bundle.
+for (const name of readdirSync(outdir)) {
+  if (!/\.(js|css|html|svg)$/.test(name)) continue;
+  const file = join(outdir, name);
+  const { gzip, br } = compress(readFileSync(file));
+  writeFileSync(file + ".gz", gzip);
+  writeFileSync(file + ".br", br);
+}

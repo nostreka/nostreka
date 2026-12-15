@@ -11,6 +11,11 @@ export const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-
   "frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
 const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2" };
+const view = new URL("./view/", import.meta.url);
+
+export function compress(bytes) {
+  return { gzip: gzipSync(bytes), br: brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) };
+}
 
 function representation(bytes) {
   const hash = createHash("sha256").update(bytes).digest("base64url").slice(0, 24);
@@ -25,8 +30,11 @@ export function publicAsset(name, url, connect) {
     bytes = Buffer.from(bytes.toString().replace('name="connect" content=""', 'name="connect" content="' + connect + '"'));
   }
   if (type === "font/woff2") return { type, bytes, immutable: /-[A-Z0-9]{8}\.woff2$/.test(name) };
-  return { type, identity: representation(bytes), gzip: representation(gzipSync(bytes)),
-    br: representation(brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } })) };
+  // The web shell is separate and its HTML can include the configured Connect origin.
+  const { gzip, br } = url.href.startsWith(view.href)
+    ? { gzip: readFileSync(new URL(name + ".gz", view)), br: readFileSync(new URL(name + ".br", view)) }
+    : compress(bytes);
+  return { type, identity: representation(bytes), gzip: representation(gzip), br: representation(br) };
 }
 
 function encoding(header = "") {
@@ -73,9 +81,8 @@ export function serveAsset(req, res, asset) {
 // confers no authority. All messages travel through registered native views.
 export async function pages() {
   const assets = new Map();
-  const root = new URL("./view/", import.meta.url);
-  for (const name of readdirSync(root)) {
-    const asset = publicAsset(name, new URL(name, root));
+  for (const name of readdirSync(view)) {
+    const asset = publicAsset(name, new URL(name, view));
     if (asset) assets.set("/" + name, asset);
   }
   const server = createServer((request, response) => {

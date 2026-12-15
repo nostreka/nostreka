@@ -83,7 +83,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     end();
   }
   const exit = () => button(t("Sign out", "Wyloguj się"), leave);
-  const retry = () => button("Try again", () => location.reload(), "primary");
+  const retry = () => button(t("Try again", "Spróbuj ponownie"), () => location.reload(), "primary");
   const available = () => button(t("Open available conversations", "Otwórz dostępne rozmowy"), () => {
     if (opening) resetView();
     forgetSaved();
@@ -283,7 +283,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           available(), exit());
       }).finally(() => { if (opening === request) opening = null; });
     } else if (hosts.size) {
-      gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
+      gate(t("Waiting for your computers", "Czekam na połączenie z komputerami"),
+        t("Your conversations will open when a computer comes online.",
+          "Rozmowy otworzą się, gdy któryś z komputerów będzie dostępny."), exit());
     } else {
       gate(t("No services connected", "Brak podłączonych usług"),
         t("Use a trusted device to grant Web access to Tet or a computer for this account. For first-time setup, open /web-access.",
@@ -344,7 +346,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         }
         if (code === 4003) client.suspend();
         else if (code === 4009 && !active()) {
-          gate("Already open", "Close the other tab to continue here.", retry(), exit());
+          gate(t("Already open", "Nostreka AI jest już otwarta"),
+            t("Close the other tab to continue here.", "Zamknij drugą kartę, żeby kontynuować tutaj."), retry(), exit());
         } else refresh();
       },
     });
@@ -378,7 +381,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     } catch (error) {
       if (signal.aborted || current !== revision) return;
       if (error.status === 401 || error.status === 403) return end();
-      if (!active()) gate("Can’t reach Connect", "Check your connection. We’ll keep trying.", exit());
+      if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
+        t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
     }
     timer = setTimeout(watch, hosts.size ? 5000 : 2000);
   }
@@ -386,7 +390,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function start() {
     try {
       if (!isSecureContext || !crypto.subtle) {
-        return gate("Secure connection required", "Open this page over HTTPS.");
+        return gate(t("Secure connection required", "Wymagane bezpieczne połączenie"),
+          t("Open this page over HTTPS.", "Otwórz tę stronę przez HTTPS."));
       }
       const token = sessionStorage.getItem("connect-session");
       sessionStorage.removeItem("connect-session");
@@ -410,9 +415,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (signal.aborted) return;
       if (error.status === 401) return end();
       if (error.status === 403) {
-        return gate("Access restricted", "Sign in with the account allowed to use this browser and server.", exit());
+        return gate(t("Access restricted", "Brak dostępu"),
+          t("Sign in with the account allowed to use this browser and server.",
+            "Zaloguj się na konto z dostępem do tej przeglądarki i serwera."), exit());
       }
-      gate("Couldn’t open Nostreka AI", "Check your connection, then sign in again.", retry(), exit());
+      gate(t("Couldn’t open Nostreka AI", "Nie udało się otworzyć Nostreki AI"),
+        t("Check your connection, then sign in again.", "Sprawdź połączenie z siecią i zaloguj się ponownie."), retry(), exit());
     }
   }
   return { start, post, target, leave, unavailable, reconnect, navigation };

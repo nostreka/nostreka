@@ -86,7 +86,8 @@ function Agent({ agent, child, state, now, error }) {
       {agent.childId && !chat && !error && <small>{t("Opening conversation…", "Otwieranie rozmowy…")}</small>}
       {!agent.childId && <small>{t("No separate conversation available.", "Brak osobnej rozmowy.")}</small>}
     </div>
-    {chat && <Requests child state={{ ...chat, draftScope: state.draftScope, environmentId: state.environmentId, spaceId: state.spaceId,
+    {chat && <Requests child state={{ ...chat, draftScope: state.draftScope, answerDrafts: state.answerDrafts,
+      environmentId: state.environmentId, spaceId: state.spaceId,
       parentThreadId: state.threadId, platform: state.platform, offline: state.offline || !!error,
       readOnly: chat.readOnly || state.readOnly || state.archived }} />}
     <div className="writing-to row"><MessageSquare /><span className="truncate">{t("Writing in ", "Piszesz w wątku ")}

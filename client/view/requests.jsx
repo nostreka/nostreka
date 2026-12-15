@@ -8,8 +8,8 @@ import { report, request, t } from "./ui.js";
 
 // A web tab can switch conversations without unloading. Keep File objects in that
 // tab only, separate from the persisted message and from any other request.
-const drafts = new Map();
-export function clearAnswers() { drafts.clear(); }
+const localDrafts = new Map();
+export function clearAnswers() { localDrafts.clear(); }
 
 function Approval({ item, send }) {
   const [feedback, setFeedback] = useState("");
@@ -49,6 +49,7 @@ function problem(q, field) {
 }
 
 function Pending({ item, state, scope, expanded, show, hide, child }) {
+  const drafts = state.answerDrafts ?? localDrafts;
   const { questions = [] } = item;
   const approval = item.kind === "approval";
   const [draft, setDraft] = useState(() => drafts.get(scope)?.get(item.id) ?? start(item));
@@ -235,7 +236,7 @@ function Pending({ item, state, scope, expanded, show, hide, child }) {
 }
 
 export function Requests({ state, composer, child = false, preview = false, leavePreview }) {
-  const { requests, threadId, spaceId, environmentId } = state;
+  const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
   const [active, setActive] = useState(null);
   const seen = useRef(new Set());

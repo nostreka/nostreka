@@ -39,6 +39,9 @@ function resetView() {
   clearTimeout(loginTimer);
   ++generation;
   opening.hidden = true;
+  // Flush the last keystrokes while the old view still owns the draft. Revocation
+  // removes the record first, so a late editor update cannot recreate it.
+  if (portal && view && drafts.has(view.draft)) publish({ type: "flushDraft" });
   view?.controller.abort();
   view = nav = current = null;
   threadSignature = shortcutSignature = listSignature = undefined;
@@ -154,7 +157,7 @@ function draft() {
 
 function edit(next) {
   if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
-  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant });
+  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant, answers: view.answers });
   if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
@@ -606,6 +609,7 @@ function update(data, opening) {
       multipleHosts: (data.navigation || nav)?.environments.length > 1 };
     rememberThread(current);
     current.draftScope = view.draft;
+    current.answerDrafts = view.answers;
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
@@ -672,6 +676,12 @@ async function open(route, reconnect = false) {
   route.environmentId = value.state.environmentId;
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
     binary: value.binary === true, checkpoint: value.checkpoint === true };
+  // Bind answers and their File objects to the same in-memory account, grant and
+  // conversation as the message. A channel reconnect replaces only the view.
+  if (portal) {
+    view.answers = saved.answers ?? new Map();
+    if (!saved.answers) edit(draft());
+  }
   if (view.checkpoint) {
     view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
     if (view.pending && !view.pending.checkpoint) saveSend(view, null);

@@ -48,11 +48,14 @@ function registration(id) {
 
 function message(id, ref, release) {
   const version = release.version.replace(/[\r\n]/g, ' ').replace(/[\\[\]*_~`<>]/g, '\\$&');
-  const notes = `[${version}](<${release.url}>)`;
+  // The contact can see the public release link, not the private feed catalog.
+  const url = new URL(release.url);
+  const repo = url.origin === 'https://github.com' && /^\/([\w.-]+\/[\w.-]+)\/releases(?:\/|$)/.exec(url.pathname);
+  const notes = `${repo ? repo[1] : url.hostname} [${version}](<${release.url}>)`;
   const original = `t3-thread://v2/${ref.environmentId}/${ref.threadId}#${ref.messageId}`;
   return {
     eventId: digest([id, release.id]),
-    text: ref.source === 'chatgpt' ? notes : `${notes} · [↩](<${original}>)`,
+    text: ref.source === 'chatgpt' ? notes : `${notes} · [Original message](<${original}>)`,
   };
 }
 
@@ -341,6 +344,7 @@ export function createWatches(db, hooks) {
         watches.push(watch);
         if (row.status === 'delivered') notifications.push({
           id: row.id, watchId: row.id, spaceId, ref: watch.ref, agreement: row.agreement,
+          eventId: JSON.parse(row.delivery)?.event?.eventId,
           release: JSON.parse(row.release), createdAt: row.lastCheckedAt, readAt: row.readAt,
         });
       }

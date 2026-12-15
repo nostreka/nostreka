@@ -42,7 +42,8 @@ test("the first release survives quiet hours, lost acknowledgement and two resta
   await watches.restore();
   feed = [{ ...release, prerelease: true }];
   assert.equal((await watches.check(watch.id)).result, "unchanged");
-  feed = [release, release];
+  const published = { ...release, url: "https://github.com/example/engine/releases/tag/v2" };
+  feed = [published, published];
   assert.equal((await watches.check(watch.id)).result, "quiet");
   assert.equal(attempts.length, 0);
   const saved = JSON.parse(db.prepare("SELECT delivery FROM tet_watches").get().delivery);
@@ -66,9 +67,11 @@ test("the first release survives quiet hours, lost acknowledgement and two resta
   assert.deepEqual(attempts[1], attempts[0]);
   assert.deepEqual(attempts[0].destination, destination);
   assert.equal(messages.size, 1);
-  assert.equal(attempts[0].event.text, "[v2](<https://example.org/notes/v2>) · [↩](<t3-thread://v2/work/plan#decision>)");
+  assert.equal(attempts[0].event.text, "example/engine [v2](<https://github.com/example/engine/releases/tag/v2>) · [Original message](<t3-thread://v2/work/plan#decision>)");
   assert.equal((await watches.list(spaceId))[0].status, "delivered");
-  assert.deepEqual((await watches.panel(spaceId)).notifications[0].release, release);
+  const [notification] = (await watches.panel(spaceId)).notifications;
+  assert.deepEqual(notification.release, published);
+  assert.equal(notification.eventId, saved.event.eventId);
   assert.equal(await watches.readNotification(watch.id, spaceId), true);
   assert.equal(scheduled, false);
 });

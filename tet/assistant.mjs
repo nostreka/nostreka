@@ -104,7 +104,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return true;
   }
 
-  async function recent(s) {
+  async function recent(s, ownerOnly = false) {
     const ref = conversation.contact(s);
     const { projection } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
     const { thread } = projection;
@@ -116,15 +116,17 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const observed = [];
     const rows = projection.messages.slice(-20);
     const ids = rows.filter(row => row.role === "user").map(row => row.id);
-    const lengths = new Map(sql.all`SELECT messageId,length FROM tet_requests
-      WHERE messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.map(row => [row.messageId, row.length]));
+    const requests = new Map(sql.all`SELECT messageId,length,digest FROM tet_requests
+      WHERE messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.map(row => [row.messageId, row]));
     for (const row of rows) {
       if (row.threadId !== ref.threadId || row.streaming || row.notification || row.context?.guest) continue;
       let text = row.text;
       if (row.role === "user") {
-        if (!lengths.has(row.id)) continue;
-        text = text.slice(0, lengths.get(row.id));
-      } else if (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId) continue;
+        const request = requests.get(row.id);
+        if (!request) continue;
+        text = text.slice(0, request.length);
+        if (digest(text) !== request.digest) continue;
+      } else if (ownerOnly || (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId)) continue;
       if (!row.applicationEvent) {
         lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
         observed.push([row.id, text]);
@@ -139,8 +141,29 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   async function allowed(s, ref) {
     if (!lib.spaces().some(space => space.id === s && !space.archived)) return false;
+    if (!ref.messageId) {
+      return same(conversation.contact(s) ?? {}, ref) && lib.canRead(s, ref) && lib.spaceOf(ref) === s;
+    }
     await catalog.message(s, ref);
     return lib.spaceOf(ref) === s;
+  }
+
+  // An optional check can search only this contact. Keep attachment context,
+  // quoted material and messages from other people out of the result.
+  async function lookup(s, thread, query, signal) {
+    const { hits } = await memory.search(s, query, { thread, visibleThreads: [thread], signal });
+    const found = [];
+    for (const { ref, role, text } of hits) {
+      if (ref.source !== "seszat" || !same(ref, thread) || role !== "user" || !ref.messageId) continue;
+      const request = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
+      if (!request) continue;
+      const words = text.slice(0, request.length);
+      if (digest(words) !== request.digest) fail(409, "History changed.");
+      found.push({ sourceId: ref.threadId, id: ref.messageId, version: request.digest,
+        data: { role, text: words.slice(0, 2000) } });
+      if (found.length === 5) break;
+    }
+    return found;
   }
 
   async function ownerWords(s, ref) {
@@ -180,6 +203,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
+    lookup, trial: config.initiativeTrial,
     recoverJob, control, ownerWords, jobInSpace: (s, ref) => lib.spaceOf(ref) === s,
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.list(s), updateWake: () => watches.updateWake(),

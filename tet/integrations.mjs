@@ -226,7 +226,7 @@ export function createIntegrations(config = []) {
   return {
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
-        .map(({ id, name, observer, revision }) => ({ id, name, observer, revision }));
+        .map(({ id, name, observer, revision, readTools }) => ({ id, name, observer, revision, readTools }));
     },
 
     async inspect(spaceId, id, signal) {

@@ -87,6 +87,10 @@ export function createHome(path, config, changed = () => {}) {
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
+    if (method === "getGuidance" || method === "editGuidance") {
+      if (space.archived) fail(403, "Open an active Space to manage guidance.");
+      return method === "getGuidance" ? assistant.guidance(s) : modified(assistant.guidance(s, p));
+    }
     if (method === "contactReference") return readContact(method, space, p, signal);
     if (method === "reference" && p.ref?.source === "seszat" && !conversation.isContact(p.ref)) {
       // Old links retain the original environment even after a contact is archived.

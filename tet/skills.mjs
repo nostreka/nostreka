@@ -91,18 +91,23 @@ export function createSkills(db, home) {
     return sql.all`SELECT name,purpose,body AS instructions FROM tet_guides
       WHERE spaceId=${s} AND kind=${kind} ORDER BY name`;
   }
-  const skills = s => procedures.concat(entries(s, "skill"));
-  function lookup(s, name) {
-    const skill = skills(s).find(row => row.name === name);
-    if (!skill) fail(404, "Skill unavailable in this Space.");
-    return skill;
-  }
   return {
-    list(s) {
-      return { skills: skills(s).map(({ name, purpose }) => ({ name, purpose })),
-        instructions: entries(s, "instruction").map(({ name, instructions }) => ({ name, instructions })) };
+    snapshot(s) {
+      const instructions = entries(s, "instruction");
+      const personal = entries(s, "skill");
+      const skills = procedures.concat(personal);
+      return {
+        entries: [...instructions.map(row => ({ kind: "instruction", ...row })),
+          ...personal.map(row => ({ kind: "skill", ...row }))],
+        context: { skills: skills.map(({ name, purpose }) => ({ name, purpose })),
+          instructions: instructions.map(({ name, instructions }) => ({ name, instructions })) },
+        lookup(name) {
+          const skill = skills.find(row => row.name === name);
+          if (!skill) fail(404, "Skill unavailable in this Space.");
+          return skill;
+        },
+      };
     },
-    lookup,
     edit(s, messageId, { action, kind, name, purpose = "", instructions }) {
       if (kind === "skill" && procedures.some(row => row.name === name)) fail(409, "Built-in skill.");
       if (action === "remove") {
@@ -119,8 +124,7 @@ export function createSkills(db, home) {
           body=excluded.body,messageId=excluded.messageId`;
       return { saved: name };
     },
-    async run(s, { name, question, evidence }, signal) {
-      const skill = lookup(s, name);
+    async run(skill, { question, evidence }, signal) {
       const result = await temporary(home, `Apply the selected procedure to one question using only the supplied evidence.
 Cite the supporting item numbers. Return any uncertainty that could change the answer. Do not act or claim external access.`,
       { procedure: skill.instructions, question, evidence: evidence.map((item, i) => ({ id: i + 1, ...item })) },

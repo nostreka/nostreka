@@ -47,7 +47,10 @@ async function main(path) {
     }
   }
 
-  async function call(method, spaceId, params, signal) {
+  async function call(method, spaceId, params, signal, localOwner = false) {
+    if ((method === "getGuidance" || method === "editGuidance") && !localOwner) {
+      fail(403, "Manage guidance on the local home.");
+    }
     if (method === "changes") return changes(params.after, signal);
     const before = revision;
     const value = await home.call(method, spaceId, params, signal);
@@ -101,7 +104,7 @@ async function main(path) {
     if (active.delete(revoked) && !active.size) clearInterval(timer);
   }
 
-  async function handle(request, response) {
+  async function handle(request, response, localSocket) {
     if (request.method === "GET" && request.url === "/healthz") {
       response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       return response.end('{"ok":true}');
@@ -146,7 +149,8 @@ async function main(path) {
       }
       const { method, spaceId = "personal", params = {} } = JSON.parse(Buffer.concat(chunks).toString());
       if (revoked()) return;
-      const value = await call(method, spaceId, params, signal);
+      // Connect devices can use the same socket with a separate, revocable grant.
+      const value = await call(method, spaceId, params, signal, localSocket && !device);
       if (!revoked()) response.end(JSON.stringify({ value, revision }));
     } catch (error) {
       // Upstream errors can include prompts or signed URLs. Only send our own errors.
@@ -159,7 +163,8 @@ async function main(path) {
     }
   }
   const servers = addresses.map(address =>
-    createServer({ maxHeaderSize: 4096, requestTimeout: 60000 }, handle).listen(address));
+    createServer({ maxHeaderSize: 4096, requestTimeout: 60000 },
+      (req, res) => handle(req, res, !!address.path)).listen(address));
   await Promise.all(servers.map(server => once(server, "listening")));
   home.start();
   async function close() {

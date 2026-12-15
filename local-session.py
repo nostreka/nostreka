@@ -358,7 +358,8 @@ class LocalHost:
     def attach(self, host, lock, pidfd, tet, tet_fd, *, native):
         watched = [pidfd] if tet_fd is None else [pidfd, tet_fd]
 
-        session = self.issue("--scope", SCOPES[0], "--scope", SCOPES[1])
+        subject = ("--subject", "local-owner") if native else ()
+        session = self.issue("--scope", SCOPES[0], "--scope", SCOPES[1], *subject)
         path = self.clients / session["sessionId"]
         with self.client_lock() as registry, path.open("x") as client:
             fcntl.flock(client, fcntl.LOCK_EX)

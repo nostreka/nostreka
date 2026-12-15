@@ -40,7 +40,7 @@ function value(editor) {
   return lines.join("\n");
 }
 
-function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, offline, suggestion }) {
+function Prompt({ ref, text, cursor, placeholder, readOnly, submit, edit, add, files, offline, suggestion }) {
   const [dismissed, setDismissed] = useState(null);
   const offered = suggestion && suggestion.runId !== dismissed ? suggestion : null;
   const pasteAsText = useRef(0);
@@ -91,6 +91,19 @@ function Prompt({ ref, text, placeholder, readOnly, submit, edit, add, files, of
     onUpdate({ editor }) { handlers.current.edit(value(editor)); },
   }));
   const editor = useEditor(options);
+  // Keep the selection in this tab only. Restore once on remount, before focus,
+  // so later clicks, keyboard navigation and edits always win.
+  useLayoutEffect(() => {
+    if (!cursor) return;
+    if (cursor.text === text) {
+      const { state, view } = editor;
+      view.dispatch(state.tr.setSelection(cursor.bookmark.resolve(state.doc)));
+    }
+    return () => {
+      cursor.text = value(editor);
+      cursor.bookmark = editor.state.selection.getBookmark();
+    };
+  }, [editor, cursor]);
   useLayoutEffect(() => { editor.setEditable(!readOnly, false); }, [editor, readOnly]);
   useImperativeHandle(ref, () => ({
     focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
@@ -454,7 +467,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
         {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
           action={() => { flushDraft(); return request("attachTab"); }} />}
       </div>
-      <Prompt key={version} ref={prompt} text={draft.text} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
+      <Prompt key={version} ref={prompt} text={draft.text} cursor={state.draftCursor} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
         edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
       <div className="compose-actions row">
         {!tet && <Models state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}

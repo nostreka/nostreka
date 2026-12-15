@@ -157,7 +157,8 @@ function draft() {
 
 function edit(next) {
   if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
-  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant, answers: view.answers });
+  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant,
+    answers: view.answers, cursor: view.cursor });
   if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
@@ -610,6 +611,7 @@ function update(data, opening) {
     rememberThread(current);
     current.draftScope = view.draft;
     current.answerDrafts = view.answers;
+    current.draftCursor = view.cursor;
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
@@ -680,6 +682,7 @@ async function open(route, reconnect = false) {
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
     view.answers = saved.answers ?? new Map();
+    view.cursor = saved.cursor ?? {};
     if (!saved.answers) edit(draft());
   }
   if (view.checkpoint) {

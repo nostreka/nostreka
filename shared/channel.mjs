@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: MPL-2.0
+import { directPath, encode, decode } from "./transport.mjs";
+
+const utf8 = new TextEncoder();
+const text = new TextDecoder("utf-8", { fatal: true });
+const chunk = 12 * 1024;
+const maxMessage = 75 * 1024 * 1024;
+const windowSize = 8;
+const empty = new Uint8Array();
+const disconnected = () => new Error("Disconnected.");
+
+async function keys(route, link, peerNonce) {
+  if (!/^[\w-]{43}$/.test(peerNonce) || peerNonce === link.nonce) throw disconnected();
+  const material = await crypto.subtle.importKey("raw", decode(route.secret), "HKDF", false, ["deriveKey"]);
+  const nonces = route.side === "host" ? [link.nonce, peerNonce] : [peerNonce, link.nonce];
+  const transcript = ["nostreka/2", "binary", link.id, route.id, route.host, route.device, route.service, ...nonces];
+  function derive(sender) {
+    return crypto.subtle.deriveKey({
+      name: "HKDF", hash: "SHA-256", salt: decode(route.id),
+      info: utf8.encode(JSON.stringify([...transcript, sender])),
+    }, material, { name: "AES-GCM", length: 256 }, false, [sender === route.side ? "encrypt" : "decrypt"]);
+  }
+  return Promise.all([derive(route.side), derive(route.side === "host" ? "device" : "host")]);
+}
+
+// A channel has two independent, ordered credit windows. A file reader may
+// block its own window, but requests, cancellations and ACKs still make progress.
+export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath, brief }) {
+  const lanes = [0, 1].map(() => ({
+    sent: 0, incoming: 0, queued: Promise.resolve(), window: new Map(), buffered: new Map(),
+  }));
+  const barriers = new Map();
+  const confirmed = Promise.withResolvers();
+  let encrypt, decrypt, counter = 0, signalNumber = 0, lastSignal = 0;
+  let outgoing = Promise.resolve(), signaling = Promise.resolve();
+  let closed = false, ready = false, relayed = false, limitedUntil = 0, path;
+  let size = 0, parts = [], queuedBytes = 0, pendingBytes = 0, pendingFrames = 0;
+  let ackTimer, retry, localExpiry = Infinity;
+  const rtc = directPath(route, Peer, {
+    signal, receive: raw => receive(new Uint8Array(raw)),
+    up() { clearTimeout(retry); switchTo("direct"); link.useRelay(false); },
+    down() {
+      if (!live()) return;
+      switchTo(relayed ? "relay" : null);
+      if (limitedUntil > Date.now()) waitForDirect();
+      else link.useRelay(true);
+    },
+  });
+  const channel = {
+    binary: true, onmessage: null, onbinary: null, onclose: null,
+    get path() { return path; },
+    get active() { return live(); },
+    set expires(value) { localExpiry = value; },
+    close: () => link.stop(),
+    relayOnly: value => rtc.onlyRelay(value),
+    send(value) {
+      const bytes = utf8.encode(JSON.stringify(value));
+      if (bytes.length > maxMessage) return Promise.reject(new Error("Message too large."));
+      return send(0, value?.request ?? value?.id, bytes, value?.abort === true);
+    },
+    sendBinary(id, bytes) {
+      if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 48 * 1024 ||
+          (!Number.isSafeInteger(id) && typeof id !== "string")) {
+        return Promise.reject(new Error("Invalid binary frame."));
+      }
+      return send(1, id, bytes);
+    },
+  };
+  function live() {
+    return !closed && link.alive() && Date.now() < localExpiry &&
+      (route.expires == null || route.expires > Date.now());
+  }
+  function check() { if (!live()) throw disconnected(); }
+
+  // The five public bytes are the channel and class. Every encryption under
+  // a directional key consumes a fresh IV, including signals and ACKs.
+  async function pack(priority, type, n, bytes = empty) {
+    check();
+    if (++counter > 0xffffffff) throw new Error("Rekey required.");
+    const packet = new Uint8Array(5 + 12 + 5 + bytes.length + 16);
+    const header = new DataView(packet.buffer);
+    header.setUint32(0, link.id);
+    header.setUint8(4, priority);
+    header.setUint32(13, counter);
+    const plain = new Uint8Array(5 + bytes.length);
+    plain[0] = type;
+    new DataView(plain.buffer).setUint32(1, n);
+    plain.set(bytes, 5);
+    const sealed = await crypto.subtle.encrypt({
+      name: "AES-GCM", iv: packet.subarray(5, 17), additionalData: packet.subarray(0, 5),
+    }, encrypt, plain);
+    packet.set(new Uint8Array(sealed), 17);
+    return packet;
+  }
+  async function unpack(packet) {
+    check();
+    if (packet.length < 38 || packet.length > 65536 ||
+        new DataView(packet.buffer, packet.byteOffset).getUint32(0) !== link.id) throw disconnected();
+    const plain = new Uint8Array(await crypto.subtle.decrypt({
+      name: "AES-GCM", iv: packet.subarray(5, 17), additionalData: packet.subarray(0, 5),
+    }, decrypt, packet.subarray(17)));
+    check();
+    return { type: plain[0], n: new DataView(plain.buffer).getUint32(1), bytes: plain.subarray(5) };
+  }
+  function signal(message) {
+    outgoing = outgoing.then(async () => {
+      const packet = await pack(2, 0, ++signalNumber, utf8.encode(JSON.stringify(message)));
+      check();
+      link.signal(encode(packet));
+    }).catch(() => link.stop());
+    return outgoing;
+  }
+  function sendFrame(packet) {
+    if (!live()) return link.stop();
+    if (path === "direct" && rtc.send(packet)) return;
+    if (path === "relay" && relayed) link.forward(packet);
+  }
+  function switchTo(next) {
+    if (path === next || !live()) return;
+    path = next;
+    if (!next) return;
+    // The same ciphertext can move between paths only within this generation.
+    for (const lane of lanes) {
+      for (const item of lane.window.values()) {
+        item.last = performance.now();
+        sendFrame(item.packet);
+      }
+    }
+    onpath?.(path);
+  }
+
+  async function transmit(lane, type, bytes) {
+    const state = lanes[lane];
+    while (state.window.size >= windowSize) {
+      await state.window.values().next().value.done.promise;
+      check();
+    }
+    const n = ++state.sent;
+    const packet = await pack(lane, type, n, bytes);
+    check();
+    const at = performance.now();
+    const item = { packet, at, last: at, done: Promise.withResolvers() };
+    state.window.set(n, item);
+    sendFrame(packet);
+    return item;
+  }
+
+  function send(lane, id, bytes, abort = false) {
+    if (!ready || !live() || queuedBytes + bytes.length > maxMessage || barriers.size > 1024) {
+      return Promise.reject(disconnected());
+    }
+    queuedBytes += bytes.length;
+    const previous = barriers.get(id);
+    const state = lanes[lane];
+    const entry = { lane };
+    barriers.set(id, entry);
+    // When the same RPC switches lanes, wait for its metadata or last body
+    // chunk to be consumed. A cancellation must still reach a blocked writer.
+    const queued = async () => {
+      if (!abort && previous) {
+        const last = await previous.sent;
+        if (previous.lane !== lane) await last.done.promise;
+      }
+      check();
+      const write = async () => {
+        let last;
+        const name = lane && utf8.encode(JSON.stringify(id));
+        if (lane && name.length > 512) throw disconnected();
+        for (let i = 0; i < bytes.length; i += chunk) {
+          const piece = bytes.subarray(i, i + chunk);
+          if (!lane) last = await transmit(0, i + chunk >= bytes.length ? 2 : 1, piece);
+          else {
+            const payload = new Uint8Array(2 + name.length + piece.length);
+            new DataView(payload.buffer).setUint16(0, name.length);
+            payload.set(name, 2);
+            payload.set(piece, 2 + name.length);
+            last = await transmit(1, 4, payload);
+          }
+        }
+        return last;
+      };
+      const sent = state.queued.then(write);
+      state.queued = sent.catch(() => link.stop());
+      return sent;
+    };
+    entry.sent = queued().finally(() => { queuedBytes -= bytes.length; });
+    entry.sent.then(last => last.done.promise).then(() => {
+      if (barriers.get(id) === entry) barriers.delete(id);
+    }).catch(() => link.stop());
+    return entry.sent.then(() => {});
+  }
+
+  function ack(lane) {
+    const state = lanes[lane];
+    const n = state.incoming;
+    state.unacked = 0;
+    void pack(0, 3, n, Uint8Array.of(lane)).then(sendFrame).catch(() => link.stop());
+  }
+  function acceptAck(n, lane) {
+    const state = lanes[lane];
+    if (!state || n > state.sent) throw disconnected();
+    for (const [k, item] of state.window) {
+      if (k > n) break;
+      state.window.delete(k);
+      item.done.resolve();
+    }
+  }
+
+  async function deliver({ type, bytes }) {
+    check();
+    if (type === 4) {
+      const length = new DataView(bytes.buffer, bytes.byteOffset).getUint16(0);
+      if (!length || length > 512 || length + 2 >= bytes.length || !channel.onbinary) throw disconnected();
+      const id = JSON.parse(text.decode(bytes.subarray(2, length + 2)));
+      if (typeof id !== "string" && !Number.isSafeInteger(id)) throw disconnected();
+      await channel.onbinary(id, bytes.subarray(2 + length));
+      return;
+    }
+    if (!bytes.length || (size += bytes.length) > maxMessage) throw disconnected();
+    parts.push(bytes);
+    if (type !== 2) return;
+    const full = new Uint8Array(size);
+    let offset = 0;
+    for (const piece of parts) { full.set(piece, offset); offset += piece.length; }
+    size = 0;
+    parts = [];
+    channel.onmessage?.(JSON.parse(text.decode(full)));
+  }
+
+  async function accept(packet) {
+    await confirmed.promise;
+    const { type, n, bytes } = await unpack(packet);
+    const lane = packet[4], state = lanes[lane];
+    if (!state) throw disconnected();
+    if (type === 3 && !lane && bytes.length === 1) return acceptAck(n, bytes[0]);
+    if ((lane ? type !== 4 : type !== 1 && type !== 2) || !n || n > state.incoming + windowSize) throw disconnected();
+    if (n <= state.incoming) return ack(lane);
+    if (state.buffered.has(n)) return;
+    state.buffered.set(n, { type, bytes });
+    if (state.reading) return;
+    state.reading = true;
+    try {
+      while (state.buffered.has(state.incoming + 1)) {
+        const next = state.buffered.get(state.incoming + 1);
+        await deliver(next);
+        check();
+        state.buffered.delete(++state.incoming);
+        state.unacked = (state.unacked ?? 0) + 1;
+        if (next.type === 2 || state.unacked >= 4) ack(lane);
+      }
+      if (state.unacked && !ackTimer) ackTimer = setTimeout(() => {
+        ackTimer = null;
+        lanes.forEach((s, i) => { if (s.unacked) ack(i); });
+      }, 8);
+    } finally { state.reading = false; }
+  }
+  function receive(packet) {
+    if (!live() || pendingBytes + packet.length > 512 * 1024 || pendingFrames >= 128) return link.stop();
+    pendingBytes += packet.length;
+    pendingFrames++;
+    void accept(packet).catch(() => link.stop()).finally(() => {
+      pendingBytes -= packet.length;
+      pendingFrames--;
+    });
+  }
+
+  link.receive = receive;
+  link.connected = nonce => {
+    signaling = signaling.then(async () => {
+      [encrypt, decrypt] = await keys(route, link, nonce);
+      await signal({ hello: route.side });
+    }).catch(() => link.stop());
+  };
+  link.signaled = data => {
+    signaling = signaling.then(async () => {
+      const packet = decode(data);
+      const { type, n, bytes } = await unpack(packet);
+      if (packet[4] !== 2 || type || n !== ++lastSignal) throw disconnected();
+      const message = JSON.parse(text.decode(bytes));
+      if (!ready) {
+        if (message.hello !== (route.side === "device" ? "host" : "device")) throw disconnected();
+        ready = true;
+        link.useRelay(true);
+        if (!brief) void rtc.start();
+        const opening = onopen?.(channel);
+        if (route.side === "host") await opening;
+        else Promise.resolve(opening).catch(() => link.stop());
+        check();
+        confirmed.resolve();
+      } else rtc.description(message);
+    }).catch(() => link.stop());
+  };
+  link.relayed = value => {
+    relayed = value;
+    if (path !== "direct") switchTo(value ? "relay" : null);
+  };
+  function waitForDirect() {
+    clearTimeout(retry);
+    retry = setTimeout(() => {
+      if (!live() || path === "direct") return;
+      if (Date.now() >= limitedUntil) link.useRelay(true);
+      else link.stop(4008, "relay_limited", limitedUntil);
+    }, Peer ? Math.max(0, Math.min(12000, limitedUntil - Date.now())) : 0);
+  }
+  link.limited = retryAt => {
+    limitedUntil = retryAt;
+    relayed = false;
+    if (path === "direct") return;
+    switchTo(null);
+    void rtc.start();
+    waitForDirect();
+  };
+  const started = performance.now();
+  const timer = setInterval(() => {
+    if (!live() || (!ready && performance.now() - started > 15000)) return link.stop();
+    for (const lane of lanes) {
+      const item = lane.window.values().next().value;
+      if (!item) continue;
+      const age = performance.now() - item.at;
+      if (age > 15000) return link.stop(4008, "stalled");
+      if (path === "direct" && performance.now() - item.last > 2000) rtc.drop();
+      else if (path === "relay" && performance.now() - item.last >= 1000) {
+        // The relay can shed a frame under pressure, or its ACK can be lost.
+        // Retry only the oldest gap and reuse the exact authenticated bytes.
+        item.last = performance.now();
+        sendFrame(item.packet);
+      }
+    }
+  }, 500);
+  link.finish = (code, reason, retryAt) => {
+    if (closed) return;
+    closed = true;
+    confirmed.resolve();
+    clearInterval(timer);
+    clearTimeout(ackTimer);
+    clearTimeout(retry);
+    rtc.close();
+    for (const state of lanes) {
+      for (const item of state.window.values()) item.done.resolve();
+      state.buffered.clear();
+      state.window.clear();
+    }
+    barriers.clear();
+    parts = [];
+    try { channel.onclose?.(); } finally { onclose?.(code, reason, retryAt); }
+  };
+  return channel;
+}

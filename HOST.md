@@ -283,7 +283,9 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-For the integrated portal, use [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) with the web client and operators from Nostreka AI 0.1a4. On the Connect server, point `CONNECT_AI_DIR` at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Update the operator on each work host and Tet home to support Connect API 2. Connect 0.1.0 cannot restore drafts after a tab wakes up.
+For the integrated portal, point `CONNECT_AI_DIR` on [Connect](https://github.com/nostreka/connect) at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Keep the existing origin and Clerk issuer. Upgrade Connect first, followed by the operators on work hosts and Tet homes, then the portal bundle and native clients. The portal bundle marker `connect-api=2` is separate from the negotiated transport version.
+
+On an upgraded server a service registers on `/v2/control`. An idle operator needs no inbound port or relay per grant. A thread or file request opens an encrypted channel to its original service. Clients can connect directly over WebRTC or use `/v2/relay`. The reverse proxy must pass upgrades on both paths and on `/v1/relay` for older endpoints. A connection using the old wire can coexist with upgraded peers. Keep the 0.1a4 portal with [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) until upgrading the server.
 
 Set up [Web access](connect/README.md#open-a-personal-host-on-the-web) once for your account. Grant **Tet** for the assistant and **Conversations and agents** on each computer whose threads you want to open. Existing web approvals apply to every browser signed in to that account. Review them before upgrading.
 

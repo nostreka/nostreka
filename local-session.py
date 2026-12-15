@@ -359,7 +359,7 @@ class LocalHost:
                             select.select(watched, [], [], 0)[0]):
                         raise RuntimeError("Local session unavailable")
                     # Only the native browser can host agent tabs.
-                    frame = {**host, "access": session["token"], "tet": tet}
+                    frame = {**host, "access": session["token"], "expiresAt": session["expiresAt"], "tet": tet}
                     if native:
                         frame["browserProof"] = hmac.new(
                             self.secret.encode(), ("browser:" + session["sessionId"]).encode(),
@@ -556,7 +556,7 @@ def serve(service, host, lock, pidfd, host_only):
                     tet.start_if_idle()
                 # Pairing can finish after startup. The listener also takes its
                 # own lock so a pre-existing operator cannot be duplicated.
-                if not service.tet_only and (listener is None or listener.poll() is not None) and binding.is_file():
+                if (external or service.host_only) and (listener is None or listener.poll() is not None) and binding.is_file():
                     listener = subprocess.Popen(
                         [root / "node", root / "connect/listener.mjs", operator,
                          *(["--seszat"] if external else [])], stdin=subprocess.DEVNULL,

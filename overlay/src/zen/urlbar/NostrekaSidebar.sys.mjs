@@ -167,12 +167,30 @@ function reconcile(items) {
   return items;
 }
 
+const knownKinds = new Set(["layout", "space", "folder", "split", "tab"]);
+
+function needsUpdate() {
+  throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
+}
+
 export function checkedItems(input) {
   const items = {};
   for (const [id, record] of Object.entries(input)) {
     if (id !== "layout" && !valid(id)) throw new Error("Invalid sidebar identifier");
+    if (record && !knownKinds.has(record.kind)) needsUpdate();
     const value = clean(id, record);
     if (record !== null && !value) throw new Error("Invalid sidebar record");
+    // Never let an older client silently erase a newer client's fields. Only
+    // allowlisted data may reach the privileged browser applier.
+    if (record && (Object.keys(record).some(key => !Object.hasOwn(value, key)) ||
+        Object.keys(record.data).some(key =>
+          !Object.hasOwn(value.data, key) &&
+          !(record.kind === "space" && key === "nostrekaFiles") &&
+          !(record.kind === "folder" && key === "live")) ||
+        ["thread", "file"].some(key => value.data[key] &&
+          Object.keys(record.data[key]).some(field => !Object.hasOwn(value.data[key], field))))) {
+      needsUpdate();
+    }
     items[id] = value;
   }
   if (!items.layout?.data.spaces.length) throw new Error("Incomplete sidebar");

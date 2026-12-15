@@ -50,7 +50,8 @@ const pool = connections({ native, emit,
   changed: (...args) => app.changed(...args),
 });
 const app = workspace({ native, emit, hosts: pool.hosts });
-const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome);
+const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome,
+  lost => emit("directory", { lost }));
 
 function privateFile(filename) {
   const stat = lstatSync(filename, { throwIfNoEntry: false });
@@ -93,12 +94,12 @@ async function command(method, args) {
     case "configure": return configure(args.path);
     case "checkRoutes":
       if (!managed) throw new Error();
-      return checkRoutes(managed, args.routes);
+      return checkRoutes(managed, args.routes, args.directory);
     case "routes":
       if (managed) throw new Error();
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-      return updateRoutes(args.routes, verified, selectedHome);
+      return updateRoutes(args.routes, verified, selectedHome, args.directory);
     case "localProviders": {
       const host = localService?.host;
       if (managed || !host?.ready || host !== pool.hosts.get(host.environmentId) ||
@@ -169,8 +170,8 @@ input.on("line", line => {
     return;
   }
   const { id, method, args } = frame;
-  command(method, args).then(value => write({ id, value }), error => {
-    const safe = [400, 401, 403, 404, 409, 413, 502, 503].includes(error.status);
+  updateRoutes.command(method, args ?? {}, () => command(method, args)).then(value => write({ id, value }), error => {
+    const safe = [400, 401, 403, 404, 409, 413, 426, 429, 502, 503].includes(error.status);
     const message = error.name === "AbortError" ? "Stopped." :
       safe ? error.message : "The request could not be completed. Check your connection and try again.";
     write({ id, error: message, status: safe ? error.status : 502 });

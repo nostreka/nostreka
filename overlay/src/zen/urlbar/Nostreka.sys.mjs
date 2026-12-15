@@ -510,6 +510,10 @@ async function selectedFile(file) {
 function saveDraft(entry, next, replace = false) {
   const { view } = entry;
   const before = draft(view);
+  if (view.sealedPending && !view.sending) {
+    const pending = readLocal(view.sealedPending);
+    if (!pending.edited) view.sealedPending = protectLocal({ ...pending, edited: true });
+  }
   view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice
     ? protectLocal(next) : undefined;
   persist(entry);
@@ -523,8 +527,13 @@ async function native(frame) {
   const { view } = entry;
   if (frame.action === "checkpoint") {
     view.sealedPending = protectLocal(frame.pending);
-    view.sending = frame.pending.ref?.threadId || true;
+    view.sending = frame.pending.kind === "work" ? true : frame.pending.ref?.threadId || true;
   } else if (frame.action === "ack") {
+    if (frame.recovered) {
+      const pending = view.sealedPending && readLocal(view.sealedPending);
+      if (pending?.commandId !== frame.recovered) throw new Error("Send changed");
+      if (pending.edited) frame.clearDraft = false;
+    }
     if (frame.ref) {
       view.inspecting = false;
       view.threadId = frame.ref.threadId;
@@ -535,7 +544,8 @@ async function native(frame) {
     if (frame.clearDraft) {
       discardFiles(draft(view).files);
       view.sealedDraft = undefined;
-    } else if (draft(view).choice) saveDraft(entry, { ...draft(view), choice: undefined });
+      if (frame.recovered) push(entry, { type: "draft", draft: publicDraft(view) });
+    } else if (!frame.work && !frame.recovered && draft(view).choice) saveDraft(entry, { ...draft(view), choice: undefined });
   } else if (frame.action === "placement") {
     view.spaceId = frame.spaceId;
   } else throw new Error("Unexpected native action");
@@ -801,7 +811,7 @@ function receive(_, message, context) {
 }
 
 function listening() {
-  sync.changed();
+  sync.directoryChanged(true);
   bridge?.stopListening();
   bridge = new WebChannel("nostreka", Services.io.newURI(viewOrigin));
   bridge.listen(receive);
@@ -1792,6 +1802,7 @@ export function initWindow(win) {
     installPanel(win);
     startHost({
       initialRoutes: () => sync.initialRoutes(),
+      directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,
       listening,

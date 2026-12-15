@@ -8,21 +8,33 @@ import { attachSeszat, revoke, runtimeOrigin } from "../shared/host-grant.mjs";
 // operator retire its own sessions after a crash without touching other users.
 export function existingSessions(db, saved) {
   db.exec("CREATE TABLE IF NOT EXISTS sessions (tag TEXT PRIMARY KEY, route TEXT UNIQUE)");
-  const sessions = new Map();
+  const sessions = new Map(), retiring = new Map();
   const runtime = () => JSON.parse(readFileSync(join(saved.home, "userdata/server-runtime.json"), "utf8"));
   let server;
   let active = new Map();
   function allowed(route) {
+    if (route.id === ":navigation") return [...active.values()].some(r =>
+      r.service === "host" && (!r.expires || r.expires > Date.now()));
     const grant = active.get(route.id);
     return grant && grant.service === route.service && grant.device === route.device &&
       (!grant.expires || grant.expires > Date.now());
   }
-  async function retire(row) {
-    if (sessions.get(row.route)?.tag === row.tag) sessions.delete(row.route);
-    await revoke({ home: saved.home, tag: row.tag });
-    db.prepare("DELETE FROM sessions WHERE tag=?").run(row.tag);
+  function release(id) {
+    if (retiring.has(id)) return retiring.get(id);
+    const current = sessions.get(id);
+    sessions.delete(id);
+    const row = db.prepare("SELECT tag FROM sessions WHERE route=?").get(id);
+    if (!row) return;
+    const task = (async () => {
+      await current?.host.catch(() => {});
+      await revoke({ home: saved.home, tag: row.tag });
+      db.prepare("DELETE FROM sessions WHERE tag=?").run(row.tag);
+    })().finally(() => retiring.delete(id));
+    retiring.set(id, task);
+    return task;
   }
   return {
+    release,
     online() {
       try {
         const record = runtime();
@@ -33,25 +45,21 @@ export function existingSessions(db, saved) {
         server = ownerId;
       } catch { server = null; }
       active.clear();
-      sessions.clear();
       return false;
     },
     async reconcile(routes) {
       active = new Map(routes.map(r => [r.id, r]));
       for (const row of db.prepare("SELECT tag, route FROM sessions").all()) {
         const current = sessions.get(row.route);
-        if (active.has(row.route) && current && !(current.expires <= Date.now())) continue;
-        // Reconnect only this channel. The next open checks the original grant
-        // again before issuing a session. Never replay a command on renewal.
-        active.delete(row.route);
-        await current?.host.catch(() => {});
-        await retire(row);
+        if ((active.has(row.route) || (row.route === ":navigation" && allowed({ id: row.route }))) &&
+            current && !(current.expires <= Date.now())) continue;
+        await release(row.route);
       }
-      const keep = [...active.values()];
-      active = new Map(routes.map(r => [r.id, r]));
-      return keep;
+      return routes;
     },
     async acquire(route) {
+      if (sessions.get(route.id)?.expires <= Date.now() || (!sessions.has(route.id) &&
+          db.prepare("SELECT 1 FROM sessions WHERE route=?").get(route.id))) await release(route.id);
       if (!allowed(route)) throw new Error("Grant unavailable.");
       let current = sessions.get(route.id);
       if (!current) {

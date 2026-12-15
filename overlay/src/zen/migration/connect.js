@@ -49,6 +49,8 @@ window.addEventListener("DOMContentLoaded", () => {
     locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
     denied: "Access was removed. Disconnect before signing in again.",
     full: "The shared data is too large for this Connect server.",
+    upgrade: "Update Nostreka to sync this account. Your local changes are saved.",
+    limited: "Connect reached a limit. Your changes stay on this computer and sync will retry.",
   };
   let step = "sign-in";
   let recovery = false;
@@ -110,6 +112,7 @@ window.addEventListener("DOMContentLoaded", () => {
         409: "Access changed. Check the request and try again.",
         410: "This request expired. Start again.",
         413: messages.full,
+        426: messages.upgrade,
         429: "Too many attempts. Please wait before trying again.",
       }[e.status] || "Couldn’t save the change. Check your connection and try again.";
     } finally {
@@ -480,7 +483,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const missing = sync.recoveryMissing.map(name => collections[name]);
     message("missing", missing.length ? `Recovery didn’t include ${missing.join(" and ")}. Ask another manager for access.` : "");
     get("recovery").hidden = !allowed || !sync.canApprove || !sync.sharing;
-    get("renew").hidden = !sync.renewRecovery;
+    const renew = sync.renewRecovery.map(name => collections[name]);
+    get("renew").hidden = !renew.length;
+    message("renew", renew.length ? `Create a new recovery key to include ${renew.join(" and ")} after the encryption keys changed.` : "");
     if (get("recovery").hidden) clearKey();
   }
   for (const name of ["sidebar", ...Object.keys(collections)]) {

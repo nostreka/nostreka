@@ -157,7 +157,7 @@ export function createHome(path, config, changed = () => {}) {
             row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
           }
         }
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, spaces, assignments, history, files, contacts,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files, contacts,
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "panel": {
@@ -220,6 +220,7 @@ export function createHome(path, config, changed = () => {}) {
       case "resume": return watches.resume(p.id, s);
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
+      case "respondTet": return modified(await readContact(method, space, p, signal));
       case "sendTet": return conversation.submit(s, "tet", p, signal, assistant);
       case "continueArchive":
         requireWorker();

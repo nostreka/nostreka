@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
 import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
-import { expandTranscript, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
+import { expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { available } from "./catalog.mjs";
 
@@ -10,6 +10,25 @@ import { available } from "./catalog.mjs";
 // request, including attachment reads. Never relay an SDK projection or token.
 export function createContactReader({ home, lib, conversation }) {
   const { client, environmentId } = home;
+  const answering = new Set();
+
+  // Only a question asked in this contact can be answered with its grant.
+  // An approval in the same projection is never a contact operation.
+  function questions(projection) {
+    const result = [];
+    for (const request of projection.runtimeRequests) {
+      const mode = request.responseCapability?.type;
+      if (request.kind !== "user_input" || request.status !== "pending" ||
+          (mode !== "message" && mode !== "live")) continue;
+      const item = projection.turnItems.find(item => item.threadId === projection.thread.id &&
+        item.type === "user_input_request" && item.requestId === request.id);
+      if (item?.questions?.length && !item.questionAnswer) {
+        result.push({ id: request.id, kind: "question", prompt: item.title || "Question",
+          questions: item.questions, dismissible: mode === "message" });
+      }
+    }
+    return result;
+  }
 
   async function checkMessage(threadId, messageId, check) {
     let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
@@ -62,7 +81,7 @@ export function createContactReader({ home, lib, conversation }) {
     const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(projection, environmentId, home.person?.subject);
     for (const message of messages) message.canReact = false;
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
-    return { ref, title, messages, workLog, requests: [], lastMessageAt: messages.at(-1)?.createdAt,
+    return { ref, title, messages, workLog, requests: questions(projection), lastMessageAt: messages.at(-1)?.createdAt,
       running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor };
   }
 
@@ -130,6 +149,51 @@ export function createContactReader({ home, lib, conversation }) {
     }
     check();
     const { threadId } = ref;
+    if (method === "respondTet") {
+      const { targetThreadId, requestId, dismiss = false, answers = {}, files = [], questionIds = [] } = params;
+      const stale = () => fail(409, "This question changed. Reopen Tet.");
+      if (targetThreadId !== threadId || typeof requestId !== "string" || !requestId || answering.has(requestId)) stale();
+      if (typeof dismiss !== "boolean" || !Array.isArray(files) || !Array.isArray(questionIds) ||
+          files.length !== questionIds.length || !answers || typeof answers !== "object" || Array.isArray(answers) ||
+          params.decision !== undefined || params.feedback !== undefined ||
+          (dismiss && (files.length || Object.keys(answers).length))) fail(400, "Invalid response.");
+      const pending = async () => {
+        const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+        check();
+        const { thread } = projection;
+        if (thread.id !== threadId || thread.deletedAt || thread.archivedAt ||
+            !lib.spaces().some(row => row.id === s && !row.archived)) stale();
+        const found = questions(projection).find(question => question.id === requestId);
+        if (!found || (dismiss && !found.dismissible)) stale();
+        return found;
+      };
+      answering.add(requestId);
+      try {
+        const question = await pending();
+        if (dismiss) {
+          await client.threads.dismissUserInput(threadId, requestId);
+        } else {
+          const ids = new Set(question.questions.map(q => q.id));
+          const valid = value => typeof value === "string" ||
+            (Array.isArray(value) && value.every(item => typeof item === "string"));
+          if (!questionIds.every(id => ids.has(id)) || !Object.keys(answers).every(id => ids.has(id)) ||
+              !Object.values(answers).every(valid) || (!files.length && !Object.keys(answers).length)) {
+            fail(400, "Answer only the questions in this request.");
+          }
+          const response = { requestId, answers };
+          if (files.length) {
+            const uploads = await outgoing(files, home, signal);
+            if (JSON.stringify(await pending()) !== JSON.stringify(question)) stale();
+            response.attachmentsByQuestionId = Object.groupBy(uploads, (_, index) => questionIds[index]);
+          }
+          check();
+          await client.threads.respondToRequest(threadId, response);
+        }
+        return { answered: true };
+      } finally {
+        answering.delete(requestId);
+      }
+    }
     if (method === "contactFile") {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };

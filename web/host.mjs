@@ -95,7 +95,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       case "disconnected":
         if (disconnected) return disconnected();
         break;
-      case "snapshot": firstShell.resolve(); break;
+      case "snapshot": firstShell.resolve(true); break;
       case "delta": break;
       case "catalog": catalog = data.catalog; break;
       case "homeOffline": catalog = null; break;
@@ -343,12 +343,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   }
   return {
     open, request, resolve: app.resolve,
-    async navigation(client) {
-      // An empty reply would leave the portal waiting for its next status poll.
-      if (!contactOnly) await firstShell.promise;
-      if (!authorized(client)) fail(401, "Access ended.");
-      return navigation();
-    },
+    firstShell: firstShell.promise, navigation,
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

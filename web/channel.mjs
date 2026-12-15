@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./host.mjs";
 import { contactGrant, receiveFiles, sendBytes, sendFile } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
@@ -19,9 +20,16 @@ export function servePage(channel, device, host, tet, current = () => true) {
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
   const app = connect({ hosts: host ? [host] : [], tet: tet && contactGrant(tet) }, authorized, channel.close);
-  function run(action, data, signal, transfer) {
+  async function run(action, data, signal, transfer) {
+    // Reopening a parked host creates a new workspace. Even a connected SDK
+    // has no threads or projects until its first shell snapshot arrives.
+    if (host && ["navigation", "open", "search", "resolve"].includes(action)) {
+      const ready = await Promise.race([app.firstShell, delay(12_000, false, { signal })]);
+      signal.throwIfAborted();
+      if (!ready) fail(503, "This host is offline.");
+    }
     if (!authorized(client)) return channel.close();
-    if (action === "navigation") return app.navigation(client);
+    if (action === "navigation") return app.navigation();
     if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal, transfer);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useEffect, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Clock, FileDiff, Files, GitBranch, ListChecks,
+import { Check, ChevronRight, CircleAlert, Clock, FileDiff, Files, ListChecks,
   LockKeyhole, Search, Terminal, Wrench } from "lucide-react";
 import { request, t } from "./ui.js";
 import { CopyText } from "./controls.jsx";
@@ -26,17 +26,20 @@ export const TurnDivider = memo(function TurnDivider({ fold, open, toggle }) {
   </button>;
 }, (a, b) => a.open === b.open && a.toggle === b.toggle && JSON.stringify(a.fold) === JSON.stringify(b.fold));
 
-function Counts({ item }) {
+export function Counts({ item }) {
   return <span className="counts">
     {item.additions != null && <span className="added">+{item.additions}</span>}
     {item.deletions != null && <span className="removed">−{item.deletions}</span>}
   </span>;
 }
 
-function Diff({ text }) {
+function Diff({ text, comment }) {
   return text.split("\n").map((line, i) => {
     const style = /^(diff --git |Index: |--- |\+\+\+ )/.test(line) ? "file-header" :
       line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : line.startsWith("@@") ? "hunk" : "";
+    if (comment && line && !["file-header", "hunk"].includes(style))
+      return <button key={i} className={style} onClick={() => comment(line)}
+        title={t("Comment on this line", "Skomentuj wiersz")}>{line}</button>;
     return <span key={i} className={style}>{line + "\n"}</span>;
   });
 }
@@ -44,7 +47,7 @@ function Diff({ text }) {
 const sectionNames = { Command: "Polecenie", Input: "Dane wejściowe", Output: "Wynik",
   Search: "Zapytanie", Results: "Wyniki", Diff: "Zmiany" };
 
-const Output = memo(function Output({ id }) {
+export const Output = memo(function Output({ id, comment }) {
   const [detail, setDetail] = useState(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -65,7 +68,7 @@ const Output = memo(function Output({ id }) {
     {detail.sections.map(({ label, text, diff }) => <div key={label} className="code-block">
       <div className="row"><span className="grow">{t(label, sectionNames[label] ?? label)}</span>
         <CopyText label={t("Copy " + label.toLowerCase(), "Kopiuj · " + sectionNames[label])} text={text} /></div>
-      <pre tabIndex={0} className={diff ? "diff" : ""}>{diff ? <Diff text={text} /> : text}</pre>
+      <pre tabIndex={0} className={diff ? "diff" : ""}>{diff ? <Diff text={text} comment={comment} /> : text}</pre>
     </div>)}
     {detail.withheld ? <small className="row"><LockKeyhole />{t("Sensitive content hidden.", "Ukryto dane wrażliwe.")}</small> :
       !detail.sections.length && <small>{t("No details available.", "Brak szczegółów.")}</small>}
@@ -116,7 +119,7 @@ function Status({ item }) {
   </span>;
 }
 
-function Step({ item, expanded, toggle, offline }) {
+function Step({ item, expanded, toggle, offline, team }) {
   const { files, type, status, label } = item;
   const Icon = icons[type] || Wrench;
   const file = files?.length === 1 && type === "file_change" ? files[0] : null;
@@ -131,6 +134,8 @@ function Step({ item, expanded, toggle, offline }) {
     <Counts item={file && item.additions == null && item.deletions == null ? file : item} />
     <Status item={item} />
   </>;
+  if (type === "subagent" && team) return <button className="step row" onClick={team}>
+    {summary}<ChevronRight aria-hidden="true" /></button>;
   if (!item.expandable && !files?.length) return <div className="step row">{summary}</div>;
   return <div>
     <button className="step row" data-step={item.id} aria-expanded={expanded} onClick={toggle}>
@@ -154,39 +159,35 @@ const inspection = new Set(["rg", "ls", "cat", "grep", "find", "pwd", "head", "t
   "git status", "git diff", "git log", "git show", "git grep", "git ls-files"]);
 
 function stage(item) {
-  if (item.status !== "completed" || failure(item)) return;
+  if (failure(item) || !["completed", "running", "pending", "starting"].includes(item.status)) return;
   if (item.type === "file_search" || item.type === "web_search" ||
       (item.type === "command_execution" && inspection.has(item.label))) return t("Exploration", "Rozpoznanie");
   if (item.type === "command_execution") return t("Commands", "Polecenia");
   if (item.type === "dynamic_tool") return t("Tools", "Narzędzia");
 }
 
-export const WorkLog = memo(function WorkLog({ group, offline, open, toggle }) {
+export const WorkLog = memo(function WorkLog({ group, offline, open, toggle, team }) {
   const { entries } = group;
   const rows = [];
   const step = (item, key) => <Step key={item.id} item={item} expanded={open.has(key)} offline={offline}
-    toggle={() => toggle(key)} />;
-  // Never group across a message, file change, failure or active step.
+    team={team} toggle={() => toggle(key)} />;
+  // Start collapsed even for a single live tool. Keep the same key as it finishes.
   for (let i = 0; i < entries.length;) {
     const first = entries[i];
     const key = first.id + ":stage";
     const expanded = open.has(key);
     const name = stage(first);
-    // Keep an inspected step in place when the stream completes it.
-    if (!name || open.has(first.id)) {
+    if (!name) {
       rows.push(step(first, first.id));
       i++;
       continue;
     }
     let end = i + 1;
-    while (end < entries.length && stage(entries[end]) === name && !open.has(entries[end].id)) end++;
+    while (end < entries.length && stage(entries[end]) === name) end++;
     const items = entries.slice(i, end);
     i = end;
-    if (items.length < 3) {
-      for (const item of items) rows.push(step(item, item.id));
-      continue;
-    }
     const Icon = icons[first.type];
+    const live = items.find(item => item.status !== "completed");
     const names = new Set();
     for (const item of items) {
       names.add(item.label);
@@ -197,38 +198,12 @@ export const WorkLog = memo(function WorkLog({ group, offline, open, toggle }) {
         <Icon aria-hidden="true" />{name} <span className="stage-count">{items.length}</span>
         <span className="grow truncate">{!expanded && [...names].slice(0, 4).map(translated).join(", ")}
           {!expanded && names.size > 4 && "…"}</span>
+        {live && <Status item={live} />}
         <ChevronRight aria-hidden="true" />
       </button>
-      {expanded && <div className="steps">{items.map(item => step(item, item.id + ":nested"))}</div>}
+      {expanded && <div className="steps">{items.map(item => step(item, item.id))}</div>}
     </div>);
   }
   return <section className="work-log" aria-label={t("Work log", "Przebieg pracy")}>{rows}</section>;
-}, (a, b) => a.open === b.open && a.offline === b.offline && a.toggle === b.toggle &&
+}, (a, b) => a.open === b.open && a.offline === b.offline && a.team === b.team && a.toggle === b.toggle &&
   JSON.stringify(a.group.entries) === JSON.stringify(b.group.entries));
-
-const modes = { "approval-required": t("Supervised", "Z nadzorem"),
-  "auto-accept-edits": t("Auto-accept edits", "Automatyczna akceptacja zmian"),
-  auto: "Auto", "full-access": t("Full access", "Pełny dostęp") };
-
-export function Workspace({ state, select }) {
-  const { branch, root, runtimeMode } = state.workspace ?? {};
-  const files = new Map();
-  for (const group of state.workLog || []) {
-    for (const entry of group.entries) if (entry.type === "file_change" && entry.status === "completed") {
-      for (const file of entry.files || []) files.set(file.path, { file, entry, group });
-    }
-  }
-  if (!branch && !root && !runtimeMode && !files.size) return null;
-  return <aside className="workspace stack" aria-label={t("Workspace", "Obszar roboczy")}>
-    <strong>{state.projectId ? state.project : state.host}</strong>
-    {branch && <small className="row"><GitBranch />{branch}</small>}
-    {root && <bdi title={root}>{root}</bdi>}
-    {runtimeMode && <small>{modes[runtimeMode] ?? runtimeMode}</small>}
-    {files.size > 0 && <div className="changes"><strong>{t("Changed files", "Zmienione pliki")} · {files.size}</strong>
-      {[...files.values()].map(({ file, entry, group }) =>
-        <button key={file.path} onClick={() => select(group, entry)}>
-          <FileDiff /><Path path={filePath(file.path)} /><Counts item={file} />
-        </button>)}
-    </div>}
-  </aside>;
-}

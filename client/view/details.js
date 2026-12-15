@@ -16,17 +16,20 @@ export function withWorkLog(messages, groups) {
 
 export function foldWork(rows, open) {
   const shown = new Map();
+  // Finishing a turn may introduce a new outer fold around an inspected tool.
+  const inspecting = new Set(rows.filter(row => row.fold && row.entries?.some(entry =>
+    open.has(entry.id) || open.has(entry.id + ":stage"))).map(row => row.fold.id));
   const result = [];
   for (const row of rows) {
     const fold = row.fold;
     if (fold) {
       if (!shown.has(fold.id)) {
-        const divider = { ...fold, steps: 0 };
+        const divider = { ...fold, steps: 0, inspecting: !open.has(fold.id) && !open.has(fold.id + ":closed") && inspecting.has(fold.id) };
         shown.set(fold.id, divider);
         result.push({ divider, id: fold.id });
       }
       if (row.entries) shown.get(fold.id).steps += row.entries.length;
-      if (!open.has(fold.id)) continue;
+      if (!open.has(fold.id) && !shown.get(fold.id).inspecting) continue;
     }
     result.push(row);
   }

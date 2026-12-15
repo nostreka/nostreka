@@ -18,7 +18,7 @@ export function binaryExchange(channel) {
     const request = ++next;
     const method = action === "call" && data.method;
     const download = ["previewFile", "openFile", "openSaved"].includes(method);
-    const files = method === "send" && data.params.files;
+    const files = (method === "send" || method === "respond") && data.params.files;
     const parts = [];
     let size = 0;
     function abort() {

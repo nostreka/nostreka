@@ -89,7 +89,7 @@ function publication(item, threadId, documents) {
   ] };
 }
 
-function pendingRequests(projection) {
+export function pendingRequests(projection) {
   const items = new Map();
   for (const item of projection.turnItems) {
     if (item.threadId === projection.thread.id &&
@@ -102,7 +102,8 @@ function pendingRequests(projection) {
     if (request.status !== "pending" || responseCapability.type === "not_resumable") continue;
     const item = items.get(id);
     if (item?.type === "user_input_request" && request.kind === "user_input") {
-      requests.push({ id, kind: "question", prompt: item.title || "Question", questions: item.questions });
+      requests.push({ id, kind: "question", prompt: item.title || "Question", questions: item.questions,
+        dismissible: responseCapability.type === "message" });
     } else if (item?.type === "approval_request" && request.kind === item.requestKind &&
                responseCapability.type === "live") {
       const { prompt, reason, appName, pushHooks, fullAccessOverride, options } = item;
@@ -183,12 +184,20 @@ function visibleContent({ role, text, context }) {
     citations: citations.length ? citations : undefined };
 }
 
+// On older hosts the answer can arrive before its question record, or on a
+// separate history page. Never forward provider attachment paths in that window.
+export function answerText(id, text) {
+  if (!id?.startsWith("async-answer:")) return text;
+  return text.replace(/^Attached (?:file|image) ("(?:[^"\\]|\\.)*"): ".*[/\\]attachments[/\\].*$/gm, "$1");
+}
+
 function viewMessage(message, environmentId, item, currentThreadId) {
   const { id, threadId, role, createdAt, context, attachments, streaming } = message;
   const ref = { source: "seszat", environmentId, threadId, messageId: id };
+  if (id.startsWith("async-answer:")) message = { ...message, text: answerText(id, message.text) };
   if (role === "system" && message.createdBy === "system" && message.creationSource === "sdk" &&
       message.applicationEvent?.agentId === "tet") {
-    return { id, ref, role: "assistant", author: "Tet", text: message.text,
+    return { id, ref, role: "assistant", author: "Tet", text: message.text, eventId: message.applicationEvent.eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }
   const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({
@@ -300,6 +309,24 @@ export function ownQueuedMessage(run, message, subject) {
     !message.senderThreadId && !message.linkedSender && !message.workflowScript;
 }
 
+// The provider protocol appends local file paths to answers. The transcript
+// already has those files by ID, including on asynchronous replies.
+function questionReply(item) {
+  const { answers, attachmentsByQuestionId = {} } = item.questionAnswer;
+  const attachments = Object.values(attachmentsByQuestionId).flat();
+  const text = item.questions.map(({ id, question }) => {
+    const files = attachmentsByQuestionId[id] ?? [];
+    const lines = [answers[id]].flat().filter(value => typeof value === "string").join("\n").split("\n");
+    for (const file of files.toReversed()) {
+      const line = lines.at(-1);
+      if (line?.startsWith("Attached " + file.type + " " + JSON.stringify(file.name) + ': "') &&
+          line.includes(file.id) && /[/\\]attachments[/\\]/.test(line)) lines.pop();
+    }
+    return [question, lines.join("\n").trimEnd()].filter(Boolean).join("\n");
+  }).join("\n\n");
+  return { text, attachments };
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
@@ -310,9 +337,13 @@ export function transcript(projection, environmentId, subject) {
   const documents = new Map();
   const seen = new Set();
   const replies = new Set();
+  const answers = new Map();
   for (const { item, sourceThreadId } of projection.visibleTurnItems) {
     if (item.type === "user_message" && item.messageId.startsWith("async-answer:")) {
       replies.add(JSON.stringify([sourceThreadId, item.messageId]));
+    } else if (item.type === "user_input_request" && item.questionAnswer) {
+      const id = "async-answer:" + item.questionAnswer.requestId;
+      answers.set(JSON.stringify([sourceThreadId, id]), questionReply(item));
     }
   }
   for (const row of projection.visibleTurnItems) {
@@ -323,8 +354,10 @@ export function transcript(projection, environmentId, subject) {
         if (seen.has(item.messageId)) continue;
         seen.add(item.messageId);
       }
-      const attachments = message?.attachments.length ? message.attachments : item.attachments;
-      const text = message?.text ?? item.text;
+      const reply = answers.get(JSON.stringify([sourceThreadId, item.messageId]));
+      const attachments = reply?.attachments.length ? reply.attachments :
+        message?.attachments.length ? message.attachments : item.attachments;
+      const text = reply?.attachments.length ? reply.text : message?.text ?? item.text;
       const streaming = message?.streaming ?? item.streaming;
       if (item.type === "assistant_message" && !streaming && !text.trim() && !attachments?.length) continue;
       const visible = viewMessage({
@@ -340,6 +373,7 @@ export function transcript(projection, environmentId, subject) {
     if (step) {
       step.id = stepId(row);
       step.type = item.type;
+      if (item.type === "file_change" && sourceThreadId === thread.id) step.runId = item.runId;
       step.expandable = expandable(row, thread.id);
       timeline.push({ step, fold: folds.get(item), createdAt: iso(item.startedAt ?? item.updatedAt) });
     }
@@ -348,13 +382,11 @@ export function transcript(projection, environmentId, subject) {
       result = { role: "system", text: item.message };
     if (item.type === "error") result = { role: "system", text: item.failure.message };
     if (item.type === "user_input_request" && item.questionAnswer) {
-      const { requestId, answers, attachmentsByQuestionId } = item.questionAnswer;
+      const { requestId } = item.questionAnswer;
       // An async reply can start a later run. Keep its message position, ID and files.
       const id = "async-answer:" + requestId;
       if (byId.get(id)?.threadId === sourceThreadId || replies.has(JSON.stringify([sourceThreadId, id]))) continue;
-      const text = item.questions.map(({ id, question }) =>
-        [question, answers[id]].flat().filter(value => typeof value === "string").join("\n")).join("\n\n");
-      result = { role: "user", text, attachments: Object.values(attachmentsByQuestionId).flat() };
+      result = { role: "user", ...answers.get(JSON.stringify([sourceThreadId, id])) };
     }
     if (result) {
       const message = viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
@@ -377,7 +409,8 @@ export function transcript(projection, environmentId, subject) {
     // can also be cancelled without ever reaching the visible conversation.
     if (message.notification || message.delegatedCompletion?.parentRunId != null ||
         (message.role === "user" && message.createdBy === "agent" && message.senderThreadId)) continue;
-    const row = viewMessage(message, environmentId);
+    const reply = answers.get(JSON.stringify([thread.id, message.id]));
+    const row = viewMessage(reply?.attachments.length ? { ...message, ...reply } : message, environmentId);
     // Work timestamps can overlap several messages. Keep the original message order.
     let index = timeline.findLastIndex(other => !other.step && other.createdAt <= row.createdAt) + 1;
     while (timeline[index]?.step && timeline[index].createdAt <= row.createdAt) index++;
@@ -418,8 +451,10 @@ export function transcript(projection, environmentId, subject) {
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,
-    workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode },
+    workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode,
+      plan: projection.visibleTurnItems.findLast(row => row.sourceThreadId === thread.id && row.item.type === "todo_list")?.item.steps },
     activity: run?.resourceWaitReason ?? run?.status, model: thread.modelSelection.model,
+    activeModel: run?.modelSelection,
     modelSelection: thread.modelSelection, modelLocked: thread.lineage?.relationshipToParent === "subagent",
     title: thread.title, projectId: thread.projectId, archived, readOnly,
     files: [...new Set(documents.values())].map(({ threadId, title, fileId, versions }) => ({

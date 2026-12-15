@@ -39,15 +39,3 @@
   .work-log .code-block .tool { min-height: 36px; width: 36px; }
   .work-log .code-block pre { font-size: 12px; }
 }
-.workspace-area .workspace { display: none; }
-@container chat (min-width: 1030px) {
-  .workspace-area .workspace { display: grid; overflow: auto; align-content: start; width: clamp(222px, 22cqw, 304px); padding: 26px 18px; border-left: 1px solid var(--line); color: var(--muted); font-size: 13px; gap: 6px; }
-  .workspace strong { color: var(--ink); font-weight: 570; }
-  .workspace bdi { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
-  .changes { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 16px; }
-  .changes strong { display: block; margin-bottom: 8px; }
-  .changes button { width: 100%; font-weight: 430; font-size: 13px; padding: 6px 2px; text-align: left; min-height: 34px; }
-  .changes .work-path { flex-direction: column-reverse; }
-  .changes bdi:last-child { font-size: 13px; }
-  .detailed:not(.previewing):has(.workspace) footer { left: clamp(-152px, -11cqw, -111px); }
-}

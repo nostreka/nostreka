@@ -14,7 +14,7 @@
   grid-template-columns: auto minmax(32px, 1fr) auto;
   align-items: center;
   column-gap: 8px;
-  padding: 11px 10px;
+  padding: 8px;
   font-size: 14px;
   line-height: 1.43;
 }
@@ -25,8 +25,9 @@
 .compose-leading .tool { background: var(--fog); }
 .compose-leading .tool:hover:enabled { color: var(--blue); background: var(--tint); }
 .compose-leading .tool svg, .compose-actions > .tool .lucide { width: 16px; height: 16px; stroke-width: 2; }
-.compose-actions .stop { background: color-mix(in srgb, var(--danger) 90%, transparent); color: var(--paper); }
+.compose-actions .stop { background: color-mix(in srgb, var(--ink) 98%, transparent); color: var(--paper); }
 .compose-actions .stop:hover:enabled { background: var(--danger); color: var(--paper); }
+.composer .compose-actions .next-turn { width: auto; border-radius: 20px; font-size: 12px; padding: 0 12px; }
 .compose-actions .stop svg { fill: currentColor; stroke: none; width: 12px; height: 12px; }
 .compose-actions .primary:disabled { background: var(--tint); color: var(--blue); }
 .compose-actions .primary svg:not(.lucide) { width: 14px; height: 14px; }
@@ -118,6 +119,8 @@
 @container composer (max-width: 425px) {
   .compose-row { column-gap: 4px; padding: 8px; font-size: 16px; }
   .compose-row :is(.compose-leading, .compose-actions) > .tool { min-height: 40px; width: 40px; }
+  .compose-row .compose-actions .next-turn { width: 40px; padding: 0; }
+  .compose-actions .next-turn span { display: none; }
   .compose-row .models .model-trigger { min-height: 40px; }
   .compose-row .prompt { margin-inline: 3px; }
   .compose-row .inline-space { margin-inline: 6px; }
@@ -149,3 +152,10 @@
   .conversation .meta { gap: 6px; }
   .meta .tool, .composer .context .tool { width: 36px; min-height: 36px; }
 }
+.outbox { max-height: min(154px, 24cqh); overflow-y: auto; margin: 0 5px 5px; }
+.outbox .row { font-size: 12px; gap: 5px; }
+.outbox button { text-align: start; padding: 3px 5px; min-height: 31px; font-size: 12px; }
+.outbox .grow { font-weight: 450; }
+.outbox .row small:not(.grow) { max-width: 40%; font-size: 12px; }
+.outbox textarea { width: 100%; padding: 8px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line); resize: none; }
+.outbox:has(~ .answering) { display: none; }

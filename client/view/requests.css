@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.request-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: calc(100cqh - 158px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.request-stack.answering + .composer { display: none; }
+.request-stack:not(.answering) { margin: 0 4px 6px; max-height: min(20cqh, 116px); }
+.request-stack .request-link {
+  justify-content: flex-start;
+  flex: none;
+  color: var(--blue);
+  background: var(--tint);
+  gap: 8px;
+  font-size: 12.5px;
+  text-align: start;
+  border-radius: 12px;
+}
+.request-link span { flex: 1; }
+.request-link.approval { color: var(--warning); background: color-mix(in srgb, currentColor 8%, transparent); }
+.request-link svg { width: 15px; }
+.request-link:hover:enabled { color: var(--ink); }
+.answer-dock { outline: none; display: flex; flex-direction: column; min-height: 0; order: 1; }
+.answer-dock :focus-visible, .request-link:focus-visible { outline-offset: -2px; }
+.question-card {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-inline: clamp(4px, 3cqw, 21px);
+  background: color-mix(in srgb, var(--raised), var(--fog) 40%);
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  padding: 2px 12px 9px;
+}
+.question-card:has(+ .answer-editor) { border-radius: 17px 17px 0 0; border-bottom: 0; }
+.answer-dock .question-head { padding-inline-start: 10px; font-size: 12px; color: var(--muted); gap: 4px; flex: none; }
+.question-head button { color: inherit; font-size: inherit; padding: 0 6px; }
+.question-head svg { width: 14px; height: 14px; }
+.question-head button:hover:enabled { color: var(--ink); }
+.answer-dock .question-scroll { max-height: min(43cqh, 405px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.question-scroll .multi-hint { display: block; padding: 0 10px 6px; }
+.question-scroll h3 { font: 560 14px/1.45 "Inter Variable", sans-serif; letter-spacing: -.01em; padding: 1px 10px 6px; }
+.question-scroll .question-option { display: flex; width: 100%; padding: 6px 10px; gap: 10px; align-items: flex-start; text-align: start; color: var(--ink); font-size: 14px; font-weight: 490; }
+.question-option small { display: block; color: var(--muted); font-weight: 425; line-height: 1.45; font-size: 12px; margin-top: 2px; }
+.question-option kbd { background: color-mix(in srgb, currentColor 7%, transparent); padding: 2px 6px; font: 500 12px/1.4 "Inter Variable", sans-serif; color: var(--muted); border-radius: 4px; }
+.question-option :is(.radio,.check) { flex: none; margin-top: 2px; width: 16px; height: 16px; border: 1px solid var(--muted); border-radius: 4px; }
+.question-option .radio { border-radius: 50%; }
+.question-option[aria-pressed=true] :is(.radio,.check) { display: grid; place-items: center; background: var(--blue); border-color: var(--blue); color: var(--paper); }
+.question-option svg { width: 12px; height: 12px; }
+.answer-dock .answer-editor {
+  flex: none;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  background: var(--raised);
+  box-shadow: var(--lift);
+}
+.answer-dock .answer-editor:focus-within { border-color: color-mix(in srgb, var(--line), var(--blue) 40%); }
+.answer-dock .answer-editor textarea {
+  display: block; field-sizing: content; width: 100%; min-height: 33px; max-height: min(15cqh, 126px);
+  padding: 5px 3px; margin-bottom: 2px; background: transparent; resize: none; border: none; outline: 0;
+  font: 400 14px/1.5 "Inter Variable", sans-serif;
+}
+.answer-editor .primary { margin-left: auto; border-radius: 20px; padding: 6px 15px; min-height: 32px; }
+.answer-editor .primary:disabled { background: var(--tint); color: var(--blue); }
+.answer-files { max-height: 13cqh; overflow: auto; }
+.answer-files .row { background: var(--fog); border-radius: 8px; padding-inline: 8px 2px; }
+.answer-editor .recover-answer { font-size: 12px; color: var(--blue); }
+.approval-body, .discard-question { padding: 8px; }
+.answer-dock pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
+.answer-dock .warning { font-size: 12px; padding: 6px; display: block; overflow: auto; }
+@container chat (max-width: 580px) {
+  .question-card { padding-inline: 4px; margin-inline: 5px; }
+  .question-option kbd { display: none; }
+  .question-scroll .question-option, .answer-dock button, .request-stack .request-link { min-height: 40px; }
+  .answer-dock .answer-editor textarea { font-size: 16px; }
+}
+@container chat (max-height: 490px) {
+  .request-stack.answering { max-height: calc(100cqh - 80px); }
+  .question-card { padding-block: 0 4px; }
+  .answer-dock .answer-editor { padding-block: 3px; }
+  .answer-editor .answer-files { max-height: 10cqh; }
+}

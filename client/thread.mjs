@@ -191,5 +191,6 @@ export function follow(host, threadId, focusId, update) {
   });
   const enabled = host.config?.settings.promptSuggestionsEnabled === true;
   if (enabled) suggestions().catch(() => {});
-  return { threadId, older, workDetail, promptSuggestion, stop: () => controller.abort(), focus(id) { focus = id; render(); } };
+  return { threadId, older, workDetail, promptSuggestion, projection: () => current?.projection,
+    stop: () => controller.abort(), focus(id) { focus = id; render(); } };
 }

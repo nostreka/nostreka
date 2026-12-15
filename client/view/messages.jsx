@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useLayoutEffect, useState } from "react";
 import { ArrowUpRight, Bell, Bookmark, ChevronDown, MapPin, MessagesSquare, Smile } from "lucide-react";
-import { date, el, run, t } from "./ui.js";
+import { date, el, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { CopyText, openReference, Record, Tool } from "./controls.jsx";
@@ -92,6 +92,9 @@ function MessageBody({ message, flags, links, group }) {
       </>}
       {citations?.map((hit, i) => <Record key={i} identity={JSON.stringify(hit)} render={() => result(hit)} />)}
     </div>
+    {message.notificationId && <button className="accent" disabled={flags.offline}
+      onClick={e => run(e.currentTarget, () => request("readNotification", { id: message.notificationId }))}>
+      <Bell />{t("Mark as read", "Oznacz jako przeczytane")}</button>}
     {message.queuedRunId && <div className="queue-actions row wrap">
       <small>{t("Queued", "W kolejce")}</small>
       {writable && <>

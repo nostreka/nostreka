@@ -493,7 +493,7 @@ function edited(old, params, sending = false) {
     return file;
   });
   const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice };
-  if (params.quote && old.quote) result.quote = String(params.quote);
+  if (params.quote) result.quote = String(params.quote);
   if (params.source && params.source === old.source) result.source = old.source;
   if (!sending && !params.source && old.source && params.quote) result.source = old.source;
   return result;
@@ -586,10 +586,11 @@ async function native(frame) {
     view.sealedPending = undefined;
     delete view.sending;
     if (frame.clearDraft) {
-      discardFiles(draft(view).files);
-      view.sealedDraft = undefined;
+      const { choice, files } = draft(view);
+      discardFiles(files);
+      view.sealedDraft = choice ? protectLocal({ text: "", choice }) : undefined;
       if (frame.recovered) push(entry, { type: "draft", draft: publicDraft(view) });
-    } else if (!frame.work && !frame.recovered && draft(view).choice) saveDraft(entry, { ...draft(view), choice: undefined });
+    }
   } else if (frame.action === "placement") {
     view.spaceId = frame.spaceId;
   } else throw new Error("Unexpected native action");
@@ -755,6 +756,7 @@ async function handle(entry, method, params) {
       return [...ids];
     }
     case "chooseModel": {
+      if (params.preview) return call(method, params);
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
       if (params.setMode) {
@@ -774,6 +776,11 @@ async function handle(entry, method, params) {
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!valid(entry)) throw new Error("View changed");
       return call(method, message);
+    }
+    case "respond": {
+      // Answer attachments come from the page's File objects, never native paths or the message draft.
+      const files = params.files?.map(({ name, mime, base64 }) => ({ name, mime, base64 }));
+      return call(method, { ...params, files });
     }
     case "attach": return attach(entry);
     case "attachFiles": return attachFiles(entry, params.files, params.restore);
@@ -824,8 +831,8 @@ async function handle(entry, method, params) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "workDetail":
-    case "stop": case "cancelQueued": case "focusMessage": case "respond": case "react": case "older": case "watch": case "pause":
+    case "checkProviders": case "previewFile": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
+    case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":

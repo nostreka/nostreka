@@ -201,8 +201,10 @@ export function createFollowUps(db, {
   }
 
   const watches = createWatches(db, {
-    quietHours, schedule, unschedule, configured: feedId => sources.has(feedId),
-    deliver: (item, current) => background?.deliverRelease(item, rpcSignal(), current),
+    quietHours, schedule, unschedule,
+    feedUrl: feedId => sources.get(feedId)?.endpoint.href,
+    ensureDestination: spaceId => background.ensureReleaseDestination(spaceId, rpcSignal()),
+    deliver: (item, current) => background.deliverRelease(item, rpcSignal(), current),
     allowed: async ({ spaceId, ref }) => await verifiedReady() && await allowed({ spaceId, ref }),
     readFeed: ({ feedId }, previous) => readFeed(sources.get(feedId), rpcSignal(), previous),
     helperAllowed: async ({ action }) => {

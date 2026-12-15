@@ -14,7 +14,7 @@ const same = (left, right) => left.environmentId === right.environmentId && left
 const command = id => id.slice(0, 8) + "-" + id.slice(8, 12) + "-4" + id.slice(13, 16) +
   "-a" + id.slice(17, 20) + "-" + id.slice(20, 32);
 
-export function createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call }) {
+export function createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control }) {
   const sql = db.createTagStore();
   const skills = createSkills(db, home);
   const integrations = createIntegrations(config.integrations);
@@ -62,7 +62,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
     offersWork = canWork;
     const previous = registration;
-    const available = canWork ? tools : tools.filter(tool => !tool.name.endsWith("_work"));
+    const available = canWork ? tools : tools.filter(tool => tool.name !== "start_work");
     registration = Promise.resolve(previous).then(async agent => {
       await agent?.close();
       return home.client.applicationAgents.register({ agentId, installationKey, instructions: role, tools: available }, invoke);
@@ -75,23 +75,32 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   async function deliver(s, eventId, text, signal, current = () => true) {
     const agent = await register();
-    if (!current()) fail(409, "Delivery deferred.");
     await conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
+      if (!await current()) fail(409, "Delivery deferred.");
       check(s, ref, signal);
-      if (!current()) fail(409, "Delivery deferred.");
       await agent.notify(ref.threadId, { eventId, text });
     });
   }
 
-  async function deliverRelease({ id, spaceId, ref, release }, signal, current) {
-    const contact = conversation.contact(spaceId);
-    if (ref.source !== "seszat" || !contact || !same(contact, ref) ||
-        !sql.get`SELECT 1 FROM tet_requests WHERE messageId=${ref.messageId}`) return false;
-    const original = `t3-thread://v2/${ref.environmentId}/${ref.threadId}#${ref.messageId}`;
-    const version = release.version.replace(/[\[\]\\\r\n]/g, "");
-    await deliver(spaceId, id, `[${version}](${release.url}) · [↩](${original})`, signal, current);
+  async function ensureReleaseDestination(spaceId, signal) {
+    const agent = await register();
+    return conversation.deliver(spaceId, agentId, signal, async ref => {
+      check(spaceId, ref, signal);
+      await agent.bind(ref.threadId);
+      check(spaceId, ref, signal);
+      return ref;
+    });
+  }
+
+  async function deliverRelease({ spaceId, destination, event }, signal, current) {
+    const agent = await register();
+    check(spaceId, destination, signal);
+    await agent.bind(destination.threadId);
+    if (!await current()) return false;
+    check(spaceId, destination, signal);
+    await agent.notify(destination.threadId, event);
     return true;
   }
 
@@ -134,8 +143,19 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return lib.spaceOf(ref) === s;
   }
 
+  async function ownerWords(s, ref) {
+    const row = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
+    const message = await catalog.message(s, ref);
+    const words = message.text.slice(0, row?.length);
+    if (!row || message.role !== "user" || digest(words) !== row.digest || !same(conversation.contact(s) ?? {}, ref)) {
+      fail(403, "The original request is unavailable.");
+    }
+    return words;
+  }
+
   async function jobResult(s, { ref, messageId }, signal) {
     if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
+    if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, { threadId: ref.threadId, messageId }, signal)
       : await work.call(ref.environmentId, "result", { space: s, threadId: ref.threadId, messageId });
@@ -160,7 +180,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
-    recoverJob, jobInSpace: (s, ref) => lib.spaceOf(ref) === s,
+    recoverJob, control, ownerWords, jobInSpace: (s, ref) => lib.spaceOf(ref) === s,
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.list(s), updateWake: () => watches.updateWake(),
   });
@@ -217,11 +237,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     } else if (name === "steer_work" || name === "stop_work") {
       const target = liveRef(args.environmentId, args.threadId);
       if (lib.spaceOf(target) === s) {
-        const job = target.environmentId === home.environmentId
+        const saved = matters.assignment(s, target);
+        const job = saved?.runId ? saved : target.environmentId === home.environmentId
           ? !home.tetOnly && await conversation.job(s, target)
           : (await work.call(target.environmentId, "jobs", { space: s })).find(row =>
             row.ref?.source === "seszat" && same(row.ref, target));
-        if (job?.running && job.runId === args.runId && lib.spaceOf(target) === s && visible(s, ref, target)) subject = job;
+        if (job?.running && job.runId === args.runId && lib.spaceOf(target) === s && visible(s, ref, target)) {
+          subject = { ...job, tracked: !!saved };
+        }
       }
     } else if (name === "start_work") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
@@ -245,16 +268,16 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       case "remind": return matters.add(s, ref, "reminder", args, signal);
       case "monitor": return matters.add(s, ref, "monitor", args, signal);
       case "start_work": {
-        const { environmentId, title, waiting, stopped, brief } = args;
+        const { environmentId, title, waiting, stopped, brief, language } = args;
         const text = "Tet delegated this task. The brief is the full scope. Ask before any external action.\n" + brief;
-        return matters.launch(s, ref, { commandId, environmentId, title, waiting, stopped }, signal, () =>
+        return matters.launch(s, ref, { commandId, environmentId, title, waiting, stopped, brief, language }, signal, () =>
           call("startWork", s, { targetEnvironmentId: environmentId, text, commandId, requireResult: true }, signal));
       }
       case "steer_work": case "stop_work": {
-        await call(name === "steer_work" ? "steerWork" : "stopWork", s,
-          { ref: subject.ref, runId: args.runId, text: args.text && "Direction from Tet. Keep the existing limits.\n" + args.text,
-            commandId }, signal);
-        return { accepted: true, runId: args.runId };
+        if (subject.tracked && !matters.assignment(s, subject.ref)) fail(409, "Check the current assignment.");
+        const result = await matters.controlJob(s, { ref: subject.ref, runId: args.runId,
+          text: args.text, commandId }, name === "stop_work", ref);
+        return result ?? { accepted: true, runId: args.runId };
       }
     }
   }
@@ -294,8 +317,10 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         const panel = await call("panel", s, {}, signal);
         const data = context(s);
         const permitted = row => visible(s, ref, row.ref, data.matters);
+        const jobs = panel.jobs.filter(permitted);
+        const assignments = await matters.assignments(s, jobs);
         return { ...data, helpers: panel.helpers,
-          watches: panel.watches.filter(permitted), jobs: panel.jobs.filter(permitted) };
+          watches: panel.watches.filter(permitted), jobs, assignments };
       }
       case "ask_memory": return memoryContext(await memory.ask(s, args.question, { signal, visibleThreads,
         thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined }));
@@ -324,7 +349,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
-    prepare, needsRefresh, background: { ...matters, deliverRelease }, afterMessage: matters.afterMessage,
+    prepare, needsRefresh, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },
     sync() {
       if (home.ready && home.client.applicationAgents && sql.get`SELECT 1 FROM tet_contacts LIMIT 1`) {

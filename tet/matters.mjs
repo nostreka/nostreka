@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fail, granted } from "../shared/seszat.mjs";
-import { review } from "./observer.mjs";
+import { review, reviewWork } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
 const minute = 60_000;
@@ -10,9 +10,32 @@ const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("h
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
 const checkable = row => row.kind !== "conversation" && row.kind !== "source";
 
+function jobLink(data, target) {
+  const { environmentId, threadId } = data.work.ref;
+  return "[" + data.title.replace(/[\[\]\\\r\n]/g, "") + "](t3-thread://v2/" +
+    environmentId + "/" + threadId + "#" + target + ")";
+}
+
+function statusMessage(data, result) {
+  const pl = data.language === "pl";
+  if (result.status === "cancelled") return pl ? "Zadanie zostało przerwane." : "The job was interrupted.";
+  if (result.status === "failed") return pl ? "Zadanie zakończyło się błędem." : "The job failed.";
+  if (data.changes?.some(change => change.stop)) return pl
+    ? "Praca skończyła się, zanim zdołałem potwierdzić zatrzymanie."
+    : "Work finished before I could confirm it stopped.";
+  if (result.superseded) return pl
+    ? "W tym wątku jest już nowsza praca. Sprawdź bieżący stan."
+    : "This thread has newer work. Check its current state.";
+  if (result.document) return pl
+    ? "Możesz otworzyć tę wersję dokumentu. Nie sprawdziłem jej jeszcze."
+    : "You can open this revision. I haven't checked it yet.";
+  return pl ? "Praca się zakończyła. Nie sprawdziłem jeszcze wyniku."
+    : "Work finished. I haven't checked the result yet.";
+}
+
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed,
-  recent, settings, jobResult, jobInSpace, recoverJob, deliver, allowed, now = Date.now,
+  recent, settings, jobResult, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
 }) {
   const sql = db.createTagStore();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
@@ -50,9 +73,94 @@ export function createMatters(db, {
     return wake;
   }
 
-  function rememberJob(id, data, work) {
-    data.work = work;
-    sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},risk=NULL WHERE id=${id}`;
+  function saveJob(row, data, risk = null) {
+    const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},risk=${risk},revision=revision+1
+      WHERE id=${row.id} AND revision=${row.revision} AND status='active'`;
+    if (!saved.changes) fail(409, "Work changed.");
+    return get(row.id);
+  }
+
+  function jobRow(s, ref) {
+    if (ref?.source !== "seszat" || !jobInSpace(s, ref)) return;
+    return sql.get`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status='active'
+      AND json_extract(data,'$.work.ref.environmentId')=${ref.environmentId}
+      AND json_extract(data,'$.work.ref.threadId')=${ref.threadId}`;
+  }
+
+  function assignment(s, ref) {
+    const row = jobRow(s, ref);
+    if (!row) return;
+    const { title, runId, changes = [] } = JSON.parse(row.data);
+    return { ref, title, runId, running: !changes.some(change => change.stop) };
+  }
+
+  async function instructions(s, row, data) {
+    const request = await ownerWords(s, JSON.parse(row.origin));
+    const changes = [];
+    for (const change of data.changes ?? []) {
+      const words = change.origin ? await ownerWords(s, change.origin) : change.text;
+      changes.push({ revision: change.revision, words, acknowledged: !!change.acknowledged });
+    }
+    return { request, brief: data.brief, changes };
+  }
+
+  async function assignments(s, jobs) {
+    const result = [];
+    for (const item of list(s)) {
+      if (item.kind !== "job" || !item.work) continue;
+      const { ref } = item.work;
+      let row = jobRow(s, ref);
+      if (!row) continue;
+      const data = JSON.parse(row.data);
+      const live = jobs.find(job => job.ref.threadId === ref.threadId && job.ref.environmentId === ref.environmentId);
+      if (!data.runId && live?.runId) {
+        data.runId = live.runId;
+        row = saveJob(row, data, row.risk);
+      }
+      const detail = await instructions(s, row, data).catch(() => null);
+      if (detail && current(row) && jobInSpace(s, ref)) result.push({ ...assignment(s, ref), ...detail,
+        status: live?.status ?? "unconfirmed", risk: row.risk });
+    }
+    return result;
+  }
+
+  // Persist the owner's change before the RPC. A failed or ambiguous response
+  // cannot authorize replay or let an older draft through as a current result.
+  async function controlJob(s, params, stop, origin) {
+    const { ref, text, commandId = randomUUID() } = params;
+    const direction = origin && !stop ? "Direction from Tet. Keep the existing limits.\n" + text : text;
+    const send = runId => control(s, { ref, runId, text: direction, commandId }, stop);
+    let row = jobRow(s, ref);
+    if (!row) return send(params.runId);
+    if (!stop && (typeof text !== "string" || !text.trim() || text.length > 64000)) fail(400, "Write a direction.");
+    if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
+    const data = JSON.parse(row.data);
+    const changes = data.changes ??= [];
+    const previous = changes.find(change => change.commandId === commandId);
+    if (previous) return { accepted: !!previous.acknowledged, runId: data.runId, revision: previous.revision };
+    if (changes.some(change => change.stop && change.acknowledged)) fail(409, "Stop already requested.");
+    if (!data.runId) data.runId = (await jobResult(s, data.work)).runId;
+    if (!data.runId || (params.runId && params.runId !== data.runId) || !jobInSpace(s, ref)) {
+      fail(409, "Unable to confirm this run.");
+    }
+    const revision = changes.length + 2;
+    changes.push({ revision, commandId, origin, text, stop, acknowledged: false });
+    row = saveJob(row, data, stop ? "Stop unconfirmed." : "Correction unconfirmed.");
+    changed();
+    try {
+      await send(data.runId);
+    } catch (error) {
+      if (!origin) throw error;
+      return { accepted: false, pending: true, runId: data.runId, revision };
+    }
+    const latest = get(row.id);
+    if (latest.status === "active") {
+      const updated = JSON.parse(latest.data);
+      updated.changes.find(change => change.commandId === commandId).acknowledged = true;
+      saveJob(latest, updated, updated.changes.at(-1).acknowledged ? null : latest.risk);
+      changed();
+    }
+    return { accepted: true, runId: data.runId, revision };
   }
 
   // Save the return route and confirm a wake before dispatch. Recovery only
@@ -64,6 +172,7 @@ export function createMatters(db, {
     if (!await allowed(s, origin)) fail(403, "Source unavailable.");
     signal.throwIfAborted();
     const row = existing ?? put(id, "job", s, origin, data, now() + minute);
+    if (existing) data = JSON.parse(row.data);
     let dispatched = !!existing;
     try {
       const nextWake = await confirmWake();
@@ -73,10 +182,10 @@ export function createMatters(db, {
       if (!current(row)) fail(409, "Work changed.");
       dispatched = true;
       const work = existing ? JSON.parse(existing.data).work ?? await recoverJob(s, data) : await start();
-      rememberJob(id, data, work);
+      if (!data.work) saveJob(row, { ...data, work });
       return { ...view(get(id)), nextWake };
     } catch (error) {
-      if (dispatched) sql.run`UPDATE tet_matters SET risk=${unknown} WHERE id=${id}`;
+      if (dispatched) sql.run`UPDATE tet_matters SET risk=${unknown} WHERE id=${id} AND revision=${row.revision}`;
       else sql.run`DELETE FROM tet_matters WHERE id=${id} AND revision=${row.revision}`;
       throw error;
     } finally { changed(); }
@@ -222,10 +331,11 @@ export function createMatters(db, {
     };
     if (isQuietTime(quietHours, now())) return;
     if (!await valid()) return advance(row, "active", 5 * minute, previous, unknown);
-    const post = async (id, message) => {
+    const post = async (id, message, verify) => {
       if (sql.get`SELECT 1 FROM tet_delivered WHERE id=${id}`) return;
       if (!await valid() || isQuietTime(quietHours, now())) throw new Error("Delivery deferred.");
-      await deliver(s, id, message, signal, () => active() && !isQuietTime(quietHours, now()));
+      await deliver(s, id, message, signal, async () =>
+        (!verify || await verify()) && active() && !isQuietTime(quietHours, now()));
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
     if (kind === "reminder") {
@@ -236,22 +346,68 @@ export function createMatters(db, {
       if (!data.work) {
         const work = await recoverJob(s, data);
         if (!active()) return;
-        rememberJob(row.id, data, work);
+        data.work = work;
+        Object.assign(row, saveJob(row, data));
       }
       if (!active()) return advance(row, "paused", 0, previous, unknown);
       const result = await jobResult(s, data.work, signal);
-      const ref = data.work.ref;
-      const link = "[" + data.title.replace(/[\[\]\\]/g, "") + "](t3-thread://v2/" +
-        ref.environmentId + "/" + ref.threadId + "#" + data.work.messageId + ")";
-      if (result.status === "working") return advance(row, "active", minute);
-      if (result.status === "waiting") {
-        await post(hash([row.id, result.runId, "waiting"]), link + " · " + data.waiting);
-        return advance(row, "active", minute);
+      if (!result.runId || !["working", "waiting", "completed", "failed", "cancelled"].includes(result.status) ||
+          (data.runId && data.runId !== result.runId)) throw new Error("Missing work result.");
+      if (!data.runId) {
+        data.runId = result.runId;
+        Object.assign(row, saveJob(row, data, row.risk));
       }
-      if (!["completed", "failed", "cancelled"].includes(result.status)) throw new Error("Missing work result.");
-      const answer = result.status === "completed" ? result.answer : data.stopped;
-      await post(row.id, answer?.trim() ? link + "\n\n" + answer : link);
-      return advance(row, "delivered");
+      const stopping = data.changes?.some(change => change.stop);
+      const waiting = result.status === "waiting";
+      if (result.status === "working" || (waiting && (!result.requestId || stopping))) {
+        return advance(row, "active", minute, null, data.changes?.at(-1)?.acknowledged === false ? row.risk : null);
+      }
+      const requestId = waiting && hash([row.id, result.runId, result.requestId]);
+      if (requestId && sql.get`SELECT 1 FROM tet_delivered WHERE id=${requestId}`) {
+        return advance(row, "active", minute, null);
+      }
+      const history = await recent(s);
+      if (history.busy) return advance(row, "active", minute, previous, row.risk);
+      const assignment = await instructions(s, row, data);
+      const signature = hash([data.runId, assignment, result, stopping]);
+      const verify = async () => {
+        if (!await valid()) return false;
+        const updated = await instructions(s, row, data);
+        const fresh = await jobResult(s, data.work, signal);
+        const latest = await recent(s);
+        return !latest.busy && latest.version === history.version &&
+          hash([data.runId, updated, fresh, stopping]) === signature;
+      };
+      if (waiting) {
+        await post(requestId, jobLink(data, data.work.messageId) + " · " + data.waiting, verify);
+        return advance(row, "active", minute, null);
+      }
+      const completed = result.status === "completed" && !result.superseded && !stopping;
+      const link = jobLink(data, completed
+        ? result.document?.messageId ?? result.messageId ?? data.work.messageId : data.work.messageId);
+      // Reuse a prepared event after an uncertain acknowledgement. The SDK
+      // deduplicates by ID and requires the same text on every retry.
+      let event = previous?.signature === signature ? previous : null;
+      if (!event) {
+        let report;
+        const reviewDue = completed && allowBackgroundInference && !!(result.answer || result.document?.text);
+        if (reviewDue && await valid()) {
+          try {
+            report = await reviewWork(home, { ...assignment, result, recent: history.messages }, signal);
+          } catch { signal.throwIfAborted(); }
+        }
+        const retry = !!reviewDue && !report;
+        const id = hash([row.id, signature, report ? "review" : "status"]);
+        const warning = report?.meetsRequirements === false
+          ? (data.language === "pl" ? "Do sprawdzenia. " : "Needs review. ") : "";
+        const message = link + "\n\n" + warning + (report?.message ?? statusMessage(data, result));
+        event = { id, signature, message, retry };
+        if (!await verify() || !advance(row, "active", 5 * minute, event)) return false;
+        Object.assign(row, get(row.id));
+      }
+      await post(event.id, event.message, verify);
+      if (event.retry) return advance(row, "active", 5 * minute, null, "Result review pending.");
+      return advance(row, "delivered", 0, null);
     }
     if (!allowBackgroundInference) return advance(row, "paused");
     const source = sourceFor(s, data.integration);
@@ -319,6 +475,6 @@ export function createMatters(db, {
     return mutated;
   }
 
-  return { list, add, launch, manage, check, afterMessage, unavailable, initiative, setInitiative,
+  return { list, add, launch, assignment, assignments, controlJob, manage, check, afterMessage, unavailable, initiative, setInitiative,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

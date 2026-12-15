@@ -42,6 +42,12 @@ function resultOf(value, depth = 0) {
   }
 }
 
+export function renderedPage(item) {
+  const tool = visibleTool(item);
+  if (tool === "html_render") return resultOf(item.output)?.htmlRender ?? null;
+  if (tool === "execute") return resultOf(item.output)?.htmlRender;
+}
+
 function publication(item, threadId, documents) {
   const tool = visibleTool(item);
   if (!tool) return;
@@ -487,14 +493,14 @@ function origin({ client, url }) {
 
 // A dynamic tool's output can contain an arbitrary ID. Seszat stores rendered
 // pages under the source thread's normalized segment followed by a UUID.
-function belongsToThread(id, threadId) {
+export function belongsToThread(id, threadId) {
   const segment = threadId.toLowerCase().replace(/[^a-z0-9_]+/g, "-")
     .replace(/^[-_]+|[-_]+$/g, "").slice(0, 80).replace(/[-_]+$/, "");
   const match = /^(.+)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-html$/i.exec(id);
   return match?.[1] === (segment === "pending" ? "_pending" : segment);
 }
 
-async function findFile(client, ref) {
+export async function findFile(client, ref) {
   const { threadId, messageId, fileId, environmentId } = ref;
   const snapshot = await client.threads.getSnapshot(threadId, { bounded: true });
   let { projection, historyCursor } = snapshot;
@@ -506,17 +512,19 @@ async function findFile(client, ref) {
       visibleTool(row.item) && !resultOf(row.item.output));
     const message = transcript(expanded, environmentId).messages.find(message =>
       message.id === messageId && message.ref.threadId === threadId);
-    if (message) return message.files.find(file => file.id === fileId);
+    if (message) return message.files.find(file => fileId === undefined
+      ? file.publishedHeight && belongsToThread(file.id, threadId) : file.id === fileId);
     if (!historyCursor || visited.has(historyCursor)) return;
     visited.add(historyCursor);
     const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor, throughEntryId: messageId });
+    if (page.detached) return;
     projection = { ...projection, messages: page.messages ?? [], visibleTurnItems: page.items,
       turnItems: page.items.map(row => row.item) };
     historyCursor = page.hasMoreHistory ? page.nextCursor : null;
   }
 }
 
-export async function readAttachment(host, ref, { write, signal } = {}) {
+export async function readAttachment(host, ref, { write, signal, version } = {}) {
   try {
     const { client } = host;
     const base = origin(host);
@@ -526,7 +534,8 @@ export async function readAttachment(host, ref, { write, signal } = {}) {
         !sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope))
       throw new Error();
     const file = await findFile(client, ref);
-    if (!file || (file.version && !belongsToThread(file.id, ref.threadId))) throw new Error();
+    if (!file || (file.version && !belongsToThread(file.id, ref.threadId)) ||
+        (version !== undefined && (!file.publishedHeight || file.version !== version))) throw new Error();
     const { relativeUrl } = await client.rpc(WS_METHODS.assetsCreateUrl, {
       resource: { _tag: "attachment", attachmentId: file.id },
     });

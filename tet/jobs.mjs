@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
-import { AuthOrchestrationReadScope, isListedThreadLineage, sessionGrantsScope } from "@seszat/contracts";
+import { AuthOrchestrationReadScope, isListedThreadLineage, ProviderRequestKind, sessionGrantsScope } from "@seszat/contracts";
+import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
+import * as Schema from "effect/Schema";
+import { belongsToThread, expandTranscript, readAttachment, renderedPage } from "../client/transcript.mjs";
 import { granted } from "../shared/seszat.mjs";
 
 const MAX_HISTORY_PAGES = 50;
+const MAX_DOCUMENT_BYTES = 256 * 1024;
+const MAX_DOCUMENT_TEXT = 16_000;
+const approvalKind = Schema.is(ProviderRequestKind);
 const ACTIVE_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "interrupted", "rolled_back"]);
 
-function validId(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 200 &&
+export function validId(value, limit = 200) {
+  return typeof value === "string" && value.length > 0 && value.length <= limit &&
     value.trim() === value && !/[\p{Cc}]/u.test(value);
 }
+
+// Seszat embeds the provider turn and native request IDs in this ID.
+export const validRequestId = id => validId(id, 1024);
 
 // SDK reads do not accept an AbortSignal. Stop waiting immediately on abort
 // and recheck the signal and host access before trusting any result.
@@ -46,21 +55,79 @@ async function verifyAccess(host, expectedGeneration, signal) {
   return state.generation;
 }
 
-function runWaiting(projection, threadId, run) {
-  if (run.status === "waiting") return true;
-  const pending = (projection.runtimeRequests ?? []).filter(request =>
-    request?.status === "pending" && request.responseCapability?.type !== "not_resumable");
-  if (!pending.length) return false;
-  const nodes = new Set((projection.nodes ?? []).filter(node => node?.runId === run.id).map(node => node.id));
-  if (run.rootNodeId) nodes.add(run.rootNodeId);
-  const turns = new Set((projection.providerTurns ?? []).filter(turn => turn?.runId === run.id).map(turn => turn.id));
-  const itemRequests = new Set((projection.turnItems ?? [])
-    .filter(item => item?.threadId === threadId && item.runId === run.id &&
-      (item.type === "approval_request" || item.type === "user_input_request") && item.requestId)
-    .map(item => item.requestId));
-  return pending.some(request =>
-    itemRequests.has(request.id) || (request.nodeId && nodes.has(request.nodeId)) ||
-    (request.providerTurnId && turns.has(request.providerTurnId)));
+function pendingRequest(projection, run) {
+  for (const request of projection.runtimeRequests ?? []) {
+    if (request?.status !== "pending" || request.resolvedAt != null || !validRequestId(request.id)) continue;
+    const mode = request.responseCapability?.type;
+    if (run.status === "completed" && mode !== "message") continue;
+    const item = projection.turnItems?.find(item => item.threadId === run.threadId &&
+      item.runId === run.id && item.requestId === request.id);
+    if (!item || (item.nodeId && request.nodeId !== item.nodeId) ||
+        (item.providerTurnId && request.providerTurnId !== item.providerTurnId)) continue;
+    if (item.type === "user_input_request" && !item.questionAnswer && request.kind === "user_input" &&
+        (mode === "live" || mode === "message")) return request.id;
+    if (item.type === "approval_request" && approvalKind(request.kind) && request.kind === item.requestKind &&
+        mode === "live") return request.id;
+  }
+}
+
+// Only static body text is evidence. Never execute a page, use tool input as
+// a substitute for the saved version, or present a truncated draft for review.
+function documentText(bytes) {
+  let html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  if (!/<html\b/i.test(html)) html = "<html>" + html.replace(/^\s*<!doctype html>/i, "") + "</html>";
+  const dom = new DOMParser({ onError: onErrorStopParsing }).parseFromString(html, "text/html");
+  const parts = [];
+  function collect(node) {
+    if (node.nodeType === 3) return parts.push(node.data);
+    if (node.nodeType !== 1 || /^(head|style|title|template|noscript)$/i.test(node.tagName) ||
+        node.hasAttribute("hidden")) return;
+    if (/^(script|iframe|object|canvas)$/i.test(node.tagName)) throw new Error("Dynamic page.");
+    const block = /^(br|p|div|li|h[1-6]|tr|td|th|section|article|header|footer|address)$/i.test(node.tagName);
+    if (block) parts.push("\n");
+    for (let child = node.firstChild; child; child = child.nextSibling) collect(child);
+    if (block) parts.push("\n");
+  }
+  collect(dom.documentElement);
+  return parts.join("").split("\n").map(line => line.trim()).filter(Boolean).join("\n");
+}
+
+export function workDocument(threadId, value) {
+  const { messageId, attachmentId, version, text } = value ?? {};
+  if (!validId(threadId) || !validId(messageId, 1024) || !/^[\w.:%~-]+$/.test(messageId) ||
+      !validId(attachmentId) || !belongsToThread(attachmentId, threadId) ||
+      !Number.isSafeInteger(version) || version < 1) return;
+  const doc = { messageId, attachmentId, version };
+  if (typeof text === "string" && text.length <= MAX_DOCUMENT_TEXT && text.trim() && !text.includes("\0")) doc.text = text;
+  return doc;
+}
+
+async function publishedDocument(host, projection, run, rows, signal) {
+  // Never fall back to an older publication when the latest one is unavailable.
+  const row = rows.findLast(row => renderedPage(row.item) !== undefined);
+  if (!row || row.sourceItemId !== row.item.id || row.visibility !== "local") return;
+  const { threadId } = run;
+  const { client, environmentId } = host;
+  const expanded = await interruptible(expandTranscript(client, { ...projection, visibleTurnItems: [row] }), signal);
+  const { item } = expanded.visibleTurnItems[0];
+  const page = renderedPage(item);
+  if (item.runId !== run.id || !page || !validId(page.fileId) || !belongsToThread(page.fileId, threadId) ||
+      (page.version === 1) !== (page.fileId === page.attachmentId)) return;
+  const doc = workDocument(threadId, { messageId: row.sourceItemId, attachmentId: page.attachmentId, version: page.version });
+  if (!doc) return;
+  const chunks = [];
+  let size = 0;
+  const ref = { source: "seszat", environmentId, threadId, messageId: doc.messageId, fileId: doc.attachmentId };
+  await interruptible(readAttachment(host, ref, { version: doc.version, signal, write(chunk) {
+    size += chunk.length;
+    if (size <= MAX_DOCUMENT_BYTES) chunks.push(chunk);
+  } }), signal);
+  if (!size) return;
+  if (size <= MAX_DOCUMENT_BYTES) {
+    try { return workDocument(threadId, { ...doc, text: documentText(Buffer.concat(chunks)) }); }
+    catch { /* The exact page is still openable without a safe text representation. */ }
+  }
+  return doc;
 }
 
 function prependUnique(older, newer) {
@@ -118,8 +185,16 @@ export async function workResult(host, target = {}, signal) {
     const matches = projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId);
     if (matches.length !== 1 || !validId(matches[0].id)) return unknown();
     const run = matches[0];
+    const superseded = run.status === "completed" && projection.runs.some(next =>
+      next.threadId === threadId && next.ordinal > run.ordinal && next.status !== "rolled_back" &&
+      !(next.status === "cancelled" && !next.startedAt && !next.workStartedAt) && !next.delegatedCompletion);
+    // Message-mode questions can survive the provider turn. They don't make a
+    // completed run steerable via the status-only job controls.
+    const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
+      (!target.statusOnly && run.status === "completed" && !superseded);
+    const requestId = canWait ? pendingRequest(projection, run) : undefined;
     let status;
-    if (run.status === "waiting" || (ACTIVE_STATUSES.has(run.status) && runWaiting(projection, threadId, run))) {
+    if (run.status === "waiting" || requestId) {
       status = "waiting";
     } else if (ACTIVE_STATUSES.has(run.status)) {
       status = "working";
@@ -138,7 +213,7 @@ export async function workResult(host, target = {}, signal) {
         if (archivedAt || !isListedThreadLineage(lineage)) return unknown();
         return { runId: run.id, status, title };
       }
-      return { runId: run.id, status };
+      return { runId: run.id, status, ...(requestId && { requestId }) };
     }
 
     // Load older pages when newer runs pushed this completed run out of the bounded window.
@@ -197,14 +272,22 @@ export async function workResult(host, target = {}, signal) {
       ? [...finals.toReversed(), ...eligible.filter(row => row.item.phase !== "final_answer").toReversed()]
       : eligible.toReversed();
 
+    async function completed(answer, messageId) {
+      const result = { runId: run.id, status: "completed", ...(answer && { answer, messageId }) };
+      if (superseded) result.superseded = true;
+      else if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
+        const document = await publishedDocument(host, projection, run, runRows, signal).catch(() => undefined);
+        if (document) result.document = document;
+      }
+      if (await verifyAccess(host, generation, signal) === null) return unknown();
+      return result;
+    }
+
     for (const row of ordered) {
       if (!validId(row.item.messageId)) return unknown(run.id);
       const text = await resolveAssistantText(client, threadId, run.id, row, messagesById, signal);
       if (text === null) return unknown(run.id);
-      if (text.trim()) {
-        if (await verifyAccess(host, generation, signal) === null) return unknown();
-        return { runId: run.id, status: "completed", answer: text, messageId: row.item.messageId };
-      }
+      if (text.trim()) return await completed(text, row.item.messageId);
     }
 
     const itemizedIds = new Set([
@@ -214,14 +297,10 @@ export async function workResult(host, target = {}, signal) {
     for (const message of runAssistantMessages.toReversed()) {
       if (itemizedIds.has(message.id)) continue;
       if (typeof message.text !== "string") return unknown(run.id);
-      if (message.text.trim() && validId(message.id)) {
-        if (await verifyAccess(host, generation, signal) === null) return unknown();
-        return { runId: run.id, status: "completed", answer: message.text, messageId: message.id };
-      }
+      if (message.text.trim() && validId(message.id)) return await completed(message.text, message.id);
     }
 
-    if (await verifyAccess(host, generation, signal) === null) return unknown();
-    return { runId: run.id, status: "completed" };
+    return await completed();
   } catch {
     return unknown();
   }

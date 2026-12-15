@@ -78,7 +78,12 @@ function native(action, data = {}) {
 const pool = connections({ native, emit,
   changed: (...args) => app.changed(...args),
 });
-const app = workspace({ native, emit, hosts: pool.hosts });
+function localOwner(host, tet = false) {
+  return !managed && host?.ready && localService?.host === host && host === pool.hosts.get(host.environmentId) &&
+    host.personal && !host.person && !host.routeId &&
+    (!tet || (!selectedHome && !remoteHome && host.environmentId === localHome));
+}
+const app = workspace({ native, emit, hosts: pool.hosts, localOwner });
 const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome,
   lost => emit("directory", { lost }));
 
@@ -131,8 +136,7 @@ async function command(method, args) {
       return updateRoutes(args.routes, verified, selectedHome, args.directory);
     case "localProviders": {
       const host = localService?.host;
-      if (managed || !host?.ready || host !== pool.hosts.get(host.environmentId) ||
-          !host.personal || host.person || host.routeId) throw new Error();
+      if (!localOwner(host)) throw new Error();
       const { signal } = host.controller;
       const config = args.refresh === true
         ? await host.client.rpc(WS_METHODS.serverRefreshProviders, {}, signal).catch(() => { throw new Error(); })

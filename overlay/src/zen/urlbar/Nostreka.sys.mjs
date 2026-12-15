@@ -735,6 +735,9 @@ async function handle(entry, method, params) {
     case "visit":
       if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
       return;
+    case "getGuidance": case "editGuidance":
+      if (managed || owner !== host || !host.ready) break;
+      return call(method, params);
     case "localProviders":
       if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;
       return openConnect(win, true, true);

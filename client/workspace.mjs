@@ -44,7 +44,7 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, pickedFile = picked }) {
+export function workspace({ hosts, emit, native, pickedFile = picked, localOwner = () => false }) {
   const views = new Map();
   const placement = new Map();
   let home;
@@ -201,6 +201,18 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     }
     return picker(host, v, creating, choice);
   }
+  function guidanceTargets(v, host) {
+    const tet = v.mode === "tet";
+    if (!localOwner(host, tet) || !granted(host) || v.contactOnly || v.originRef || readOnly(v)) return;
+    if (tet) {
+      const space = !homeOffline && !catalog?.contactOnly && catalog?.spaces.find(s => s.id === currentSpace(v));
+      return space && !space.archived ? [{ name: space.name }] : undefined;
+    }
+    if (!direct(v) || v.live.modelLocked) return;
+    return host.config.providers.filter(p => p.driver === "codex" && p.enabled && p.installed &&
+      p.availability !== "unavailable" && p.applicationOnly !== true)
+      .map(p => ({ instanceId: p.instanceId, name: p.displayName || "Codex" }));
+  }
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -219,7 +231,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
-      contactOnly: v.contactOnly,
+      contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline : !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)),
@@ -898,6 +910,30 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
         visibleFile(v, ref);
         return result;
+      }
+      case "getGuidance": case "editGuidance": {
+        const { environmentId, instanceId, spaceId, action, kind, name, purpose, instructions } = params;
+        const host = online(hosts, v.environmentId);
+        const { generation } = host;
+        const scope = AbortSignal.any([signal, access.signal, host.controller.signal]);
+        function check() {
+          scope.throwIfAborted();
+          ensure(v);
+          if (v.environmentId !== environmentId || host.generation !== generation || currentSpace(v) !== spaceId ||
+              !guidanceTargets(v, host)?.some(target => target.instanceId === instanceId))
+            fail(403, "Local recipient unavailable.");
+        }
+        check();
+        const edit = method === "editGuidance";
+        const data = edit ? { action, kind, name } : {};
+        if (edit && action === "save") {
+          data.instructions = instructions;
+          if (kind === "skill") data.purpose = purpose;
+        }
+        const snapshot = v.mode === "tet" ? await library(method, space, data, scope) :
+          await host.client.rpc(edit ? WS_METHODS.guidanceEdit : WS_METHODS.guidanceGet, { instanceId, ...data }, scope);
+        check();
+        return snapshot;
       }
       case "checkProviders": {
         if (v.mode !== "thread" || readOnly(v)) fail(403, "Host access is unavailable.");

@@ -29,6 +29,9 @@ function replace() {
 
 function render(state) {
   if (previous && state.accessRevision !== previous.accessRevision) clearAnswers();
+  if (previous && document.querySelector("dialog.guidance") && (state.offline ||
+      state.accessRevision !== previous.accessRevision ||
+      JSON.stringify(previous.guidanceTargets) !== JSON.stringify(state.guidanceTargets))) reset();
   const changed = !previous || previous.mode !== state.mode ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);

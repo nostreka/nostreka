@@ -25,7 +25,9 @@ On the computer offering a service, open **Hosts → This computer**. If necessa
 
 Check the pairing words and digits. In **Devices → [device name] → Manage access**, grant each receiving device access to the hosts and Tet home it needs. **Allow Tet to run tasks here** lets the selected Tet home start and manage its own work on that computer. It does not grant another browser access to the host.
 
-Keep the operators running. The devices try a direct WebRTC connection and use an end-to-end encrypted relay when needed. Neither computer needs an inbound port or a VPN. A disconnected device reconnects to the original host. If a send was interrupted, check the conversation before sending again.
+Keep the operators running. A grant makes the service available. Current operators open encrypted channels on demand, try a direct WebRTC connection and use an encrypted relay when needed. Neither computer needs an inbound port or a VPN. The host stops accepting requests when it loses contact with Connect, including after at most 15 seconds of silent control loss on the new transport.
+
+If a send was interrupted, reconnect to the original host. The client can check the original message ID without sending the command again. If the result is still unknown, check the conversation before sending again. A relay limit leaves direct connections available.
 
 **Add a host manually** creates an independent connection. Removing a Connect grant does not revoke a separate pairing.
 
@@ -49,7 +51,9 @@ Some installations use [a private web address](OWNER.md#open-the-web-app-from-co
 
 Shared URLs include query strings and fragments. Review open tabs before merging. Cookies, passwords, private windows, container tabs, local files and unsent drafts stay local. Conversation and saved result tabs share references. Opening them requires access to the original host.
 
-The browser can keep local changes offline and merge them when it reconnects. Access to a conversation still requires its host.
+The browser keeps local changes offline and merges them when it reconnects. Access to a conversation still requires its host.
+
+Once every enrolled sidebar reader and manager has reported support for incremental sync, a manager with sidebar access can convert the encrypted snapshot automatically. This includes offline devices, which must connect with an updated client at least once. After conversion, the browser uploads only changed encrypted blocks and a new manifest. Older versions can no longer edit that account’s synced data. Upgrade the client if it reports an incompatible sync version. Keep the same Connect origin and data directory throughout the upgrade.
 
 ## Recover a profile
 

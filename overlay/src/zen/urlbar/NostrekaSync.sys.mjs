@@ -17,8 +17,8 @@ export const statusTopic = "nostreka-connect-changed";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 
-function statusKey({ status, devices, routes, grants, recovery, sidebar, manager, stun }) {
-  return JSON.stringify([status, devices, routes, grants, recovery, sidebar, manager, stun]);
+function statusKey({ version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun }) {
+  return JSON.stringify([version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun]);
 }
 
 function validWebAccess(services) {
@@ -41,13 +41,15 @@ class SidebarSync {
   #queue = Promise.resolve();
   #queued = 0;
   #dirty = false;
+  #attached = false;
+  #instance;
+  #changesPending = false;
   #collecting = false;
   #stopping = false;
   #roster = [];
   #routes = [];
   #changes = new Set();
   #verified;
-  #routeKey;
   #statusKey;
   #refreshing;
   #stopPlaces;
@@ -74,8 +76,8 @@ class SidebarSync {
   get hasHomePin() { return usingConnect && !!this.#local?.verified?.tet; }
   get recoveryMissing() { return this.#local?.recoveryMissing ?? []; }
   get renewRecovery() {
-    if (!this.recovery || !this.#latest || !this.canApprove) return false;
-    return collections.some(name => {
+    if (!this.recovery || !this.#latest || !this.canApprove) return [];
+    return collections.filter(name => {
       const field = this.#latest.state[name];
       return field?.keys?.[this.#client.id] && field.recovery !== this.#latest.state.recovery;
     });
@@ -189,6 +191,7 @@ class SidebarSync {
     if (!(await IOUtils.exists(file))) return;
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
     this.#client = await Connect.restore(credentials);
+    this.#instance = credentials.instance;
     this.#local = local;
     this.#changes = new Set(collections);
     if (this.connected) {
@@ -201,6 +204,7 @@ class SidebarSync {
     const value = protectLocal({ credentials: this.#client.credentials(), local });
     await IOUtils.writeJSON(file, { value }, { tmpPath: file + ".tmp" });
     await IOUtils.setPermissions(file, 0o600);
+    this.#instance = this.#client.credentials().instance;
   }
 
   // A device approval, key rotation and the sidebar merge all update one
@@ -321,7 +325,8 @@ class SidebarSync {
     if (!same(routes, this.#routes)) this.#verified = null;
     this.#routes = routes;
     const local = this.#local;
-    let modified = local.sidebar !== result.sidebar || local.manager !== result.manager;
+    let modified = local.sidebar !== result.sidebar || local.manager !== result.manager ||
+      this.#instance !== result.instance;
     if (local.pair && this.#roster.some(d => d.id === local.pair.id && !d.pending)) {
       delete local.pair;
       modified = true;
@@ -361,24 +366,37 @@ class SidebarSync {
     this.#statusKey = statusKey(result);
     if (!managed) {
       try {
-        // Recheck every change to an issuer, binding, envelope or routing option.
-        const self = result.devices.find(d => d.id === this.#client.id);
-        const key = JSON.stringify([result.routes, self?.approvedBy, result.stun, this.tetRouteId]);
-        if (key === this.#routeKey) return;
-        const routes = await this.#client.routes(result);
-        if (await connectRoutes({ ...await this.initialRoutes(), routes })) this.#routeKey = key;
+        const directory = await this.#endpoint(result, this.#attached);
+        const snapshot = { ...await this.initialRoutes(), routes: await this.#client.routes(result), directory };
+        this.#attached = await connectRoutes(snapshot) === true;
+        if (directory && !this.#attached) this.#schedule(3000);
         this.routeError = false;
       } catch {
-        this.#routeKey = null;
+        this.#attached = false;
         this.routeError = true;
-        await connectRoutes(await this.initialRoutes()).catch(() => {});
+        // A transient failure must leave saved assignments and drafts intact.
+        // Control loss already suspends the affected channels at the broker.
+        this.#schedule(3000);
       }
     }
   }
 
-  clientStarted() {
-    this.#routeKey = null;
-    this.changed();
+  async #endpoint(status, attached) {
+    if (status.wire !== 2) return;
+    const client = this.#client;
+    const { version, instance } = status;
+    // The local broker never receives the enrollment or sync credential.
+    const info = attached ? undefined : await client.attach();
+    if (info && info.instance !== instance) throw new Error("Connect installation changed.");
+    return { origin: client.origin, device: client.id, version, instance, info };
+  }
+
+  directoryChanged(lost) {
+    if (lost) this.#attached = false;
+    if (!this.connected || this.#stopping || this.status === "denied") return;
+    this.#changesPending = true;
+    this.#watch?.abort();
+    this.#schedule(60);
   }
 
   refresh() {
@@ -421,7 +439,8 @@ class SidebarSync {
     }
     const status = await this.#client.status();
     await this.#members(status);
-    const verified = await broker("checkRoutes", { routes: await this.#client.routes(status) });
+    const verified = await broker("checkRoutes", { routes: await this.#client.routes(status),
+      directory: await this.#endpoint(status, false) });
     if (!verified?.hosts?.length) throw new Error("No matching hosts.");
     verified.hosts.sort((a, b) => a.routeId.localeCompare(b.routeId));
     return verified;
@@ -700,9 +719,9 @@ class SidebarSync {
   }
 
   async #deny() {
+    this.#attached = false;
     this.#local.denied = true;
     this.#statusKey = null;
-    this.#routeKey = null;
     this.#failures = 0;
     this.#verified = null;
     this.#routes = [];
@@ -773,7 +792,9 @@ class SidebarSync {
         return;
       }
       if (Services.io.offline) return this.#schedule(0);
-      await this.#members(await this.#client.status());
+      this.#changesPending = false;
+      const status = await this.#client.status();
+      await this.#members(status);
       if (this.sharing) await this.#exchange();
       else {
         this.#dirty = false;
@@ -781,6 +802,9 @@ class SidebarSync {
         delay = 15000;
       }
       this.#failures = 0;
+      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations) return;
+      if (this.#changesPending) delay = 60;
+      else if (this.pendingRevocations || this.routeError) delay = 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
       if (this.#watch?.signal.aborted) {
@@ -792,9 +816,12 @@ class SidebarSync {
         await this.#deny();
         return;
       } else {
-        if (!this.#local.denied) this.#status(error.status === 413 ? "full" : "offline");
+        if (!this.#local.denied) {
+          this.#status(({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
+        }
         this.#dirty = true;
-        delay = [5000, 10000, 30000, 60000][Math.min(this.#failures++, 3)];
+        const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
+        delay = backoff * (0.8 + Math.random() * 0.4);
       }
     } finally {
       this.#watch = null;
@@ -807,7 +834,7 @@ class SidebarSync {
       throw new Error("Stale sidebar");
     }
     const { state } = update;
-    if (state.version !== undefined && state.version !== 1) throw new Error("Update Nostreka to sync.");
+    if (state.version !== undefined && state.version !== 1) throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
     // Operators may create an empty encrypted group before its first browser joins.
     if (Object.keys(state.items).length || this.#local.revision) state.items = checkedItems(state.items);
     return update;
@@ -861,7 +888,7 @@ class SidebarSync {
   }
 
   async #exchange() {
-    const wait = this.#latest && !this.#dirty && !this.#queued;
+    const wait = !this.#attached && !this.routeError && this.#latest && !this.#dirty && !this.#queued;
     this.#dirty = false;
     if (wait) this.#watch = new AbortController();
     const update = await this.#client.read(this.#latest?.revision ?? 0, this.#watch?.signal);

@@ -2,7 +2,7 @@
 // Run under a private owner account. A passphrase protects a backup at rest,
 // not a running terminal from other processes with the same OS identity.
 import { createHash, randomBytes, scryptSync } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -53,6 +53,21 @@ async function manager(origin) {
     const credentials = JSON.parse(new TextDecoder().decode(data));
     check(credentials.origin === origin, "The manager belongs to a different server.");
     client = await Connect.restore(credentials);
+    if (!credentials.instance) {
+      await client.status();
+      if (client.credentials().instance) {
+        const iv = randomBytes(12);
+        const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret,
+          new TextEncoder().encode(JSON.stringify(client.credentials())));
+        const temp = path + "." + randomBytes(12).toString("hex");
+        writeFileSync(temp, Buffer.concat([box.subarray(0, 16), iv, Buffer.from(encrypted)]),
+          { mode: 0o600, flag: "wx", flush: true });
+        try {
+          check(readFileSync(path).equals(box), "Manager changed. Reopen the manager.");
+          renameSync(temp, path);
+        } catch (error) { unlinkSync(temp); throw error; }
+      }
+    }
   } else {
     client = await Connect.begin(origin, "Private terminal");
     console.log("Open this link yourself and compare the words and digits.");

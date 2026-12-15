@@ -108,6 +108,30 @@ export function createHome(path, config, changed = () => {}) {
     }
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
+      case "preparePost": case "postOutcome": {
+        const { kind, commandId, targetEnvironmentId } = p;
+        if (!["tet", "archive", "work"].includes(kind) || typeof commandId !== "string" ||
+            !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid send operation.");
+        const prepare = method === "preparePost";
+        if (prepare && space.archived) fail(409, "Restore this Space to make changes.");
+        if (kind === "work" && targetEnvironmentId != null && targetEnvironmentId !== homeEnvironmentId) {
+          // Reserve the host's IDs before dispatch. Only a matching run can
+          // resolve a lost acknowledgement, never the reservation alone.
+          if (prepare) return work.call(targetEnvironmentId, "prepare", { space: s, commandId, requireResult: true });
+          const [job] = await work.call(targetEnvironmentId, "jobs", { space: s, commandId, requireResult: true });
+          if (job?.ref?.source !== "seszat" || job.ref.environmentId !== targetEnvironmentId ||
+              !job.ref.threadId || !job.messageId) return null;
+          signal.throwIfAborted();
+          const result = await work.call(targetEnvironmentId, "result", {
+            space: s, threadId: job.ref.threadId, messageId: job.messageId,
+          });
+          signal.throwIfAborted();
+          if (!granted(home) || !result.runId || result.status === "unknown") return null;
+          return { ref: job.ref, messageId: job.messageId };
+        }
+        if (kind !== "tet") requireWorker();
+        return prepare ? conversation.prepare(s, p) : conversation.outcome(s, p, signal);
+      }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
         const assignments = [];
@@ -132,7 +156,7 @@ export function createHome(path, config, changed = () => {}) {
             row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
           }
         }
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, spaces, assignments, history, files, contacts,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, spaces, assignments, history, files, contacts,
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "panel": {

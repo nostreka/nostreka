@@ -4,6 +4,7 @@
 // normal client against a placeholder origin. Only the HTTP routes the SDK needs,
 // signed attachment URLs, the RPC socket and Tet's /call are relayed.
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { tetRequest } from "../client/home.mjs";
 import { endpoint } from "./seszat.mjs";
@@ -12,6 +13,7 @@ const origin = "https://remote.invalid";
 const limit = 190_000;
 // File bytes cross in pieces, so RPC frames and pings are never queued behind a whole file.
 const piece = 192 * 1024;
+const binaryPiece = 48 * 1024;
 const headers = ["accept", ORCHESTRATION_PROTOCOL_HEADER];
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
 // [method, path, access]: the grant's bearer, or the claim kind a signed URL must carry.
@@ -33,6 +35,68 @@ function pick(source) {
 // The host verifies the signature and expiry. This only narrows which signed URLs pass.
 function claims(payload) {
   try { return JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { return null; }
+}
+
+export async function sendBytes(channel, id, bytes, signal) {
+  for (let i = 0; i < bytes.length; i += binaryPiece) {
+    signal?.throwIfAborted();
+    await channel.sendBinary(id, bytes.subarray(i, i + binaryPiece));
+  }
+}
+
+// The local Tet HTTP API and archived files still use Base64. Decode a piece
+// at a time at that boundary, never on the Connect wire.
+export async function sendFile(channel, id, { base64, ...file }, signal) {
+  const size = Buffer.byteLength(base64, "base64");
+  if (size > maxFile) throw new Error("Attachment too large.");
+  const chars = binaryPiece / 3 * 4;
+  for (let i = 0; i < base64.length; i += chars) {
+    await sendBytes(channel, id, Buffer.from(base64.slice(i, i + chars), "base64"), signal);
+  }
+  return { ...file, size };
+}
+
+// writer.abort() queues behind a blocked write. Erroring the transform also
+// releases a pending write when the reader never started or has disappeared.
+function fileStream() {
+  let sink;
+  const { readable, writable } = new TransformStream({ start(controller) { sink = controller; } });
+  return { readable, writer: writable.getWriter(), abort: reason => sink.error(reason) };
+}
+
+// Files on one request arrive in declaration order. A write completes only
+// when the corresponding HTTP body reader pulls the authenticated bytes.
+export function receiveFiles(metadata, signal) {
+  signal.throwIfAborted();
+  if (!Array.isArray(metadata) || metadata.length > 100) throw new Error("Invalid attachments.");
+  let total = 0;
+  const streams = [];
+  const files = metadata.map(({ name, mime, size, base64, path }) => {
+    if (path !== undefined || base64 !== undefined || !Number.isSafeInteger(size) || size < 0 ||
+        size > maxFile || (total += size) > 56 * 1024 * 1024) throw new Error("Invalid attachment.");
+    const stream = fileStream();
+    streams.push(stream);
+    return { name, mime, size, stream: stream.readable };
+  });
+  let index = 0, received = 0;
+  signal.addEventListener("abort", () => {
+    for (const stream of streams.slice(index)) stream.abort(signal.reason);
+  }, { once: true });
+  return {
+    files,
+    async write(bytes) {
+      signal.throwIfAborted();
+      if (!files[index] || !bytes.length || bytes.length > binaryPiece || (received += bytes.length) > files[index].size) {
+        throw new Error("Invalid file size.");
+      }
+      await streams[index].writer.write(bytes);
+    },
+    end() {
+      if (files[index]?.size !== received) throw new Error("Incomplete upload.");
+      received = 0;
+      void streams[index++].writer.close().catch(() => {});
+    },
+  };
 }
 
 // A Tet grant exposes the contact in each Space, even on a dual-role host.
@@ -63,8 +127,8 @@ export function contactGrant(tet) {
       case "catalog": {
         const result = await call({ threads: [] });
         if (result.status !== 200) return result;
-        const { owner, homeEnvironmentId, tetOnly, available, contacts, contact, spaces } = result.data.value;
-        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, available, contacts, contact,
+        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, available, contacts, contact, spaces } = result.data.value;
+        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, available, contacts, contact,
           contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
           assignments: [], history: [], files: [], feeds: [] } } };
       }
@@ -86,15 +150,28 @@ export function contactGrant(tet) {
       }
       case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
       case "contactSearch": return call({ query: params.query });
+      case "preparePost": case "postOutcome": {
+        if (params.kind !== "tet" || params.targetEnvironmentId !== undefined) return denied;
+        return call({ kind: "tet", commandId: params.commandId });
+      }
       case "stopTet": return call({ targetRunId: params.targetRunId });
       case "cancelQueuedTet": return call({ targetRunId: params.targetRunId, messageId: params.messageId });
       case "sendTet": {
-        const { text, quote, source, preview, files, commandId, targetRunId, queue } = params;
+        const { text, quote, source, preview, commandId, targetRunId, queue } = params;
+        let { files } = params;
         const reply = params.reply && typeof params.reply === "object"
           ? { messageId: params.reply.messageId, text: params.reply.text } : params.reply;
         if (params.askMemory || params.visibleThreads?.length) return denied;
         const selected = origin && await archive(origin);
         if (origin && !selected) return denied;
+        if (!tet.request && files?.some(file => file.stream instanceof ReadableStream)) {
+          const encoded = [];
+          for (const { name, mime, stream } of files) {
+            const parts = Readable.fromWeb(stream, { signal }).setEncoding("base64");
+            encoded.push({ name, mime, base64: (await parts.toArray()).join("") });
+          }
+          files = encoded;
+        }
         return call({ text, quote, reply, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
       }
       default: return denied;
@@ -120,7 +197,15 @@ export function serveRemote(channel, { host, tet }) {
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
   }
 
-  // Collect an upload completely before the host sees it, at exactly its signed size.
+  const binary = channel.binary === true;
+  function receive(id, files, signal) {
+    if (uploads.size >= 4) throw new Error();
+    const transfer = receiveFiles(files, signal);
+    uploads.set(id, transfer);
+    return transfer.files;
+  }
+
+  // Legacy clients send Base64 chunks before the host request.
   function upload(id, size, signal) {
     if (!Number.isSafeInteger(size) || size < 0 || size > maxFile || uploads.size >= 4) throw new Error();
     const parts = [];
@@ -144,23 +229,26 @@ export function serveRemote(channel, { host, tet }) {
     if (access && access !== "bearer") {
       const grant = claims(pattern.exec(url.pathname)[1]);
       if (grant?.kind !== access || url.search) throw new Error();
-      if (method === "POST") body = await upload(id, grant.sizeBytes, signal);
+      if (method === "POST") body = binary ? receive(id, [{ size: grant.sizeBytes }], signal)[0].stream :
+        await upload(id, grant.sizeBytes, signal);
     }
-    const response = await fetch(url, { method, body, redirect: "error", signal,
+    const response = await fetch(url, { method, body, duplex: "half", redirect: "error", signal,
       headers: { ...pick(headers), ...(access === "bearer" && { Authorization: "Bearer " + token }) },
     });
     const type = response.headers.get("content-type");
     const head = { status: response.status, headers: type ? { "content-type": type } : {} };
     if (access === "attachment" && response.ok) {
       if (Number(response.headers.get("content-length")) > maxFile) throw new Error();
+      if (binary) await channel.send({ id, start: head });
       let size = 0;
       for await (const part of response.body) {
         if ((size += part.length) > maxFile) throw new Error();
-        for (let i = 0; i < part.length; i += piece) {
+        if (binary) await sendBytes(channel, id, part, signal);
+        else for (let i = 0; i < part.length; i += piece) {
           await channel.send({ id, chunk: Buffer.from(part.subarray(i, i + piece)).toString("base64") });
         }
       }
-      return reply({ ...head, body: "" });
+      return reply(binary ? { end: true, size } : { ...head, body: "" });
     }
     let text = await response.text();
     if (response.ok && ticketPath.test(url.pathname)) {
@@ -201,16 +289,27 @@ export function serveRemote(channel, { host, tet }) {
     } catch {
       reply({ error: true }); // Local errors can name the host's address or socket.
     } finally {
+      uploads.delete(id);
+      controller.abort();
       active.delete(id);
     }
   }
 
+  if (binary) channel.onbinary = async (id, bytes) => {
+    try { await uploads.get(id)?.write(bytes); }
+    catch { active.get(id)?.({ abort: true }); }
+  };
   channel.onmessage = message => {
     const { id } = message ?? {};
     if (!Number.isSafeInteger(id)) return;
-    if (typeof message.chunk === "string" || message.end) return uploads.get(id)?.(message);
+    if (binary && message.end) {
+      try { uploads.get(id)?.end(); } catch { active.get(id)?.(message); }
+      return;
+    }
+    if (!binary && (typeof message.chunk === "string" || message.end)) return uploads.get(id)?.(message);
     if (active.has(id)) return active.get(id)(message);
     const reply = data => void channel.send({ id, ...data }).catch(() => {});
+    if (active.size >= 32) return reply({ error: true });
     if (message.hello) reply(hello);
     else if (host && message.fetch) void request(id, reply, signal => relay(id, reply, message.fetch, signal));
     else if (host && typeof message.open === "string") open(id, reply, message.open);
@@ -218,7 +317,13 @@ export function serveRemote(channel, { host, tet }) {
       const { method, spaceId, params } = message.call;
       void request(id, reply, async signal => {
         if (typeof method !== "string" || typeof spaceId !== "string") throw new Error();
+        if (binary && method === "sendTet" && params?.files?.length) {
+          params.files = receive(id, params.files, signal);
+        }
         const { status, data } = await post({ method, spaceId, params }, signal);
+        if (binary && status === 200 && (method === "contactFile" || method === "openFile")) {
+          data.value = await sendFile(channel, id, data.value, signal);
+        }
         reply({ status, data });
       });
     }
@@ -234,10 +339,12 @@ export function serveRemote(channel, { host, tet }) {
 // Returns `{ host }` for pool.register or `{ tet }` for app.setHome. Both end
 // with this channel; a new channel needs a new call.
 export async function remote(channel) {
+  const binary = channel.binary === true;
   const handlers = new Map();
   let next = 0;
   let closed = false;
   const send = message => channel.send(message);
+  if (binary) channel.onbinary = (id, bytes) => handlers.get(id)?.write?.(bytes);
   channel.onmessage = message => handlers.get(message?.id)?.(message);
   channel.onclose = () => {
     closed = true;
@@ -245,54 +352,106 @@ export async function remote(channel) {
     handlers.clear();
   };
 
-  // One request: resolves with its final reply. A file arrives before it in pieces,
-  // and an upload body follows the request in pieces.
-  function exchange(message, signal, body) {
+  // A binary fetch resolves at the headers. Its handler stays until the body
+  // ends or its reader cancels, including after a channel change.
+  function exchange(message, signal, body, files) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
       if (closed) return reject(new TypeError("fetch failed"));
       const id = ++next;
+      const download = ["contactFile", "openFile"].includes(message.call?.method);
+      const reader = binary && body ? body.getReader() : null;
+      const sending = binary && (body || files) ? new AbortController() : null;
       const parts = [];
+      let stream;
       let size = 0;
       const finish = (reply, error = new TypeError("fetch failed")) => {
+        if (!handlers.delete(id)) return;
         signal?.removeEventListener("abort", abort);
-        handlers.delete(id);
+        sending?.abort();
+        void reader?.cancel().catch(() => {});
+        if (stream) {
+          if (reply?.end && reply.size === size) void stream.writer.close().catch(() => {});
+          else stream.abort(error);
+          return;
+        }
         if (!reply || reply.error) return reject(error);
+        if (binary && download && reply.status === 200) {
+          if (reply.data.value?.size !== size) return reject(error);
+          reply.data.value.base64 = Buffer.concat(parts).toString("base64");
+          return resolve(reply);
+        }
         resolve(parts.length ? { ...reply, body: Buffer.concat(parts) } : reply);
       };
       const stop = error => {
+        if (!handlers.has(id)) return;
         void send({ id, abort: true }).catch(() => {});
         finish(null, error);
       };
       const abort = () => stop(signal.reason);
       signal?.addEventListener("abort", abort, { once: true });
-      handlers.set(id, reply => {
-        if (typeof reply?.chunk !== "string") return finish(reply);
+      function handle(reply) {
+        if (binary && reply?.start && message.fetch && !stream) {
+          stream = fileStream();
+          stream.writer.closed.catch(stop); // Cancelling the response also stops the host's HTTP reader.
+          return resolve({ ...reply.start, body: stream.readable });
+        }
+        if (binary || typeof reply?.chunk !== "string") return finish(reply);
         parts.push(Buffer.from(reply.chunk, "base64"));
         if ((size += parts.at(-1).length) > maxFile) stop();
-      });
+      }
+      handle.write = async bytes => {
+        if ((!stream && !download) || !bytes.length || bytes.length > binaryPiece || (size += bytes.length) > maxFile) return stop();
+        if (stream) await stream.writer.write(bytes).catch(stop);
+        else parts.push(bytes);
+      };
+      handlers.set(id, handle);
       void (async () => {
         await send({ id, ...message });
+        if (files) {
+          for (const file of files) {
+            await sendFile(channel, id, file, sending.signal);
+            if (!handlers.has(id)) return;
+            await send({ id, end: true });
+          }
+        }
         if (!body) return;
-        for (let i = 0; i < body.length && handlers.has(id); i += piece) {
+        if (reader) {
+          let sent = 0;
+          while (handlers.has(id)) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if ((sent += value.length) > maxFile) throw new TypeError("fetch failed");
+            await sendBytes(channel, id, value, sending.signal);
+          }
+        } else for (let i = 0; i < body.length && handlers.has(id); i += piece) {
           await send({ id, chunk: body.subarray(i, i + piece).toString("base64") });
         }
         if (handlers.has(id)) await send({ id, end: true });
-      })().catch(() => handlers.get(id)?.(null));
+      })().catch(stop);
     });
   }
 
   const { host, tet } = await exchange({ hello: true });
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
-    return { tet: { owner, homeEnvironmentId, contactOnly: true, request: (body, signal) => exchange({ call: body }, signal) } };
+    function request(call, signal) {
+      const files = binary && call.method === "sendTet" && call.params?.files;
+      if (!files?.length) return exchange({ call }, signal);
+      const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
+      return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
+    }
+    return { tet: { owner, homeEnvironmentId, contactOnly: true, request } };
   }
 
   async function fetch(input, init) {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.origin !== origin) throw new TypeError("fetch failed");
-    const body = request.body && Buffer.from(await request.arrayBuffer());
+    if (binary && request.method === "POST" && url.pathname.startsWith("/api/attachments/upload/") && !request.body) {
+      throw new TypeError("Missing attachment body.");
+    }
+    const body = binary ? request.body : request.body && Buffer.from(await request.arrayBuffer());
     if (body?.length > maxFile) throw new TypeError("fetch failed");
     const reply = await exchange({ fetch: {
       method: request.method, path: url.pathname + url.search, headers: pick(Object.fromEntries(request.headers)),

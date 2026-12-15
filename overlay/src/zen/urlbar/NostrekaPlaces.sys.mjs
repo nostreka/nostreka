@@ -192,7 +192,7 @@ function mergeHistory(base, local, remote) {
       difference(difference(current?.visits ?? [], old?.visits), latest?.visits));
     if (visits.length) {
       const title = current && current.title !== old?.title ? current.title : latest?.title ?? "";
-      pages[url] = { title, visits: visits.sort(([a, x], [b, y]) => a - b || x - y) };
+      pages[url] = { ...latest, title, visits: visits.sort(([a, x], [b, y]) => a - b || x - y) };
     } else delete pages[url];
   }
   return pages;

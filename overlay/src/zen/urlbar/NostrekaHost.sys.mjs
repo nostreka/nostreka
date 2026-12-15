@@ -516,8 +516,7 @@ export async function connectRoutes(args) {
   if (usingConnect && !args.verified && args.routes.length) throw new Error("Verify the host assignments.");
   await loaded;
   selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-  await broker("routes", args);
-  return true;
+  return broker("routes", args);
 }
 
 async function native(frame) {
@@ -562,6 +561,7 @@ function receive(frame) {
     return;
   }
   const { event, environmentId, routeId } = frame;
+  if (event === "directory") return callbacks.directory(frame.lost);
   let owner = hostFor(environmentId);
   if (routeId && (managed || (owner && owner.routeId !== routeId))) return;
   if (!routeId && owner?.routeId && (event === "removed" || event === "disconnected")) return;

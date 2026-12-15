@@ -1,55 +1,159 @@
 // SPDX-License-Identifier: MPL-2.0
 import { connectRoute } from "./transport.mjs";
 
-// Reconnect a granted service, never a request. Discard late completions from
-// the old channel, even if a new channel for the same service is already open.
+// A descriptor is a permission. In v2 an operator listens once on control
+// and creates a per-grant channel only when a peer actually calls.
 export function routes(open, down) {
   const active = new Map();
-  function remove(entry) {
-    active.delete(entry.route.id);
-    clearTimeout(entry.timer);
-    clearTimeout(entry.expiry);
-    entry.channel?.close();
-    down(entry.route, true);
+  let endpoint;
+  const waiting = new Set();
+  let connecting = 0;
+  function detach(entry, removed, error = new Error("Service disconnected.")) {
+    clearTimeout(entry.retry);
+    waiting.delete(entry);
+    entry.retry = null;
+    const channel = entry.channel;
+    entry.channel = null;
+    entry.generation++;
+    entry.opening?.reject(error);
+    entry.opening = null;
+    channel?.close();
+    if (removed) {
+      clearTimeout(entry.expiry);
+      active.delete(entry.route.id);
+    }
+    if (!entry.parked || removed) down(entry.route, removed);
   }
-  async function dial(entry) {
+
+  function outgoing(entry) {
     const { route } = entry;
-    const { RTCPeerConnection } = await import("werift");
-    if (active.get(route.id) !== entry) return;
-    const channel = entry.channel = connectRoute(route, {
-      Peer: RTCPeerConnection,
-      onopen() {
-        if (route.expires <= Date.now()) return channel.close();
-        entry.retry = 500;
-        return open(route, channel, () => entry.channel === channel);
-      },
-      onclose(code) {
-        entry.channel = null;
-        if (active.get(route.id) !== entry) return;
-        down(route, code === 4003);
-        if (code === 4003) return;
-        entry.timer = setTimeout(() => dial(entry), entry.retry);
-        entry.retry = Math.min(8000, entry.retry * 2);
-      },
+    if (entry.parked || entry.retry || entry.channel || entry.opening) return;
+    if (endpoint && (route.side === "host" || route.mode === "offline")) return;
+    if (!endpoint && route.mode && route.mode !== "legacy") return;
+    if (!endpoint || route.side === "host") { void dial(entry).catch(() => {}); return; }
+    if (connecting >= 3) { waiting.add(entry); return; }
+    connecting++;
+    void dial(entry).catch(() => {}).finally(() => {
+      connecting--;
+      const next = waiting.values().next().value;
+      if (next) { waiting.delete(next); outgoing(next); }
     });
   }
-  return list => {
+
+  async function dial(entry, offer, legacy = false) {
+    const { route } = entry;
+    if (entry.opening || entry.channel) return entry.opening?.promise;
+    if (route.expires <= Date.now() || route.mode === "offline" && route.side !== "host") {
+      throw new Error("Service offline.");
+    }
+    const generation = ++entry.generation;
+    const current = () => generation === entry.generation && active.get(route.id) === entry;
+    const ready = entry.opening = Promise.withResolvers();
+    ready.promise.catch(() => {});
+    const passive = endpoint && route.side === "host";
+    function lost(code, reason, retryAt) {
+      if (!current()) return;
+      const errors = {
+        relay_limited: [429, "Relay limit reached. Try a direct connection on another network."],
+        upgrade_required: [426, "Update Nostreka on this computer and its host."],
+        expired: [503, "Reconnect to renew access."],
+        overloaded: [503, "Connect is busy. Try again shortly."],
+        offline: [503, "The selected host is offline."],
+      };
+      const [status, message] = Object.hasOwn(errors, reason) ? errors[reason] : [503, "Service disconnected."];
+      detach(entry, code === 4003, Object.assign(new Error(message), { status, reason, retryAt }));
+      if (passive || code === 4003 || entry.parked || reason === "upgrade_required" || (endpoint && !endpoint.active)) return;
+      entry.retry = setTimeout(() => {
+        entry.retry = null;
+        outgoing(entry);
+      }, Math.max((retryAt || 0) - Date.now(), entry.delay * (0.8 + Math.random() * 0.4)));
+      entry.delay = Math.min(8000, entry.delay * 2);
+    }
+    try {
+      const { RTCPeerConnection } = await import("werift");
+      if (!current()) throw new Error("Service disconnected.");
+      const channel = entry.channel = connectRoute(legacy ? { ...route, mode: "legacy" } : route, {
+        control: legacy ? null : endpoint, offer, Peer: RTCPeerConnection, brief: route.brief,
+        async onopen(channel) {
+          if (!current() || route.expires <= Date.now()) return channel.close();
+          await open(route, channel, () => current() && channel.active !== false);
+          if (!current()) return;
+          entry.delay = 500;
+          ready.resolve();
+          entry.opening = null;
+        },
+        onclose: lost,
+      });
+      if (!current()) channel.close();
+    } catch (error) {
+      lost();
+      throw error;
+    }
+    // An operator accepts immediately. Its handler binds after key confirmation.
+    if (!passive) return ready.promise;
+  }
+
+  function update(list, control) {
     const wanted = new Map(list.map(r => [r.id, r]));
+    const replaced = endpoint !== control;
+    endpoint = control;
     for (const [id, entry] of active) {
-      if (!wanted.has(id)) remove(entry);
+      const route = wanted.get(id);
+      if (!route) detach(entry, true);
+      else if (replaced || route.token !== entry.route.token || route.mode !== entry.route.mode && route.side === "device") {
+        entry.parked = false;
+        detach(entry, false);
+        entry.route = route;
+      }
     }
     for (const route of list) {
       let entry = active.get(route.id);
       if (!entry) {
-        entry = { route, retry: 500 };
+        entry = { route, delay: 500, generation: 0 };
         active.set(route.id, entry);
-        void dial(entry);
       }
       if (route.expires) {
         entry.route.expires = route.expires;
         clearTimeout(entry.expiry);
-        entry.expiry = setTimeout(() => remove(entry), Math.max(0, route.expires - Date.now()));
+        entry.expiry = setTimeout(() => detach(entry, true), Math.max(0, route.expires - Date.now()));
       }
+      outgoing(entry);
     }
+  }
+  update.incoming = async (id, offer, control) => {
+    const entry = active.get(id);
+    if (!entry || control !== endpoint || !control.active || entry.route.side !== "host") return;
+    if (entry.channel && offer) detach(entry, false);
+    return dial(entry, offer, !offer);
   };
+  update.pause = () => {
+    for (const entry of active.values()) {
+      entry.parked = false;
+      detach(entry, false);
+    }
+    endpoint = null;
+  };
+  update.prune = list => {
+    const ids = new Set(list.map(r => r.id));
+    for (const [id, entry] of active) if (!ids.has(id)) detach(entry, true);
+  };
+  update.park = id => {
+    const entry = active.get(id);
+    if (entry && endpoint && entry.route.mode === "control") {
+      entry.parked = true;
+      detach(entry, false);
+      return true;
+    }
+    return false;
+  };
+  update.acquire = async id => {
+    const entry = active.get(id);
+    if (!entry || entry.route.side !== "device" || entry.route.mode === "offline") throw new Error("Service offline.");
+    entry.parked = false;
+    waiting.delete(entry);
+    clearTimeout(entry.retry);
+    entry.retry = null;
+    return dial(entry);
+  };
+  return update;
 }

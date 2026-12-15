@@ -16,6 +16,7 @@ opening.role = "status";
 opening.hidden = true;
 document.querySelector("main").before(opening);
 let key = isPortal ? null : sessionStorage.getItem(slot);
+let login;
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
@@ -56,6 +57,7 @@ function resetView() {
 
 function clear(message = "") {
   resetView();
+  forgetSends();
   delete get("actions").dataset.request;
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
   sessionStorage.removeItem(slot);
@@ -103,6 +105,7 @@ async function signIn(begin, ticket) {
     sessionStorage.setItem(slot, key);
     const session = await post(begin ? "begin" : "session", { ticket });
     if (session.approved) {
+      login = session.id;
       if (connect) localStorage.setItem(slot, key);
       const route = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
       try { return await open(route); }
@@ -150,6 +153,7 @@ function draft() {
 }
 
 function edit(next) {
+  if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
   drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant });
   if (portal) return;
   if (next.text) sessionStorage.setItem(view.draft, next.text);
@@ -507,7 +511,7 @@ function theme() {
 }
 
 function rememberThread({ threadId, environmentId }) {
-  if (!threadId || current.mode !== "thread" || view.route.originRef || view.route.threadId) return;
+  if (!threadId || view.pending || current.mode !== "thread" || view.route.originRef || view.route.threadId) return;
   const content = draft();
   drafts.delete(view.draft);
   sessionStorage.removeItem(view.draft);
@@ -516,6 +520,83 @@ function rememberThread({ threadId, environmentId }) {
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
   edit(content);
+}
+
+function forgetSends(grant) {
+  for (const name of Object.keys(sessionStorage)) {
+    if (name.startsWith(slot + ".send.") && (!grant || JSON.parse(sessionStorage.getItem(name)).grant === grant)) {
+      sessionStorage.removeItem(name);
+    }
+  }
+}
+
+function sendKey(active) {
+  const destination = active.draft.slice((slot + ".draft.").length);
+  return slot + ".send." + JSON.stringify([login, destination, active.route.projectId]);
+}
+
+function saveSend(active, pending) {
+  if (pending) sessionStorage.setItem(sendKey(active), JSON.stringify(pending));
+  else sessionStorage.removeItem(sendKey(active));
+  active.pending = pending;
+}
+
+const uncertain = () => new Error(t("No confirmation received. Check the conversation before sending again.",
+  "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem."));
+
+// This is a read on the original view's host. Even a successful reservation
+// leaves the draft in place until the original message or run is visible.
+async function recoverSend(active) {
+  const { pending } = active;
+  if (!pending?.checkpoint || active.sending || active.checking) return;
+  active.checking = true;
+  try {
+    const { value } = await post("call", { id: active.id, method: "sendOutcome", params: pending.checkpoint },
+      active.controller.signal);
+    if (!value) throw uncertain();
+    if (view !== active || pending !== active.pending) return;
+    saveSend(active, null);
+    if (pending.method === "startWork") return value;
+    active.choice = null;
+    if (pending.method === "send" && !pending.edited) {
+      edit({ text: "" });
+      publish({ type: "draft", draft: draft() });
+    }
+    if (current.mode === "thread" && !active.route.originRef && !active.route.threadId) {
+      rememberThread(value);
+      if (current.threadId !== value.threadId) await open(active.route);
+    }
+    return value;
+  } catch {
+    if (view === active && active.pending === pending) report(uncertain());
+  } finally { active.checking = false; }
+}
+
+async function submit(active, method, params, call) {
+  if (!active.checkpoint) return call(method, params);
+  if (active.sending || active.checking) throw uncertain();
+  const operationId = crypto.randomUUID();
+  const operation = { operationId, method, grant: active.route.grant };
+  saveSend(active, operation);
+  active.sending = true;
+  try {
+    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId });
+    if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
+    saveSend(active, { ...active.pending, checkpoint });
+    const sent = await call(method, params, operationId);
+    saveSend(active, null);
+    return sent;
+  } catch (error) {
+    if (view !== active) throw error;
+    if (!active.pending?.checkpoint || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
+      saveSend(active, null);
+      throw error;
+    }
+    active.sending = false;
+    const result = await recoverSend(active);
+    if (result) return result;
+    throw uncertain();
+  } finally { active.sending = false; }
 }
 
 function update(data, opening) {
@@ -588,7 +669,12 @@ async function open(route, reconnect = false) {
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   route.environmentId = value.state.environmentId;
-  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice };
+  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
+    binary: value.binary === true, checkpoint: value.checkpoint === true };
+  if (view.checkpoint) {
+    view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
+    if (view.pending && !view.pending.checkpoint) saveSend(view, null);
+  }
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
   get("gate").hidden = true;
   get("desk").hidden = false;
@@ -599,6 +685,7 @@ async function open(route, reconnect = false) {
     opened = true;
   }
   if (choice !== generation) return;
+  void recoverSend(view);
   void observe(view);
   return true;
 }
@@ -611,6 +698,7 @@ async function observe(active) {
       const { value } = await post("poll", { id, after, seen }, controller.signal);
       if (active !== view) break;
       update(value);
+      if (offline || value.navigation) void recoverSend(active);
       if (offline && !value.state) publish({ type: "state", state: current });
       offline = false;
     } catch (error) {
@@ -671,7 +759,7 @@ function addFiles(incoming, restore) {
 
 function showFile(file) {
   const type = file.mime.split(";")[0].toLowerCase();
-  const bytes = Uint8Array.fromBase64(file.base64);
+  const bytes = file.bytes ?? Uint8Array.fromBase64(file.base64);
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   const download = el("a", "", "Save a copy");
   download.href = url;
@@ -733,8 +821,8 @@ async function openReference({ ref, spaceId, contact }, signal) {
 
 bind(async (method, params) => {
   const active = view;
-  const call = async (method, params) => {
-    const { value } = await post("call", { id: active.id, method, params });
+  const call = async (method, params, operationId) => {
+    const { value } = await post("call", { id: active.id, method, params, operationId }, active.controller.signal);
     if (active !== view) throw new DOMException("View changed", "AbortError");
     return value;
   };
@@ -777,19 +865,25 @@ bind(async (method, params) => {
       const selected = generation;
       const files = [];
       for (const { name, mime, file } of params.files || []) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        files.push({ name, mime, base64: bytes.toBase64() });
+        if (active.binary) files.push({ name, mime, file });
+        else {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          files.push({ name, mime, base64: bytes.toBase64() });
+        }
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       const { text, point, reply, quote, source, targetRunId, queue } = params;
-      const sent = await call(method, { text, point, reply, quote, source, files, targetRunId, queue });
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
+      if (view !== active) return;
       active.choice = null;
       rememberThread(sent);
       edit({ text: "" });
       return;
     }
+    case "startWork": return submit(active, method, params, call);
     case "askMemory": {
-      const sent = await call(method, params);
+      const sent = await submit(active, method, params, call);
+      if (view !== active) return;
       active.choice = null;
       rememberThread(sent);
       edit(draft());
@@ -889,11 +983,13 @@ if (isPortal) {
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       clearSearch();
+      forgetSends(grant);
       for (const [key, draft] of drafts) if (!grant || draft.grant === grant) drafts.delete(key);
       if (lastThread?.grant === grant) lastThread = null;
       if (!grant || view?.route.grant === grant) sessionStorage.removeItem(slot + ".route");
     },
     restore(id) {
+      login = id;
       slot = "nostreka.portal." + id;
       return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
     },

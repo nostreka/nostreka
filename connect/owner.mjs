@@ -156,7 +156,13 @@ export function owner(directory) {
         "CREATE TABLE IF NOT EXISTS grants (device TEXT, service TEXT, tag TEXT PRIMARY KEY, pending INTEGER)");
       const row = db.prepare("SELECT credentials FROM device").get();
       const client = row && await Connect.restore(JSON.parse(row.credentials));
-      return await action({ db, config, client });
+      try { return await action({ db, config, client }); }
+      finally {
+        if (client && !JSON.parse(row.credentials).instance && client.credentials().instance) {
+          db.prepare("UPDATE device SET credentials=? WHERE credentials=?")
+            .run(JSON.stringify(client.credentials()), row.credentials);
+        }
+      }
     } catch (error) {
       if (error instanceof OperatorError) throw error;
       if (error.errcode === 5) throw new OperatorError("Operator busy. Retry shortly.");

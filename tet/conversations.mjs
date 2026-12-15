@@ -42,8 +42,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   const hasPost = threadId => !!sql.get`SELECT 1 FROM tet_posts
     WHERE kind='tet' AND threadId=${threadId} AND delivered=1 LIMIT 1`;
 
-  function reserveContact(s) {
-    const ref = contact(s) ?? liveRef(home.environmentId);
+  function reserveContact(s, threadId) {
+    const ref = contact(s) ?? liveRef(home.environmentId, threadId);
+    if (threadId && ref.threadId !== threadId) fail(409, "The contact changed. Review your message.");
     sql.run`INSERT OR IGNORE INTO tet_contacts VALUES (${s},${ref.threadId})`;
     for (const entry of legacy(s)) lib.linkContinuation(entry.ref, ref);
     lib.assign(ref, s);
@@ -68,7 +69,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return { ...page, live, cursor };
   }
 
-  function reserve(s, kind, commandId, origin) {
+  function reserve(s, kind, commandId, origin, preparing = false) {
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
     if (kind === "archive") {
       available(origin?.source === "chatgpt" && lib.spaceOf(origin) === s);
@@ -78,11 +79,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let post = sql.get`SELECT * FROM tet_posts WHERE commandId=${commandId}`;
     if (post) {
       available(post.spaceId === s && post.kind === kind);
+      if (kind === "tet" && !preparing) reserveContact(s, post.threadId);
       if (kind === "archive") available(lib.continuation(origin)?.threadId === post.threadId);
       return post;
     }
     let ref;
-    if (kind === "tet") ref = reserveContact(s);
+    // A disconnected tab can abandon preparation. Do not expose a contact
+    // thread to subscribers until its first message is actually submitted.
+    if (kind === "tet") ref = preparing ? contact(s) ?? liveRef(home.environmentId) : reserveContact(s);
     else {
       ref = liveRef(home.environmentId);
       if (kind === "archive") ref = lib.linkContinuation(origin, ref);
@@ -92,6 +96,35 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
       VALUES (${commandId},${s},${kind},${ref.threadId},${post.messageId})`;
     return post;
+  }
+
+  function prepare(s, { kind, commandId, origin }) {
+    online(hosts, home.environmentId);
+    const { threadId, messageId } = reserve(s, kind, commandId, origin, true);
+    return { ref: liveRef(home.environmentId, threadId), messageId };
+  }
+
+  // A row may predate dispatch, or the SDK acknowledgement may have been lost.
+  // Consult the original thread under the current grant without reserving or sending.
+  async function outcome(s, { kind, commandId, origin }, signal) {
+    const row = sql.get`SELECT threadId,messageId FROM tet_posts
+      WHERE spaceId=${s} AND kind=${kind} AND commandId=${commandId}`;
+    if (!row || (kind === "tet" && !contact(s))) return null;
+    const { threadId, messageId } = row;
+    const ref = liveRef(home.environmentId, threadId);
+    const generation = online(hosts, home.environmentId).generation;
+    function check() {
+      signal.throwIfAborted();
+      available(online(hosts, home.environmentId).generation === generation && lib.spaceOf(ref) === s);
+      if (kind === "tet") available(contact(s)?.threadId === threadId);
+      if (kind === "archive") available(origin?.source === "chatgpt" && lib.spaceOf(origin) === s &&
+        lib.continuation(origin)?.threadId === threadId);
+    }
+    check();
+    const { thread, target } = await home.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+    check();
+    if (thread?.id !== threadId || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
+    return { ref, messageId };
   }
 
   function prior(s, ref) {
@@ -172,7 +205,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     if (preview) context.push(["selection", "Preview feedback", preview]);
     const message = contextMessage(text, context);
-    message.attachments = await outgoing(files, home);
+    message.attachments = await outgoing(files, home, signal);
     check();
     try {
       await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
@@ -276,5 +309,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }
     changed();
   }
-  return { contact, contacts, isContact, history, submit, deliver, job, jobs, control };
+  return { contact, contacts, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
 }

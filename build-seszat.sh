@@ -111,7 +111,7 @@ if [[ $mode != --restage ]]; then
 fi
 if [[ $mode == --client ]]; then
   mkdir -p "$stage"/{client,shared}
-  cp shared/{seszat,remote,routes,transport}.mjs "$stage/shared/"
+  cp shared/{seszat,remote,routes,transport,control,channel}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
@@ -151,12 +151,12 @@ echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
 for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
-    client/NOTICES shared/{seszat,remote,routes,transport}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
+    client/NOTICES shared/{seszat,remote,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
 if [[ $mode != --client ]]; then
   test -x "$stage/nostreka-ai"
-  for file in web/main.mjs web/page/index.html connect/{owner.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+  for file in web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/host-grant.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done

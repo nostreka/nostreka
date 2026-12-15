@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MPL-2.0
+import { encryptedChannel } from "./channel.mjs";
+import { encode } from "./transport.mjs";
+
+const nonce = () => encode(crypto.getRandomValues(new Uint8Array(32)));
+const clock = () => ({ mono: performance.now(), wall: Date.now() });
+const fresh = stamp => stamp && performance.now() - stamp.mono < 15000 && Date.now() - stamp.wall < 15000;
+const id = value => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
+const capacity = 1024 * 1024;
+
+// One generation per authenticated endpoint. Only single-use tickets cross
+// this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
+export async function attachControl(origin, info, {
+  services = [], signal, onchange, onoffer, onlegacy, onlost, onhint, onwatch,
+} = {}) {
+  signal?.throwIfAborted();
+  const base = origin.replace(/^http/, "ws");
+  if (info.wire !== 2 || !/^[\w-]{43}$/.test(info.ticket) || info.relay !== base + "/v2/relay") {
+    throw new Error("Unsupported Connect endpoint.");
+  }
+  const socket = new WebSocket(base + "/v2/control");
+  const ready = Promise.withResolvers();
+  const channels = new Map(), pending = new Map(), offers = new Set();
+  const queues = [[], []];
+  let closed = false, started = false, sequence = 0, version;
+  let data, bound = false, requesting = false, ticketTimeout, retry, idle, drain;
+  let leaseTimer, challenge, sent, previous = 0, queued = 0, quick = 0, failures = 0;
+  const auth = setTimeout(() => close(4008), 10000);
+
+  function send(message) {
+    if (closed) return;
+    if (socket.readyState !== 1 || socket.bufferedAmount > 128 * 1024) return close(4008);
+    try { socket.send(JSON.stringify(message)); } catch { close(4000); }
+  }
+  function stop(link, code = 4000, reason, retryAt, notify = true) {
+    if (link.closed) return;
+    link.closed = true;
+    pending.delete(link.nonce);
+    if (channels.get(link.id) === link) {
+      channels.delete(link.id);
+      if (notify) send({ type: "close", channel: link.id });
+    }
+    link.finish(code, reason, retryAt);
+    checkIdle();
+  }
+  function close(code, intentional = false) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(auth);
+    clearTimeout(ticketTimeout);
+    clearTimeout(idle);
+    clearTimeout(retry);
+    clearTimeout(drain);
+    clearInterval(leaseTimer);
+    signal?.removeEventListener("abort", cancel);
+    socket.close();
+    data?.close();
+    // A control socket can expire independently of every underlying grant.
+    // Only a scoped revocation or the next authenticated directory may remove it.
+    for (const link of [...channels.values(), ...pending.values()]) stop(link, 4000, "offline");
+    offers.clear();
+    queues.forEach(queue => { queue.length = 0; });
+    if (!started) ready.reject(new Error("Cannot attach to Connect."));
+    else if (!intentional) onlost?.(code, control);
+  }
+  const cancel = () => close(4000, true);
+  signal?.addEventListener("abort", cancel, { once: true });
+
+  // Leases start when the operator *sends* a challenge. Neither a delayed
+  // answer nor a sleeping event loop can grant another 15 seconds on wake.
+  function renew() {
+    const active = [];
+    for (const link of channels.values()) {
+      if (!link.operator) continue;
+      if (!link.alive()) stop(link);
+      else if (link.accepted) active.push(link.id);
+    }
+    if (!active.length) {
+      if (![...channels.values()].some(link => link.operator)) {
+        clearInterval(leaseTimer);
+        leaseTimer = null;
+      }
+    } else if (performance.now() - previous >= 4900) {
+      challenge = nonce();
+      sent = clock();
+      previous = sent.mono;
+      send({ type: "lease", channels: active, challenge });
+    }
+  }
+
+  function wantsRelay() {
+    for (const link of channels.values()) if (link.wants) return true;
+    return false;
+  }
+  function checkIdle() {
+    if (closed || idle || wantsRelay() || !data) return;
+    idle = setTimeout(() => {
+      idle = null;
+      if (!wantsRelay()) data?.close();
+    }, 3000);
+  }
+  function requestRelay() {
+    clearTimeout(idle);
+    idle = null;
+    if (closed || data || requesting || retry || !wantsRelay()) return;
+    requesting = true;
+    send({ type: "ticket" });
+    ticketTimeout = setTimeout(() => {
+      if (data) data.close();
+      else if (requesting) lostRelay();
+    }, 10000);
+  }
+  function lostRelay() {
+    clearTimeout(ticketTimeout);
+    clearTimeout(drain);
+    requesting = bound = false;
+    data = drain = null;
+    queued = 0;
+    queues.forEach(queue => { queue.length = 0; });
+    for (const link of channels.values()) {
+      link.bound = false;
+      link.relayed(false);
+    }
+    if (!closed && wantsRelay() && !retry) {
+      const ms = Math.min(8000, 250 * 2 ** Math.min(failures++, 5));
+      retry = setTimeout(() => { retry = null; requestRelay(); }, ms + Math.random() * ms / 2);
+    }
+  }
+  function openRelay(ticket) {
+    if (!requesting || data || closed) return;
+    requesting = false;
+    if (!wantsRelay()) { clearTimeout(ticketTimeout); return; }
+    const relay = data = new WebSocket(info.relay);
+    relay.binaryType = "arraybuffer";
+    relay.onopen = () => relay.send(JSON.stringify({ wire: 2, ticket }));
+    relay.onclose = () => { if (data === relay) lostRelay(); };
+    relay.onerror = () => relay.close();
+    relay.onmessage = event => {
+      if (data !== relay || closed) return;
+      if (!bound) {
+        if (typeof event.data !== "string" || event.data !== '{"type":"ready"}') return relay.close();
+        bound = true;
+        failures = 0;
+        clearTimeout(ticketTimeout);
+        for (const link of channels.values()) if (link.bound) link.relayed(true);
+        return;
+      }
+      if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 5 || event.data.byteLength > 65536) {
+        return relay.close();
+      }
+      const key = new DataView(event.data).getUint32(0);
+      channels.get(key)?.receive(new Uint8Array(event.data));
+    };
+  }
+  function flush() {
+    drain = null;
+    while (queued && bound && data?.readyState === 1) {
+      if (data.bufferedAmount > 128 * 1024) {
+        drain = setTimeout(flush, 4);
+        return;
+      }
+      const priority = queues[0].length && (quick < 8 || !queues[1].length);
+      quick = priority ? quick + 1 : 0;
+      const { packet, link } = queues[priority ? 0 : 1].shift();
+      queued -= packet.length;
+      if (!link.alive() || !link.bound) continue;
+      try { data.send(packet); } catch { data.close(); return; }
+    }
+  }
+  function forward(link, packet) {
+    if (!link.bound || !bound || !data) return;
+    if (queued + data.bufferedAmount + packet.length > capacity) return stop(link, 4008, "overloaded");
+    queues[packet[4]].push({ link, packet });
+    queued += packet.length;
+    if (!drain) flush();
+  }
+
+  function open(route, options, offer) {
+    if (closed || !started || route.origin !== origin || (route.side === "host") !== !!offer) {
+      throw new Error("Connect endpoint unavailable.");
+    }
+    const link = {
+      id: offer, nonce: nonce(), route: route.id, operator: !!offer, lease: clock(),
+      alive: () => !closed && !link.closed && socket.readyState === 1 && (!link.operator || fresh(link.lease)),
+      stop: (...args) => stop(link, ...args),
+      signal: data => send({ type: "signal", channel: link.id, data }),
+      forward: packet => forward(link, packet),
+      useRelay(want) {
+        if (link.closed) return;
+        link.wants = want;
+        if (want) {
+          requestRelay();
+          if (!link.bound) send({ type: "relay", channel: link.id });
+        } else checkIdle();
+      },
+    };
+    if (offer && !offers.delete(offer)) throw new Error("Expired channel request.");
+    const channel = encryptedChannel(route, link, options);
+    if (offer) {
+      channels.set(offer, link);
+      if (!leaseTimer) {
+        previous = performance.now();
+        leaseTimer = setInterval(renew, 250);
+      }
+    } else pending.set(link.nonce, link);
+    send({ type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token, nonce: link.nonce, channel: offer });
+    return channel;
+  }
+
+  const control = {
+    open, close: cancel,
+    get active() { return started && !closed; },
+    get version() { return version; },
+    hint: service => send({ type: "hint", service }),
+    subscribe: ids => send({ type: "subscribe", ids }),
+  };
+  function message(v) {
+    if (!started) {
+      if (v.type !== "ready" || v.wire !== 2 || v.leaseMs !== 15000 || v.maxFrame < 16384) return close(4000);
+      started = true;
+      clearTimeout(auth);
+      version = v.version;
+      ready.resolve(control);
+      for (const route of v.legacy) setTimeout(() => { if (!closed) onlegacy?.(route, control); }, 0);
+      return;
+    }
+    if (v.type === "changed") {
+      if (!Number.isSafeInteger(v.sequence) || v.sequence <= sequence) return;
+      sequence = v.sequence;
+      version = v.version;
+      onchange?.(control);
+      return;
+    }
+    if (v.type === "legacy") return onlegacy?.(v.id, control);
+    if (v.type === "hint") return onhint?.(v.id, control);
+    if (v.type === "watch") return onwatch?.(v.services, control);
+    if (v.type === "ticket") return openRelay(v.ticket);
+    if (v.type === "lease") {
+      if (challenge !== v.challenge || !fresh(sent)) return;
+      challenge = null;
+      for (const key of v.channels) {
+        const link = channels.get(key);
+        if (link?.operator && link.alive() && link.lease.mono < sent.mono) link.lease = sent;
+      }
+      return;
+    }
+    if (v.type === "pending" || v.type === "refused") {
+      const link = pending.get(v.request);
+      if (!link || link.route !== v.id) {
+        if (v.type === "pending" && id(v.channel) && !channels.has(v.channel)) send({ type: "close", channel: v.channel });
+        return;
+      }
+      pending.delete(v.request);
+      if (v.type === "refused") return stop(link, v.reason === "revoked" ? 4003 : 4000, v.reason);
+      if (!id(v.channel) || channels.has(v.channel)) return close(4000);
+      link.id = v.channel;
+      channels.set(link.id, link);
+      return;
+    }
+    if (!id(v.channel)) return close(4000);
+    if (v.type === "open") {
+      if (channels.has(v.channel) || offers.has(v.channel)) return;
+      offers.add(v.channel);
+      const refuse = () => {
+        if (offers.delete(v.channel)) send({ type: "close", channel: v.channel });
+      };
+      Promise.resolve().then(() => onoffer?.(v.id, v.channel, control)).then(refuse, refuse);
+      return;
+    }
+    if (v.type === "closed") offers.delete(v.channel);
+    const link = channels.get(v.channel);
+    if (!link) return;
+    switch (v.type) {
+      case "closed": stop(link, v.code, v.reason, undefined, false); break;
+      case "connected":
+        if (link.accepted || link.route !== v.id) return stop(link);
+        link.accepted = true;
+        link.connected(v.nonce);
+        break;
+      case "signal": link.signaled(v.data); break;
+      case "relay": link.wants = true; requestRelay(); break;
+      case "relayed":
+        if (!link.bound) { link.bound = true; if (bound) link.relayed(true); }
+        break;
+      case "unrelayed":
+        link.bound = false;
+        link.relayed(false);
+        break;
+      case "relay_limited":
+        link.wants = link.bound = false;
+        link.limited(v.retryAt);
+        checkIdle();
+        break;
+      default: stop(link);
+    }
+  }
+  socket.onmessage = event => {
+    if (closed) return;
+    try { message(JSON.parse(event.data)); } catch { close(4000); }
+  };
+  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services });
+  socket.onclose = event => close(event.code);
+  socket.onerror = () => close(4000);
+  return ready.promise;
+}

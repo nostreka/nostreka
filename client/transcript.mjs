@@ -516,7 +516,7 @@ async function findFile(client, ref) {
   }
 }
 
-export async function readAttachment(host, ref) {
+export async function readAttachment(host, ref, { write, signal } = {}) {
   try {
     const { client } = host;
     const base = origin(host);
@@ -533,7 +533,7 @@ export async function readAttachment(host, ref) {
     const asset = /^\/api\/assets\/[\w-]+\.[\w-]+\/([\w-]+)\.[a-z0-9]+$/i.exec(relativeUrl);
     if (asset?.[1] !== file.id) throw new Error();
     const response = await host.fetch(base + relativeUrl, {
-      redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+      redirect: "error", credentials: "omit", signal: deadline(signal),
     });
     if (response.status !== 200 || !response.body) throw new Error();
     const chunks = [];
@@ -541,14 +541,21 @@ export async function readAttachment(host, ref) {
     for await (const chunk of response.body) {
       size += chunk.length;
       if (size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) throw new Error();
-      chunks.push(chunk);
+      if (write) await write(chunk);
+      else chunks.push(chunk);
     }
     if (!sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope)) throw new Error();
-    return { id: file.id, name: file.name, mime: file.mime, base64: Buffer.concat(chunks).toString("base64") };
+    const metadata = { id: file.id, name: file.name, mime: file.mime };
+    return write ? { ...metadata, size } : { ...metadata, base64: Buffer.concat(chunks).toString("base64") };
   } catch {
     // Signed URLs and server diagnostics must stay out of the view.
     throw new Error("Attachment unavailable or larger than 50 MiB.");
   }
+}
+
+function deadline(signal) {
+  const timeout = AbortSignal.timeout(60000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 // Reject nonzero padding bits as well as stray padding and non-alphabet characters.
@@ -560,17 +567,18 @@ export function canonicalBase64(value) {
   return !/[^A-Za-z0-9+/]/.test(value.slice(0, value.length - padding));
 }
 
-export async function outgoing(files = [], host) {
+export async function outgoing(files = [], host, signal) {
   if (!files.length) return [];
-  const uploads = files.map(({ name, mime, base64 }) => {
-    if (typeof base64 !== "string" || typeof name !== "string" || typeof mime !== "string")
+  const uploads = files.map(({ name, mime, base64, stream, size }) => {
+    const binary = stream instanceof ReadableStream;
+    if ((!binary && typeof base64 !== "string") || typeof name !== "string" || typeof mime !== "string")
       throw new Error("Invalid attachment.");
     const mimeType = mime.toLowerCase() || "application/octet-stream";
     const type = isProviderSendTurnSupportedImageMimeType(mimeType) ? "image" : "file";
-    const sizeBytes = Buffer.byteLength(base64, "base64");
+    const sizeBytes = binary ? size : Buffer.byteLength(base64, "base64");
     const input = { name, mimeType, type, sizeBytes };
     if (!validUpload(input) || /[\\/\p{Cc}]/u.test(name) ||
-        !canonicalBase64(base64))
+        (!binary && !canonicalBase64(base64)))
       throw new Error("Invalid attachment. Use a file up to 50 MiB or an image up to 10 MiB.");
     return input;
   });
@@ -581,13 +589,15 @@ export async function outgoing(files = [], host) {
   const attachments = [];
   try {
     await parallel(uploads, 4, async (input, index) => {
-      const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input);
+      signal?.throwIfAborted();
+      const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input, signal);
       if (!validId(attachmentId) || !attachmentId.startsWith("pending-") ||
           !/^\/api\/attachments\/upload\/[\w-]+\.[\w-]+$/.test(relativeUrl))
         throw new Error();
+      const { stream, base64 } = files[index];
       const response = await host.fetch(base + relativeUrl, {
-        method: "POST", body: Buffer.from(files[index].base64, "base64"),
-        redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60000),
+        method: "POST", body: stream instanceof ReadableStream ? stream : Buffer.from(base64, "base64"), duplex: "half",
+        redirect: "error", credentials: "omit", signal: deadline(signal),
       });
       if (response.status !== 204) throw new Error();
       attachments[index] = { ...input, id: attachmentId };

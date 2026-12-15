@@ -6,7 +6,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.5
+release=1.2.6
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in

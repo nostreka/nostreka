@@ -17,7 +17,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.5 release](https://github.com/nostreka/seszat/releases/tag/v1.2.5) for the browser client and the optional host.
+Use Bash and curl to download the pinned [Seszat v1.2.6 release](https://github.com/nostreka/seszat/releases/tag/v1.2.6) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream
@@ -34,7 +34,7 @@ Prepare the [Seszat release inputs](#seszat-release-inputs). Install tar, patch,
 ./run.sh --headless /path/to/project
 ```
 
-`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/<platform>/engine`. The default command also builds matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone build omits the Claude and Cursor SDKs and drivers.
+`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/<platform>/engine`. The default command also builds matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone build omits both commercial SDKs and the Cursor driver. The Claude driver and its usage reader register only with a [locally installed Claude SDK](HOST.md#use-a-local-claude-code-installation).
 
 `--package` also writes `nostreka-ai-<platform>.tar.gz` (`linux-x64` or `darwin-arm64`) and a SHA-256 sidecar to `build/archives/`. This single archive holds Seszat, Tet, the web app, the Connect operator and Node. Extract it, enter `nostreka-ai/` and run `./nostreka-ai --help`. None of its commands needs a browser or system Node. See [running the service](HOST.md#run-the-service-without-the-browser).
 

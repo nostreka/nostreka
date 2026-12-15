@@ -39,6 +39,20 @@ Let active and queued work finish. Exit the previous server and retire its autom
 
 Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG directories. It saves these paths for subsequent starts. For an existing Desktop server it also accepts the original `SESZAT_PORT` and `SESZAT_PUBLIC_ORIGIN`. Credentials and private environment files are not copied. If startup requires injected secrets, special network routes or a custom launcher, keep the old service until those requirements are covered. Setup does not convert an older database format.
 
+### Use a local Claude Code installation
+
+The downloadable 0.1a4 host omits the Claude driver. On builds with the optional driver, install the unmodified Claude Code CLI, sign in through Claude Code and make `claude` available to the service. As the account running the host, install the SDK in the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory. For example, from that directory run
+
+```sh
+npm install --prefix ./claude --ignore-scripts --omit=optional \
+  @anthropic-ai/claude-agent-sdk@0.3.321 @anthropic-ai/sdk@0.93.0 \
+  @modelcontextprotocol/sdk@1.32.2 zod@4.6.7
+```
+
+The host checks this location on startup. Only install into a private directory you control. Keep the same OS user, CLI and `CLAUDE_CONFIG_DIR` to resume existing conversations. After a normal restart, check the model picker. Enabled Claude models can also run ordinary jobs if the host's routing policy permits them. Tet conversations require an adapter that isolates application tools. Temporary runs use their own configured generator.
+
+To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
+
 ## Start a conversation
 
 Open **Tools → Connected computers… → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.

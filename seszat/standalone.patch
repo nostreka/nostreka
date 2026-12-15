@@ -1,39 +1,35 @@
 --- a/apps/server/src/provider/builtInDrivers.ts
 +++ b/apps/server/src/provider/builtInDrivers.ts
-@@ -3,9 +3,7 @@
+@@ -3,9 +3,9 @@
    type AcpRegistryDriverEnv,
  } from "@seszat/provider-acp-registry/server";
  import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
--import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
++import { hasClaudeSdk } from "./claudeSdk.ts";
+ import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
  import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 -import { CursorDriver, type CursorDriverEnv } from "@seszat/provider-cursor/server";
  import { FxDriver, type FxDriverEnv } from "@seszat/provider-fx/server";
  import { OpenCodeDriver, type OpenCodeDriverEnv } from "@seszat/provider-opencode/server";
  import { MuseDriver, type MuseDriverEnv } from "@seszat/provider-muse/server";
-@@ -19,9 +17,7 @@
- export type BuiltInDriversEnv =
-   | AcpRegistryDriverEnv
+@@ -21,7 +21,6 @@
    | AntigravityDriverEnv
--  | ClaudeDriverEnv
+   | ClaudeDriverEnv
    | CodexDriverEnv
 -  | CursorDriverEnv
    | FxDriverEnv
    | KiroDriverEnv
    | OpenCodeDriverEnv
-@@ -30,8 +26,6 @@
+@@ -30,8 +29,7 @@
  
  export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
    CodexDriver,
 -  ClaudeDriver,
 -  CursorDriver,
++  ...(hasClaudeSdk ? [ClaudeDriver] : []),
    FxDriver,
    OpenCodeDriver,
    AntigravityDriver,
-@@ -42,11 +36,9 @@
- ];
- 
- export type BuiltInUsageReadersEnv =
--  | ProviderUsageReaderEnv<typeof ClaudeDriver>
+@@ -46,7 +44,6 @@
    | ProviderUsageReaderEnv<typeof CodexDriver>
    | ProviderUsageReaderEnv<typeof OpenCodeDriver>
    | ProviderUsageReaderEnv<typeof AntigravityDriver>
@@ -41,11 +37,12 @@
    | ProviderUsageReaderEnv<typeof PiDriver>
    | ProviderUsageReaderEnv<typeof MuseDriver>;
  
-@@ -54,11 +46,9 @@
+@@ -54,11 +51,10 @@
  export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
    AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
  > = [
 -  ClaudeDriver,
++  ...(hasClaudeSdk ? [ClaudeDriver] : []),
    CodexDriver,
    PiDriver,
    OpenCodeDriver,
@@ -265,16 +262,45 @@
              await waitForAbortSignal(abort.signal);
 --- /dev/null
 +++ b/apps/server/src/provider/claudeSdk.ts
-@@ -0,0 +1,9 @@
-+// Keep the SDK in the source installation. Nostreka's standalone host does not distribute it.
-+import * as NodeModule from "node:module";
+@@ -0,0 +1,18 @@
++import { existsSync } from "node:fs";
++import { createRequire } from "node:module";
++import { isAbsolute, join } from "node:path";
 +
-+const localRequire = NodeModule.createRequire(import.meta.url);
-+export function claudeSdk() {
-+  return localRequire(
-+    "@anthropic-ai/claude-agent-sdk",
-+  ) as typeof import("@anthropic-ai/claude-agent-sdk");
++// Never load a provider from the current project or an ancestor of an extracted archive.
++const home = process.env.SESZAT_HOME;
++const sdk = home && isAbsolute(home)
++  ? join(home, "claude/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
++  : undefined;
++export const hasClaudeSdk = sdk !== undefined && existsSync(sdk);
++const localRequire = createRequire(import.meta.url);
++export function claudeSdkPath() {
++  if (!sdk || !hasClaudeSdk) throw new Error("Install the Claude Agent SDK in the host's claude directory.");
++  return sdk;
 +}
++export function claudeSdk() {
++  return localRequire(claudeSdkPath()) as typeof import("@anthropic-ai/claude-agent-sdk");
++}
+--- a/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
++++ b/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
+@@ -5,6 +5,8 @@
+  * @module provider/NativeHistory/ClaudeHistoryAdapter
+  */
+ import { ProviderDriverKind } from "@seszat/contracts";
++import { pathToFileURL } from "node:url";
++import { claudeSdkPath } from "../claudeSdk.ts";
+ import * as NodeOS from "node:os";
+ import * as Effect from "effect/Effect";
+ import * as Schema from "effect/Schema";
+@@ -90,7 +92,7 @@
+   const runWorker = Effect.fn("ClaudeHistoryAdapter.runWorker")(
+     function* (homePath: string, command: Record<string, unknown>) {
+       const sdkUrl = yield* Effect.try({
+-        try: () => import.meta.resolve("@anthropic-ai/claude-agent-sdk"),
++        try: () => pathToFileURL(claudeSdkPath()).href,
+         catch: (cause) =>
+           new NativeHistoryWorkerError({
+             reason: `the installed Claude history SDK could not be resolved: ${describe(cause)}`,
 --- a/scripts/external.json
 +++ b/scripts/external.json
 @@ -1,8 +1,5 @@

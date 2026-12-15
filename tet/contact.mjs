@@ -30,7 +30,7 @@ export function createContactReader({ home, lib, conversation }) {
     return result;
   }
 
-  async function checkMessage(threadId, messageId, check) {
+  async function checkMessage({ threadId, messageId, fileId }, check) {
     let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
     check();
     available(projection.thread.id === threadId && !projection.thread.deletedAt);
@@ -42,7 +42,10 @@ export function createContactReader({ home, lib, conversation }) {
         // Only expand omitted detail for this entry, then apply full transcript visibility rules.
         const entry = await expandTranscript(client, projection, isTargetItem);
         check();
-        return available(transcript(entry, environmentId, home.person?.subject).messages.some(row => row.id === messageId));
+        const { messages } = transcript(entry, environmentId, home.person?.subject);
+        const message = available(messages.find(row => row.id === messageId && row.ref.threadId === threadId));
+        if (fileId) available(message.files.some(file => file.id === fileId));
+        return;
       }
       available(historyCursor && !visited.has(historyCursor));
       visited.add(historyCursor);
@@ -105,8 +108,7 @@ export function createContactReader({ home, lib, conversation }) {
         check();
         const target = { ...ref, messageId, fileId };
         available(lib.spaceOf(target) === s);
-        if (fileId) await read("contactFile", space, { messageId, fileId }, signal);
-        else if (messageId) await checkMessage(id, messageId, check);
+        if (messageId) await checkMessage(target, check);
         check();
         available(lib.spaceOf(target) === s);
         return { ref: target, spaceId: s, contact: true };

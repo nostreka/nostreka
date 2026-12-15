@@ -178,7 +178,11 @@ export function createHome(path, config, changed = () => {}) {
           return { spaceId: item.spaceId, ref };
         }
         if (ref.source === "seszat" && ref.messageId && conversation.isContact(ref)) {
-          await catalog.message(s, ref);
+          // Search omits replies inside question cards. Resolve them in the visible contact instead.
+          await catalog.checkSource(s, ref);
+          const sourceSpaceId = lib.spaceOf(ref);
+          const sourceSpace = available(spaces.find(row => row.id === sourceSpaceId));
+          await readContact("contactReference", sourceSpace, p, signal);
         } else if (ref.source === "seszat") {
           await catalog.checkSource(s, ref);
           await online(hosts, ref.environmentId).client.threads.getSnapshot(ref.threadId, { bounded: true });

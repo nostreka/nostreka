@@ -61,14 +61,19 @@ function score(hit, terms) {
   return best;
 }
 
+function localHit(row) {
+  if (!row) return null;
+  if (row.item) return saved(row.item);
+  const label = row.ref.source === 'tet' ? 'Tet' : 'ChatGPT';
+  return passage(row.title, `${label} · ${row.ref.environmentId}`, row.message, row.before, row.after);
+}
+
 function localHits(lib, spaceId, queries, thread, around) {
   if (thread?.source === 'seszat') return [];
   const hits = new Map();
   for (const query of queries) {
     for (const row of lib.search(spaceId, query, { thread, limit, ...around })) {
-      const label = row.ref?.source === 'tet' ? 'Tet' : 'ChatGPT';
-      const hit = row.item ? saved(row.item) : passage(row.title, `${label} · ${row.ref.environmentId}`,
-        row.message, row.before, row.after);
+      const hit = localHit(row);
       hits.set(key(hit.ref), hit);
     }
   }
@@ -189,9 +194,11 @@ export function createMemory({ lib, hosts, home }) {
         gaps.add(`Message search on ${host.name} covers the ${limit} most recent conversations.`);
       }
       if (query.length > 200) return gaps.add('Seszat message queries cannot exceed 200 characters.');
-      for (const row of visible.slice(0, limit)) {
+      const pending = visible.slice(0, limit).values();
+      async function find(row) {
+        signal?.throwIfAborted();
         const ref = liveRef(environmentId, row.id);
-        if (!canRead(ref)) { gaps.add(gap); continue; }
+        if (!canRead(ref)) return gaps.add(gap);
         try {
           const { navigation, match, totalMatches, complete } = await client.threads.searchInThread({
             threadId: row.id, query, skills: [],
@@ -206,6 +213,9 @@ export function createMemory({ lib, hosts, home }) {
           gaps.add(gap);
         }
       }
+      await Promise.all(Array.from({ length: 6 }, async () => {
+        for (const row of pending) await find(row);
+      }));
     }
     const titles = [];
     const selected = thread ? [hosts.get(thread.environmentId)].filter(Boolean) : [...hosts.values()];
@@ -236,18 +246,27 @@ export function createMemory({ lib, hosts, home }) {
           }
         }
         if (!scoped) return findInThreads(host, visible, gap);
-        for (const [index, query] of queries.entries()) {
+        if (config.environment.capabilities.scopedThreadSearch !== true) return gaps.add(gap);
+        const threadIds = new Set(visible.map(row => row.id));
+        const ids = [...threadIds];
+        const searches = await Promise.all(queries.map(async query => {
           if (query.length < 2 || query.length > 200) {
             gaps.add('Seszat message queries must be between 2 and 200 characters.');
-            continue;
+            return [];
           }
-          const threadIds = visible.map(row => row.id).filter(id => canRead(liveRef(environmentId, id)));
-          if (!threadIds.length || config.environment.capabilities.scopedThreadSearch !== true) return gaps.add(gap);
-          const { matches } = await client.threads.search({ query, threadIds, limit: 50 });
-          signal?.throwIfAborted();
+          try {
+            const { matches } = await client.threads.search({ query, threadIds: ids, limit: 50 });
+            return matches;
+          } catch {
+            gaps.add(gap);
+            return [];
+          }
+        }));
+        signal?.throwIfAborted();
+        for (const [index, matches] of searches.entries()) {
           for (const row of matches) {
             const ref = { ...liveRef(environmentId, row.threadId), messageId: row.messageId };
-            if (threadIds.includes(row.threadId)) candidate(ref, row.quality ?? 1, row.createdAt, index);
+            if (threadIds.has(row.threadId)) candidate(ref, row.quality ?? 1, row.createdAt, index);
           }
         }
       } catch {
@@ -283,8 +302,8 @@ export function createMemory({ lib, hosts, home }) {
       if (!results.some(other => other.ref.environmentId === hit.ref.environmentId &&
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
     }
-    const local = () => localHits(lib, spaceId, queries, thread, around);
-    const hits = [...results, ...local()].map(hit => ({ hit, rank: score(hit, terms) }))
+    const local = localHits(lib, spaceId, queries, thread, around);
+    const hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
       .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
       .slice(0, limit).map(row => row.hit);
     if (hits.some(hit => [hit, ...hit.before, ...hit.after].some(row => row.files.some(file => file.missing)))) {
@@ -300,9 +319,8 @@ export function createMemory({ lib, hosts, home }) {
         return isDeepStrictEqual(hit, await context(host, hit.ref, canRead, around));
       }));
       signal?.throwIfAborted();
-      const current = new Map(local().map(hit => [key(hit.ref), hit]));
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
-        ? visible(hit) : isDeepStrictEqual(hit, current.get(key(hit.ref))));
+        ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around))));
     }
     return { hits, gaps: [...gaps], terms, recheck };
   }

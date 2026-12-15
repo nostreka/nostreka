@@ -20,6 +20,7 @@ export function createMatters(db, {
     id TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, origin TEXT, data TEXT, status TEXT,
     nextCheck INTEGER, revision INTEGER DEFAULT 0, checkpoint TEXT, risk TEXT
   );
+  CREATE INDEX IF NOT EXISTS tet_space_due ON tet_matters(spaceId,status,nextCheck);
   CREATE INDEX IF NOT EXISTS tet_due ON tet_matters(status,nextCheck);
   CREATE TABLE IF NOT EXISTS tet_delivered (id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS tet_paused (spaceId TEXT PRIMARY KEY)`);
@@ -148,8 +149,18 @@ export function createMatters(db, {
   // messages and merely opening a conversation never reach this entry point.
   const initiative = s => allowBackgroundInference === true &&
     !sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
-  function afterMessage(s, origin) {
-    if (!initiative(s)) return;
+  function atomic(action) {
+    db.exec("SAVEPOINT matter_write");
+    try {
+      action();
+      db.exec("RELEASE matter_write");
+    } catch (error) {
+      db.exec("ROLLBACK TO matter_write; RELEASE matter_write");
+      throw error;
+    }
+  }
+
+  function observe(s, origin) {
     const id = hash(["conversation", s]);
     put(id, "conversation", s, origin, {}, now());
     sql.run`UPDATE tet_matters SET origin=${JSON.stringify(origin)},nextCheck=${now() + 10 * minute},
@@ -160,21 +171,28 @@ export function createMatters(db, {
       sql.run`UPDATE tet_matters SET origin=${JSON.stringify(origin)},status='active',revision=revision+1
         WHERE id=${sourceId}`;
     }
+  }
+
+  function afterMessage(s, origin) {
+    if (!initiative(s)) return;
+    atomic(() => observe(s, origin));
     void updateWake().catch(unavailable);
   }
 
   async function setInitiative(s, origin, action) {
-    if (action === "pause") {
-      sql.run`INSERT OR IGNORE INTO tet_paused VALUES (${s})`;
-      sql.run`UPDATE tet_matters SET status='paused',revision=revision+1
-        WHERE spaceId=${s} AND kind IN ('source','conversation')`;
-    } else {
-      if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
-      sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`;
-      sql.run`UPDATE tet_matters SET status='active',checkpoint='null',nextCheck=${now()},revision=revision+1
-        WHERE spaceId=${s} AND kind='source'`;
-      afterMessage(s, origin);
-    }
+    atomic(() => {
+      if (action === "pause") {
+        sql.run`INSERT OR IGNORE INTO tet_paused VALUES (${s})`;
+        sql.run`UPDATE tet_matters SET status='paused',revision=revision+1
+          WHERE spaceId=${s} AND kind IN ('source','conversation')`;
+      } else {
+        if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
+        sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`;
+        sql.run`UPDATE tet_matters SET status='active',checkpoint='null',nextCheck=${now()},revision=revision+1
+          WHERE spaceId=${s} AND kind='source'`;
+        observe(s, origin);
+      }
+    });
     await updateWake();
     return { enabled: initiative(s) };
   }
@@ -185,8 +203,8 @@ export function createMatters(db, {
   }
 
   function advance(row, status, delay = 0, checkpoint = JSON.parse(row.checkpoint), risk = null) {
-    sql.run`UPDATE tet_matters SET status=${status},nextCheck=${now() + delay},checkpoint=${JSON.stringify(checkpoint)},
-      risk=${risk},revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`;
+    return sql.run`UPDATE tet_matters SET status=${status},nextCheck=${now() + delay},checkpoint=${JSON.stringify(checkpoint)},
+      risk=${risk},revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
   }
 
   async function checkOne(row, signal) {
@@ -269,7 +287,7 @@ export function createMatters(db, {
     if (records.length && await valid()) {
       const updates = await review(home, { ...settings(s), now: iso(now()), matter: data.title,
         open: list(s).slice(0, 25).map(({ title, kind, status, at, until }) => ({ title: title.slice(0, 300), kind, status, at, until })),
-        conversation: history.messages }, records, signal);
+        conversation: kind === "conversation" ? undefined : history.messages }, records, signal);
       for (const { message, sources } of updates) {
         const latest = await recent(s);
         if (latest.busy || latest.version !== history.version || now() - observed > 2 * minute) {
@@ -281,24 +299,26 @@ export function createMatters(db, {
         await post(id, source ? message + "\n\n<" + new URL(source.url).href + ">" : message);
       }
     }
-    advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
+    return advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
   }
 
   async function check(signal) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
       ORDER BY kind='reminder' DESC,nextCheck`;
+    let mutated = false;
     for (const row of rows) {
-      if (signal.aborted) return;
-      try { await checkOne(row, signal); }
-      catch {
-        if (signal.aborted) return;
+      if (signal.aborted) break;
+      try {
+        if (await checkOne(row, signal)) mutated = true;
+      } catch {
+        if (signal.aborted) break;
         // Never consume an unverified change. Retry with the last good cursor.
-        advance(row, "active", 5 * minute, JSON.parse(row.checkpoint), unknown);
+        if (advance(row, "active", 5 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
       }
     }
-    if (rows.length) changed();
+    return mutated;
   }
 
   return { list, add, launch, manage, check, afterMessage, unavailable, initiative, setInitiative,
-    pending: () => !!sql.get`SELECT 1 FROM tet_matters WHERE status='active' LIMIT 1` };
+    nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

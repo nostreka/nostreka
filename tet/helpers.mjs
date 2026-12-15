@@ -71,7 +71,9 @@ export function createHelpers(db, hooks) {
     spaceId TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
     comparisons INTEGER NOT NULL DEFAULT 0, rule TEXT, version TEXT
   )`);
-  const find = spaceId => db.prepare('SELECT * FROM tet_release_helpers WHERE spaceId = ?').get(spaceId);
+  const sql = db.createTagStore();
+  const find = spaceId => sql.get`SELECT * FROM tet_release_helpers WHERE spaceId = ${spaceId}`;
+  const cache = new Map();
   const writing = new Set();
 
   async function allowed(spaceId, action) {
@@ -85,12 +87,17 @@ export function createHelpers(db, hooks) {
   function current(spaceId) {
     const row = find(spaceId);
     if (!row?.enabled || !row.rule) return null;
+    const cached = cache.get(spaceId);
+    if (cached?.version === row.version && cached.text === row.rule) return cached;
     const rule = parse(row.rule);
     if (!verified(rule) || createHash('sha256').update(row.rule).digest('hex') !== row.version) {
-      db.prepare('UPDATE tet_release_helpers SET enabled = 0, rule = NULL, version = NULL WHERE spaceId = ?').run(spaceId);
+      sql.run`UPDATE tet_release_helpers SET enabled = 0, rule = NULL, version = NULL WHERE spaceId = ${spaceId}`;
+      cache.delete(spaceId);
       return null;
     }
-    return { rule, version: row.version };
+    const helper = { rule: Object.freeze(rule), version: row.version, text: row.rule };
+    cache.set(spaceId, helper);
+    return helper;
   }
 
   async function write(spaceId, stillActive) {
@@ -108,13 +115,13 @@ export function createHelpers(db, hooks) {
       if (!await allowed(spaceId, 'write') || !await stillActive()) return;
       const rule = parse(answer);
       if (!verified(rule)) {
-        db.prepare('UPDATE tet_release_helpers SET enabled = 0 WHERE spaceId = ?').run(spaceId);
+        sql.run`UPDATE tet_release_helpers SET enabled = 0 WHERE spaceId = ${spaceId}`;
         return;
       }
       const text = JSON.stringify(rule);
       const version = createHash('sha256').update(text).digest('hex');
-      db.prepare(`UPDATE tet_release_helpers SET rule = ?, version = ?
-        WHERE spaceId = ? AND enabled = 1 AND rule IS NULL`).run(text, version, spaceId);
+      sql.run`UPDATE tet_release_helpers SET rule = ${text}, version = ${version}
+        WHERE spaceId = ${spaceId} AND enabled = 1 AND rule IS NULL`;
     } finally {
       writing.delete(spaceId);
     }
@@ -122,8 +129,8 @@ export function createHelpers(db, hooks) {
 
   return {
     async check(spaceId, input, stillActive) {
-      const row = db.prepare(`INSERT INTO tet_release_helpers (spaceId, comparisons) VALUES (?, 1)
-        ON CONFLICT(spaceId) DO UPDATE SET comparisons = comparisons + 1 RETURNING *`).get(spaceId);
+      const row = sql.get`INSERT INTO tet_release_helpers (spaceId, comparisons) VALUES (${spaceId}, 1)
+        ON CONFLICT(spaceId) DO UPDATE SET comparisons = comparisons + 1 RETURNING *`;
       if (row.enabled && !row.rule && row.comparisons >= 2) await write(spaceId, stillActive);
       const helper = await allowed(spaceId, 'read') && current(spaceId);
       return { ...compare(input, helper?.rule), helperVersion: helper?.version ?? null };
@@ -152,8 +159,8 @@ export function createHelpers(db, hooks) {
       if (typeof enabled !== 'boolean' || !await allowed(spaceId, 'manage')) {
         throw Object.assign(new Error('Permission denied'), { status: 403 });
       }
-      db.prepare(`INSERT INTO tet_release_helpers (spaceId, enabled) VALUES (?, ?)
-        ON CONFLICT(spaceId) DO UPDATE SET enabled = excluded.enabled`).run(spaceId, Number(enabled));
+      sql.run`INSERT INTO tet_release_helpers (spaceId, enabled) VALUES (${spaceId}, ${Number(enabled)})
+        ON CONFLICT(spaceId) DO UPDATE SET enabled = excluded.enabled`;
     },
   };
 }

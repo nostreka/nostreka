@@ -79,7 +79,28 @@ async function main(path) {
     };
   }
   const home = createHome(database, config, changed);
-  const connectGrants = config.connect === true ? openDevices(path) : null;
+  const connectGrants = config.connect === true ? openDevices(path, home.db) : null;
+  const active = new Set();
+  let timer, version;
+  function watch(revoked) {
+    if (!active.size) {
+      // Read before the first grant check so a concurrent revocation cannot be missed.
+      version = connectGrants.version();
+      timer = setInterval(() => {
+        try {
+          const next = connectGrants.version();
+          if (next === version) return;
+          version = next;
+        } catch { /* Recheck every grant if the change counter is unavailable. */ }
+        for (const check of active) check();
+      }, 500);
+    }
+    active.add(revoked);
+  }
+  function unwatch(revoked) {
+    if (active.delete(revoked) && !active.size) clearInterval(timer);
+  }
+
   async function handle(request, response) {
     if (request.method === "GET" && request.url === "/healthz") {
       response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -92,7 +113,6 @@ async function main(path) {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("X-Content-Type-Options", "nosniff");
     let device;
-    let timer;
     function revoked() {
       if (signal.aborted) return true;
       try {
@@ -110,10 +130,9 @@ async function main(path) {
       if (!grants.some(grant => timingSafeEqual(provided, grant))) {
         if (!connectGrants) fail(401, "Reconnect to Tet.");
         device = provided;
+        watch(revoked);
+        signal.addEventListener("abort", () => unwatch(revoked), { once: true });
         if (revoked()) return;
-        // Interrupt long polls and pending SDK calls even when the home is idle.
-        timer = setInterval(revoked, 250);
-        signal.addEventListener("abort", () => clearInterval(timer));
       }
       if (request.method !== "POST" || request.url !== "/call" ||
           request.headers["content-type"] !== "application/json") fail(400, "Invalid request.");
@@ -136,7 +155,7 @@ async function main(path) {
       response.statusCode = safe ? error.status : 502;
       response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
     } finally {
-      clearInterval(timer);
+      unwatch(revoked);
     }
   }
   const servers = addresses.map(address =>
@@ -150,7 +169,6 @@ async function main(path) {
     }
     changed();
     await home.close();
-    connectGrants?.close();
     owner.close();
   }
   process.once("SIGTERM", close);

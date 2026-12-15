@@ -21,6 +21,9 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
     PRAGMA foreign_keys=ON;
     PRAGMA busy_timeout=5000;
     PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=FULL;
+    PRAGMA temp_store=MEMORY;
+    PRAGMA cache_size=-16000;
     CREATE TABLE IF NOT EXISTS tet_owner (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, home TEXT);
   `);
   db.prepare("INSERT OR IGNORE INTO tet_owner VALUES (1,?,?)").run(owner, homeEnvironmentId);
@@ -116,26 +119,27 @@ export function createHome(path, config, changed = () => {}) {
           const spaceId = lib.spaceOf(ref);
           if (spaceId !== "personal") assignments.push({ ref, spaceId });
         }
-        const history = lib.threads(s).map(row => ({ ...row, live: lib.continuation(row.ref) }));
+        const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
-        const contacts = spaces.map(({ id }) => ({ spaceId: id, ref: conversation.contact(id) })).filter(row => row.ref);
+        const contacts = conversation.contacts();
         if (contacts.length && home.ready && (home.tetOnly || config.connectTet)) {
           const threads = await home.client.threads.list({ includeArchived: true, includeOlderSettled: true });
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
+          const byId = new Map(threads.map(thread => [thread.id, thread]));
           for (const row of contacts) {
-            const thread = threads.find(t => t.id === row.ref.threadId);
+            const thread = byId.get(row.ref.threadId);
             row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
           }
         }
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, spaces, assignments, history, files, contacts,
-          contact: conversation.contact(s), feeds: watches.feeds, available: home.ready };
+          contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "panel": {
-        const [notifications, tracked, jobs, helpers, remote] = await Promise.all([
-          watches.notifications(s), watches.list(s), home.tetOnly ? [] : conversation.jobs(s), watches.helpers.status(s), work.jobs(s),
+        const [panel, jobs, helpers, remote] = await Promise.all([
+          watches.panel(s), home.tetOnly ? [] : conversation.jobs(s), watches.helpers.status(s), work.jobs(s),
         ]);
-        return { notifications, watches: tracked, jobs: jobs.concat(remote), helpers, workHosts: work.list() };
+        return { ...panel, jobs: jobs.concat(remote), helpers, workHosts: work.list() };
       }
       case "history": return conversation.history(s, p);
       case "reference": {
@@ -212,7 +216,7 @@ export function createHome(path, config, changed = () => {}) {
   }
 
   return {
-    call, start() { assistant.sync(); watches.start(); },
+    db, call, start() { assistant.sync(); watches.start(); },
     async close() {
       work.close();
       await watches.close();

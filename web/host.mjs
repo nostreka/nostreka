@@ -200,6 +200,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       if (signal && v.state.loading && (contactOnly || (mode === "thread" && threadId && !originRef))) {
         await wait(v, signal, 250, () => !v.state.loading);
       }
+      // A caller that left during open never receives the view ID to close it.
+      signal?.throwIfAborted();
       const checkpoint = (v.state.mode === "thread" && !originRef) || catalog?.postCheckpoints === true;
       return { ...snapshot(v), checkpoint };
     } catch (error) {

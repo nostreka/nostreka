@@ -89,14 +89,7 @@ def install(base, archive=None, tag=None):
             if digest(target) != revision:
                 raise SystemExit('Different release already installed at this path')
         if current.resolve() == target:
-            prune(base)
             return current
-        previous = None
-        if current.is_symlink():
-            try:
-                previous = current.resolve(strict=True)
-            except OSError:
-                previous = None
         # A managed host's clients and pairing command must also keep using
         # the running release. Only its next cold start consumes this link.
         destination = current
@@ -107,7 +100,6 @@ def install(base, archive=None, tag=None):
         link = tmp / 'ai'
         link.symlink_to(target.name)
         link.replace(destination)
-        prune(base, previous=previous if destination == current else None)
     return current
 
 
@@ -119,7 +111,6 @@ def activate(base):
             return
         current = base / 'ai'
         try:
-            previous_target = current.resolve(strict=True)
             previous, candidate = metadata(current), metadata(pending)
             validate(pending)
             if (pending.resolve() != base / ('ai-' + digest(pending)[:16]) or
@@ -129,60 +120,7 @@ def activate(base):
             print('Invalid pending release. Starting the installed version.', file=sys.stderr)
             return
         pending.replace(current)
-        prune(base, previous=previous_target)
         os.execv(sys.executable, [sys.executable, '-I', current / 'service.py', 'run'])
-
-
-def release_order(path):
-    try:
-        info = metadata(path)
-        build = info.get('build', -1) if isinstance(info, dict) else -1
-        if not isinstance(build, int) or isinstance(build, bool):
-            build = -1
-    except (OSError, ValueError, TypeError):
-        build = -1
-    try:
-        mtime = path.stat().st_mtime_ns
-    except OSError:
-        mtime = -1
-    return (build, mtime, path.name)
-
-
-def prune(base, keep_previous=1, previous=None):
-    base = base.resolve()
-    active = set()
-    for name in ('ai', 'ai-next'):
-        link = base / name
-        if link.is_symlink():
-            try:
-                resolved = link.resolve(strict=True)
-            except OSError:
-                continue
-            if resolved.parent == base:
-                active.add(resolved.name)
-    if not active:
-        return
-    keep_extra = set()
-    if previous is not None and previous.parent == base and previous.name not in active:
-        keep_extra.add(previous.name)
-    running = Path(__file__).resolve().parent
-    if running.parent == base and running.name not in active:
-        keep_extra.add(running.name)
-    remaining_slots = max(0, keep_previous - len(keep_extra))
-    candidates = []
-    for entry in base.iterdir():
-        if entry.name in active or entry.name in keep_extra:
-            continue
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        if len(entry.name) != 19 or not entry.name.startswith('ai-'):
-            continue
-        if not all(ch in '0123456789abcdef' for ch in entry.name[3:]):
-            continue
-        candidates.append((release_order(entry), entry))
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    for _, old in candidates[remaining_slots:]:
-        shutil.rmtree(old, ignore_errors=True)
 
 
 def digest(source):

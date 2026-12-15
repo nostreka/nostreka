@@ -84,6 +84,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   const exit = () => button(t("Sign out", "Wyloguj się"), leave);
   const retry = () => button("Try again", () => location.reload(), "primary");
+  const available = () => button(t("Open available conversations", "Otwórz dostępne rozmowy"), () => {
+    if (opening) resetView();
+    forgetSaved();
+    refresh();
+  }, "primary");
 
   function grants(service) {
     return [...hosts.values()].filter(h => h.route.service === service);
@@ -226,11 +231,29 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return { value };
   }
 
+  function forgetSaved() {
+    saved = {};
+    if (!active()) {
+      opening = null;
+      pause();
+    }
+  }
+
   function unavailable(view) {
     if (view !== active()) return;
-    saved = {};
+    resetView();
+    forgetSaved();
+    refresh();
+  }
+
+  // Only restore a disconnected view if the reader isn't switching to a different one.
+  function reconnect() {
+    const view = active();
+    if (!view || [...hosts.values()].some(host => selected(host) && host.request)) return false;
+    saved = view.route;
     resetView();
     refresh();
+    return true;
   }
 
   function refresh() {
@@ -238,7 +261,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     if (active()) return renderNav(nav);
     if (opening) return;
-    if (nav.home || nav.environments.some(row => row.ready)) {
+    // A different service can finish connecting before the one that owns the saved conversation.
+    const owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
+    if (saved.operator && !owner) forgetSaved();
+    const ready = nav.home || nav.environments.some(row => row.ready);
+    if (owner && (!owner.request || !owner.nav)) {
+      return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
+        t("Your conversation will open when it connects. Your draft stays in this tab.",
+          "Rozmowa otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
+    }
+    if (ready) {
       if (!nav.home && !saved.operator && waitForHome !== null && grants("tet").length) {
         waitForHome ??= setTimeout(() => { waitForHome = null; refresh(); }, 2000);
         return;
@@ -246,8 +278,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const initial = nav.home ? { mode: "tet" } : {};
       const request = opening = open(saved.operator ? saved : initial).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
-        gate("Conversation unavailable", "We’ll keep trying. Your draft stays on this device.",
-          button("Open available conversations", () => { saved = {}; refresh(); }, "primary"), exit());
+        gate(t("Conversation unavailable", "Rozmowa niedostępna"),
+          t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
+          available(), exit());
       }).finally(() => { if (opening === request) opening = null; });
     } else if (hosts.size) {
       gate("Waiting for your computers", "Your conversations will open when a computer comes online.", exit());
@@ -258,16 +291,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
   }
 
-  function selected(host) {
-    const route = active()?.route;
-    return route?.operator === host.route.host && (route.mode === "tet" ? "tet" : "host") === host.route.service;
+  function selected(host, route = active()?.route) {
+    return route?.operator === host.route.host && route.grant === host.route.grant &&
+      (route.mode === "tet" ? "tet" : "host") === host.route.service;
   }
 
   function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
     hosts.delete(host.route.id);
     forget(host.route.grant);
-    if (saved?.grant === host.route.grant) saved = {};
+    if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
     host.channel?.close();
     if (selected(host)) {
@@ -305,6 +338,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           if (view.host === host) views.delete(id);
         }
         if (signal.aborted || hosts.get(host.route.id) !== host) return;
+        if (selected(host, active()?.route ?? saved)) {
+          host.nav = null;
+          opening = null;
+        }
         if (code === 4003) client.suspend();
         else if (code === 4009 && !active()) {
           gate("Already open", "Close the other tab to continue here.", retry(), exit());
@@ -378,5 +415,5 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       gate("Couldn’t open Nostreka AI", "Check your connection, then sign in again.", retry(), exit());
     }
   }
-  return { start, post, target, leave, unavailable, navigation };
+  return { start, post, target, leave, unavailable, reconnect, navigation };
 }

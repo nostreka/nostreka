@@ -542,7 +542,10 @@ async function open(route, reconnect = false) {
   try {
     ({ value } = await post("open", { ...route, choice: saved.choice, chatModes }));
   } catch (error) {
-    if (choice === generation) throw error;
+    if (choice === generation) {
+      portal?.reconnect();
+      throw error;
+    }
     return;
   } finally {
     if (choice === generation) opening.hidden = true;
@@ -589,6 +592,7 @@ async function observe(active) {
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
+        if (portal?.reconnect()) return;
         try {
           if (await open(active.route, true)) return;
         } catch (retry) {

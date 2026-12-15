@@ -4,6 +4,7 @@ import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { findFile, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { answerError } from "../shared/answer.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { allowedModes, childRequests, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
@@ -1028,7 +1029,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         }
         await thread().stop(v.ref.threadId);
         return;
-      case "respond": return respond(v, params, transfer?.signal);
+      case "respond": return respond(v, params, transfer?.signal).catch(answerError);
       case "react": {
         const row = v.live.messages.find(m => m.id === params.ref?.messageId && same(m.ref, params.ref));
         return react(v, row, params.reaction);

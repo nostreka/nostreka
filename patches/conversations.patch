@@ -116,8 +116,8 @@ index 97e77a1..427f425 100644
 -      isPrefixed,
 -      isWorkspaceSearch
 -    );
-+    const actionsResults = local ? await conversationActions(queryContext.searchString, win) : [];
-+    if (!local || (query.length > 2 && this.getPriority(queryContext) === 0)) {
++    const { actions: actionsResults, priority } = local ? conversationActions(queryContext, win) : { actions: [], priority: 0 };
++    if (!local || (query.length > 2 && priority === 0)) {
 +      actionsResults.push(...await this.#findMatchingActions(query, isPrefixed, isWorkspaceSearch));
 +    }
      if (!actionsResults.length) {

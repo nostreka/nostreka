@@ -13,6 +13,31 @@ const editable = (el) =>
   (el?.localName === "input" &&
     ["text", "search", "email", "url", "tel", "number"].includes(el.type));
 
+function visibleText(root, limit) {
+  if (!root || !visible(root)) return "";
+  const document = root.ownerDocument;
+  if (root !== document.body && !root.childElementCount) return root.textContent.slice(0, limit);
+  const { NodeFilter } = document.defaultView;
+  // Visit elements too so FILTER_REJECT skips an entire hidden subtree.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.nodeType === node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (node.matches("script,style,noscript,template,[hidden],[inert],[aria-hidden=true]"))
+        return NodeFilter.FILTER_REJECT;
+      if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+          document.defaultView.getComputedStyle(node).display !== "contents") return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_SKIP;
+    },
+  });
+  let text = "";
+  while (text.length < limit && walker.nextNode()) {
+    const node = walker.currentNode;
+    const part = node.substringData(0, limit - text.length).trim();
+    if (part) text += (text ? " " : "") + part;
+  }
+  return text.slice(0, limit);
+}
+
 // This actor never evaluates agent code. References belong to one granted document
 // and point to the exact nodes the agent saw, even when the page reorders them.
 export class NostrekaPageChild extends JSWindowActorChild {
@@ -44,8 +69,8 @@ export class NostrekaPageChild extends JSWindowActorChild {
       this.#refs.set(ref, el);
       const name =
         el.getAttribute("aria-label") ||
-        el.labels?.[0]?.innerText ||
-        el.innerText ||
+        visibleText(el.labels?.[0], 160) ||
+        visibleText(el, 160) ||
         el.placeholder ||
         el.title ||
         "";
@@ -56,7 +81,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
       if (lines.length === 150) break;
     }
     return {
-      visibleText: (this.document.body?.innerText || "").slice(0, 20000),
+      visibleText: visibleText(this.document.body, 20000),
       accessibilityTree: lines.join("\n"),
     };
   }
@@ -64,7 +89,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
   receiveMessage({ name, data }) {
     if (name === "ShareText" && this.manager.isCurrentGlobal) {
       const selection = this.contentWindow.getSelection()?.toString();
-      return (selection || this.contentWindow.document.body?.innerText || "").trim().slice(0, 12000);
+      return selection ? selection.trim().slice(0, 12000) : visibleText(this.document.body, 12000);
     }
     if (name === "Grant") {
       this.#stop();

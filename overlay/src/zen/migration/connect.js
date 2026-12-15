@@ -82,13 +82,14 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function poll() {
-    if (controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (Services.io.offline) return;
     polling = refresh();
     await polling;
     polling = null;
     if (!controller.signal.aborted && !busy) {
       update();
-      timer = setTimeout(poll, 2000);
+      if (!document.hidden) timer = setTimeout(poll, 5000);
     }
   }
 
@@ -647,16 +648,15 @@ window.addEventListener("DOMContentLoaded", () => {
       : !sync.canApprove ? t("Link this host from a profile that can manage devices.", "Połącz ten komputer z profilu, który może zarządzać urządzeniami.")
       : pair ? "" : t("Link your local host to Connect, then grant access in Devices.", "Połącz ten komputer z Connect i przyznaj dostęp w zakładce Urządzenia."));
   }
-  function refreshLocal() {
-    Hosts.refreshLocalHost();
-    renderLocalHost();
+  async function refreshLocal() {
+    await Hosts.refreshLocalHost();
+    if (!controller.signal.aborted) renderLocalHost();
   }
   get("install").addEventListener("click", () => {
     if (!Hosts.canInstallLocalHost) return openTab("install");
     run(async () => {
       try {
-        const installed = await Hosts.installLocalHost(window);
-        if (installed && !controller.signal.aborted) refreshLocal();
+        await Hosts.installLocalHost(window);
       } catch (e) {
         // Only the installer’s local, user-facing diagnostics belong here.
         error = /^(Choose the Nostreka AI archive|To install Apple’s Command Line Tools|To run conversations on this computer, install Python)/.test(e.message)
@@ -811,7 +811,12 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
   Services.obs.addObserver(update, statusTopic);
-  window.addEventListener("focus", refreshLocal);
+  function resumePolling() {
+    clearTimeout(timer);
+    if (!document.hidden) poll();
+  }
+  document.addEventListener("visibilitychange", resumePolling);
+  window.addEventListener("online", resumePolling);
   window.addEventListener("unload", () => {
     size.disconnect();
     clearTimeout(timer);
@@ -821,7 +826,6 @@ window.addEventListener("DOMContentLoaded", () => {
     Services.obs.removeObserver(update, statusTopic);
   }, { once: true });
   pairing(false);
-  refreshLocal();
   renderServers();
   show(window.arguments[0].hosts ? "hosts" : "computers");
   if (window.arguments[0].providers && !providers.hidden) {

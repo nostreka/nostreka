@@ -4,15 +4,18 @@ import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
-function hasFile(path, executable = false) {
-  const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-  file.initWithPath(path);
-  return file.exists() && file.isFile() && (!executable || file.isExecutable());
+async function hasFile(path, executable = false) {
+  try {
+    const info = await IOUtils.stat(path);
+    return info.type === "regular" && (!executable || !!(info.permissions & 0o111));
+  } catch {
+    return false;
+  }
 }
 
 const clientPath = env.get("NOSTREKA_CLIENT") ||
   PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "nostreka-client");
-const runtime = hasFile(PathUtils.join(clientPath, "node"), true) ? clientPath : null;
+let runtime;
 const data = env.get("XDG_DATA_HOME").startsWith("/")
   ? env.get("XDG_DATA_HOME")
   : PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".local", "share");
@@ -45,24 +48,36 @@ const project = useDefaultProject
 // A remote host is a separate HTTPS authority. Only the local helper sees
 // the desktop readiness secret.
 const localPref = "nostreka.localHost";
-export const canInstallLocalHost = !managed && !!runtime && !env.get("NOSTREKA_SESZAT") &&
-  hasFile(PathUtils.join(runtime, "nostreka-ai.sha256"));
-export let localAvailable;
-export function refreshLocalHost() {
-  localAvailable = !managed && hasFile(binary, true) && hasFile(helper) &&
-    hasFile(PathUtils.join(root, "node"), true) && hasFile(PathUtils.join(root, "nostreka-ai"), true);
+export let canInstallLocalHost = false;
+export let localAvailable = false;
+export async function refreshLocalHost() {
+  localAvailable = !managed && (await Promise.all([
+    hasFile(binary, true), hasFile(helper), hasFile(PathUtils.join(root, "node"), true),
+    hasFile(PathUtils.join(root, "nostreka-ai"), true),
+  ])).every(Boolean);
   return localAvailable;
 }
-refreshLocalHost();
+
+function documents() {
+  return { files: [], byFile: new Map(), byVersion: new Map() };
+}
+
+function indexFile(owner, file) {
+  owner.byFile.set(JSON.stringify([file.threadId, file.fileId]), file);
+  for (const id of file.versions) {
+    if (!owner.byVersion.has(id)) owner.byVersion.set(id, file);
+  }
+}
+
 export const host = {
-  enabled: localAvailable && (!useDefaultProject || Services.prefs.getBoolPref(localPref, false)),
+  enabled: false,
   ready: false,
   name: "This computer",
   threads: new Map(),
   projects: new Map(),
   origin: "",
   environmentId: "",
-  files: [],
+  ...documents(),
   home,
   project,
   filesPath: home && PathUtils.join(home, "files"),
@@ -276,7 +291,7 @@ export async function withdrawHost(tag) {
 function remote({ name, origin, environmentId, access, deviceId, grant, issuedBy, person, account }) {
   const owner = {
     name,
-    files: [],
+    ...documents(),
     origin: httpsOrigin(origin),
     environmentId, deviceId, grant, issuedBy, person, account,
     ready: false, denied: !access,
@@ -311,7 +326,7 @@ export function addHost(origin, name, credential) {
 
 async function installHost(entry, deviceId, issuedBy) {
   if (managed) throw new Error("Hosts are configured externally.");
-  await loaded;
+  if (!(await ensureClient())) throw new Error("Host client unavailable");
   const { name, session, credential, tag: grant } = entry;
   const origin = httpsOrigin(entry.origin);
   const environmentId = await identify(origin, entry.environmentId);
@@ -502,6 +517,7 @@ export async function connectRoutes(args) {
   await loaded;
   selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
   await broker("routes", args);
+  return true;
 }
 
 async function native(frame) {
@@ -525,7 +541,7 @@ function disconnected(owner, denied = false) {
   if (denied) {
     owner.threads.clear();
     owner.projects.clear();
-    owner.files = [];
+    Object.assign(owner, documents());
   }
   callbacks.disconnected(owner);
   notify();
@@ -554,7 +570,7 @@ function receive(frame) {
       if ((managed || routeId) && (!owner || owner.account !== frame.account)) {
         if (owner) disconnected(owner, true);
         owner = { name: frame.name, environmentId, origin: frame.url, account: frame.account, routeId,
-          files: [], ready: false, projects: new Map(), threads: new Map() };
+          ...documents(), ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
       notify();
@@ -568,35 +584,53 @@ function receive(frame) {
       callbacks.connected(owner);
       notify();
       break;
-    case "delta":
+    case "delta": {
       if (!owner?.ready) return;
-      owner.projects = new Map(frame.projects.map(row => [row.id, row]));
-      for (const id of frame.removed) {
-        owner.threads.delete(id);
-        owner.files = owner.files.filter(file => file.threadId !== id);
+      const projects = owner.projects.values();
+      const projectsChanged = frame.projects.length !== owner.projects.size || frame.projects.some(project => {
+        const previous = projects.next().value;
+        return previous.id !== project.id || previous.title !== project.title || previous.workspaceRoot !== project.workspaceRoot ||
+          previous.archivedAt !== project.archivedAt;
+      });
+      if (projectsChanged) owner.projects = new Map(frame.projects.map(row => [row.id, row]));
+      if (frame.removed.length) {
+        const removed = new Set(frame.removed);
+        for (const id of removed) owner.threads.delete(id);
+        owner.files = owner.files.filter(file => !removed.has(file.threadId));
+        owner.byFile.clear();
+        owner.byVersion.clear();
+        for (const file of owner.files) indexFile(owner, file);
       }
-      if (frame.removed.length) callbacks.catalog();
+      const changed = new Map();
       for (const thread of frame.threads) {
         const previous = owner.threads.get(thread.id);
         owner.threads.set(thread.id, thread);
-        if (JSON.stringify(previous) !== JSON.stringify(thread)) callbacks.changed(owner, thread);
+        if (JSON.stringify(previous) !== JSON.stringify(thread)) changed.set(thread.id, thread);
       }
+      if (changed.size || frame.removed.length || projectsChanged) callbacks.changed(owner, changed);
       notify();
       break;
-    case "documents":
+    }
+    case "documents": {
       if (!owner?.ready) return;
       for (const file of frame.files) {
         if (file.threadId !== frame.threadId) continue;
-        const refs = frame.refs.filter(ref => file.versions.includes(ref.fileId));
-        const old = owner.files.find(row => row.threadId === file.threadId && row.fileId === file.fileId);
-        if (old) {
-          old.title = file.title;
-          old.versions = [...new Set([...file.versions, ...old.versions])];
-          old.refs = [...refs, ...old.refs.filter(ref => !file.versions.includes(ref.fileId))];
-        } else owner.files.push({ ...file, refs });
+        const versions = new Set(file.versions);
+        const refs = frame.refs.filter(ref => versions.has(ref.fileId));
+        let row = owner.byFile.get(JSON.stringify([file.threadId, file.fileId]));
+        if (row) {
+          row.title = file.title;
+          row.versions = [...new Set([...file.versions, ...row.versions])];
+          row.refs = [...refs, ...row.refs.filter(ref => !versions.has(ref.fileId))];
+        } else {
+          row = { ...file, refs };
+          owner.files.push(row);
+        }
+        indexFile(owner, row);
       }
       callbacks.files(owner);
       break;
+    }
     case "disconnected":
       if (frame.denied && owner?.person && credentials.delete(owner)) {
         // Keep the binding so a pairing cannot replace a rejected person.
@@ -630,7 +664,7 @@ function receive(frame) {
 }
 
 export async function installLocalHost(window) {
-  if (!canInstallLocalHost || refreshLocalHost()) return false;
+  if (!canInstallLocalHost || await refreshLocalHost()) return false;
   const problem = await localSetup();
   if (problem) throw new Error(problem);
   const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
@@ -643,7 +677,7 @@ export async function installLocalHost(window) {
   });
   const { exitCode } = await installer.wait();
   if (exitCode === 2) throw new Error("Choose the Nostreka AI archive that came with this browser release.");
-  if (exitCode !== 0 || !refreshLocalHost()) throw new Error("Couldn’t install Nostreka AI on this computer.");
+  if (exitCode !== 0 || !(await refreshLocalHost())) throw new Error("Couldn’t install Nostreka AI on this computer.");
   notify();
   return true;
 }
@@ -652,16 +686,12 @@ export function enableLocalHost() {
   if (!localAvailable || host.enabled) return;
   Services.prefs.setBoolPref(localPref, true);
   host.enabled = true;
+  ensureClient();
   notify();
   if (viewOrigin && loaded) loaded.then(() => connect(host)).catch(() => {});
 }
 
-async function start() {
-  if (!usingConnect && localAvailable && !host.enabled && (await IOUtils.exists(PathUtils.join(home, "userdata", "environment-id")) ||
-      await IOUtils.exists(PathUtils.join(home, "service.json")))) {
-    host.enabled = true;
-    notify();
-  }
+async function start(ready) {
   const client = processHandle = await Subprocess.call({
     command: PathUtils.join(runtime, "node"),
     arguments: [PathUtils.join(runtime, "client", "main.mjs")],
@@ -681,9 +711,14 @@ async function start() {
     loaded.then(() => {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.
+      clientConnectedAt = Date.now();
+      ready.resolve(true);
       callbacks.listening();
       if (host.enabled) connect(host);
-    }).catch(() => console.warn("Nostreka: could not load conversation hosts"));
+    }).catch(() => {
+      ready.resolve(false);
+      console.warn("Nostreka: could not load conversation hosts");
+    });
     while (!stopped) {
       const frame = await read();
       try { receive(frame); } catch { console.warn("Nostreka: could not update a view"); }
@@ -701,14 +736,58 @@ async function start() {
   }
 }
 
+let initialized;
+let clientConnectedAt;
+let clientDelay = 3000;
+let localDelay = 3000;
+let retryClient;
+let retryLocal;
+
 function launch() {
-  if (stopped || starting || !runtime) return;
-  starting = start().catch(() => {
+  if (stopped || !runtime || retryClient) return false;
+  if (starting) return starting;
+  const ready = Promise.withResolvers();
+  starting = ready.promise;
+  clientConnectedAt = null;
+  start(ready).catch(() => {
     if (!stopped) console.warn("Nostreka: conversation client disconnected");
   }).finally(() => {
+    ready.resolve(false);
     starting = null;
-    if (!stopped) setTimeout(launch, 3000);
+    if (stopped) return;
+    if (clientConnectedAt && Date.now() - clientConnectedAt > 30000) clientDelay = 3000;
+    retryClient = setTimeout(() => {
+      retryClient = null;
+      launch();
+    }, clientDelay);
+    clientDelay = Math.min(clientDelay * 2, 60000);
   });
+  return starting;
+}
+
+export async function ensureClient() {
+  await initialized;
+  if (retryClient) {
+    clearTimeout(retryClient);
+    retryClient = null;
+  }
+  return launch();
+}
+
+async function initialize() {
+  const [available, client, checksum, service, localData, saved, device] = await Promise.all([
+    refreshLocalHost(), hasFile(PathUtils.join(clientPath, "node"), true),
+    hasFile(PathUtils.join(clientPath, "nostreka-ai.sha256")), hasFile(PathUtils.join(home, "service.json")),
+    hasFile(PathUtils.join(home, "userdata", "environment-id")),
+    hasFile(registry), hasFile(PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json")),
+  ]);
+  if (stopped) return;
+  if (client) runtime = clientPath;
+  canInstallLocalHost = !managed && client && checksum && !env.get("NOSTREKA_SESZAT");
+  host.enabled = available && (!useDefaultProject || Services.prefs.getBoolPref(localPref, false) ||
+    (!usingConnect && (service || localData)));
+  notify();
+  if (managed || host.enabled || service || localData || saved || device) launch();
 }
 
 export function startHost(listeners) {
@@ -716,14 +795,16 @@ export function startHost(listeners) {
   callbacks = listeners;
   Services.obs.addObserver(() => {
     stopped = true;
+    clearTimeout(retryClient);
+    clearTimeout(retryLocal);
     monitor?.stdin.close().catch(() => {});
     processHandle?.stdin.close().catch(() => {});
   }, "quit-application-granted");
-  launch();
+  initialized = initialize();
 }
 
 export async function connect(owner) {
-  if (stopped || !owner || !processHandle) return;
+  if (stopped || !owner || !viewOrigin) return;
   if (managed) return;
   if (owner !== host) {
     if (remotes.get(owner.environmentId) !== owner) return;
@@ -732,7 +813,8 @@ export async function connect(owner) {
     return broker("register", { host: { environmentId: owner.environmentId, name: owner.name,
       url: owner.origin, auth: { type: "bearer", token }, person: owner.person, personal: !owner.person } });
   }
-  if (startingLocal || !host.enabled) return;
+  if (startingLocal || retryLocal || !host.enabled) return;
+  let connectedAt;
   startingLocal = true;
   const process = processHandle;
   try {
@@ -755,6 +837,7 @@ export async function connect(owner) {
     await broker("register", {
       host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, home, root,
     });
+    connectedAt = Date.now();
     await monitor.stdout.readString();
   } catch {
     if (!stopped) console.warn("Nostreka: local service unavailable");
@@ -766,7 +849,14 @@ export async function connect(owner) {
       broker("suspend", { environmentId: host.environmentId }).catch(() => {});
     }
     disconnected(host);
-    if (!stopped && !host.setup) setTimeout(() => connect(host), 5000);
+    if (!stopped && !host.setup) {
+      if (connectedAt && Date.now() - connectedAt > 30000) localDelay = 3000;
+      retryLocal = setTimeout(() => {
+        retryLocal = null;
+        connect(host);
+      }, localDelay);
+      localDelay = Math.min(localDelay * 2, 60000);
+    }
   }
 }
 
@@ -779,8 +869,4 @@ export async function dispatch(owner, command) {
   if (!owner?.ready) throw new Error("Host disconnected");
   return broker("dispatch", { environmentId: owner.environmentId,
     command: { ...command, commandId: Services.uuid.generateUUID().toString().slice(1, -1) } });
-}
-
-export function readFiles(owner = host) {
-  return owner?.files || [];
 }

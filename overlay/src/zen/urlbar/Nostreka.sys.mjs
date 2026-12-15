@@ -18,7 +18,7 @@ import {
   moveThread,
   projectFor,
   rememberProject,
-  readFiles,
+  ensureClient,
   startHost,
   protectLocal,
   readLocal,
@@ -41,6 +41,7 @@ const placeholder = "about:blank#nostreka-conversation";
 const windows = new Set();
 const views = new WeakMap();
 const mirrored = new Map();
+const identities = new WeakMap();
 const closing = new WeakMap();
 const allowClose = new WeakSet();
 const reopening = new WeakSet();
@@ -128,7 +129,12 @@ function remember(tab, view) {
     })
   );
   mark(tab);
-  if (view.threadId || view.attachmentId) sync.changed();
+  // Views are mutated in place. Compare only the identity shared with Connect.
+  const previous = identities.get(tab);
+  if (previous?.threadId !== threadId || previous?.attachmentId !== attachmentId || previous?.shared !== view.shared) {
+    identities.set(tab, { threadId, attachmentId, shared: view.shared });
+    if (sync.sharing) sync.changed();
+  }
 }
 
 function setBrowserHistory(tab, enabled) {
@@ -142,7 +148,12 @@ function setBrowserHistory(tab, enabled) {
 
 function forget(tab) {
   detachBrowserTabs(tab);
-  release(viewFor(tab));
+  const view = viewFor(tab);
+  release(view);
+  if (view?.sealedDraft) {
+    try { discardFiles(draft(view).files); } catch { /* Retry cleanup when the profile is unlocked. */ }
+  }
+  identities.delete(tab);
   views.delete(tab);
   mirrored.delete(tab.id);
   SessionStore.deleteCustomTabValue(tab, sessionKey);
@@ -325,7 +336,7 @@ function mark(tab) {
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
   tab.toggleAttribute("nostreka-unread", unread);
   if (view.attachmentId) {
-    const file = owner?.files.find((item) => item.versions.includes(view.attachmentId));
+    const file = owner?.byVersion.get(view.attachmentId);
     const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
     notice(tab, owner, offline);
     if (offline) tab.setAttribute("nostreka-status", "offline");
@@ -475,8 +486,7 @@ function publicDraft(view) {
     ({ id, name, mime, missing, version, size })) };
 }
 
-function edited(view, params, sending) {
-  const old = draft(view);
+function edited(old, params, sending = false) {
   const files = (params.files || []).map(({ id }) => {
     const file = old.files?.find(item => item.id === id);
     if (!file) throw new Error("Unrecognized attachment");
@@ -501,15 +511,49 @@ function discardFiles(files, keep = []) {
   }
 }
 
+async function sweepDrafts() {
+  if (SessionStore.canRestoreLastSession || !(await IOUtils.exists(storage))) return;
+  const cutoff = Date.now() - 5 * 60 * 1000;
+  const candidates = new Set();
+  for (const path of await IOUtils.getChildren(storage)) {
+    if (!/^[a-f0-9-]{36}$/i.test(PathUtils.filename(path))) continue;
+    const info = await IOUtils.stat(path);
+    if (info.type === "regular" && info.lastModified < cutoff) candidates.add(path);
+  }
+  if (!candidates.size || !windows.size) return;
+  const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
+  if (token.hasPassword && !token.isLoggedIn) return;
+  // Finish reading every reference before deleting anything. A locked profile
+  // or incomplete session state must leave the entire directory intact.
+  function keep(saved) {
+    if (!saved) return;
+    for (const file of draft(JSON.parse(saved)).files ?? []) {
+      if (file.stored) candidates.delete(storedPath(file.id));
+    }
+  }
+  for (const win of SessionStore.getWindows({ private: false })) {
+    for (const tab of win.gZenWorkspaces.allStoredTabs) keep(SessionStore.getCustomTabValue(tab, sessionKey));
+    for (const { state } of SessionStore.getClosedTabDataForWindow(win)) keep(state.extData?.[sessionKey]);
+  }
+  for (const group of SessionStore.getSavedTabGroups()) {
+    for (const { state } of group.tabs) keep(state.extData?.[sessionKey]);
+  }
+  for (const win of SessionStore.getClosedWindowData()) {
+    for (const tab of win.tabs) keep(tab.extData?.[sessionKey]);
+  }
+  for (const { state } of SessionStore.getClosedTabDataFromClosedWindows()) keep(state.extData?.[sessionKey]);
+  for (const pref of Services.prefs.getChildList("nostreka.tetDraft.")) keep(Services.prefs.getStringPref(pref));
+  for (const path of candidates) await IOUtils.remove(path, { ignoreAbsent: true });
+}
+
 async function selectedFile(file) {
   if (!file.stored) return file;
   const base64 = readLocal(await IOUtils.readUTF8(storedPath(file.id)));
   return { name: file.name, mime: file.mime, base64 };
 }
 
-function saveDraft(entry, next, replace = false) {
+function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
   const { view } = entry;
-  const before = draft(view);
   view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice
     ? protectLocal(next) : undefined;
   persist(entry);
@@ -579,7 +623,7 @@ function ready(entry) {
   const environmentId = view.environmentId = owner.environmentId;
   const spaceId = spaceOf(view);
   if (view.attachmentId) {
-    const ref = view.fileRef || owner.files.flatMap(file => file.refs).find(row => row.fileId === view.attachmentId);
+    const ref = view.fileRef || owner.byVersion.get(view.attachmentId)?.refs.find(row => row.fileId === view.attachmentId);
     if (!ref && !item) throw new Error("File not found");
     return broker("file", { ref, item, spaceId }).then(file => {
       if (!valid(entry)) throw new Error("This file changed");
@@ -684,7 +728,10 @@ async function handle(entry, method, params) {
       if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;
       return openConnect(win, true, true);
     case "draft":
-      if (!view.sending) saveDraft(entry, edited(view, params, false));
+      if (!view.sending) {
+        const old = draft(view);
+        saveDraft(entry, edited(old, params), false, old);
+      }
       return;
     case "modelFavorites": {
       if (!tab || view.mode === "tet") break;
@@ -711,7 +758,7 @@ async function handle(entry, method, params) {
       return;
     }
     case "send": {
-      const message = edited(view, params, true);
+      const message = edited(draft(view), params, true);
       message.targetRunId = params.targetRunId;
       message.queue = params.queue;
       message.files = await Promise.all(message.files.map(selectedFile));
@@ -752,7 +799,7 @@ async function handle(entry, method, params) {
       if (!valid(entry)) return;
       const { ref } = target;
       const source = ref.source === "seszat" && !target.contact ? hostFor(ref.environmentId) : homeHost();
-      if (ref.source === "seszat" && source?.files.some(file => file.versions.includes(ref.fileId))) {
+      if (ref.source === "seszat" && source?.byVersion.has(ref.fileId)) {
         return openResult(win, ref.fileId, source, { view });
       }
       return viewFile(win, source, { fileRef: ref, spaceId: target.spaceId,
@@ -801,7 +848,7 @@ function receive(_, message, context) {
 }
 
 function listening() {
-  sync.changed();
+  sync.clientStarted();
   bridge?.stopListening();
   bridge = new WebChannel("nostreka", Services.io.newURI(viewOrigin));
   bridge.listen(receive);
@@ -824,7 +871,7 @@ function catalogChanged() {
   if (catalog && (catalog.contactOnly || catalog.tetOnly || !executor || executor.denied)) {
     if (contactOwner?.account !== catalog.account) {
       contactOwner = { name: "Tet", account: catalog.account, environmentId: catalog.homeEnvironmentId,
-        threads: new Map(), files: [] };
+        threads: new Map(), files: [], byVersion: new Map() };
     }
     contactOwner.ready = catalog.available;
   } else contactOwner = undefined;
@@ -870,6 +917,7 @@ function installPanel(win) {
       panelViews.delete(browser);
     },
     opened(browser) {
+      ensureClient();
       const view = panelViews.get(browser);
       if (!view) return mountTet(win, browser);
       if (view.environmentId !== homeHost()?.environmentId) return mountTet(win, browser);
@@ -952,21 +1000,20 @@ function disconnected(owner) {
   catalogChanged();
 }
 
-function changed(owner, thread) {
+function changed(owner, threads) {
   catalogChanged();
-  if (owner === host && !busy(thread)) endBrowserAccess(thread.id);
-  if (busy(thread) || thread.runningSubagentCount) {
-    showWork(owner, thread);
-  } else if (thread.settledAt || thread.archivedAt) {
-    closeSettled(owner, thread);
-  } else if (thread.latestRunId) {
-    refreshFiles(owner);
+  let refresh = false;
+  for (const thread of threads.values()) {
+    if (owner === host && !busy(thread)) endBrowserAccess(thread.id);
+    if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
+    else if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
+    else if (thread.latestRunId) refresh = true;
   }
+  if (refresh) refreshFiles(owner);
   for (const win of windows) {
     for (const tab of tabs(win)) {
-      if (ownerOf(viewFor(tab)) === owner && viewFor(tab)?.threadId === thread.id) {
-        mark(tab);
-      }
+      const view = viewFor(tab);
+      if (threads.has(view?.threadId) && ownerOf(view) === owner) mark(tab);
     }
   }
 }
@@ -1021,6 +1068,7 @@ async function focusTab(win, tab) {
 }
 
 function openView(win, view) {
+  ensureClient();
   const tab = win.gBrowser.addTrustedTab(placeholder, { skipAnimation: true });
   remember(tab, view);
   win.gBrowser.selectedTab = tab;
@@ -1204,12 +1252,13 @@ function restore(tab, reconnect) {
     view = { account: undefined, ...JSON.parse(saved) };
     remember(tab, view);
   }
+  if (!viewOrigin) ensureClient();
   // Only an incoming reference can wait for its first identity. A draft
   // created on this computer must keep the original account, even offline.
   if (view.shared && !view.sealedDraft && !view.sealedPending) {
     const target = hostFor(view.environmentId);
     if (target?.ready && (target.threads.has(view.threadId) ||
-        target.files.some(file => file.versions.includes(view.attachmentId)))) {
+        target.byVersion.has(view.attachmentId))) {
       delete view.shared;
       view.account = target.account;
       remember(tab, view);
@@ -1342,7 +1391,7 @@ function fileInSpace(win, spaceId, owner, file) {
   const key = fileKey(owner, file);
   if (keys.includes(key)) return;
   win.gZenWorkspaces.saveWorkspace({ ...space, nostrekaFiles: [...keys, key] });
-  sync.changed();
+  if (sync.sharing) sync.changed();
 }
 
 export function libraryFiles(win, all) {
@@ -1383,8 +1432,8 @@ export function libraryFiles(win, all) {
   return result.reverse();
 }
 
-async function refreshFiles(owner, reconnect = false) {
-  const files = await readFiles(owner);
+function refreshFiles(owner, reconnect = false) {
+  const files = owner.files;
   for (const win of windows) {
     const byThread = new Map();
     for (const tab of tabs(win)) {
@@ -1402,11 +1451,8 @@ async function refreshFiles(owner, reconnect = false) {
 }
 
 async function openResult(win, id, owner, { view, latest = false } = {}) {
-  const files = await readFiles(owner);
-  const file = files.find(
-    (item) => item.versions.includes(id) && (!view || view.threadId === item.threadId)
-  );
-  if (!file || !windows.has(win)) return unavailable();
+  const file = owner.byVersion.get(id);
+  if (!file || (view && view.threadId !== file.threadId) || !windows.has(win)) return unavailable();
   if (latest) id = file.versions.at(-1);
   const fileRef = file.refs.find(ref => ref.fileId === id);
   if (!fileRef) return unavailable();
@@ -1512,7 +1558,7 @@ function selectedResult(win, view) {
     browser.currentURI.specIgnoringRef !== page(view)
   )
     return null;
-  const file = owner.files.find((file) => file.versions.includes(attachmentId));
+  const file = owner.byVersion.get(attachmentId);
   if (!file || !owner.threads.has(file.threadId)) return null;
   return {
     owner,
@@ -1528,7 +1574,7 @@ async function discussResult(win, { owner, ...file }, quote) {
   const tab = openTabFor(win, owner, file.threadId);
   if (!tab || !owner.ready) return unavailable();
   const view = viewFor(tab);
-  const ref = owner.files.flatMap(row => row.refs).find(row => row.fileId === file.attachmentId);
+  const ref = owner.byVersion.get(file.attachmentId)?.refs.find(row => row.fileId === file.attachmentId);
   if (!ref) return unavailable();
   const next = draft(view);
   if (!next.files?.some(row => row.id === ref.fileId)) {
@@ -1662,6 +1708,7 @@ const importAction = {
 };
 
 async function openConnect(win, hosts = false, providers = false) {
+  ensureClient();
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
@@ -1728,7 +1775,26 @@ export function initWindow(win) {
       return;
     }
     sync.init(win).then(() => { if (!win.closed) addSetupMenu(win); });
+    if (!windows.size) {
+      SessionStore.promiseAllWindowsRestored.then(() => {
+        Services.tm.idleDispatchToMainThread(() => sweepDrafts().catch(() => {}));
+      });
+    }
     windows.add(win);
+    startHost({
+      initialRoutes: () => sync.initialRoutes(),
+      connected,
+      disconnected,
+      listening,
+      event,
+      native,
+      catalog: catalogChanged,
+      homeRemoved,
+      files: refreshFiles,
+      changed,
+      browserRequest,
+      browserStopped,
+    });
     const progress = {
       onLocationChange(browser, webProgress, request, uri) {
         if (!webProgress.isTopLevel) {
@@ -1737,7 +1803,7 @@ export function initWindow(win) {
         if (browser === win.gBrowser.selectedBrowser) {
           updateAddress(win);
         }
-        sync.changed();
+        if (sync.sharing) sync.changed();
         if (uri.spec === "about:blank" || uri.spec === placeholder) {
           return;
         }
@@ -1760,6 +1826,7 @@ export function initWindow(win) {
       "unload",
       () => {
         for (const entry of sessions.values()) if (entry.win === win) release(entry.view);
+        for (const tab of win.gZenWorkspaces.allStoredTabs) mirrored.delete(tab.id);
         windows.delete(win);
         win.gBrowser.removeTabsProgressListener(progress);
       },
@@ -1784,26 +1851,15 @@ export function initWindow(win) {
         if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
       },
       spaces: () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }],
-      entries: id => conversationRows(win, id),
+      entries: id => {
+        ensureClient();
+        return conversationRows(win, id);
+      },
       search: (spaceId, query) => broker("searchConversations", { spaceId, query }),
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,
     });
     installPanel(win);
-    startHost({
-      initialRoutes: () => sync.initialRoutes(),
-      connected,
-      disconnected,
-      listening,
-      event,
-      native,
-      catalog: catalogChanged,
-      homeRemoved,
-      files: refreshFiles,
-      changed,
-      browserRequest,
-      browserStopped,
-    });
     initBrowser(win);
     // The title of the sandboxed document alone cannot distinguish revisions.
     win.addEventListener("TabAttrModified", ({ target, detail }) => {
@@ -1820,7 +1876,8 @@ export function initWindow(win) {
 }
 
 const threadsFilter = "Threads ·";
-const createdTime = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
+let createdTime;
+const queryMatches = new WeakMap();
 
 function closeBar(win) {
   win.gURLBar._zenHandleUrlbarClose?.(true, true);
@@ -1838,10 +1895,10 @@ function addDraftShortcuts(win) {
     "keydown",
     (event) => {
       if (
+        event.key !== "Enter" ||
         !editing(event) ||
         (!allHosts().length && !bar.value.startsWith(threadsFilter)) ||
         event.isComposing ||
-        event.key !== "Enter" ||
         event.altKey ||
         event.metaKey ||
         event.ctrlKey ||
@@ -1856,12 +1913,13 @@ function addDraftShortcuts(win) {
         event.stopPropagation();
         return;
       }
-      const action = text ? localMatches(text, win).find((match) => match.exact) : null;
+      const matches = text ? localMatches(text, win) : [];
+      const action = matches.find(match => match.exact);
       if (text && !action) {
         if (text.startsWith(threadsFilter)) {
           event.preventDefault();
           event.stopPropagation();
-          const [first] = localMatches(text, win);
+          const [first] = matches;
           if (first) {
             closeBar(win);
             first.command(win);
@@ -1913,23 +1971,32 @@ function threadGroup(thread, cutoff) {
 }
 
 function localMatches(query, win) {
+  const owners = allHosts();
+  const contacts = new Set();
+  for (const { ref } of catalog?.contacts ?? []) {
+    if (ref) contacts.add(ref.environmentId + "/" + ref.threadId);
+  }
+  if (catalog?.contact) contacts.add(catalog.contact.environmentId + "/" + catalog.contact.threadId);
   const cutoff = Date.now() - archiveAfter;
   const filter = query.startsWith(threadsFilter);
   const text = (filter ? query.slice(threadsFilter.length) : query).trim().toLowerCase();
   const matches = [];
   if (!filter && text) {
+    const filesPrefix = PathUtils.toFileURI(host.filesPath) + "/";
+    const trimmed = query.trim();
+    const bare = trimmed.replace(/\/$/, "");
     for (const tab of tabs(win)) {
       if (viewFor(tab) || tab.hasAttribute("zen-empty-tab")) {
         continue;
       }
       const uri = tab.linkedBrowser?.currentURI;
       const address = uri?.spec?.replace(/^https?:\/\//, "").replace(/\/$/, "");
-      const sameAddress = uri?.spec === query.trim() || address === query.trim().replace(/\/$/, "");
+      const sameAddress = uri?.spec === trimmed || address === bare;
       // File names resolve to the latest revision, even if an older one is still open.
       if (
         !sameAddress &&
         uri?.scheme === "file" &&
-        uri.spec.startsWith(PathUtils.toFileURI(host.filesPath) + "/")
+        uri.spec.startsWith(filesPrefix)
       ) {
         continue;
       }
@@ -1944,10 +2011,10 @@ function localMatches(query, win) {
       }
     }
   }
-  for (const owner of allHosts())
+  for (const owner of owners)
     for (const thread of owner.threads.values()) {
       if (!thread.nested && thread.title.toLowerCase().includes(text) && thread.createdBy !== "system" &&
-          !tetSpace(owner, thread.id)) {
+          !contacts.has(owner.environmentId + "/" + thread.id)) {
         const group = threadGroup(thread, cutoff);
         matches.push({
           label: thread.title,
@@ -1964,13 +2031,13 @@ function localMatches(query, win) {
           extraPayload: {
             prettyName:
               (owner.ready ? group : "Offline") +
-              (owner === host && !allHosts().some((h) => h !== host) ? "" : " · " + owner.name),
+              (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
       }
     }
   if (!filter && text) {
-    for (const owner of allHosts())
+    for (const owner of owners)
       for (const file of owner.files) {
         if (file.title.toLowerCase().includes(text)) {
           matches.push({
@@ -1995,8 +2062,8 @@ function localMatches(query, win) {
       if (!row.title.toLowerCase().includes(text) || (row.live && row.ref.source !== "tet")) continue;
       matches.push({ label: row.title, icon, recent: Date.parse(row.createdAt), archived: true,
         command: window => openReference(window, row).catch(unavailable),
-        extraPayload: { prettyName: (row.ref.source === "tet" ? "Tet" : "ChatGPT") +
-          (row.createdAt ? " · " + createdTime.format(new Date(row.createdAt)) : "") } });
+        createdAt: row.createdAt,
+        extraPayload: { prettyName: row.ref.source === "tet" ? "Tet" : "ChatGPT" } });
     }
     for (const file of catalog.files) {
       if (filter || !text || !file.name.toLowerCase().includes(text)) continue;
@@ -2009,11 +2076,12 @@ function localMatches(query, win) {
   const byName = Map.groupBy(matches, (match) => match.label.toLowerCase());
   for (const group of byName.values()) {
     if (group.length > 1) {
-      for (const { thread, file, owner, extraPayload } of group) {
+      for (const match of group) {
+        const { thread, file, owner, extraPayload } = match;
         if (thread) {
+          match.createdAt = thread.createdAt;
           const project = owner.projects.get(thread.projectId)?.title || "No project";
-          extraPayload.prettyName +=
-            " · " + project + " · " + createdTime.format(new Date(thread.createdAt));
+          extraPayload.prettyName += " · " + project;
         } else if (file) {
           const title = owner.threads.get(file.threadId)?.title || file.threadId.slice(0, 8);
           extraPayload.prettyName += " · " + title + " · v" + file.versions.length;
@@ -2048,18 +2116,36 @@ export function isConversationQuery(context, win) {
   );
 }
 
-export function conversationPriority(context, win) {
-  if (!isConversationQuery(context, win)) {
-    return 0;
-  }
+function matchesFor(context, win) {
   const query = context.searchString;
-  if (!query) {
-    return 1;
+  const cached = queryMatches.get(context);
+  if (cached && cached.win === win && cached.query === query) return cached.matches;
+  const matches = localMatches(query, win);
+  queryMatches.set(context, { win, query, matches });
+  return matches;
+}
+
+// An explicit thread search or exact local destination must not fall through to web search.
+function priority(query, matches) {
+  if (!query) return 1;
+  return query.startsWith(threadsFilter) || matches[0]?.exact ? 2 : 0;
+}
+
+export function conversationPriority(context, win) {
+  if (!isConversationQuery(context, win)) return 0;
+  const query = context.searchString;
+  const matches = query && !query.startsWith(threadsFilter) ? matchesFor(context, win) : [];
+  return priority(query, matches);
+}
+
+function formatDates(actions) {
+  for (const action of actions) {
+    if (!action.createdAt) continue;
+    createdTime ??= new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
+    action.extraPayload.prettyName += " · " + createdTime.format(new Date(action.createdAt));
+    delete action.createdAt;
   }
-  // An explicit thread search or exact local destination must not fall through to web search.
-  return query.startsWith(threadsFilter) || localMatches(query, win).some((match) => match.exact)
-    ? 2
-    : 0;
+  return actions;
 }
 
 function newThreadLabel(win) {
@@ -2071,20 +2157,21 @@ function newThreadLabel(win) {
   return owner.name + " · " + (project?.title || "No project");
 }
 
-export function conversationActions(query, win) {
+export function conversationActions(context, win) {
+  const query = context.searchString;
   if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
-    return [];
+    return { actions: [], priority: 0 };
   }
   const setup = !query.trim() && !sync.connected ? [...(suggestImport() ? [importAction] : []), connectAction] : [];
   if ((!allHosts().length && !catalog) || !windows.has(win)) {
-    return setup;
+    return { actions: setup, priority: priority(query, []) };
   }
-  const matches = localMatches(query, win);
+  const matches = matchesFor(context, win);
   if (query.startsWith(threadsFilter)) {
     if (matches.length) {
       matches[0].exact = true;
     }
-    return matches;
+    return { actions: formatDates(matches.slice(0, context.maxResults)), priority: 2 };
   }
   const actions = [
     {
@@ -2121,5 +2208,7 @@ export function conversationActions(query, win) {
   }
   if (catalog && !query.trim()) actions.push({ label: "Tet", icon: "chrome://browser/content/zen-images/tet-small.svg", command: window => openTet(window),
     extraPayload: { prettyName: "Quick reply" } });
-  return actions.concat(setup, matches).slice(0, 7);
+  const visible = actions.concat(setup).slice(0, 7);
+  visible.push(...matches.slice(0, 7 - visible.length));
+  return { actions: formatDates(visible), priority: priority(query, matches) };
 }

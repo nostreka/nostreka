@@ -163,13 +163,14 @@ export async function restoreKeys(client, state, device, extra) {
   return missing;
 }
 
-export function destination(value, allowLocal) {
+export function destination(value, allowLocal, excluded) {
   try {
     const url = new URL(value);
     if (
       !["http:", "https:"].includes(url.protocol) ||
       url.username ||
       url.password ||
+      excluded?.has(url.origin) ||
       (url.pathname === "/sign-in" && url.hash) ||
       url.searchParams.get("nostreka") === "1" ||
       url.pathname.startsWith("/api/nostreka/files/") ||
@@ -185,13 +186,24 @@ export function destination(value, allowLocal) {
 // Keep records added elsewhere in the gap where they arrived. A deliberate
 // move among known siblings wins over an older order of those same siblings.
 export function order(base, local, latest) {
-  const result = [...local];
+  // Link each insertion after its anchor, including repeated anchors in latest.
   const known = new Set(base || []);
-  let after = 0;
-  for (const id of latest || []) {
-    const index = result.indexOf(id);
-    if (index >= 0) after = index + 1;
-    else if (!known.has(id)) result.splice(after++, 0, id);
+  const positions = new Map();
+  const head = {};
+  let tail = head;
+  for (const id of local) {
+    tail = tail.next = { id };
+    if (!positions.has(id)) positions.set(id, tail);
   }
+  let after = head;
+  for (const id of latest || []) {
+    if (positions.has(id)) after = positions.get(id);
+    else if (!known.has(id)) {
+      after = after.next = { id, next: after.next };
+      positions.set(id, after);
+    }
+  }
+  const result = [];
+  for (let node = head.next; node; node = node.next) result.push(node.id);
   return result;
 }

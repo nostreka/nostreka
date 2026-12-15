@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { SessionStore } from "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs";
 import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.sys.mjs";
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
@@ -18,8 +19,12 @@ ChromeUtils.registerWindowActor("NostrekaPage", {
 // create a grant. A document can relinquish its own grant, never acquire one.
 const pages = new Map();
 const requests = new Map();
+const requestByTab = new WeakMap();
 const byTab = new WeakMap();
 const profiles = new Map();
+const containersPref = "nostreka.agentContainers";
+const containers = new Set(Services.prefs.getStringPref(containersPref, "").split(",")
+  .map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
 const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 const isWeb = (uri) =>
   uri &&
@@ -84,6 +89,29 @@ function newURL(input) {
   return uri;
 }
 
+function saveContainers() {
+  if (containers.size) Services.prefs.setStringPref(containersPref, [...containers].join(","));
+  else Services.prefs.clearUserPref(containersPref);
+}
+
+function removeEmptyContainers(closingTab, closingWindow) {
+  if (!containers.size) return;
+  const empty = closingTab ? new Set([closingTab.userContextId]) : new Set(containers);
+  for (const win of BrowserWindowTracker.orderedWindows) {
+    if (win === closingWindow || win.closed) continue;
+    for (const tab of win.gZenWorkspaces?.allStoredTabs ?? win.gBrowser.tabs) {
+      if (tab !== closingTab && !tab.closing) empty.delete(tab.userContextId);
+    }
+  }
+  if (!empty.size) return;
+  for (const [thread, id] of profiles) if (empty.has(id)) profiles.delete(thread);
+  for (const id of empty) {
+    ContextualIdentityService.remove(id);
+    containers.delete(id);
+  }
+  saveContainers();
+}
+
 function containerFor(threadId) {
   let container = profiles.get(threadId);
   // Never pick a container by name. An existing user container may have the same label.
@@ -94,6 +122,8 @@ function containerFor(threadId) {
       "turquoise"
     ).userContextId;
     profiles.set(threadId, container);
+    containers.add(container);
+    saveContainers();
   }
   return container;
 }
@@ -120,6 +150,7 @@ function notice(tab, text, buttons) {
 
 function release(item, closing = false) {
   if (!pages.delete(item.id)) return;
+  for (const finish of item.waiters ?? []) finish();
   const { tab, actor } = item;
   byTab.delete(tab);
   if (item.isolated && !closing && profiles.get(item.threadId) === item.container) {
@@ -214,11 +245,16 @@ function navigate(item, uri) {
 
 function ask(parent, request, uri, existing = false) {
   const { threadId, timeoutMs } = request;
-  if (!uri || requests.has(threadId) || !parent.linkedPanel || parent.hasAttribute("pending"))
+  if (!uri || requests.has(threadId) || requestByTab.has(parent) || !parent.linkedPanel || parent.hasAttribute("pending"))
     failure();
   return new Promise((resolve) => {
+    const win = parent.ownerDocument.defaultView;
+    const cancel = () => finish(null);
     const finish = (control) => {
-      if (!requests.delete(threadId)) return;
+      if (requests.get(threadId) !== cancel) return;
+      requests.delete(threadId);
+      requestByTab.delete(parent);
+      win.removeEventListener("unload", cancel);
       parent.removeAttribute("nostreka-request");
       bar.remove();
       clearTimeout(timer);
@@ -239,8 +275,10 @@ function ask(parent, request, uri, existing = false) {
     bar.querySelectorAll("button")[1].title = "Read the visible page while you use it";
     bar.lastChild.title = "Let the agent read and interact with this tab";
     parent.setAttribute("nostreka-request", "true");
-    const timer = setTimeout(() => finish(null), Math.max(1, timeoutMs - 500));
-    requests.set(threadId, () => finish(null));
+    const timer = setTimeout(cancel, Math.max(1, timeoutMs - 500));
+    requests.set(threadId, cancel);
+    requestByTab.set(parent, cancel);
+    win.addEventListener("unload", cancel, { once: true });
   });
 }
 
@@ -324,18 +362,22 @@ async function snapshot(item, actor, input) {
       "white"
     );
     try {
-      const canvas = browser.ownerDocument.createElementNS(
-        "http://www.w3.org/1999/xhtml",
-        "canvas"
-      );
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
+      const { OffscreenCanvas } = browser.ownerGlobal;
+      const canvas = OffscreenCanvas ? new OffscreenCanvas(bitmap.width, bitmap.height)
+        : browser.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+      if (!OffscreenCanvas) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
       canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      const blob = OffscreenCanvas ? await canvas.convertToBlob({ type: "image/png" })
+        : await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      if (!blob) failure();
       screenshot = {
         width: canvas.width,
         height: canvas.height,
         mimeType: "image/png",
-        data: canvas.toDataURL("image/png").split(",")[1],
+        data: new Uint8Array(await blob.arrayBuffer()).toBase64(),
       };
     } finally {
       bitmap.close();
@@ -354,15 +396,25 @@ async function snapshot(item, actor, input) {
   };
 }
 
+function checkLoaded(item) {
+  if (item.navigating || !item.waiters?.size || item.tab.linkedBrowser.webProgress.isLoadingDocument) return;
+  for (const finish of item.waiters) finish();
+}
+
 async function loaded(item, deadline) {
-  // A load starts asynchronously. Wait for onLocationChange even if Gecko
-  // has not yet marked this tab as loading, then let the document settle.
-  while (
-    live(item) &&
-    Date.now() < deadline &&
-    (item.navigating || item.tab.linkedBrowser.webProgress.isLoadingDocument)
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 70));
+  // A load starts asynchronously. The window progress listener clears
+  // navigating on location change, then wakes us when loading stops.
+  if (live(item) && Date.now() < deadline) {
+    await new Promise(resolve => {
+      const finish = () => {
+        item.waiters.delete(finish);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
+      (item.waiters ??= new Set()).add(finish);
+      checkLoaded(item);
+    });
   }
   if (!live(item)) failure();
 }
@@ -676,8 +728,8 @@ function shareByDragging(win) {
       })
       .catch(() => {});
   };
-  win.addEventListener("dragover", drag, true);
-  win.addEventListener("drop", drag, true);
+  gb.tabContainer.addEventListener("dragover", drag, true);
+  gb.tabContainer.addEventListener("drop", drag, true);
   win.addEventListener(
     "dragstart",
     (event) => {
@@ -701,10 +753,19 @@ function shareByDragging(win) {
   );
 }
 
+if (containers.size) SessionStore.promiseAllWindowsRestored.then(() => removeEmptyContainers());
+
 export function initBrowser(win) {
   sharingMenu(win);
   shareByDragging(win);
   const progress = {
+    onStateChange(browser, webProgress, request, flags) {
+      const { STATE_STOP, STATE_IS_NETWORK, STATE_IS_DOCUMENT } = Ci.nsIWebProgressListener;
+      if (!pages.size || !webProgress?.isTopLevel || !(flags & STATE_STOP) ||
+          !(flags & (STATE_IS_NETWORK | STATE_IS_DOCUMENT))) return;
+      const item = byTab.get(win.gBrowser.getTabForBrowser(browser));
+      if (item) checkLoaded(item);
+    },
     onLocationChange(browser, webProgress, _, uri) {
       if (!webProgress.isTopLevel) return;
       const tab = win.gBrowser.getTabForBrowser(browser);
@@ -715,6 +776,7 @@ export function initBrowser(win) {
         return;
       }
       item.navigating = false;
+      checkLoaded(item);
       try {
         bind(item).catch(() => {});
       } catch {
@@ -726,26 +788,17 @@ export function initBrowser(win) {
   win.addEventListener("TabSelect", (event) => event.target.removeAttribute("nostreka-collapsed"));
   win.addEventListener("TabClose", (event) => {
     const tab = event.target;
+    requestByTab.get(tab)?.();
     const entry = byTab.get(tab);
     if (entry) release(entry, true);
     detachBrowserTabs(tab);
-    if (tab.userContextId && profiles.has(entry?.threadId)) {
-      const id = tab.userContextId;
-      if (
-        profiles.get(entry.threadId) === id &&
-        !BrowserWindowTracker.orderedWindows.some((w) =>
-          tabsIn(w).some((t) => t !== tab && !t.closing && t.userContextId === id)
-        )
-      ) {
-        profiles.delete(entry.threadId);
-        ContextualIdentityService.remove(id);
-      }
-    }
+    if (containers.has(tab.userContextId) && !event.detail?.adoptedBy) removeEmptyContainers(tab);
   });
   win.addEventListener(
     "unload",
     () => {
       win.gBrowser.removeTabsProgressListener(progress);
+      removeEmptyContainers(null, win);
       for (const row of pages.values()) if (row.tab.ownerDocument.defaultView === win) release(row);
     },
     { once: true }

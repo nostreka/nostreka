@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { connections } from "../client/hosts.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
+import { answerError } from "../shared/answer.mjs";
 import { busy, fail } from "../shared/seszat.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -316,7 +317,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
-      case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage":
+      case "respond": return call(method, params).catch(answerError);
+      case "reference": case "stop": case "cancelQueued": case "focusMessage":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":

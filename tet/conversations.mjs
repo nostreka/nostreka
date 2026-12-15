@@ -19,11 +19,17 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       PRIMARY KEY(environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_posts (commandId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT,
       threadId TEXT, messageId TEXT, delivered INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS tet_post_message ON tet_posts(messageId);
+    CREATE INDEX IF NOT EXISTS tet_post_delivery ON tet_posts(kind,threadId,delivered);
   `);
 
   function contact(s) {
     const row = sql.get`SELECT threadId FROM tet_contacts WHERE spaceId=${s}`;
     return row && liveRef(home.environmentId, row.threadId);
+  }
+  function contacts() {
+    return sql.all`SELECT spaceId,threadId FROM tet_contacts JOIN lib_spaces ON id=spaceId ORDER BY lib_spaces.rowid`
+      .map(({ spaceId, threadId }) => ({ spaceId, ref: liveRef(home.environmentId, threadId) }));
   }
   function isContact(ref) {
     return ref?.environmentId === home.environmentId &&
@@ -130,8 +136,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     check();
     if (receipt.delivered) return { ref, messageId };
     const threads = home.client.threads;
-    const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
-    const create = !list.some(row => row.id === threadId);
+    const established = kind === "tet" && hasPost(threadId);
+    const list = established && !assistant.needsRefresh() ? null :
+      await threads.list({ includeArchived: true, includeOlderSettled: true });
+    const create = list !== null && !list.some(row => row.id === threadId);
     const automatic = kind === "tet" || kind === "work";
     const modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
     check();
@@ -146,7 +154,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       check();
     }
     // A reminder may already have opened the thread without a user turn.
-    const first = kind === "tet" ? !hasPost(threadId) : kind === "archive" && create;
+    const first = kind === "tet" ? !established : kind === "archive" && create;
     if (first || origin?.messageId) {
       const prefix = prior(s, origin);
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
@@ -221,6 +229,24 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     });
   }
 
+  async function job(s, ref, thread) {
+    const { environmentId, threadId } = ref;
+    const host = hosts.get(environmentId);
+    if (ref.source !== "seszat" || !host?.ready || lib.spaceOf(ref) !== s) return;
+    const row = sql.get`SELECT w.runId,p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
+      WHERE w.environmentId=${environmentId} AND w.threadId=${threadId} AND p.kind='work'`;
+    if (!row) return;
+    // A later turn in the same thread can have a different pending request.
+    const result = row.runId && row.runId === thread?.latestRunId && !thread.activeRunId &&
+      ["completed", "failed", "cancelled"].includes(thread.status)
+      ? { runId: row.runId, status: thread.status }
+      : await workResult(host, { ...ref, messageId: row.messageId, statusOnly: true });
+    if (!host.ready || lib.spaceOf(ref) !== s || (row.runId && result.runId && result.runId !== row.runId)) return;
+    if (!row.runId && result.runId) sql.run`UPDATE tet_work SET runId=${result.runId} WHERE environmentId=${environmentId}
+      AND threadId=${threadId} AND runId IS NULL`;
+    return { ref, title: thread?.title ?? result.title, ...jobSummary(result) };
+  }
+
   async function jobs(s) {
     const jobs = [];
     const rows = sql.all`SELECT * FROM tet_work ORDER BY rowid DESC`;
@@ -228,22 +254,11 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (!host.ready || !rows.some(row => row.environmentId === host.environmentId)) continue;
       const threads = await host.client.threads.list({ includeOlderSettled: true });
       if (!host.ready) continue;
-      for (const row of rows.filter(row => row.environmentId === host.environmentId)) {
-        const ref = liveRef(row.environmentId, row.threadId);
-        if (lib.spaceOf(ref) !== s) continue;
-        const thread = threads.find(item => item.id === row.threadId);
-        if (!thread) continue;
-        // A later turn in the same thread can have a different pending request.
-        const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND threadId=${row.threadId}`;
-        if (!post) continue;
-        const result = row.runId && row.runId === thread.latestRunId && !thread.activeRunId &&
-          ["completed", "failed", "cancelled"].includes(thread.status)
-          ? { runId: row.runId, status: thread.status }
-          : await workResult(host, { ...ref, messageId: post.messageId, statusOnly: true });
-        if (!host.ready || lib.spaceOf(ref) !== s || (row.runId && result.runId && result.runId !== row.runId)) continue;
-        if (!row.runId && result.runId) sql.run`UPDATE tet_work SET runId=${result.runId} WHERE environmentId=${row.environmentId}
-          AND threadId=${row.threadId} AND runId IS NULL`;
-        jobs.push({ ref, title: thread.title, ...jobSummary(result) });
+      const byId = new Map(threads.map(thread => [thread.id, thread]));
+      for (const row of rows) {
+        if (row.environmentId !== host.environmentId || !byId.has(row.threadId)) continue;
+        const item = await job(s, liveRef(row.environmentId, row.threadId), byId.get(row.threadId));
+        if (item) jobs.push(item);
       }
     }
     return jobs;
@@ -252,15 +267,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   async function control(s, { ref, text, commandId, runId }, stop) {
     if (commandId != null && (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId))) fail(400, "Invalid command ID.");
     const host = catalog.requireAccess(s, ref);
-    const job = (await jobs(s)).find(job => job.ref.environmentId === ref.environmentId &&
-      job.ref.threadId === ref.threadId);
-    available(job?.running && job.runId && (!runId || job.runId === runId) && lib.spaceOf(ref) === s);
-    if (stop) await host.client.threads.interruptRun(ref.threadId, job.runId, commandId ? { commandId } : undefined);
+    const current = await job(s, ref);
+    available(current?.running && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
+    if (stop) await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
     else {
       if (typeof text !== "string" || !text.trim()) fail(400, "Write a direction.");
-      await send(host, ref, { text }, { delivery: "steer", targetRunId: job.runId, commandId });
+      await send(host, ref, { text }, { delivery: "steer", targetRunId: current.runId, commandId });
     }
     changed();
   }
-  return { contact, isContact, history, submit, deliver, jobs, control };
+  return { contact, contacts, isContact, history, submit, deliver, job, jobs, control };
 }

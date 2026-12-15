@@ -60,8 +60,9 @@ export function createCatalog(lib, hosts) {
   }
 
   function library(spaceId) {
+    const history = lib.versionHistory(spaceId);
     return lib.items(spaceId).map(row => ({
-      ...saved(row), versions: lib.versions(spaceId, row.id).map(({ revisionId, name, createdAt }) =>
+      ...saved(row), versions: history.get(row.id).map(({ revisionId, name, createdAt }) =>
         ({ id: revisionId, name, createdAt })),
     }));
   }

@@ -41,13 +41,18 @@ async function readFeed({ endpoint, github }, signal, previous) {
   for (let page = 1; ; page++) {
     deadline.throwIfAborted();
     if (page > 1) url.searchParams.set('page', page);
+    const headers = { Accept: 'application/json' };
+    const etag = github && page === 1 && previous?.cursor?.etag;
+    if (etag) headers['If-None-Match'] = etag;
     const response = await fetch(url, {
-      signal: deadline, redirect: 'error', credentials: 'omit', headers: { Accept: 'application/json' },
+      signal: deadline, redirect: 'error', credentials: 'omit', headers,
     });
+    if (etag && response.status === 304) return { notModified: true };
     if (response.status !== 200) throw new Error('Release feed unavailable');
     const rows = await response.json();
     if (!Array.isArray(rows)) throw new Error('Invalid release feed');
     if (!github) return rows;
+    if (page === 1) cursor.etag = response.headers.get('etag');
     let reached = false;
     for (const row of rows) {
       if (row.draft === true) continue;
@@ -131,7 +136,7 @@ export function createFollowUps(db, {
     return session ? AbortSignal.any([signal, session.controller.signal]) : signal;
   }
 
-  async function schedule({ id, scheduleId, feedId, restoring }) {
+  async function schedule({ id, scheduleId, feedId, restoring, nextDue }) {
     signal.throwIfAborted();
     if (!await verifiedReady()) return false;
     // A regular scheduled prompt would start a model turn.
@@ -139,11 +144,17 @@ export function createFollowUps(db, {
     if (!await verifiedReady()) return false;
     if (config.environment.capabilities.scheduledSignals !== true) return false;
     const wake = scheduleId === wakeId;
-    const everyMs = wake ? 60_000 : sources.get(feedId).everyMs;
+    const now = Date.now();
+    const everyMs = wake ? Math.max(60_000, Math.min(24 * 60 * 60 * 1000, nextDue - now)) : sources.get(feedId).everyMs;
     const instruction = wake ? wakePrompt : prompt;
     let task = registered.get(scheduleId);
     if (task && (task.threadMode !== 'signal' || task.prompt !== instruction || !task.enabled)) return false;
-    if (!restoring || task?.schedule.everyMs !== everyMs || !(Date.parse(task.nextRunAt) > Date.now())) {
+    const next = Date.parse(task?.nextRunAt);
+    const target = now + everyMs;
+    const reuse = next > now && (wake
+      ? next <= target && target - next <= 60_000
+      : restoring && task.schedule.everyMs === everyMs);
+    if (!reuse) {
       ({ task } = await client.rpc('scheduledTasks.upsert', {
         id: scheduleId, title: wake ? 'Tet' : 'Tet release reminder', prompt: instruction,
         enabled: true, schedule: { type: 'interval', everyMs }, threadMode: 'signal',
@@ -152,7 +163,7 @@ export function createFollowUps(db, {
       }, rpcSignal()));
     }
     if (!await verifiedReady() || task.id !== scheduleId || task.threadMode !== 'signal' || !task.enabled || task.blockedByPolicy ||
-        task.schedule.type !== 'interval' || task.schedule.everyMs !== everyMs || !task.createdAt ||
+        task.schedule.type !== 'interval' || (!reuse && task.schedule.everyMs !== everyMs) || !task.createdAt ||
         task.prompt !== instruction || !(Date.parse(task.nextRunAt) > Date.now())) return false;
     save.run(scheduleId, id, task.createdAt);
     registered.set(scheduleId, task);
@@ -175,11 +186,12 @@ export function createFollowUps(db, {
   let wakeChange = Promise.resolve();
   function updateWake() {
     const update = async () => {
-      if (!background?.pending()) {
+      const nextDue = background?.nextDue();
+      if (nextDue == null) {
         if (registered.has(wakeId)) await unschedule({ scheduleId: wakeId });
         return;
       }
-      const next = await schedule({ id: wakeId, scheduleId: wakeId, restoring: true });
+      const next = await schedule({ id: wakeId, scheduleId: wakeId, nextDue });
       if (!next) fail(503, 'Tet could not confirm the next check.');
       return next;
     };
@@ -189,9 +201,9 @@ export function createFollowUps(db, {
   }
 
   const watches = createWatches(db, {
-    quietHours, schedule, unschedule,
+    quietHours, schedule, unschedule, configured: feedId => sources.has(feedId),
     deliver: (item, current) => background?.deliverRelease(item, rpcSignal(), current),
-    allowed: async ({ spaceId, ref, feedId }) => await verifiedReady() && sources.has(feedId) && await allowed({ spaceId, ref }),
+    allowed: async ({ spaceId, ref }) => await verifiedReady() && await allowed({ spaceId, ref }),
     readFeed: ({ feedId }, previous) => readFeed(sources.get(feedId), rpcSignal(), previous),
     helperAllowed: async ({ action }) => {
       if (!await verifiedReady()) return false;
@@ -238,14 +250,18 @@ export function createFollowUps(db, {
             task.lastRunStatus !== 'succeeded') continue;
         const row = cursor.get(task.id);
         if (!row || task.createdAt !== row.createdAt || task.runCount <= row.consumed) continue;
+        let mutated;
         if (wake) {
-          await background.check(sessionSignal);
+          mutated = await background.check(sessionSignal);
           await updateWake();
-        } else await watches.check(row.watchId);
+        } else {
+          const { result } = await watches.check(row.watchId);
+          mutated = !['skipped', 'unchanged', 'quiet'].includes(result);
+        }
         // A fresh read covers every missed occurrence. A recreated schedule has its own counter.
         if (sessionSignal.aborted || !generationReady(await client.getState())) return;
         consume.run(task.runCount, task.id, task.createdAt);
-        notify();
+        if (mutated) notify();
       }
     }
   }

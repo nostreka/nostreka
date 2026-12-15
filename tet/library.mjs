@@ -61,6 +61,8 @@ export function createLibrary(db, sourceThread = ref => ref) {
       UNION ALL SELECT reader,source FROM lib_links;
     CREATE TABLE IF NOT EXISTS lib_threads(
       key TEXT PRIMARY KEY, spaceId TEXT REFERENCES lib_spaces, info TEXT, continuation TEXT);
+    CREATE INDEX IF NOT EXISTS lib_thread_space ON lib_threads(spaceId);
+    CREATE INDEX IF NOT EXISTS lib_continuations ON lib_threads(continuation) WHERE continuation IS NOT NULL;
     CREATE TABLE IF NOT EXISTS lib_removed(key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS lib_messages(
       seq INTEGER PRIMARY KEY, thread TEXT REFERENCES lib_threads ON DELETE CASCADE,
@@ -76,6 +78,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
       seq INTEGER PRIMARY KEY, id TEXT, revisionId TEXT UNIQUE, spaceId TEXT REFERENCES lib_spaces,
       data TEXT, words TEXT, bytes BLOB, saveKey TEXT);
     CREATE INDEX IF NOT EXISTS lib_versions ON lib_revisions(id,seq);
+    CREATE INDEX IF NOT EXISTS lib_space_versions ON lib_revisions(spaceId,id,seq);
     CREATE INDEX IF NOT EXISTS lib_saves ON lib_revisions(spaceId,saveKey);
   `);
   const sql = db.createTagStore();
@@ -316,10 +319,11 @@ export function createLibrary(db, sourceThread = ref => ref) {
   }
 
   function threads(s) {
-    return sql.all`SELECT info,spaceId,(SELECT body->>'createdAt' FROM lib_messages
+    return sql.all`SELECT info,spaceId,continuation,(SELECT body->>'createdAt' FROM lib_messages
       WHERE thread=key ORDER BY position DESC LIMIT 1) createdAt FROM lib_threads
       WHERE info IS NOT NULL AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
-      ORDER BY createdAt DESC`.map(({ info, spaceId, createdAt }) => ({ ...JSON.parse(info), spaceId, createdAt }));
+      ORDER BY createdAt DESC`.map(({ info, spaceId, createdAt, continuation }) =>
+        ({ ...JSON.parse(info), spaceId, createdAt, live: JSON.parse(continuation) }));
   }
 
   // Keep the original message IDs as cursors. Catch-up imports can replace rows
@@ -393,6 +397,12 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return sql.all`SELECT data,spaceId FROM lib_revisions WHERE seq IN (
       SELECT max(seq) FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
       GROUP BY id) ORDER BY seq DESC`.map(revision);
+  }
+
+  function versionHistory(s) {
+    const rows = sql.all`SELECT id,revisionId,data->>'name' AS name,data->>'createdAt' AS createdAt
+      FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC`;
+    return Map.groupBy(rows, row => row.id);
   }
 
   function versions(s, id) {
@@ -506,6 +516,20 @@ export function createLibrary(db, sourceThread = ref => ref) {
     });
   }
 
+  function readHit(s, ref, { before, after }) {
+    if (ref.source === 'library') {
+      const row = sql.get`SELECT data,spaceId FROM lib_revisions WHERE id=${ref.threadId} AND revisionId=${ref.messageId}
+        AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})`;
+      return row && { item: revision(row) };
+    }
+    const entry = open(s, ref, { before, after });
+    if (!entry) return null;
+    const index = entry.messages.findIndex(message => message.id === ref.messageId);
+    if (index < 0) return null;
+    return { ref, title: entry.title, message: entry.messages[index],
+      before: entry.messages.slice(0, index), after: entry.messages.slice(index + 1) };
+  }
+
   function search(s, query, { thread, limit = 30, before = 1, after = 1 } = {}) {
     check(typeof query === 'string' && !query.includes('\0') && Number.isSafeInteger(limit) && limit >= 0);
     const phrase = fold(query.trim());
@@ -554,5 +578,5 @@ export function createLibrary(db, sourceThread = ref => ref) {
 
   return { spaces, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
-    search, items, item, versions, note, save, undo };
+    search, readHit, items, item, versions, versionHistory, note, save, undo };
 }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { lstatSync, watch } from "node:fs";
+import { basename, dirname } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { binding, grants } from "../connect/pair.mjs";
 import { workClient } from "../connect/work.mjs";
@@ -31,26 +33,57 @@ export function workHosts(file, home, changed, tet) {
     changed();
   });
   const stop = new AbortController();
-  let timer;
-  async function refresh() {
+  let timer, watcher, cached;
+  function waitForBinding() {
+    timer = setTimeout(refresh, 30_000);
     try {
-      const saved = binding(file);
-      if (!saved || saved.hostOnly || saved.environmentId !== home.environmentId) return update([]);
-      const client = await Connect.restore(saved.credentials);
-      if (tet && tet.owner !== saved.owner) return update([]);
+      const current = watch(dirname(file), (_event, name) => {
+        if (watcher !== current || (name && name !== basename(file))) return;
+        clearTimeout(timer);
+        void refresh();
+      });
+      current.on("error", () => current.close());
+      watcher = current;
+    } catch { /* The parent directory may not exist yet. */ }
+  }
+
+  async function refresh() {
+    watcher?.close();
+    watcher = null;
+    if (stop.signal.aborted) return;
+    let stat;
+    try {
+      stat = lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) {
+        cached = null;
+        return update([]);
+      }
+      // ctime also invalidates a cached private-file check on chmod, chown or link.
+      const key = [stat.mtimeMs, stat.ino, stat.size, stat.ctimeMs].join(":");
+      if (key !== cached?.key) {
+        cached = null;
+        const saved = binding(file);
+        if (!saved || saved.hostOnly || saved.environmentId !== home.environmentId ||
+            (tet && tet.owner !== saved.owner)) return update([]);
+        cached = { key, saved, client: await Connect.restore(saved.credentials) };
+      }
+      const { saved, client } = cached;
       const { list, pending } = await grants(saved, client, stop.signal);
       if (stop.signal.aborted) return;
       update(list.filter(r => r.side === "device" ? r.service === "tools" : tet && r.service === "tet"));
       if (tet) for (const route of pending) await client.retire(route.id);
     } catch (error) {
-      if ([401, 403].includes(error.status)) update([]);
+      if (!stat || !cached || [401, 403].includes(error.status)) update([]);
     } finally {
-      if (!stop.signal.aborted) timer = setTimeout(refresh, 4000);
+      if (!stop.signal.aborted) {
+        if (!stat) waitForBinding();
+        else timer = setTimeout(refresh, 4000);
+      }
     }
   }
   if (file) void refresh();
   return {
-    close() { stop.abort(); clearTimeout(timer); update([]); },
+    close() { stop.abort(); clearTimeout(timer); watcher?.close(); update([]); },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, request, result }) =>
         ({ environmentId, name, ready: !!request, result }));

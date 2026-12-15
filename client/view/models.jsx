@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Star, Zap } from "lucide-react";
-import { rankModelPickerSearch } from "../t3/modelSearch";
+import { prepareModelSearch, rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
 import { date, report, request, t } from "./ui.js";
@@ -139,7 +139,11 @@ function Speed({ current, choose }) {
 }
 
 function FullModels({ state, choose, focusEffort }) {
-  const { currentModel: current, modelOptions: rows } = state;
+  const { currentModel: current, modelOptions } = state;
+  const rows = useMemo(() => modelOptions.map(row => ({ ...row, search: prepareModelSearch({
+    name: row.model, shortName: short(row), driverKind: row.driver || "", providerDisplayName: row.provider,
+    subProvider: row.subProvider,
+  }) })), [modelOptions]);
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState(current?.providerId);
   const [more, setMore] = useState(!!current?.isLegacy);
@@ -149,10 +153,8 @@ function FullModels({ state, choose, focusEffort }) {
   const all = provider === "favorites";
   const active = all || providers.some(p => p.providerId === provider) ? provider : providers[0]?.providerId;
   const searching = !!query.trim();
-  const matches = searching ? rankModelPickerSearch(rows, query, row => ({
-    name: row.model, shortName: short(row), driverKind: row.driver || "", providerDisplayName: row.provider,
-    subProvider: row.subProvider, isFavorite: favorites.has(row.id),
-  })) : rows.filter(row => all ? favorites.has(row.id) : row.providerId === active);
+  const matches = searching ? rankModelPickerSearch(rows, query, favorites) :
+    rows.filter(row => all ? favorites.has(row.id) : row.providerId === active);
   const legacy = row => !searching && !all && row.isLegacy && !favorites.has(row.id);
   const visible = matches.filter(row => !legacy(row));
   if (more) visible.push(...matches.filter(legacy));
@@ -190,7 +192,7 @@ function FullModels({ state, choose, focusEffort }) {
         <Search /><input type="search" autoComplete="off" ref={input} aria-label={t("Search models", "Szukaj modeli")} placeholder={t("Search models…", "Szukaj modeli…")}
           value={query} onChange={e => setQuery(e.target.value)} />
       </label>
-      <div className="model-rows" key={searching ? query : active}>
+      <div className="model-rows" key={active}>
         {!searching && !all && providers.length > 1 && <small className="truncate">{providers.find(p => p.providerId === active)?.provider}</small>}
         {visible.map(row => <ModelRow key={row.id} row={row} selected={current?.id === row.id}
           provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}

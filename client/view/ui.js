@@ -70,10 +70,11 @@ export function field(placeholder, multiline = false, value = "") {
   return input;
 }
 
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export function date(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return dateTime.format(d);
 }
 
 let noticeTimer;
@@ -101,9 +102,15 @@ export function report(error) {
 
 // In-flight lookups must not repopulate the UI after access or context changes.
 let generation = 0;
+function removeDialog() {
+  const box = document.querySelector("dialog");
+  box?.close();
+  box?.remove();
+}
+
 export function reset() {
   generation++;
-  document.querySelector("dialog")?.remove();
+  removeDialog();
   notice();
 }
 
@@ -129,7 +136,7 @@ export async function run(control, action) {
 }
 
 export function dialog(title, ...children) {
-  document.querySelector("dialog")?.remove();
+  removeDialog();
   const box = el("dialog");
   const header = el("header", "row", el("h2", "grow", title), tool("Close", "close", () => box.close()));
   const error = el("p", "warning");

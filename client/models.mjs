@@ -47,9 +47,29 @@ function applyOptions(entry, base, changes) {
 
 // Only the broker needs provider instance IDs or raw option keys. A restored
 // draft carries the same opaque choices as a click in the picker.
-export function picker(host, { projectId, runtimeMode, inherited, choice, creating, chatModes }) {
-  const rows = models(host.config, projectId, host.pools, runtimeMode);
+export function picker(host, v, creating, choice) {
+  const projectId = creating ? v.projectId ?? null : v.live.projectId;
+  const runtimeMode = v.live.workspace?.runtimeMode;
+  const inherited = v.live.modelSelection;
+  const { chatModes } = v;
   const preferred = host.projectModels?.get(projectId) ?? host.config.settings.defaultModelSelection;
+  const inputs = [host.config, host.pools, projectId, runtimeMode, preferred, inherited, creating, choice, chatModes];
+  const cached = v.picker;
+  if (cached && Date.now() < cached.expires && inputs.every((value, i) => value === cached.inputs[i])) return cached.result;
+  const result = select(host, { projectId, runtimeMode, preferred, inherited, creating, choice, chatModes });
+  let expires = Infinity;
+  for (const model of result.view.modelOptions) {
+    if (model.resetsAt) {
+      const reset = Date.parse(model.resetsAt);
+      if (reset < expires) expires = reset;
+    }
+  }
+  v.picker = { inputs, expires, result };
+  return result;
+}
+
+function select(host, { projectId, runtimeMode, preferred, inherited, choice, creating, chatModes }) {
+  const rows = models(host.config, projectId, host.pools, runtimeMode);
   const modelOptions = rows.map(row => {
     const { shortName, subProvider, isLegacy, badge } = row.entry;
     const { driver, instanceId } = row.provider;

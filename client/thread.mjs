@@ -31,11 +31,23 @@ export function follow(host, threadId, focusId, update) {
   const { signal } = controller;
   const { client, environmentId, generation } = host;
   const pages = new Map();
+  let details = new Map();
+  let timer;
   let current;
   let latest;
   let rendering;
   let focus = focusId;
   let suggestion;
+
+  function invalidate() {
+    clearTimeout(timer);
+    timer = undefined;
+    pages.clear();
+    // Retire the map too, so reads already in flight cannot repopulate it.
+    details = new Map();
+    latest = null;
+  }
+  signal.addEventListener("abort", invalidate, { once: true });
 
   async function suggestions() {
     for await (const next of client.subscribe("orchestration.subscribePromptSuggestion", { threadId }, { signal })) {
@@ -100,8 +112,10 @@ export function follow(host, threadId, focusId, update) {
   async function older() {
     const cursor = current?.historyCursor;
     if (!cursor) return false;
+    const cache = details;
     const page = await client.threads.getHistoryPage(threadId, { cursor, throughEntryId: focus || undefined });
     signal.throwIfAborted();
+    if (cache !== details) return false;
     if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this conversation.");
     pages.set(cursor, page);
     current = withHistory(current);
@@ -114,8 +128,10 @@ export function follow(host, threadId, focusId, update) {
     while (latest && !signal.aborted) {
       const state = latest;
       latest = null;
-      const projection = await expandTranscript(client, state.projection);
-      if (signal.aborted || !host.ready) return;
+      const cache = details;
+      const projection = await expandTranscript(client, state.projection, undefined, cache);
+      if (signal.aborted || !host.ready || !granted(host) || host.generation !== generation) return;
+      if (cache !== details) continue;
       const mapped = transcript(projection, environmentId, host.person?.subject);
       if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
       const located = focus && mapped.messages.some(message =>
@@ -133,6 +149,8 @@ export function follow(host, threadId, focusId, update) {
   }
 
   function render() {
+    clearTimeout(timer);
+    timer = undefined;
     if (!current?.projection || signal.aborted) return;
     latest = current;
     if (!rendering) {
@@ -156,8 +174,15 @@ export function follow(host, threadId, focusId, update) {
         update({ removed: true });
         return;
       }
+      const { event } = item;
+      if (item.kind === "snapshot" || event?.type === "checkpoint.rollback-requested" ||
+          state.sequence < current?.sequence) invalidate();
+      const streaming = (item.kind === "text-delta" && !item.done) ||
+        (["message.updated", "turn-item.updated"].includes(event?.type) && event.payload.streaming);
+      const defer = current && !focus && streaming;
       current = withHistory(state);
-      render();
+      if (defer) timer ??= setTimeout(render, 40);
+      else render();
     }
   }
   stream().catch(() => {

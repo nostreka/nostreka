@@ -24,7 +24,7 @@
   .artifact .artifact-bar .tool, .artifact .artifact-bar .mark { width: 40px; min-height: 40px; }
   .picture .tool { width: 36px; min-height: 36px; }
 }
-.previewing .timeline, .previewing .workspace, .artifact[aria-hidden=true] { visibility: hidden; pointer-events: none; }
+.previewing .timeline, .previewing .workspace { visibility: hidden; pointer-events: none; }
 .artifact { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
 .artifact .artifact-bar {
   flex: none;

@@ -184,9 +184,9 @@ function Canvas({ file, marking, point, mark, cancel, close }) {
   </div>;
 }
 
-export function Preview({ file, files, shown, change, point, mark, marking, setMarking, close, readOnly }) {
+export function Preview({ file, files, change, point, mark, marking, setMarking, close, readOnly }) {
   const key = fileKey(file.ref);
-  return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")} inert={!shown} aria-hidden={!shown}>
+  return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")}>
     <div className="row artifact-bar">
       {imageType(file.mime) ? <Image /> : <FileCode2 />}
       <label className="file-switch">

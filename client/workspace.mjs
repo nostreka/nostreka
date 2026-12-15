@@ -46,6 +46,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
   let homeOffline = false;
   let version = 0;
   let accessRevision = 0;
+  let libraryRevision = 0;
+  let personalFiles;
   let access = new AbortController();
   let metadataTimer;
 
@@ -185,8 +187,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     if (!host?.ready || !granted(host) || (!creating && (!v.live.modelSelection || !readable(v.ref)))) {
       return { view: { modelRequired: true } };
     }
-    return picker(host, { choice, creating, chatModes: v.chatModes, inherited: v.live.modelSelection,
-      projectId: creating ? v.projectId ?? null : v.live.projectId, runtimeMode: v.live.workspace?.runtimeMode });
+    return picker(host, v, creating, choice);
   }
   function state(v) {
     const host = hosts.get(v.environmentId);
@@ -210,6 +211,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)),
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !catalog.contactOnly && !homeOffline,
+      libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         const ref = message.agentRef;
         if (!ref) return message;
@@ -298,9 +300,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       if (!active(v) || v.ref?.threadId !== id) return;
       if (data.removed) return close(v.id, true);
       const { files, ...rest } = data;
-      if (files?.length) {
+      if (files && (files.length || v.documents)) {
         const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
-        emit("documents", { environmentId: v.environmentId, threadId: id, files, refs });
+        const documents = { environmentId: v.environmentId, threadId: id, files, refs };
+        const signature = JSON.stringify(documents);
+        if (signature !== v.documents) {
+          v.documents = signature;
+          emit("documents", documents);
+        }
       }
       Object.assign(v.live, rest);
       push(v);
@@ -320,6 +327,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     }
     const previous = catalog;
     catalog = next;
+    // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
+    personalFiles = hash(next.files ?? []);
     if (homeConfig.contactOnly) catalog.contactOnly = true;
     homeOffline = false;
     placement.clear();
@@ -384,8 +393,10 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
     home = connectHome(spec, status => {
       if (spec !== homeConfig) return;
       if (status.denied) return setHome(null);
-      if (status.ready) scheduleRefresh();
-      else offline();
+      if (status.ready) {
+        libraryRevision++;
+        scheduleRefresh();
+      } else offline();
     });
   }
 
@@ -414,6 +425,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked }) {
       if (!host.ready) {
         v.stream?.stop();
         v.stream = null;
+        v.picker = v.documents = undefined;
       } else subscribe(v);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);

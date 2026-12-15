@@ -60,22 +60,77 @@ async function aes(secret) {
   return crypto.subtle.importKey("raw", decode(secret), "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-async function seal(key, purpose, value) {
+async function pipeStream(bytes, stream, maxBytes) {
+  const writer = stream.writable.getWriter();
+  const writing = writer.write(bytes).then(() => writer.close());
+  const chunks = [];
+  let length = 0;
+  const reader = stream.readable.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (maxBytes && length > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error("Snapshot exceeds size limit.");
+    }
+    chunks.push(value);
+  }
+  await writing;
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+  return out;
+}
+
+async function packPlaintext(value, compress) {
+  const raw = utf8.encode(JSON.stringify(value));
+  if (!compress || typeof CompressionStream === "undefined" || raw.length < 512) return raw;
+  const gz = await pipeStream(raw, new CompressionStream("gzip"));
+  if (5 + gz.length >= raw.length) return raw;
+  // Pad compressed sidebar snapshots to 4 KiB buckets before encryption to preserve length privacy.
+  const total = Math.ceil((5 + gz.length) / 4096) * 4096;
+  const out = new Uint8Array(total);
+  out[0] = 1;
+  new DataView(out.buffer).setUint32(1, gz.length);
+  out.set(gz, 5);
+  return out;
+}
+
+async function unpackPlaintext(bytes) {
+  if (bytes.length >= 5 && bytes[0] === 1) {
+    const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1);
+    requireValid(len > 0 && 5 + len <= bytes.length);
+    const plain = await pipeStream(bytes.subarray(5, 5 + len), new DecompressionStream("gzip"), 64 * 1024 * 1024);
+    return JSON.parse(decodeText.decode(plain));
+  }
+  return JSON.parse(decodeText.decode(bytes));
+}
+
+async function sealRaw(key, purpose, value) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = await packPlaintext(value, purpose.startsWith("sidebar/"));
   const body = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8.encode(purpose) },
-    key, utf8.encode(JSON.stringify(value)));
+    key, plaintext);
   const result = new Uint8Array(12 + body.byteLength);
   result.set(iv);
   result.set(new Uint8Array(body), 12);
-  return encode(result);
+  return result;
+}
+
+async function seal(key, purpose, value) {
+  return encode(await sealRaw(key, purpose, value));
+}
+
+async function openRaw(key, purpose, data) {
+  const bytes = new Uint8Array(await crypto.subtle.decrypt({
+    name: "AES-GCM", iv: data.subarray(0, 12), additionalData: utf8.encode(purpose),
+  }, key, data.subarray(12)));
+  return unpackPlaintext(bytes);
 }
 
 async function open(key, purpose, box) {
-  const data = decode(box);
-  const bytes = await crypto.subtle.decrypt({
-    name: "AES-GCM", iv: data.subarray(0, 12), additionalData: utf8.encode(purpose),
-  }, key, data.subarray(12));
-  return JSON.parse(decodeText.decode(bytes));
+  return openRaw(key, purpose, decode(box));
 }
 
 // A recovery key is 16 random bytes shown once as hexadecimal groups. It
@@ -317,19 +372,75 @@ export class Connect {
   }
 
   async read(revision, signal) {
-    const result = await this.#request("read", { revision, wait: !!signal }, signal);
-    if (!result) return null;
+    signal?.throwIfAborted();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const deadline = setTimeout(cancel, 30000);
+    signal?.addEventListener("abort", cancel, { once: true });
+    let result, raw;
+    try {
+      const response = await fetch(this.origin + "/v1/read", {
+        method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/octet-stream, application/json",
+          Authorization: "Bearer " + this.#credentials.access,
+        },
+        body: JSON.stringify({ revision, wait: !!signal }),
+        signal: controller.signal,
+      });
+      requireValid(response.ok, response.status);
+      if (response.status === 204) return null;
+      if (response.headers.get("content-type")?.startsWith("application/octet-stream")) {
+        const rev = Number(response.headers.get("x-connect-revision"));
+        const epoch = Number(response.headers.get("x-connect-epoch"));
+        const sender = response.headers.get("x-connect-key-sender");
+        const box = response.headers.get("x-connect-key-box");
+        requireValid(Number.isSafeInteger(rev) && Number.isSafeInteger(epoch) && sender && box);
+        result = { revision: rev, epoch, key: { sender, box } };
+        raw = new Uint8Array(await response.arrayBuffer());
+      } else {
+        result = await response.json();
+      }
+    } finally {
+      clearTimeout(deadline);
+      signal?.removeEventListener("abort", cancel);
+    }
     requireValid(Number.isSafeInteger(result.revision) && result.revision > revision, 409);
     await this.#unlock(result);
-    const state = await open(this.#key, "sidebar/" + result.epoch + "/" + result.revision, result.box);
+    const purpose = "sidebar/" + result.epoch + "/" + result.revision;
+    const state = raw ? await openRaw(this.#key, purpose, raw) : await open(this.#key, purpose, result.box);
     requireValid(Object.hasOwn(state.devices, this.id) && state.items && typeof state.items === "object");
     return { revision: result.revision, state };
   }
 
   async write(revision, state) {
-    const box = await seal(this.#key, "sidebar/" + this.#epoch + "/" + (revision + 1), state);
-    requireValid(box.length <= 16 * 1024 * 1024, 413);
-    await this.#request("write", { revision, box });
+    const raw = await sealRaw(this.#key, "sidebar/" + this.#epoch + "/" + (revision + 1), state);
+    requireValid(raw.length <= 12 * 1024 * 1024, 413);
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 30000);
+    let fallback = false;
+    try {
+      const response = await fetch(this.origin + "/v1/write", {
+        method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Connect-Revision": String(revision),
+          Authorization: "Bearer " + this.#credentials.access,
+        },
+        body: raw,
+        signal: controller.signal,
+      });
+      if (response.status === 415) fallback = true;
+      else requireValid(response.ok, response.status);
+    } finally {
+      clearTimeout(deadline);
+    }
+    if (fallback) {
+      const box = encode(raw);
+      requireValid(box.length <= 16 * 1024 * 1024, 413);
+      await this.#request("write", { revision, box });
+    }
   }
 
   async remove(id, transform) {

@@ -11,7 +11,7 @@ function failure(entry) {
 
 const polish = new Intl.PluralRules("pl");
 
-export function TurnDivider({ fold, open, toggle }) {
+export const TurnDivider = memo(function TurnDivider({ fold, open, toggle }) {
   const seconds = fold.seconds;
   const duration = [seconds >= 3600 && Math.floor(seconds / 3600) + t("h", " godz."),
     seconds >= 60 && Math.floor(seconds / 60) % 60 + t("m", " min"),
@@ -24,7 +24,7 @@ export function TurnDivider({ fold, open, toggle }) {
       { one: "krok", few: "kroki", many: "kroków" }[polish.select(fold.steps)])}</span>}
     <ChevronRight aria-hidden="true" />
   </button>;
-}
+}, (a, b) => a.open === b.open && a.toggle === b.toggle && JSON.stringify(a.fold) === JSON.stringify(b.fold));
 
 function Counts({ item }) {
   return <span className="counts">
@@ -161,7 +161,7 @@ function stage(item) {
   if (item.type === "dynamic_tool") return t("Tools", "Narzędzia");
 }
 
-export function WorkLog({ group, offline, open, toggle }) {
+export const WorkLog = memo(function WorkLog({ group, offline, open, toggle }) {
   const { entries } = group;
   const rows = [];
   const step = (item, key) => <Step key={item.id} item={item} expanded={open.has(key)} offline={offline}
@@ -203,7 +203,8 @@ export function WorkLog({ group, offline, open, toggle }) {
     </div>);
   }
   return <section className="work-log" aria-label={t("Work log", "Przebieg pracy")}>{rows}</section>;
-}
+}, (a, b) => a.open === b.open && a.offline === b.offline && a.toggle === b.toggle &&
+  JSON.stringify(a.group.entries) === JSON.stringify(b.group.entries));
 
 const modes = { "approval-required": t("Supervised", "Z nadzorem"),
   "auto-accept-edits": t("Auto-accept edits", "Automatyczna akceptacja zmian"),

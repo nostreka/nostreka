@@ -21,6 +21,7 @@ let generation = 0;
 let loginTimer;
 let lastThread;
 let search;
+let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
 root.dataset.theme = localStorage.getItem("nostreka.theme") || "";
@@ -39,6 +40,7 @@ function resetView() {
   opening.hidden = true;
   view?.controller.abort();
   view = nav = current = null;
+  threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear" });
   reset();
   document.title = "Nostreka AI";
@@ -67,11 +69,11 @@ function clear(message = "") {
     "Approve this browser on the host to read conversations and run agents.", start);
 }
 
-async function post(action, data = {}, signal) {
+async function post(action, data = {}, signal, keepalive = false) {
   if (portal) return portal.post(action, data, signal);
   const credential = key;
   const response = await fetch("/api/" + action, {
-    method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal,
+    method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal, keepalive,
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + credential },
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
@@ -162,12 +164,12 @@ function edit(next) {
 }
 
 function browse(show) {
+  const drawer = show && narrow.matches;
+  get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
     if (nav && current) recent();
   }
-  const drawer = show && narrow.matches;
-  get("desk").classList.toggle("browse", drawer);
   document.querySelector("main").inert = drawer;
   get("shortcuts").inert = drawer;
   if (show) {
@@ -179,12 +181,14 @@ function browse(show) {
 
 function compact(enabled) {
   get("desk").classList.toggle("compact", enabled);
+  if (enabled) clearSearch();
   const control = get("collapse");
   control.title = control.ariaLabel = enabled ? t("Expand sidebar", "Rozwiń panel") : t("Collapse sidebar", "Zwiń panel");
+  if (!enabled && nav && current) recent();
 }
 
-function age(date) {
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 60000));
+function age(timestamp) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
   if (!Number.isFinite(minutes)) return "";
   if (minutes < 1) return t("now", "teraz");
   if (minutes < 60) return minutes + t("m", " min");
@@ -193,6 +197,11 @@ function age(date) {
 }
 
 function recent() {
+  const desk = get("desk");
+  if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
+    if (!listSignature) get("recent").replaceChildren();
+    return;
+  }
   const query = get("filter").value.trim();
   if (query) return showSearch(query);
   if (search) clearSearch();
@@ -201,6 +210,9 @@ function recent() {
   const running = t("In progress", "W toku");
   const recent = t("Recent", "Ostatnie");
   const summary = current.mode === "tet" && !narrow.matches && document.activeElement !== get("filter");
+  const signature = JSON.stringify([summary, current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  if (listSignature === signature && list.childElementCount) return;
+  listSignature = signature;
   get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
   const archived = t("Archived", "Archiwum");
   const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
@@ -223,14 +235,14 @@ function recent() {
         }
         if (summary) b.append(icon("terminal"));
         b.append(title);
-        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.date).toLocaleString() : "");
+        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
         if (row.unread) {
           title.classList.add("unread");
           b.append(el("span", "dot"));
         }
         if (row.waiting) b.append(el("span", "waiting", "?"));
         else if (row.running) b.append(el("span", "working-ring"));
-        else if (!summary && row.date) b.append(el("time", "", age(row.date)));
+        else if (!summary && row.date) b.append(el("time", "", age(row.timestamp)));
         const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
           row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
         if (status) {
@@ -303,7 +315,7 @@ function showSearch(query) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
-    if (normalize(row.title || untitled).includes(term)) titles.push(row);
+    if (row.searchTitle.includes(term)) titles.push(row);
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
@@ -438,9 +450,23 @@ function pruneDrafts(data) {
 function renderNav(data) {
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
-  nav = data;
-  nav.threads.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  const hosts = data.environments.map(host => [host.environmentId, host.name]);
+  const signature = JSON.stringify([hosts, data.threads]);
+  if (threadSignature !== signature) {
+    threadSignature = signature;
+    listSignature = undefined;
+    const rows = data.threads.map(row => ({ ...row, timestamp: Date.parse(row.date),
+      searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
+    nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
+  } else nav = { ...data, threads: nav.threads };
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  recent();
+  const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
+  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, nav.split, working]);
+  if (shortcutSignature === shortcuts && actions.childElementCount) return;
+  shortcutSignature = shortcuts;
   actions.replaceChildren();
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
@@ -458,7 +484,6 @@ function renderNav(data) {
     browse(true);
   }, "", "terminal");
   list.title = threads;
-  const working = nav.threads.filter(t => t.running && !t.waiting).length;
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
@@ -467,9 +492,6 @@ function renderNav(data) {
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);
   }
-  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
-  recent();
 }
 
 function theme() {
@@ -516,7 +538,7 @@ async function open(route, reconnect = false) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
-    nav = portal.navigation();
+    const nav = portal.navigation();
     const saved = localStorage.getItem(slot + ".defaultHost");
     const environmentId = saved || nav.defaultEnvironmentId;
     if (!nav.environments.some(h => h.ready && h.environmentId === environmentId)) {
@@ -560,6 +582,8 @@ async function open(route, reconnect = false) {
     return open({ ...route, environmentId: value.state.environmentId }, reconnect);
   }
   const last = view;
+  // The old composer's unmount happens after the bridge switches draft keys.
+  if (last) publish({ type: "flushDraft" });
   if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
@@ -723,7 +747,7 @@ bind(async (method, params) => {
       return;
     case "threads": return browse(true);
     case "newOnComputer": return chooseComputer();
-    case "draft": return edit(params);
+    case "draft": if (active) edit(params); return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
       const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
@@ -781,6 +805,7 @@ bind(async (method, params) => {
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "switchSpace": {
+      publish({ type: "flushDraft" });
       const content = draft();
       const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
         originRef: current.mode === "tet" ? undefined : view.route.originRef });
@@ -848,7 +873,7 @@ window.addEventListener("pagehide", () => {
   if (portal) drafts.clear();
   if (view) {
     view.controller.abort();
-    post("close", { id: view.id }).catch(() => {});
+    post("close", { id: view.id }, undefined, true).catch(() => {});
   }
   get("desk").hidden = true;
 });

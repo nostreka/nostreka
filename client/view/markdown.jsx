@@ -82,12 +82,16 @@ const components = {
   table: ({ children }) => <div className="md-table" role="region" aria-label={t("Table", "Tabela")} tabIndex={0}>
     <table>{children}</table></div>,
 };
+const remarkPlugins = [remarkGfm];
+const highlighting = [highlight];
+const noPlugins = [];
+const identityUrlTransform = url => url;
 const Block = memo(function Block({ source, colorize }) {
   // The stream splitter includes the blank line that terminates a paragraph.
   if (/^\p{L}[\p{L}\p{N}\p{Pd} ,.!?…]*\n*$/u.test(source) && !/www\./i.test(source)) return <p>{source.trimEnd()}</p>;
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
-    rehypePlugins={colorize ? [highlight] : []}
-    urlTransform={url => url}>{source}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={remarkPlugins} components={components}
+    rehypePlugins={colorize ? highlighting : noPlugins}
+    urlTransform={identityUrlTransform}>{source}</ReactMarkdown>;
 });
 
 function hasCode(source) {

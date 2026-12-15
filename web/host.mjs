@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { connections } from "../client/hosts.mjs";
 import { workspace } from "../client/workspace.mjs";
+import { canonicalBase64 } from "../client/transcript.mjs";
 import { busy, fail } from "../shared/seszat.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -45,7 +46,7 @@ export function upload({ name, mime, base64, path }) {
   if (path !== undefined || typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}]/u.test(name) ||
       typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime) ||
       typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
-      Buffer.from(base64, "base64").toString("base64") !== base64) fail(400, "Invalid file upload.");
+      !canonicalBase64(base64)) fail(400, "Invalid file upload.");
   return { name, mime, base64 };
 }
 
@@ -61,6 +62,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   let catalog;
   let unread = 0;
   let revision = 0;
+  let cachedNavigation;
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
   const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload, native: async () => {} });
   try {
@@ -100,9 +102,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       default: return;
     }
     revision++;
+    cachedNavigation = undefined;
     for (const v of views.values()) v.wake?.();
   }
   function navigation() {
+    return cachedNavigation ??= buildNavigation();
+  }
+  function buildNavigation() {
     const threads = [];
     const environments = [];
     if (contactOnly) return { environments, threads, home: true, homeId: primary, unread,
@@ -244,12 +250,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, data) => app.call(id, name, data);
+    let callParams = params;
     if (contactOnly) {
       if (!["send", "stop", "cancelQueued", "focusMessage", "older", "reference", "openFile", "previewFile"].includes(method)) fail(403, "Contact only.");
       if (method === "send") {
         const { text, files = [], point, reply, quote, source, targetRunId, queue } = params;
         if (!Array.isArray(files)) fail(400, "Invalid attachments.");
-        params = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
+        callParams = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
       }
       if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
     }
@@ -284,7 +291,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       // Only the conversation view's operations are reachable. A web upload
       // supplies bytes, never a native file-picker path or an executable.
       case "send": case "askMemory": {
-        await call(method, params);
+        await call(method, callParams);
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
@@ -299,7 +306,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     }
   }
   const clean = setInterval(() => {
-    for (const v of views.values()) if (!authorized(v.client) || Date.now() - v.touched > 90_000) close(v);
+    const access = new Map();
+    const now = Date.now();
+    for (const v of views.values()) {
+      const { id } = v.client;
+      if (!access.has(id)) access.set(id, authorized(v.client));
+      if (!access.get(id) || now - v.touched > 90_000) close(v);
+    }
   }, 1500);
   function closeAll() {
     firstShell.resolve();

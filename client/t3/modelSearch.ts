@@ -11,7 +11,6 @@ export type ModelPickerSearchableModel = {
   slug?: string;
   shortName?: string;
   subProvider?: string;
-  isFavorite?: boolean;
 };
 
 const MODEL_PICKER_FAVORITE_SCORE_BOOST = 24;
@@ -58,27 +57,32 @@ function buildModelPickerSearchText(model: ModelPickerSearchableModel): string {
   );
 }
 
-export function scoreModelPickerSearch(
-  model: ModelPickerSearchableModel,
-  query: string,
-): number | null {
-  const tokens = normalizeSearchQuery(query)
-    .split(/\s+/u)
-    .filter((token) => token.length > 0);
+export function prepareModelSearch(model: ModelPickerSearchableModel) {
+  return {
+    name: normalizeModelName(model.name),
+    shortName: normalizeModelName(model.shortName ?? ""),
+    fields: getModelPickerSearchFields(model),
+  };
+}
 
+function scoreModelPickerSearch(
+  model: ReturnType<typeof prepareModelSearch>,
+  tokens: string[],
+  isFavorite: boolean,
+): number | null {
   if (tokens.length === 0) {
     return 0;
   }
 
   const normalizedQuery = tokens.join(" ");
   if (
-    normalizedQuery === normalizeModelName(model.name) ||
-    normalizedQuery === normalizeModelName(model.shortName ?? "")
+    normalizedQuery === model.name ||
+    normalizedQuery === model.shortName
   ) {
     return MODEL_PICKER_EXACT_NAME_SCORE;
   }
 
-  const fields = getModelPickerSearchFields(model);
+  const { fields } = model;
   let score = 0;
 
   for (const token of tokens) {
@@ -97,14 +101,15 @@ export function scoreModelPickerSearch(
     score += Math.min(...tokenScores);
   }
 
-  return model.isFavorite ? score - MODEL_PICKER_FAVORITE_SCORE_BOOST : score;
+  return isFavorite ? score - MODEL_PICKER_FAVORITE_SCORE_BOOST : score;
 }
 
-export function rankModelPickerSearch<T>(
+export function rankModelPickerSearch<T extends { id: string; search: ReturnType<typeof prepareModelSearch> }>(
   items: ReadonlyArray<T>,
   query: string,
-  toSearchable: (item: T) => ModelPickerSearchableModel,
+  favorites: ReadonlySet<string>,
 ): T[] {
+  const tokens = normalizeSearchQuery(query).split(/\s+/u).filter(Boolean);
   const ranked: Array<{
     item: T;
     score: number;
@@ -112,13 +117,13 @@ export function rankModelPickerSearch<T>(
     order: number;
   }> = [];
   items.forEach((item, order) => {
-    const searchable = toSearchable(item);
-    const score = scoreModelPickerSearch(searchable, query);
+    const isFavorite = favorites.has(item.id);
+    const score = scoreModelPickerSearch(item.search, tokens, isFavorite);
     if (score !== null) {
       ranked.push({
         item,
         score,
-        isFavorite: searchable.isFavorite === true,
+        isFavorite,
         order,
       });
     }

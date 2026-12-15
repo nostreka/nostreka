@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowDown, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
@@ -104,6 +104,8 @@ function rowKey(item) {
   return ref ? JSON.stringify([ref.source, ref.environmentId, ref.threadId, item.id]) : item.id;
 }
 
+const wide = matchMedia("(min-width: 1031px)");
+
 function Conversation({ ref, state }) {
   const container = useRef(null);
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
@@ -138,6 +140,12 @@ function Conversation({ ref, state }) {
   const canDetail = !tet && !isDocument && (!readOnly || (!recordKind && !messages[0]?.historical));
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
+  const [wideScreen, setWideScreen] = useState(wide.matches);
+  useLayoutEffect(() => {
+    const resize = () => setWideScreen(wide.matches);
+    wide.addEventListener("change", resize);
+    return () => wide.removeEventListener("change", resize);
+  }, []);
   const history = withAnswerLabels(messages);
   const reading = state.mode === "thread" && !state.loading && !offline && !state.error && state.reading;
   const resume = visible && entering.current && following.current && !state.focusId && !focused.current &&
@@ -228,12 +236,14 @@ function Conversation({ ref, state }) {
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: "nearest" });
   }
-  function toggle(id) {
-    const next = new Set(open);
-    if (!next.delete(id)) next.add(id);
-    flushSync(() => setOpen(next));
+  const toggle = useCallback(id => {
+    flushSync(() => setOpen(current => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    }));
     scrolled();
-  }
+  }, []);
   function showChange(group, entry) {
     const next = new Set(open).add(entry.id);
     if (group.fold) next.add(group.fold.id);
@@ -340,6 +350,7 @@ function Conversation({ ref, state }) {
     },
     focus() { if (readOnly) scroll.current.focus(); else composer.current?.focus(); },
     draft(next) { composer.current?.replace(next); },
+    flushDraft() { composer.current?.flushDraft(); },
     currentDraft() { return composer.current?.currentDraft(); },
   }));
 
@@ -395,8 +406,8 @@ function Conversation({ ref, state }) {
         {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
         {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
       </div>
-      {showWork && <Workspace state={state} select={showChange} />}
-      {selected && <Preview file={selected} files={visuals} change={showPreview} shown={preview}
+      {showWork && wideScreen && <Workspace state={state} select={showChange} />}
+      {preview && <Preview file={selected} files={visuals} change={showPreview}
         marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
         close={hidePreview} point={selection.marker || point} mark={p => {
           showPreview(selection.key);
@@ -415,14 +426,35 @@ function Conversation({ ref, state }) {
 export function conversation(main) {
   const root = createRoot(main);
   const ref = createRef();
+  let previous, pending, frame;
+  function render() {
+    const state = pending;
+    pending = frame = undefined;
+    previous = state;
+    root.render(<Conversation state={state} ref={ref} />);
+  }
+  function flush() {
+    if (!pending) return;
+    cancelAnimationFrame(frame);
+    flushSync(render);
+  }
   return {
     update(state) {
-      ref.current?.capture();
-      flushSync(() => root.render(<Conversation state={state} ref={ref} />));
+      pending = state;
+      const first = previous?.messages[0];
+      const prepend = first && state.messages.length > previous.messages.length &&
+        rowKey(first) !== rowKey(state.messages[0]) && state.messages.some(m => rowKey(m) === rowKey(first));
+      if (prepend) ref.current?.capture();
+      if (!previous || prepend || state.focusId || state.requests.length || previous.requests.length ||
+          (previous.messages.at(-1)?.streaming && !state.messages.at(-1)?.streaming) ||
+          ["threadId", "accessRevision", "readOnly", "loading", "offline", "running", "steerRunId", "error"]
+            .some(key => previous[key] !== state[key])) return flush();
+      frame ??= requestAnimationFrame(render);
     },
-    draft(next) { flushSync(() => ref.current.draft(next)); },
-    focus() { ref.current.focus(); },
+    draft(next) { flush(); flushSync(() => ref.current.draft(next)); },
+    flushDraft() { ref.current?.flushDraft(); },
+    focus() { flush(); ref.current.focus(); },
     currentDraft() { return ref.current.currentDraft(); },
-    dispose() { root.unmount(); },
+    dispose() { cancelAnimationFrame(frame); root.unmount(); },
   };
 }

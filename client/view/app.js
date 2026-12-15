@@ -64,6 +64,7 @@ subscribe(event => {
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
   } else if (event.type === "state") render(event.state);
+  else if (event.type === "flushDraft") view.flushDraft?.();
   else if (event.type === "draft") view?.draft?.(event.draft);
   else if (event.type === "focus") view?.focus?.();
 });

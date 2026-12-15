@@ -9,13 +9,16 @@ import { Markdown } from "./markdown.jsx";
 import { ReplyQuote } from "./replies.jsx";
 import { Attachment, fileKey, InlinePage } from "./artifacts.jsx";
 
+const clock = new Intl.DateTimeFormat(navigator.language, { hour: "2-digit", minute: "2-digit" });
+const calendar = new Intl.DateTimeFormat(navigator.language,
+  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
 function Timestamp({ time }) {
   const full = date(time);
   if (!full) return null;
   const value = new Date(time);
   const recent = value.toDateString() === new Date().toDateString();
-  return <time dateTime={time} title={full}>{value.toLocaleString(navigator.language,
-    { ...(!recent && { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" })}</time>;
+  return <time dateTime={time} title={full}>{(recent ? clock : calendar).format(value)}</time>;
 }
 
 // Adapted from TimelineUserMessageRow (MIT, see seszat/T3-LICENSE).

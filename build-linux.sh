@@ -6,6 +6,19 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
   exit 1
 fi
 
+if [[ -z ${NOSTREKA_JOBS-} ]]; then
+  cores=$(nproc)
+  mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+  mem_jobs=$((mem_kb / 2097152))
+  (( mem_jobs < 1 )) && mem_jobs=1
+  NOSTREKA_JOBS=$(( cores < mem_jobs ? cores : mem_jobs ))
+fi
+if [[ ! $NOSTREKA_JOBS =~ ^[1-9][0-9]*$ ]]; then
+  echo "Use a positive integer for NOSTREKA_JOBS." >&2
+  exit 1
+fi
+export NOSTREKA_JOBS
+
 export SURFER_PLATFORM=linux SURFER_COMPAT=x86_64 MACH_TELEMETRY_DISABLE=1
 # Surfer records the unpacked Firefox sources in a local, generated repository.
 export GIT_AUTHOR_NAME=Builder GIT_AUTHOR_EMAIL=build@example.invalid
@@ -19,6 +32,6 @@ npm ci --no-fund --no-audit
 npm run download
 (cd .surfer/engine && sha512sum -c ../../nostreka/firefox.sha512)
 npm run import
-npm run build -- --jobs 6
+npm run build -- --jobs "$NOSTREKA_JOBS"
 cd engine
 ./mach package

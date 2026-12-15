@@ -7,6 +7,10 @@ if [[ -n ${MOZ_BUILD_DATE-} && ! $MOZ_BUILD_DATE =~ ^[0-9]{14}$ ]]; then
   echo "Use a UTC build ID (YYYYMMDDhhmmss) for MOZ_BUILD_DATE." >&2
   exit 1
 fi
+if [[ -n ${NOSTREKA_JOBS-} && ! $NOSTREKA_JOBS =~ ^[1-9][0-9]*$ ]]; then
+  echo "Use a positive integer for NOSTREKA_JOBS." >&2
+  exit 1
+fi
 case "${1-}" in
   ""|--prepare) ;;
   *) echo "Usage: ./build.sh [--prepare]" >&2; exit 2 ;;
@@ -65,6 +69,9 @@ browser_revision=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
 docker run --rm --init --user "$(id -u):$(id -g)" \
   "${update_args[@]}" \
   -e MOZ_BUILD_DATE \
+  -e NOSTREKA_JOBS \
+  -e NOSTREKA_DISABLE_LTO \
+  -e ZEN_DISABLE_LTO \
   -e NOSTREKA_REVISION="$browser_revision" \
   -e MOZBUILD_STATE_PATH="/home/dev/.mozbuild-$revision" \
   -v "$zen:/src" -v "$PWD/build/home:/home/dev" \

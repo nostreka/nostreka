@@ -233,7 +233,22 @@ The home and the host holding the Tet conversation need support for application 
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-Tet requires a clean Codex profile with the official model catalog and instructions. The host checks the profile when starting a reply. If your usual Codex profile loads global `AGENTS.md` files or custom instructions, use a separately configured `CODEX_HOME` for Tet's provider instance (`config.homePath`) and sign in there with Codex. Leave your coding profile intact. The upgrade keeps existing conversations and files. It does not create a profile or transfer a login. If Codex reports instruction files, the message is marked failed and the conversation asks for a separate Codex home. Send again after configuring the profile.
+Tet requires a clean Codex profile with the official model catalog and instructions. If your usual profile already meets this requirement, keep it. If Codex reports instruction files, the host marks the message as failed and asks for a separate Codex home.
+
+To keep your usual coding profile and its instructions, prepare a separate, signed-in `CODEX_HOME` with Codex before upgrading. In the host's local `userdata/settings.json`, add this entry inside `providerInstances` alongside your existing instances. Use the actual absolute path of the separate profile.
+
+```json
+{
+  "tet-codex": {
+    "driver": "codex",
+    "applicationOnly": true,
+    "enabled": true,
+    "config": { "setupMode": "existing", "homePath": "/path/to/tet-codex" }
+  }
+}
+```
+
+Tet automatically selects a model from the reserved instances on the next new message, including in an existing contact. If none of them is available, enable one and send again. Ordinary conversations and delegated work keep their own providers. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 

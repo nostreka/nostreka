@@ -241,7 +241,7 @@ export function models(config, projectId = null, pools, runtimeMode = config?.se
   const rows = [];
   for (const provider of config.providers) {
     const { instanceId } = provider;
-    if (!provider.enabled || !provider.installed || provider.status !== "ready" ||
+    if (provider.applicationOnly || !provider.enabled || !provider.installed || provider.status !== "ready" ||
         provider.auth.status === "unauthenticated" || !isProviderAvailable(provider) ||
         (provider.supportedRuntimeModes && !provider.supportedRuntimeModes.includes(runtimeMode)) ||
         (projectId === null && provider.supportsRepositoryFree === false) ||

@@ -1058,6 +1058,26 @@ function openTabFor(win, owner, threadId, except) {
   );
 }
 
+function reopenDraft(win, closedId) {
+  const tab = SessionStore.undoCloseById(closedId, false, win);
+  if (!tab?.isConnected || tab.closing) throw new Error("Draft tab unavailable");
+  if (viewFor(tab)) return;
+  // SessionStore returns the tab before our window listeners restore its view.
+  return new Promise((resolve, reject) => {
+    const listeners = new win.AbortController();
+    const done = event => {
+      if (event.type !== "unload" && event.target !== tab) return;
+      listeners.abort();
+      // restore() closes a duplicate itself and focuses the live draft.
+      if (event.type === "TabClose" && !allowClose.has(tab)) reject(new Error("Draft tab closed"));
+      else resolve();
+    };
+    for (const type of ["SSTabRestoring", "SSTabRestored", "TabClose", "unload"]) {
+      win.addEventListener(type, done, { signal: listeners.signal });
+    }
+  });
+}
+
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
 function conversationRows(win, spaceId) {
@@ -1093,7 +1113,7 @@ function conversationRows(win, spaceId) {
       const view = JSON.parse(saved);
       collect(view, () => {
         const owner = ownerOf(view);
-        if (owner && !owner.denied) SessionStore.undoCloseById(closed.closedId, false, win);
+        if (owner && !owner.denied) return reopenDraft(win, closed.closedId);
       });
     } catch { /* Ignore incomplete session data. */ }
   }
@@ -1543,8 +1563,10 @@ function pickSelection(win, pick, browser, quote) {
   const accounts = new Map([...allHosts(), homeHost()].filter(canDraft).map(owner => [owner, owner.account]));
   const available = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account;
   pick(quote, available(primary), async (spaceId, row, beside) => {
-    if (!windows.has(win) || !pageTab.isConnected || browser.browsingContext?.currentWindowGlobal !== current ||
-        catalog?.spaces.some(space => space.id === spaceId && space.archived)) return;
+    const currentPage = () => windows.has(win) && pageTab.isConnected && !pageTab.closing &&
+      pageTab.linkedBrowser === browser && browser.browsingContext?.currentWindowGlobal === current &&
+      !catalog?.spaces.some(space => space.id === spaceId && space.archived);
+    if (!currentPage()) return;
     let tab;
     if (!row) {
       if (defaultHost() !== primary || !available(primary)) return unavailable();
@@ -1558,13 +1580,13 @@ function pickSelection(win, pick, browser, quote) {
       if (!allowed()) return unavailable();
       // Open the draft, including a recently closed tab, never an archived search hit.
       await row.open();
-      if (!windows.has(win) || !allowed()) return unavailable();
+      if (!currentPage() || !allowed()) return unavailable();
       const panel = panels.get(win);
       if (row.tet) {
         if (panelViews.get(panel.browser)?.originRef) mountTet(win, panel.browser, spaceId);
       } else {
         tab = openTabFor(win, owner, ref.threadId);
-        if (!tab) return unavailable();
+        if (!tab || win.gBrowser.selectedTab !== tab) return unavailable();
       }
       const view = tab ? viewFor(tab) : panelViews.get(panel.browser);
       if (ownerOf(view) !== owner || spaceOf(view) !== spaceId || view.sending || view.sealedPending) return unavailable();

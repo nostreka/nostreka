@@ -7,6 +7,8 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
+To build a released version, check out the tag for the component you want. The [0.1a5 browser](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.5) uses `v0.1.0-alpha.5`. [Nostreka AI build 68](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) uses `ai-v0.1.0-alpha.5`. The two tags point to different commits and pin the same Seszat 1.2.8 packages.
+
 ## Browser
 
 On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for the generated source tree, caches, toolchain and object files. Run `./build.sh`. On an Apple silicon Mac, follow [the Mac build instructions](BUILDING-macOS.md) and run `./build-macos.sh`. Each command prints the browser executable path. `./run.sh` starts this browser without agent support.
@@ -34,7 +36,7 @@ Prepare the [Seszat release inputs](#seszat-release-inputs). Install tar, patch,
 ./run.sh --headless /path/to/project
 ```
 
-`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/<platform>/engine`. The default command also builds matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone build omits both commercial SDKs and the Cursor driver. The Claude driver and its usage reader register only with a [locally installed Claude SDK](HOST.md#use-a-local-claude-code-installation).
+`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/<platform>/engine`. The default command also builds matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone host includes the Claude driver and usage reader. They register at startup when the host finds the [locally installed Claude Agent SDK](HOST.md#use-a-local-claude-code-installation). The host package excludes the Claude Code CLI, the Claude and Cursor SDKs and the Cursor driver.
 
 `--package` also writes `nostreka-ai-<platform>.tar.gz` (`linux-x64` or `darwin-arm64`) and a SHA-256 sidecar to `build/archives/`. This single archive holds Seszat, Tet, the web app, the Connect operator and Node. Extract it, enter `nostreka-ai/` and run `./nostreka-ai --help`. None of its commands needs a browser or system Node. See [running the service](HOST.md#run-the-service-without-the-browser).
 

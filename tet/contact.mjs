@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
 import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
 import { expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
+import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { available } from "./catalog.mjs";
 
@@ -192,6 +193,8 @@ export function createContactReader({ home, lib, conversation }) {
           await client.threads.respondToRequest(threadId, response);
         }
         return { answered: true };
+      } catch (error) {
+        answerError(error);
       } finally {
         answering.delete(requestId);
       }

@@ -32,33 +32,49 @@ function removeBinding(file, previous) {
   unlinkSync(file);
 }
 
-export async function grants(saved, client, signal) {
-  const status = await client.status(signal);
-  if (status.status !== "connected") return { pending: [], list: [] };
+export async function grants(saved, client, signal, previous) {
+  const status = await client.status(signal, previous?.version ? { version: previous.version, wait: true } : undefined);
+  if (!status) return null;
+  if (status.status !== "connected") return { version: status.version, pending: [], list: [] };
   const self = status.devices.find(d => d.id === client.id);
   if (!self?.operator || self.approvedBy !== saved.managerId || (saved.accountId && saved.accountId !== status.accountId)) {
     throw Object.assign(new Error(), { status: 403 });
   }
   const pending = status.routes.filter(r => r.host === client.id && r.pending);
   const list = await client.routes(status);
-  if (!status.webSessions) return { pending, list };
+  if (!status.webSessions) return { version: status.version, pending, list };
   // Only a manager-authenticated web grant can back a tab. An operator,
   // native client or tools grant is never enough, even on the same account.
   const serving = list.filter(r => !r.web);
+  const cache = previous?.webCache;
+  if (cache) {
+    const active = new Set(status.webSessions.map(s => s.id));
+    for (const id of cache.keys()) if (id !== "__key__" && !active.has(id)) cache.delete(id);
+  }
   if (status.webSessions.length) {
-    const key = await crypto.subtle.importKey("pkcs8", Buffer.from(saved.credentials.privateKey, "base64url"),
-      { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    let key = cache?.get("__key__");
+    if (!key) {
+      key = await crypto.subtle.importKey("pkcs8", Buffer.from(saved.credentials.privateKey, "base64url"),
+        { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+      cache?.set("__key__", key);
+    }
     for (const { id, source, service, publicKey, device, token, expires } of status.webSessions) {
       if (!list.some(r => r.web && r.side === "host" && r.id === source && r.service === service) ||
           !["host", "tet"].includes(service) || !Number.isSafeInteger(expires) || expires <= Date.now() ||
           expires > Date.now() + 310_000 || createHash("sha256").update(publicKey).digest("base64url") !== device) continue;
       const route = { id, host: client.id, device, service, token, expires, web: true,
         origin: client.origin, stun: status.stun, side: "host" };
-      route.secret = await webSecret(key, publicKey, route);
+      const tag = `${publicKey}:${client.id}:${device}:${service}`;
+      let cached = cache?.get(id);
+      if (!cached || cached.tag !== tag) {
+        cached = { tag, secret: await webSecret(key, publicKey, route) };
+        cache?.set(id, cached);
+      }
+      route.secret = cached.secret;
       serving.push(route);
     }
   }
-  return { pending, list: serving };
+  return { version: status.version, pending, list: serving };
 }
 
 function listen(home, external) {

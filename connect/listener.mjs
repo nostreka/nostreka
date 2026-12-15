@@ -66,6 +66,8 @@ async function main(home, external) {
   const pid = existing ? null : runtime().pid;
   const stop = new AbortController();
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => stop.abort());
+  let lastVersion;
+  const webCache = new Map();
   try {
     while (!stop.signal.aborted && binding(path)?.credentials.publicKey === saved.credentials.publicKey) {
       if (!existing) {
@@ -74,16 +76,21 @@ async function main(home, external) {
       }
       try {
         if (existing && !existing.online()) {
+          lastVersion = undefined;
           update([]);
           await delay(1500, undefined, { signal: stop.signal });
           continue;
         }
-        const { list, pending } = await grants(saved, client, stop.signal);
+        const next = await grants(saved, client, stop.signal, { version: lastVersion, webCache });
+        if (!next) continue;
+        lastVersion = next.version;
         const allowed = saved.hostOnly ? ["host", "tools"] : ["host", "tet"];
-        const serving = list.filter(r => r.side === "host" && allowed.includes(r.service));
+        const serving = next.list.filter(r => r.side === "host" && allowed.includes(r.service));
         update(existing ? await existing.reconcile(serving) : serving);
-        for (const r of pending) await client.retire(r.id);
+        for (const r of next.pending) await client.retire(r.id);
+        if (lastVersion !== undefined) continue;
       } catch (error) {
+        lastVersion = undefined;
         if ([401, 403].includes(error.status)) return;
         // Relay authorization is checked again after each disconnect.
       }

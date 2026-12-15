@@ -42,10 +42,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const controller = new AbortController();
   const { signal } = controller;
   let client, saved, opening, timer, waitForHome;
-  let revision = 0;
+  let revision = 0, seeded = false, navPolledAt = 0;
 
   function disconnect() {
     ++revision;
+    seeded = false;
     clearTimeout(timer);
     clearTimeout(waitForHome);
     waitForHome = opening = null;
@@ -353,7 +354,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     });
   }
 
-  function sync(routes) {
+  function sync(routes, pollNav = false) {
     const granted = routes.filter(r => r.service === "host" || r.service === "tet");
     for (const host of hosts.values()) {
       if (!granted.some(r => r.id === host.route.id && r.grant === host.route.grant)) revoke(host, false);
@@ -362,7 +363,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const host = hosts.get(route.id) ?? { route };
       hosts.set(route.id, host);
       if (!host.channel) connect(host);
-      else if (!selected(host)) void readNavigation(host);
+      else if (pollNav && !selected(host)) void readNavigation(host);
     }
     refresh();
   }
@@ -370,21 +371,32 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function watch() {
     clearTimeout(timer);
     const current = ++revision;
+    let delayMs = hosts.size ? 5000 : 2000;
     try {
-      const status = await client.status(signal);
-      if (signal.aborted || current !== revision) return;
-      const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
+      const status = await client.status(seeded);
       if (signal.aborted || current !== revision) return;
       if (client.expires <= Date.now()) return client.suspend();
-      sync(routes);
+      const now = Date.now();
+      const pollNav = !seeded || !status.unchanged || now - navPolledAt >= 30_000;
+      if (!status.unchanged || !seeded) {
+        const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
+        if (signal.aborted || current !== revision) return;
+        sync(routes, pollNav);
+      } else if (pollNav) {
+        for (const host of hosts.values()) if (host.channel && !selected(host)) void readNavigation(host);
+      }
+      if (pollNav) navPolledAt = now;
+      seeded = true;
       document.documentElement.hidden = document.hidden;
+      if (status.version !== undefined && (status.unchanged || client.expires - Date.now() > 26000)) delayMs = 0;
     } catch (error) {
+      seeded = false;
       if (signal.aborted || current !== revision) return;
       if (error.status === 401 || error.status === 403) return end();
       if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
     }
-    timer = setTimeout(watch, hosts.size ? 5000 : 2000);
+    timer = setTimeout(watch, delayMs);
   }
 
   async function start() {
@@ -406,6 +418,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       // Never reveal a suspended tab until both account and grants are current.
       document.addEventListener("visibilitychange", () => {
         document.documentElement.hidden = true;
+        seeded = false;
         ++revision;
         clearTimeout(timer);
         if (!document.hidden) void watch();

@@ -104,6 +104,7 @@ export class Connect {
   #secret;
   #key;
   #epoch = 0;
+  #routeCache = new Map();
 
   static async restore(credentials) {
     const { origin, publicKey, privateKey, name, access } = credentials;
@@ -193,8 +194,10 @@ export class Connect {
     this.#secret = secret;
   }
 
-  async status(signal) {
-    const result = await this.#request("status", {}, signal);
+  async status(signal, { version, wait } = {}) {
+    const body = version !== undefined ? { version, ...(wait && { wait: true }) } : {};
+    const result = await this.#request("status", body, signal);
+    if (!result) return null;
     if (result.status !== "connected") {
       requireValid(["sign-in", "first", "pending"].includes(result.status));
       return result;
@@ -258,16 +261,25 @@ export class Connect {
   // Only service-scoped capabilities cross the private pipe to the broker.
   async routes(status) {
     const self = status.devices.find(d => d.id === this.id);
+    const active = new Set((status.routes ?? []).map(r => r.id));
+    for (const id of this.#routeCache.keys()) if (!active.has(id)) this.#routeCache.delete(id);
     const result = [];
     for (const route of status.routes ?? []) {
-      const { id, host, device, service, issuer, sender, pending } = route;
+      const { id, host, device, service, issuer, sender, pending, box } = route;
       if (pending || (host !== this.id && device !== this.id)) continue;
       const side = host === this.id ? "host" : "device";
-      requireValid(issuer === await fingerprint(sender) &&
-        (issuer === this.id || issuer === self.approvedBy), 403);
-      const { secret, token, web } = await this.#unwrap(route, `route/${id}/${host}/${device}/${service}/${side}`);
-      requireValid([id, secret, token].every(v => typeof v === "string" && /^[\w-]{43}$/.test(v)), 403);
-      result.push({ id, host, device, service, side, origin: this.origin, stun: status.stun, secret, token, web: !!web });
+      const tag = `${side}:${host}:${device}:${service}:${issuer}:${sender}:${box}`;
+      let entry = this.#routeCache.get(id);
+      if (!entry || entry.tag !== tag) {
+        requireValid(issuer === await fingerprint(sender) &&
+          (issuer === this.id || issuer === self.approvedBy), 403);
+        const { secret, token, web } = await this.#unwrap(route, `route/${id}/${host}/${device}/${service}/${side}`);
+        requireValid([id, secret, token].every(v => typeof v === "string" && /^[\w-]{43}$/.test(v)), 403);
+        entry = { tag, secret, token, web: !!web };
+        this.#routeCache.set(id, entry);
+      }
+      result.push({ id, host, device, service, side, origin: this.origin, stun: status.stun,
+        secret: entry.secret, token: entry.token, web: entry.web });
     }
     return result;
   }

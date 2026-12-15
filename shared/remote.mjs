@@ -127,8 +127,8 @@ export function contactGrant(tet) {
       case "catalog": {
         const result = await call({ threads: [] });
         if (result.status !== 200) return result;
-        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, available, contacts, contact, spaces } = result.data.value;
-        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, available, contacts, contact,
+        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact, spaces } = result.data.value;
+        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact,
           contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
           assignments: [], history: [], files: [], feeds: [] } } };
       }
@@ -156,12 +156,13 @@ export function contactGrant(tet) {
       }
       case "stopTet": return call({ targetRunId: params.targetRunId });
       case "cancelQueuedTet": return call({ targetRunId: params.targetRunId, messageId: params.messageId });
-      case "sendTet": {
+      case "respondTet": case "sendTet": {
         const { text, quote, source, preview, commandId, targetRunId, queue } = params;
         let { files } = params;
         const reply = params.reply && typeof params.reply === "object"
           ? { messageId: params.reply.messageId, text: params.reply.text } : params.reply;
-        if (params.askMemory || params.visibleThreads?.length) return denied;
+        if (params.askMemory || params.visibleThreads?.length || (method === "respondTet" &&
+            (origin || params.decision !== undefined || params.feedback !== undefined))) return denied;
         const selected = origin && await archive(origin);
         if (origin && !selected) return denied;
         if (!tet.request && files?.some(file => file.stream instanceof ReadableStream)) {
@@ -171,6 +172,10 @@ export function contactGrant(tet) {
             encoded.push({ name, mime, base64: (await parts.toArray()).join("") });
           }
           files = encoded;
+        }
+        if (method === "respondTet") {
+          const { targetThreadId, requestId, answers, questionIds, dismiss } = params;
+          return call({ targetThreadId, requestId, answers, files, questionIds, dismiss });
         }
         return call({ text, quote, reply, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
       }
@@ -317,7 +322,7 @@ export function serveRemote(channel, { host, tet }) {
       const { method, spaceId, params } = message.call;
       void request(id, reply, async signal => {
         if (typeof method !== "string" || typeof spaceId !== "string") throw new Error();
-        if (binary && method === "sendTet" && params?.files?.length) {
+        if (binary && (method === "sendTet" || method === "respondTet") && params?.files?.length) {
           params.files = receive(id, params.files, signal);
         }
         const { status, data } = await post({ method, spaceId, params }, signal);
@@ -436,7 +441,7 @@ export async function remote(channel) {
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
     function request(call, signal) {
-      const files = binary && call.method === "sendTet" && call.params?.files;
+      const files = binary && (call.method === "sendTet" || call.method === "respondTet") && call.params?.files;
       if (!files?.length) return exchange({ call }, signal);
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);

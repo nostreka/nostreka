@@ -5,10 +5,10 @@ const text = new TextDecoder("utf-8", { fatal: true });
 const random = () => crypto.getRandomValues(new Uint8Array(32));
 const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const decode = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const directChunk = 12 * 1024;
-// WebSocket relays allow 64 KiB frames. Keep 32 outstanding frames below the 2 MiB relay limit.
-const relayChunk = 32 * 1024;
+// WebSocket relays allow 64 KiB frames. Keep 32 outstanding frames below the 2 MiB relay window.
+const relayChunk = 48 * 1024;
+const ackBatch = 16;
 const maxMessage = 75 * 1024 * 1024;
 
 async function keys(route, local, remote) {
@@ -30,7 +30,28 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
   let encrypt, decrypt, ready = false, closed = false, stream = Promise.resolve(), queue = Promise.resolve();
   let peer, data, attempt, negotiation, retry, forceRelay = false, sequence = 0, incoming = 0;
   let parts = [], size = 0, path = "relay", last = Date.now();
+  let windowWait = null, unacked = 0, ackTimer = null;
   const window = new Map(), buffered = new Map();
+  function wakeWindow() {
+    if (!windowWait) return;
+    const resolve = windowWait;
+    windowWait = null;
+    resolve();
+  }
+  function flushAck() {
+    clearTimeout(ackTimer);
+    ackTimer = null;
+    if (closed || !unacked) return;
+    const n = incoming;
+    unacked = 0;
+    void pack(3, n, new Uint8Array()).then(frame => {
+      if (closed) return;
+      if (data?.readyState === "open") {
+        try { data.send(frame.buffer); return; } catch { dropPeer(); }
+      }
+      socket.send(frame);
+    }).catch(() => close());
+  }
   const channel = {
     onmessage: null, onclose: null,
     get path() { return path; },
@@ -44,9 +65,9 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
       const bytes = utf8.encode(JSON.stringify(value));
       if (bytes.length > maxMessage) return Promise.reject(new Error("Message too large."));
       const sent = queue.then(async () => {
-        const chunk = route.web && path === "relay" ? relayChunk : directChunk;
+        const chunk = path === "relay" ? relayChunk : directChunk;
         for (let i = 0; i < bytes.length; i += chunk) {
-          while (!closed && window.size >= 32) await delay(5);
+          while (!closed && window.size >= 32) await new Promise(resolve => { windowWait = resolve; });
           if (closed || !ready) throw new Error("Disconnected.");
           const n = ++sequence;
           const frame = await pack(i + chunk >= bytes.length ? 2 : 1, n, bytes.subarray(i, i + chunk));
@@ -66,7 +87,10 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     if (closed) return;
     closed = true;
     clearInterval(check);
+    clearTimeout(ackTimer);
+    ackTimer = null;
     window.clear(); buffered.clear(); parts = [];
+    wakeWindow();
     dropPeer();
     socket.close();
     channel.onclose?.();
@@ -104,6 +128,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
       item.direct = false;
       socket.send(item.frame);
     }
+    if (unacked) flushAck();
     if (offerer && Peer && !forceRelay) retry = setTimeout(negotiate, 12_000);
   }
   async function negotiate(offer) {
@@ -172,28 +197,37 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     const type = frame[0], n = new DataView(frame.buffer).getUint32(1);
     if (type === 0 && !direct) return control(JSON.parse(text.decode(frame.subarray(5))));
     if (!ready) throw new Error();
-    if (type === 3 && !direct) {
+    if (type === 3) {
       if (n > sequence) throw new Error();
       for (const i of window.keys()) if (i <= n) window.delete(i);
+      if (window.size < 32) wakeWindow();
       return;
     }
     if ((type !== 1 && type !== 2) || n > incoming + 32) throw new Error();
-    if (n <= incoming) return;
+    if (n <= incoming) {
+      // A dropped direct ACK can trigger a relay replay of an already-delivered frame.
+      if (!direct) { unacked++; flushAck(); }
+      return;
+    }
     buffered.set(n, frame);
+    let completed = false;
     while (buffered.has(incoming + 1)) {
       const part = buffered.get(++incoming);
       buffered.delete(incoming);
+      unacked++;
       parts.push(part.subarray(5));
       size += part.length - 5;
       if (size > maxMessage) throw new Error();
       if (part[0] !== 2) continue;
+      completed = true;
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const piece of parts) { bytes.set(piece, offset); offset += piece.length; }
       parts = []; size = 0;
       channel.onmessage?.(JSON.parse(text.decode(bytes)));
     }
-    socket.send(await pack(3, incoming, new Uint8Array()));
+    if (unacked >= ackBatch || (completed && unacked > 0)) flushAck();
+    else if (unacked > 0 && !ackTimer) ackTimer = setTimeout(flushAck, 10);
   }
   function receive(raw, direct) {
     stream = stream.then(() => accept(raw, direct)).catch(() => close());
@@ -206,7 +240,7 @@ export function connectRoute(route, { Peer = globalThis.RTCPeerConnection, onope
     const now = Date.now();
     if (now - last > 32_000 && (encrypt || socket.readyState !== 1)) return close();
     if (!ready) return;
-    if (now - last > 10_000) void signal({ ping: now });
+    if (offerer && now - last > 15_000) void signal({ ping: now });
     const oldest = window.values().next().value;
     if (oldest?.direct && now - oldest.at > 2000) dropPeer();
   }, 1000);

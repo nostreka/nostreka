@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. The 0.1a4 release includes the Seszat 1.2.5 engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. The 0.1a5 release (build 68) includes the [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -8,7 +8,7 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.4](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.4). Verify the archive against the release checksum before extracting it. The same package works with or without the browser.
+Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 For a background service, extract it, enter `nostreka-ai/` and run:
 
@@ -41,7 +41,7 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 ### Use a local Claude Code installation
 
-The downloadable 0.1a4 host omits the Claude driver. On builds with the optional driver, install the unmodified Claude Code CLI, sign in through Claude Code and make `claude` available to the service. As the account running the host, install the SDK in the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory. For example, from that directory run
+The 0.1a5 host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
 
 ```sh
 npm install --prefix ./claude --ignore-scripts --omit=optional \
@@ -49,7 +49,7 @@ npm install --prefix ./claude --ignore-scripts --omit=optional \
   @modelcontextprotocol/sdk@1.32.2 zod@4.6.7
 ```
 
-The host checks this location on startup. Only install into a private directory you control. Keep the same OS user, CLI and `CLAUDE_CONFIG_DIR` to resume existing conversations. After a normal restart, check the model picker. Enabled Claude models can also run ordinary jobs if the host's routing policy permits them. Tet conversations require an adapter that isolates application tools. Temporary runs use their own configured generator.
+On startup the host registers the Claude driver and usage reader if it finds the SDK under `claude/node_modules/`. Only install into a private directory you control. Keep the same OS user, CLI and `CLAUDE_CONFIG_DIR` to resume existing conversations. After a normal restart, check the model picker. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
 
@@ -66,6 +66,8 @@ In **Pro**, choose a model and its options directly. Expand a group in the work 
 Select a folded message from another agent to read it, or select the thread name to visit the source.
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
+
+On your own local host, open **Instructions and skills** in the desktop conversation menu. Choose a Codex instance for your personal instructions, or open the menu in Tet to edit the current Space. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. When Codex starts a fresh context after a change, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
 
 Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
 
@@ -233,9 +235,11 @@ The home and the host holding the Tet conversation need support for application 
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-Tet requires a clean Codex profile with the official model catalog and instructions. If your usual profile already meets this requirement, keep it. If Codex reports instruction files, the host marks the message as failed and asks for a separate Codex home.
+**Seszat 1.2.8 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
 
-To keep your usual coding profile and its instructions, prepare a separate, signed-in `CODEX_HOME` with Codex before upgrading. In the host's local `userdata/settings.json`, add this entry inside `providerInstances` alongside your existing instances. Use the actual absolute path of the separate profile.
+Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
+
+Create a separate, writable `CODEX_HOME` directory for the instance, or use an existing clean one. Sign in there if your provider requires it. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace both example paths with absolute paths on that host. `binaryPath` points to the executable and `homePath` to the separate profile. Omit `binaryPath` if the service already finds a compatible `codex` on its `PATH`.
 
 ```json
 {
@@ -243,16 +247,20 @@ To keep your usual coding profile and its instructions, prepare a separate, sign
     "driver": "codex",
     "applicationOnly": true,
     "enabled": true,
-    "config": { "setupMode": "existing", "homePath": "/path/to/tet-codex" }
+    "config": {
+      "setupMode": "existing",
+      "binaryPath": "/path/to/codex-0.177.4/bin/codex",
+      "homePath": "/path/to/tet-codex"
+    }
   }
 }
 ```
 
-Tet automatically selects a model from the reserved instances on the next new message, including in an existing contact. If none of them is available, enable one and send again. Ordinary conversations and delegated work keep their own providers. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
+After restart, Tet selects a model from the reserved instances on the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 
-To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For example, merge these fields into the host's `$CODEX_HOME/config.toml` for Codex.
+To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
 
 ```toml
 model_provider = "cliproxyapi"
@@ -338,7 +346,7 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-For the integrated portal, point `CONNECT_AI_DIR` on [Connect](https://github.com/nostreka/connect) at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Keep the existing origin and Clerk issuer. Upgrade Connect first, followed by the operators on work hosts and Tet homes, then the portal bundle and native clients. The portal bundle marker `connect-api=2` is separate from the negotiated transport version.
+For the integrated 0.1a5 portal, point `CONNECT_AI_DIR` on [Connect 0.2.0](https://github.com/nostreka/connect/releases/tag/v0.2.0) at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Keep the existing origin and Clerk issuer. [Upgrade Connect first](https://github.com/nostreka/connect/blob/v0.2.0/README.md#upgrade-from-011), followed by the operators on work hosts and Tet homes, then the portal bundle and native clients. The portal bundle marker `connect-api=2` is separate from the negotiated transport version.
 
 On an upgraded server a service registers on `/v2/control`. An idle operator needs no inbound port or relay per grant. A thread or file request opens an encrypted channel to its original service. Clients can connect directly over WebRTC or use `/v2/relay`. The reverse proxy must pass upgrades on both paths and on `/v1/relay` for older endpoints. A connection using the old wire can coexist with upgraded peers. Keep the 0.1a4 portal with [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) until upgrading the server.
 
@@ -370,7 +378,7 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The browser updates its own conversation client. To update a host with a trusted update key, run the installed `nostreka-ai update TAG` and replace `TAG` with the full GitHub tag of a newer AI release, including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+The browser updates its own conversation client. To upgrade a signed 0.1a4 host to 0.1a5, run `nostreka-ai update ai-v0.1.0-alpha.5` using the installed command. For later releases, use the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
 
 For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Keep the data directory and earlier release in place.
 

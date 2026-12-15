@@ -588,7 +588,9 @@ export async function outgoing(files = [], host, signal) {
   const base = origin(host);
   const attachments = [];
   try {
-    await parallel(uploads, 4, async (input, index) => {
+    // Binary files share an ordered channel. Start each timeout only when its bytes can arrive.
+    const limit = files.some(file => file.stream instanceof ReadableStream) ? 1 : 4;
+    await parallel(uploads, limit, async (input, index) => {
       signal?.throwIfAborted();
       const { attachmentId, relativeUrl } = await host.client.rpc(WS_METHODS.attachmentsCreateUploadUrl, input, signal);
       if (!validId(attachmentId) || !attachmentId.startsWith("pending-") ||

@@ -293,6 +293,24 @@ Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named s
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 
+To try private follow-up in a single Space, enable `allowBackgroundInference`, set `observer` on the chosen integration and add this optional setting to the home configuration.
+
+```json
+{
+  "initiativeTrial": {
+    "spaceId": "personal",
+    "integration": "forecast",
+    "tool": "daily_forecast",
+    "args": { "days": 2 },
+    "heartbeat": false
+  }
+}
+```
+
+The next message to Tet starts the trial. It limits unsolicited checks to that contact and that integration. Tet can search the person's own words there and request the one configured read with fixed arguments. The tool must be in `readTools` and still advertise `readOnlyHint`. Removing the read disables the trial. Each opportunity uses up to two temporary model calls. The home rechecks the evidence before posting.
+
+Leave `heartbeat` off for event-driven checks only. Turn it on and set nonempty `quietHours` to allow a check every two hours outside quiet hours even without a new event. The home skips missed heartbeats and allows up to eight opportunities in any 24 hours across both kinds of check. Ask Tet to pause or resume initiative in this Space. Explicit reminders and work continue independently.
+
 To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms the Tet conversation in that Space before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call`. The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.

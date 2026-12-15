@@ -46,6 +46,37 @@ const verdict = z.strictObject({
   updates: z.array(z.strictObject({ finding: z.int().positive(), message: text })).max(20),
 });
 
+const inquiry = z.strictObject({
+  question: z.string().max(800), historyQuery: z.string().max(120), checkSource: z.boolean(),
+});
+const suggestion = z.strictObject({
+  message: z.string().max(2000), evidence: z.array(z.int().positive()).max(8),
+});
+
+// Neither inference receives tools. The home owns the one read, its fixed
+// arguments and the scope of the historical search.
+export async function investigate(home, context, records, read, signal) {
+  const plan = await temporary(home, `You are Tet. This is a private opportunity to help, not a user request.
+Consider an overlooked connection, something worth checking or a new possibility. You may search
+the current conversation with one short phrase and request one preconfigured read. No actions.
+Return a focused question, or an empty question to stop. Use an empty query to skip history.`,
+  { ...context, observations: records.map(item => item.data) }, inquiry, signal);
+  if (!plan.question.trim()) return;
+  const extra = await read(plan);
+  const sources = [...records, ...extra];
+  if (!sources.length) return;
+  const { message, evidence } = await temporary(home, `You are Tet. Decide whether this is useful enough
+to tell the person now. Check the original evidence, later corrections and previous suggestions.
+Name one concrete thing they could do and why. Distinguish your idea from a fact. Use the person's
+language. Never infer permission, invent a task or add links. If uncertain, already addressed or
+not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.`,
+  { ...context, question: plan.question,
+    evidence: sources.map(({ data }, i) => ({ number: i + 1, data })) }, suggestion, signal);
+  if (!message.trim() || !evidence.length || evidence.some(id => !sources[id - 1]) ||
+      /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
+  return { message: message.trim(), sources: [...new Set(evidence)].map(id => sources[id - 1]), plan, extra };
+}
+
 // Separate, tool-free calls. The researcher cannot address the person or
 // alter a commitment. The home keeps the mapping to real evidence.
 export async function review(home, context, records, signal) {

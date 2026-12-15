@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { fail, granted } from "../shared/seszat.mjs";
-import { review, reviewWork } from "./observer.mjs";
+import { investigate, review, reviewWork } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
 const minute = 60_000;
 const iso = when => new Date(when).toISOString();
 const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
-const checkable = row => row.kind !== "conversation" && row.kind !== "source";
+const checkable = row => !["conversation", "source", "heartbeat"].includes(row.kind);
+const period = 120 * minute;
 
 function jobLink(data, target) {
   const { environmentId, threadId } = data.work.ref;
@@ -34,11 +35,16 @@ function statusMessage(data, result) {
 }
 
 export function createMatters(db, {
-  home, quietHours, allowBackgroundInference, integrations, updateWake, changed,
+  home, quietHours, allowBackgroundInference, integrations, updateWake, changed, trial, lookup,
   recent, settings, jobResult, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
 }) {
   const sql = db.createTagStore();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
+  const selected = trial && sourceFor(trial.spaceId, trial.integration);
+  // Removing the authorized read disables this trial without taking the home
+  // or its explicit commitments offline.
+  const scope = selected?.observer && selected.readTools.includes(trial.tool)
+    ? hash([trial, selected.revision]) : undefined;
   db.exec(`CREATE TABLE IF NOT EXISTS tet_matters (
     id TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, origin TEXT, data TEXT, status TEXT,
     nextCheck INTEGER, revision INTEGER DEFAULT 0, checkpoint TEXT, risk TEXT
@@ -46,7 +52,8 @@ export function createMatters(db, {
   CREATE INDEX IF NOT EXISTS tet_space_due ON tet_matters(spaceId,status,nextCheck);
   CREATE INDEX IF NOT EXISTS tet_due ON tet_matters(status,nextCheck);
   CREATE TABLE IF NOT EXISTS tet_delivered (id TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS tet_paused (spaceId TEXT PRIMARY KEY)`);
+  CREATE TABLE IF NOT EXISTS tet_paused (spaceId TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY)`);
   const get = id => sql.get`SELECT * FROM tet_matters WHERE id=${id}`;
   function current(row) {
     return get(row.id)?.revision === row.revision;
@@ -256,8 +263,18 @@ export function createMatters(db, {
 
   // An owner message replaces the previous quiet-period check. Imported
   // messages and merely opening a conversation never reach this entry point.
-  const initiative = s => allowBackgroundInference === true &&
+  const enabled = s => allowBackgroundInference === true && (!trial || (!!scope && trial.spaceId === s));
+  const initiative = s => enabled(s) &&
     !sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
+
+  // Charge before inference, even if a provider fails or the home restarts.
+  function reserve() {
+    const at = now();
+    sql.run`DELETE FROM tet_opportunities WHERE started<=${at - 24 * 60 * minute}`;
+    return sql.run`INSERT INTO tet_opportunities SELECT ${at}
+      WHERE (SELECT count(*) FROM tet_opportunities) < 8
+        AND NOT EXISTS (SELECT 1 FROM tet_opportunities WHERE started > ${at - 10 * minute})`.changes > 0;
+  }
   function atomic(action) {
     db.exec("SAVEPOINT matter_write");
     try {
@@ -270,15 +287,23 @@ export function createMatters(db, {
   }
 
   function observe(s, origin) {
-    const id = hash(["conversation", s]);
-    put(id, "conversation", s, origin, {}, now());
+    // A private check belongs to the contact. No old message acts as a command.
+    if (trial) origin = { source: origin.source, environmentId: origin.environmentId, threadId: origin.threadId };
+    const id = hash(trial ? ["conversation", s, scope] : ["conversation", s]);
+    put(id, "conversation", s, origin, { scope }, now());
     sql.run`UPDATE tet_matters SET origin=${JSON.stringify(origin)},nextCheck=${now() + 10 * minute},
       status='active',risk=NULL,revision=revision+1 WHERE id=${id}`;
-    for (const source of integrations.list(s).filter(entry => entry.observer)) {
-      const sourceId = hash(["source", s, source.id]);
-      put(sourceId, "source", s, origin, { integration: source.id }, now());
+    for (const source of integrations.list(s).filter(entry => entry.observer && (!trial || entry.id === trial.integration))) {
+      const sourceId = hash(trial ? ["source", s, source.id, scope] : ["source", s, source.id]);
+      put(sourceId, "source", s, origin, { integration: source.id, scope }, now());
       sql.run`UPDATE tet_matters SET origin=${JSON.stringify(origin)},status='active',revision=revision+1
         WHERE id=${sourceId}`;
+    }
+    if (trial?.heartbeat === true && quietHours && quietHours.start !== quietHours.end) {
+      const beat = hash(["heartbeat", s, scope]);
+      put(beat, "heartbeat", s, origin, { scope }, now() + period);
+      sql.run`UPDATE tet_matters SET origin=${JSON.stringify(origin)},status='active',revision=revision+1
+        WHERE id=${beat}`;
     }
   }
 
@@ -293,9 +318,9 @@ export function createMatters(db, {
       if (action === "pause") {
         sql.run`INSERT OR IGNORE INTO tet_paused VALUES (${s})`;
         sql.run`UPDATE tet_matters SET status='paused',revision=revision+1
-          WHERE spaceId=${s} AND kind IN ('source','conversation')`;
+          WHERE spaceId=${s} AND kind IN ('source','conversation','heartbeat')`;
       } else {
-        if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
+        if (!enabled(s)) fail(403, "Background inference is disabled here.");
         sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`;
         sql.run`UPDATE tet_matters SET status='active',checkpoint='null',nextCheck=${now()},revision=revision+1
           WHERE spaceId=${s} AND kind='source'`;
@@ -321,6 +346,15 @@ export function createMatters(db, {
     const data = JSON.parse(row.data);
     const origin = JSON.parse(row.origin);
     const previous = JSON.parse(row.checkpoint);
+    const optional = !checkable(row);
+    if (optional && (!initiative(s) || data.scope !== scope)) return advance(row, "closed");
+    const heartbeat = kind === "heartbeat";
+    if (heartbeat && (!trial?.heartbeat || !quietHours || quietHours.start === quietHours.end)) {
+      return advance(row, "closed");
+    }
+    if (heartbeat && (now() - row.nextCheck > 10 * minute || isQuietTime(quietHours, now()))) {
+      return advance(row, "active", period);
+    }
     const expired = () => data.until && Date.parse(data.until) <= now();
     if (expired()) return advance(row, "expired");
     const active = () => !signal.aborted && current(row) && home.ready && granted(home) && !expired() &&
@@ -413,14 +447,14 @@ export function createMatters(db, {
     const source = sourceFor(s, data.integration);
     if (kind === "monitor" && (!source || data.revision !== source.revision)) return advance(row, "paused", 0, previous, unknown);
     if (kind === "source" && !source?.observer) return advance(row, "closed");
-    const history = await recent(s);
-    if (history.busy) return;
+    const history = await recent(s, trial && optional);
+    if (history.busy) return heartbeat ? advance(row, "active", period) : undefined;
     let records, checkpoint, delay;
     if (kind === "source") {
       const result = await integrations.changes(s, data.integration, previous, signal);
       records = result.records.map(record => ({ ...record, sourceId: data.integration }));
       checkpoint = result.checkpoint;
-      delay = checkpoint.cursor ? minute : 120 * minute;
+      delay = checkpoint.cursor ? minute : period;
     } else if (kind === "monitor") {
       const value = await integrations.read(s, data.integration, data.tool, data.args, signal);
       if (value == null) throw new Error("Missing observation.");
@@ -430,8 +464,11 @@ export function createMatters(db, {
         [{ sourceId: data.integration, id: row.id, version: checkpoint, data: value }];
     } else {
       const last = history.messages.findLast(entry => entry.role === "user");
-      if (last?.id !== origin.messageId) return advance(row, "closed");
-      if (now() - history.lastAt < 10 * minute) return advance(row, "active", 10 * minute - (now() - history.lastAt));
+      if (!trial && last?.id !== origin.messageId) return advance(row, "closed");
+      if (heartbeat) delay = period;
+      if (now() - history.lastAt < 10 * minute) {
+        return advance(row, "active", heartbeat ? period : 10 * minute - (now() - history.lastAt));
+      }
       records = history.messages.map(item => ({ sourceId: origin.threadId, id: item.id, version: hash(item.text), data: item }));
     }
     const observed = now();
@@ -440,6 +477,44 @@ export function createMatters(db, {
     const usable = records.filter(record => record.available !== false && record.data != null);
     const risk = usable.length < records.length ? unknown : null;
     records = usable;
+    if (trial && optional) {
+      const finish = () => advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
+      if ((!records.length && !heartbeat) || !await valid() || !reserve()) return finish();
+      const unchanged = async () => {
+        if (!await valid() || isQuietTime(quietHours, now()) || now() - observed > 2 * minute) return false;
+        const latest = await recent(s, true);
+        return !latest.busy && hash(latest.messages) === hash(history.messages) && active();
+      };
+      const read = async ({ historyQuery, checkSource }) => {
+        if (!await unchanged()) throw new Error("Conversation changed.");
+        const extra = historyQuery.trim() ? await lookup(s, origin, historyQuery.trim(), signal) : [];
+        if (checkSource && active()) {
+          const value = await integrations.read(s, trial.integration, trial.tool, trial.args, signal);
+          if (value == null) throw new Error("Missing observation.");
+          extra.push({ sourceId: trial.integration, id: trial.tool, version: hash(value), data: value });
+        }
+        if (!await unchanged()) throw new Error("Conversation changed.");
+        return extra;
+      };
+      const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
+        conversation: history.messages, availableRead: trial.tool }, records, read, signal);
+      if (update) {
+        const verify = async () => {
+          if (hash(await read(update.plan)) !== hash(update.extra)) return false;
+          if (kind === "source") {
+            const fresh = await integrations.changes(s, data.integration, previous, signal);
+            if (hash(fresh.records.map(record => ({ ...record, sourceId: data.integration }))) !== hash(records)) return false;
+          }
+          return unchanged();
+        };
+        const id = hash([s, sourceVersions(update.sources)]);
+        const link = update.sources.find(record => record.sourceId === origin.threadId);
+        const message = link ? update.message + "\n\n[↩](t3-thread://v2/" + origin.environmentId + "/" +
+          origin.threadId + "#" + link.id + ")" : update.message;
+        await post(id, message, verify);
+      }
+      return finish();
+    }
     if (records.length && await valid()) {
       const updates = await review(home, { ...settings(s), now: iso(now()), matter: data.title,
         open: list(s).slice(0, 25).map(({ title, kind, status, at, until }) => ({ title: title.slice(0, 300), kind, status, at, until })),
@@ -460,14 +535,19 @@ export function createMatters(db, {
 
   async function check(signal) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
-      ORDER BY kind='reminder' DESC,nextCheck`;
+      ORDER BY kind='reminder' DESC,kind IN ('source','conversation','heartbeat'),kind='heartbeat',nextCheck`;
     let mutated = false;
     for (const row of rows) {
       if (signal.aborted) break;
       try {
-        if (await checkOne(row, signal)) mutated = true;
+        const checkSignal = trial && !checkable(row) ? AbortSignal.any([signal, AbortSignal.timeout(minute)]) : signal;
+        if (await checkOne(row, checkSignal)) mutated = true;
       } catch {
         if (signal.aborted) break;
+        if (row.kind === "heartbeat") {
+          if (advance(row, "active", period)) mutated = true;
+          continue;
+        }
         // Never consume an unverified change. Retry with the last good cursor.
         if (advance(row, "active", 5 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
       }

@@ -244,7 +244,8 @@ export function createFollowUps(db, {
         restoredGeneration = state.generation;
         notify();
       }
-      for (const task of [...registered.values()]) {
+      // Process due release signals before any optional inference on the shared wake.
+      for (const task of [...registered.values()].sort((a, b) => (a.id === wakeId) - (b.id === wakeId))) {
         if (sessionSignal.aborted || !generationReady(await client.getState())) return;
         const wake = task.id === wakeId;
         if (task.threadMode !== 'signal' || task.prompt !== (wake ? wakePrompt : prompt) ||

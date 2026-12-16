@@ -17,7 +17,9 @@
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
 - [Browser · v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) includes [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- [Nostreka AI · ai-v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.6) includes [Seszat 1.2.9](https://github.com/nostreka/seszat/releases/tag/v1.2.9), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+
+**Browser 0.1a6** installs [AI 0.1a5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). Keep this pair while your portal runs Connect 0.2.1. Fleet requires [Connect 0.2.2](https://github.com/nostreka/connect/releases/tag/v0.2.2) with AI 0.1a6 and either its web client or the upcoming browser 0.1a7. [Plan the upgrade](connect/OWNER.md#upgrade-from-01a5) before switching.
 
 For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
 
@@ -31,15 +33,18 @@ Install standalone browser downloads in a writable location. If your older build
 
 ## Using Nostreka
 
-- Use **Tools → Import browser data** to preview a Zen profile and choose its sidebar, bookmarks or history. The sidebar includes folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
-- Open **Fleet** at the bottom of the sidebar or choose **Tools → Fleet…** to [install a local host](HOST.md#install-nostreka-ai), [pair a personal host directly](HOST.md#pair-a-personal-host-directly) or sync browsers with an optional [Connect server](connect/README.md).
+These instructions cover the 0.1a7 source tree. For browser 0.1a6, see the [0.1a6 guide](https://github.com/nostreka/nostreka/blob/78e10030e9a4e80878947a6a77c8cce4d6e0505c/README.md#using-nostreka).
+
+- To find developer tools, open **☰ → Tools** beside the address bar. You can also press <kbd>Ctrl</kbd> + <kbd>L</kbd> or <kbd>⌘</kbd> + <kbd>L</kbd>, type `tools` and select **Tools**.
+- Use **☰ → Import browser data…** to preview a Zen profile and choose its sidebar, bookmarks or history. The sidebar includes folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
+- Open **Fleet** at the bottom of the sidebar or choose **☰ → Fleet** to [install a local host](HOST.md#install-nostreka-ai), [pair a personal host directly](HOST.md#pair-a-personal-host-directly) or sync browsers with an optional [Connect server](connect/README.md).
 - On a machine without a browser, extract the trusted AI archive and run `./nostreka-ai setup` inside it. Choose what to run and optionally pair from another device. [Existing host requirements](HOST.md#keep-an-existing-installation) apply before switching.
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
 - Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
 - Select text on a page and choose **Ask about selection** to add it to a new or existing thread, or to Tet. You can keep the page beside the conversation and include its link when you send.
 - Select text in a message and choose **Reply with quote**. Preview attached images in the draft. While a message is [queued](HOST.md#start-a-conversation), you can withdraw it or bring it back to edit.
 - Switch between **Chat** and **Pro** in the same thread without changing the model. **Pro** includes the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
-- With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home this browser tab can use. The 0.1a5 release predates Fleet.
+- With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home this browser tab can use.
 - Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
 - Ask a local agent to use the browser. For an agent on a connected host, right-click its running conversation and choose **Allow agent tabs…**. [Take over a tab or pause all agent tabs to sign in](HOST.md#browse-with-an-agent).

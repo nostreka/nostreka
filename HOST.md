@@ -6,9 +6,11 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 ## Install Nostreka AI
 
+The installer in browser 0.1a6 accepts [AI 0.1a5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). The instructions below cover AI 0.1a6 and the upcoming browser 0.1a7. For Fleet, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
+
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
+Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.6). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 For a background service, extract it, enter `nostreka-ai/` and run:
 
@@ -41,7 +43,7 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 ### Use a local Claude Code installation
 
-The 0.1a5 host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
+The 0.1a6 host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
 
 ```sh
 npm install --prefix ./claude --ignore-scripts --omit=optional \
@@ -55,7 +57,7 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ## Start a conversation
 
-Open **Fleet → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside the address bar. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
@@ -67,9 +69,9 @@ Select a folded message from another agent to read it, or select the thread name
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
-With a local Tet home, open **Instructions and skills** in an existing private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
+With a local Tet home, open **Instructions and skills** beside the model picker in a private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
 
-Tet keeps instructions and skills separately in each Space. Open the conversation menu in Tet to edit the current Space. Remote editing requires a separate grant. On the web, choose **Allow editing Tet’s instructions…** and enter your passphrase again. This grant ends with the tab’s existing access to Tet. Choose **End editing access** to keep talking to Tet without the editor.
+Tet keeps instructions and skills separately in each Space. Select **Instructions and skills** below Tet’s status to edit the current Space. Remote editing requires a separate grant. On the web, choose **Enable instruction editing…** below Tet’s status and enter your Fleet passphrase again. This grant ends with the tab’s existing access to Tet. Choose **End editing in this tab…** and confirm to keep talking to Tet without the editor.
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
@@ -95,7 +97,7 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together.
+Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to answer a question over the current page. Approvals open in the thread. After you answer, the thread returns to its previous position. A dot marks an unread result.
 
 Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
 
@@ -115,9 +117,9 @@ Your choice applies to that conversation. New drafts use the default project con
 
 A file link opens the copy attached to that reply when available. **Ask for file** adds a request to your draft if the copy is missing. You can edit the request before sending. Your text and attachments stay in place.
 
-Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file without a link, go to **Pro → Subagents and workspace → Locations** and enter its path. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
+Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
 
-In the same panel, open **Changes**. **Last response** and **Whole thread** show edits recorded by tools. Choose **Git** to see changes made by scripts as well. If there are no recorded edits, **Changes** opens Git directly. **Working tree** includes everyone’s changes since the last commit. Select a recorded commit range to compare revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
+Select **Changes this turn** under a reply to review its edits. Return to **Thread** to continue in the same mode. In **Pro**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 
 The host checks who controls the conversation and the permissions of its Codex or Claude Code agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. A policy the reader cannot enforce can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.
 
@@ -373,7 +375,7 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-The Fleet client requires the matching [Connect server](https://github.com/nostreka/connect) and an extracted Nostreka AI package with `connect-api=4` in `CONNECT_AI_DIR`. Keep the origin and issuer stable. Follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5) before serving existing accounts. Historically, the 0.1a4 portal was required with Connect 0.1.1 and the 0.1a5 portal used API 2 with Connect 0.2.0. Neither provides Fleet authorization.
+The Fleet client requires the matching [Connect 0.2.2 server](https://github.com/nostreka/connect/releases/tag/v0.2.2) and an extracted Nostreka AI package with `connect-api=4` in `CONNECT_AI_DIR`. Keep the origin and issuer stable. Follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5) before serving existing accounts. On Connect 0.2.1, keep the 0.1a5 web client until the coordinated upgrade.
 
 Operators register on `/v2/control`. An idle operator needs no inbound port. Preserve WebSocket upgrades for control and `/v2/relay`, the complete binary `/v2/` API and unrelated proxy routes. Clients try WebRTC and can use an encrypted relay.
 
@@ -399,7 +401,7 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The browser updates its own conversation client. To upgrade a signed 0.1a4 host to 0.1a5, run `nostreka-ai update ai-v0.1.0-alpha.5` using the installed command. For later releases, use the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+The browser updates its own conversation client. For a signed 0.1a5 host on Connect, follow the [coordinated Fleet upgrade](connect/OWNER.md#upgrade-from-01a5). To stage 0.1a6, run `nostreka-ai update ai-v0.1.0-alpha.6` using the installed command. For later releases, use the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
 
 For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Keep the data directory and earlier release in place.
 

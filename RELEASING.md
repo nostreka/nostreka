@@ -58,10 +58,18 @@ Publish the GitHub prerelease and verify live downloads:
 .github/scripts/publish-browser-release.sh release v0.1.0-alpha.4 build/archives
 ```
 
-Verify the real GitHub redirect with Gecko on an isolated test channel, then
-commit both `update.xml` files together to `browser-updates` with explicit Git
-identity environment variables (so local personal emails are not committed) and
-commit signing configured:
+Verify the real GitHub redirect with Gecko on an isolated test channel. Run
+`promote` as a regular user with Docker for Linux amd64, GnuPG (`gpg` and
+`gpgv`), the [Arch signing key](arch/README.md#add-the-repository) available
+locally for signing, and Git commit signing configured. Set explicit Git
+identity variables to keep personal email addresses out of the commits.
+
+Promotion packages the verified Linux archive in a network-isolated Arch
+container. The host signs the package and databases, verifies their public
+downloads on the fixed `arch-x86_64` release, then publishes both `update.xml`
+files together to `browser-updates`. Use a new browser version for every
+release. To resume an interrupted promotion, rerun it with the same inputs.
+Existing versioned packages must match byte for byte.
 
 ```bash
 GIT_AUTHOR_NAME="<name>" \
@@ -70,6 +78,10 @@ GIT_COMMITTER_NAME="<name>" \
 GIT_COMMITTER_EMAIL="<github-noreply-email>" \
 .github/scripts/publish-browser-release.sh promote v0.1.0-alpha.4 build/archives
 ```
+
+In an isolated Arch installation, [add the repository](arch/README.md) and
+confirm that `pacman -Syu` upgrades the previous package. Restart the browser
+as a regular user and check the version and profile in `about:support`.
 
 ## 4. Update the download page
 

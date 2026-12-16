@@ -23,9 +23,9 @@ For coding agents, you can [use your local Claude Code installation](HOST.md#use
 
 Each release includes a [matching source archive](BUILDING.md#distribution) and `SHA256SUMS`. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
 
-Install the browser in a writable location. If your older build has no updater, quit Nostreka and replace the whole installation once at the same path. Keep your profile.
+On Arch Linux x86_64, [install `nostreka-bin` from the signed pacman repository](arch/README.md) to receive browser updates with system upgrades.
 
-The official browser checks for [signed updates](updates/README.md) and applies downloaded updates on the next normal restart. Local builds keep the updater disabled by default. [Nostreka AI updates separately](HOST.md#storage-and-updates) and can keep running while the browser restarts.
+Install standalone browser downloads in a writable location. If your older build has no updater, quit Nostreka and replace the whole installation once at the same path. Keep your profile. The standalone browser applies [signed updates](updates/README.md) on the next normal restart. Local builds keep the updater disabled by default. [Nostreka AI updates separately](HOST.md#storage-and-updates) and can keep running while the browser restarts.
 
 ## Using Nostreka
 

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MPL-2.0
+pkgname=nostreka-bin
+pkgver=$BROWSER_VERSION
+pkgrel=1
+pkgdesc='Nostreka browser with the conversation client'
+arch=(x86_64)
+url='https://nostreka.com'
+license=(MPL-2.0)
+depends=(alsa-lib dbus gtk3 libpulse libxt nss)
+optdepends=('ffmpeg: additional media codecs' 'ttf-dejavu: default fonts')
+provides=("nostreka=$pkgver")
+conflicts=(nostreka)
+options=(!strip !debug !purge)
+source=("nostreka-$pkgver-linux-x64.tar.gz")
+sha256sums=("$BROWSER_SHA256")
+
+package() {
+  grep -Fxq "Version=$pkgver" nostreka/application.ini
+  grep -Fxq "SourceStamp=$BROWSER_COMMIT" nostreka/application.ini
+  install -d "$pkgdir"/{opt,usr/bin,usr/share/applications}
+  cp -a nostreka "$pkgdir/opt/"
+  chmod -R u=rwX,go=rX "$pkgdir/opt/nostreka"
+  ln -s /opt/nostreka/nostreka "$pkgdir/usr/bin/nostreka"
+  install -Dm644 "$startdir/nostreka.desktop" "$pkgdir/usr/share/applications/nostreka.desktop"
+  install -Dm644 "$startdir/policies.json" "$pkgdir/opt/nostreka/distribution/policies.json"
+  for size in 16 32 48 64 128; do
+    install -Dm644 "nostreka/browser/chrome/icons/default/default$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/nostreka.png"
+  done
+}

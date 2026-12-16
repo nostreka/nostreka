@@ -55,12 +55,11 @@ export function existingSessions(db, saved) {
             current && !(current.expires <= Date.now())) continue;
         await release(row.route);
       }
-      return routes;
     },
-    async acquire(route) {
+    async acquire(route, currentGrant) {
       if (sessions.get(route.id)?.expires <= Date.now() || (!sessions.has(route.id) &&
           db.prepare("SELECT 1 FROM sessions WHERE route=?").get(route.id))) await release(route.id);
-      if (!allowed(route)) throw new Error("Grant unavailable.");
+      if (!currentGrant() || !allowed(route)) throw new Error("Grant unavailable.");
       let current = sessions.get(route.id);
       if (!current) {
         const tag = randomBytes(16).toString("hex");
@@ -73,7 +72,7 @@ export function existingSessions(db, saved) {
         throw error;
       });
       current.expires = Date.parse(host.person?.expiresAt ?? host.expiresAt);
-      if (!allowed(route) || current !== sessions.get(route.id) || !(current.expires > Date.now())) {
+      if (!currentGrant() || !allowed(route) || current !== sessions.get(route.id) || !(current.expires > Date.now())) {
         throw new Error("Session ended.");
       }
       return host;

@@ -54,7 +54,7 @@ window.addEventListener(
         const pages = plan.history?.length ?? 0;
         get("layout").textContent = sidebar
           ? [
-              sidebar.spaces === 1 ? "1 Space" : sidebar.spaces + " Spaces",
+              ...(sidebar.spaces > 1 ? [sidebar.spaces + " tab sets"] : []),
               sidebar.favorites === 1 ? "1 Essential" : sidebar.favorites + " Essentials",
               sidebar.pinned + " pinned",
               sidebar.ordinary === 1 ? "1 tab" : sidebar.ordinary + " tabs",

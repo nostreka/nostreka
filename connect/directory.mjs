@@ -1,16 +1,83 @@
 // SPDX-License-Identifier: MPL-2.0
-import { attachControl } from "../shared/control.mjs";
-import { grants, pinBinding } from "./pair.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { attachControl } from "../shared/control.mjs";
+import { binding, checkOperator, requireBinding } from "./pair.mjs";
 
-// The local process monitor still checks its PID and binding. A registered
-// operator refreshes remote state only after a directory change or disconnect.
-export function operator(saved, client, update, { file, services, select, reconcile, retire, observe, signal }) {
+// A directory can withdraw authority, never restore it. Record withdrawals
+// before acknowledging retire or opening a channel, including after a crash.
+function history(file, operator) {
+  const db = new DatabaseSync(file + ".fleet.sqlite", { timeout: 1000 });
+  db.exec("CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, operator TEXT, retired INTEGER);" +
+    "CREATE TABLE IF NOT EXISTS blocked (id TEXT PRIMARY KEY)");
+  const block = db.prepare("INSERT OR IGNORE INTO blocked VALUES (?)");
+  const blocked = db.prepare("SELECT 1 FROM blocked WHERE id=?");
+  const active = db.prepare("SELECT id FROM routes WHERE operator=? AND retired=0");
+  const remember = db.prepare("INSERT OR IGNORE INTO routes VALUES (?,?,0)");
+  const retire = db.prepare("INSERT OR REPLACE INTO routes VALUES (?,?,1)");
+  const retired = db.prepare("SELECT 1 FROM routes WHERE id=? AND retired=1");
+  return {
+    close: () => db.close(),
+    block: id => block.run(id),
+    revoke: id => retire.run(id, operator),
+    observe({ devices, routes = [] }, managerId) {
+      const live = new Set();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const device of devices) if (device.blocked) block.run(device.id);
+        for (const route of routes) {
+          if (!route || (route.host !== operator && route.device !== operator)) continue;
+          if (typeof route.id !== "string" || !/^[\w-]{43}$/.test(route.id)) continue;
+          if (route.pending || typeof route.host !== "string" || typeof route.device !== "string" ||
+              blocked.get(route.host) || blocked.get(route.device)) retire.run(route.id, operator);
+          else live.add(route.id);
+        }
+        for (const { id } of active.all(operator)) if (!live.has(id)) retire.run(id, operator);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      if (blocked.get(operator) || blocked.get(managerId)) {
+        throw Object.assign(new Error("Blocked operator or owner."), { status: 403 });
+      }
+      return live;
+    },
+    allow(route) {
+      if (retired.get(route.id) || blocked.get(route.host) || blocked.get(route.device)) return false;
+      // A new edit envelope cannot revive a contact this operator already retired.
+      if (route.tetRouteId && retired.get(route.tetRouteId)) return false;
+      if (route.expires !== undefined && (!Number.isSafeInteger(route.expires) || route.expires <= Date.now())) {
+        retire.run(route.id, operator);
+        return false;
+      }
+      remember.run(route.id, operator);
+      return true;
+    },
+  };
+}
+
+export function operator(saved, client, update, { file, services, select, reconcile, observe, signal }) {
+  requireBinding(saved);
+  const local = history(file, client.id);
+  const expected = JSON.stringify(saved);
   const lifetime = new AbortController();
   const stopped = AbortSignal.any([lifetime.signal, signal]);
-  let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500, legacy = false;
+  let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500;
   const watchers = new Map();
-  let generation = 0;
+  let generation = 0, requested = [], allowed = [], checked = 0, mono = 0;
+  // Bound directory freshness by the same 15s as a control lease. Check on
+  // every frame, since JavaScript timers can run after queued I/O on wake.
+  function authorized() {
+    const age = Date.now() - checked;
+    return !stopped.aborted && version != null && control?.active && control.version === version &&
+      age >= 0 && age < 15000 && performance.now() - mono < 15000;
+  }
+  function checkBinding() {
+    if (JSON.stringify(binding(file)) !== expected) {
+      throw Object.assign(new Error("Binding changed."), { status: 403 });
+    }
+  }
   function watch(requested) {
     if (!observe) return;
     for (const [service, controller] of watchers) if (!requested.includes(service)) {
@@ -27,7 +94,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (timer || signal.aborted) return;
         timer = setTimeout(() => {
           timer = null;
-          if (!signal.aborted) control?.hint(service);
+          if (!signal.aborted && authorized()) control.hint(service);
         }, 300);
       };
       void (async () => {
@@ -39,79 +106,115 @@ export function operator(saved, client, update, { file, services, select, reconc
       })();
     }
   }
-  function reset() {
-    generation++;
+  function invalidate() {
+    dirty = true;
     version = null;
-    control?.close();
-    control = null;
+    allowed = [];
     update([]);
     watch([]);
-    dirty = true;
+  }
+  function reset() {
+    generation++;
+    const old = control;
+    control = null;
+    requested = [];
+    invalidate();
+    old?.close();
   }
   function changed(source) {
     if (source !== control || stopped.aborted) return;
-    dirty = true;
+    invalidate();
     queueMicrotask(() => { void tick().catch(() => {}); });
   }
+  function revoked(id) {
+    try { local.revoke(id); }
+    catch (error) { terminal = error; reset(); return; }
+    changed(control);
+  }
   async function incoming(id, offer, source) {
-    if (stopped.aborted || source !== control) return;
-    if (source.version !== version) dirty = true;
-    if (dirty || task) await tick();
-    if (stopped.aborted || source !== control || dirty) return;
+    if (stopped.aborted || source !== control || !offer) return;
+    await tick();
+    if (source !== control || dirty || !authorized()) return;
     return update.incoming(id, offer, source);
+  }
+  function watchAllowed() {
+    watch(requested.filter(service => service !== "tools" && allowed.some(r => r.side === "host" && r.service === service &&
+      (r.expires === undefined || r.expires > Date.now()))));
   }
   async function refresh() {
     const attempt = generation;
     const current = () => attempt === generation && !stopped.aborted;
     while (dirty && current()) {
       dirty = false;
-      const snapshot = await grants(saved, client, stopped);
+      const start = Date.now(), started = performance.now();
+      const status = await client.status(stopped).catch(error => {
+        if (error.status === 401 && current()) local.block(client.id);
+        throw error;
+      });
       if (!current()) return;
-      if (!snapshot.status) {
+      if (status.status !== "connected") {
+        local.observe({ devices: [], routes: [] }, saved.managerId);
         reset();
         retryAt = Date.now() + 2000;
         return;
       }
-      const { list, status, self, pending } = snapshot;
-      pinBinding(file, saved, client);
-      let wanted = list.filter(select);
-      update.prune(wanted);
-      if (reconcile) wanted = await reconcile(wanted);
+      const live = local.observe(status, saved.managerId);
+      checkOperator(saved, client, status);
+      // A slow or malformed unrelated envelope cannot delay a withdrawal.
+      update.prune(allowed.filter(r => live.has(r.id)));
+      const list = await client.routes(status, saved.managerId);
       if (!current()) return;
-      if (retire) for (const route of pending) {
+      const wanted = list.filter(select).filter(route => {
+        if (!["control", "offline"].includes(route.mode)) throw new Error("Unsupported route.");
+        return local.allow(route);
+      });
+      if (reconcile) await reconcile(wanted);
+      if (!current()) return;
+      for (const route of status.routes ?? []) if (route.host === client.id && route.pending) {
         await client.retire(route.id);
         if (!current()) return;
       }
-      legacy = status.wire !== 2;
-      if (!legacy && !control) {
+      if (!control) {
         const info = await client.attach(stopped);
         if (!current()) return;
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
-          services: services.filter(s => self.services.includes(s)), signal: stopped,
-          onchange: changed, onoffer: incoming,
-          onlegacy: (id, source) => { void incoming(id, undefined, source).catch(() => {}); },
+          services, signal: stopped, onchange: changed, onoffer: incoming,
           onlost(_code, source) { if (control === source) reset(); },
-          onwatch: watch,
+          onwatch(list, source) {
+            if (source !== control) return;
+            requested = list;
+            watchAllowed();
+          },
         });
         if (!current()) return next.close();
         control = next;
         if (control.version !== status.version) dirty = true;
       }
-      if (stopped.aborted) return reset();
-      if (!legacy && !control?.active) throw new Error("Connect disconnected.");
+      if (!control.active) throw new Error("Connect disconnected.");
+      if (dirty) continue;
+      checkBinding();
       version = status.version;
-      update(wanted, control);
-      retryAt = legacy ? Date.now() + 4000 : 0;
+      checked = start;
+      mono = started;
+      if (version == null || !authorized()) throw new Error("Stale directory.");
+      allowed = wanted;
+      update(wanted, control, { authorized, revoked });
+      watchAllowed();
+      retryAt = 0;
       backoff = 500;
     }
   }
   function tick() {
     if (terminal) return Promise.reject(terminal);
-    if (task || stopped.aborted || Date.now() < retryAt) return task;
-    if (legacy) dirty = true;
+    if (stopped.aborted) return;
+    try { checkBinding(); } catch (error) { reset(); return Promise.reject(error); }
+    if (version != null && !authorized()) reset();
+    if (task || Date.now() < retryAt) return task;
+    if (Date.now() - checked >= 10000 || performance.now() - mono >= 10000) dirty = true;
     if (!dirty) return;
     task = refresh().catch(error => {
+      if (stopped.aborted) return;
       reset();
       if ([401, 403].includes(error.status)) terminal = error;
       retryAt = Date.now() + backoff * (0.8 + Math.random() * 0.4);
@@ -122,6 +225,18 @@ export function operator(saved, client, update, { file, services, select, reconc
   }
   return {
     tick, reset,
-    close() { lifetime.abort(); reset(); },
+    guidanceFor(spaceId) {
+      if (!authorized()) return;
+      const shares = allowed.filter(r => r.side === "host" && r.service === "guidance" &&
+        r.guidance?.access === "use" && r.guidance.spaceId === spaceId &&
+        r.guidance.homeEnvironmentId === saved.environmentId);
+      return { host: client.id, grants: shares.map(({ id, device, guidance }) => ({ id, device, ...guidance })) };
+    },
+    close() {
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
+      reset();
+      local.close();
+    },
   };
 }

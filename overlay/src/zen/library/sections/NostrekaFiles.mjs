@@ -128,7 +128,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
           this.expanded = null;
         }}
     >
-      ${all ? "All files" : "This Space"}
+      ${all ? "All files" : "This sidebar"}
     </button>`;
   }
 
@@ -152,7 +152,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
             )
           : html`
               <div class="zen-library-empty">
-                ${query ? "No files found" : this.allFiles ? "Saved results will appear here" : "No files in this Space yet"}
+                ${query ? "No files found" : this.allFiles ? "Saved results will appear here" : "No files in this sidebar yet"}
               </div>
             `
       }

@@ -44,12 +44,39 @@ export function serveWork(channel, path, grant, host) {
   db.exec(`CREATE TABLE IF NOT EXISTS jobs (grantId TEXT, commandId TEXT, space TEXT, threadId TEXT UNIQUE,
     messageId TEXT, PRIMARY KEY(grantId,commandId))`);
   const { environmentId, name, client } = host;
+  const contexts = new Map();
+  let registered;
+  async function privateContext(event) {
+    const { threadId, userMessageId } = event;
+    signal.throwIfAborted();
+    const row = db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND threadId=? AND messageId=?")
+      .get(grant, threadId, userMessageId);
+    if (!row) fail(403, "Unknown job.");
+    const context = contexts.get(threadId);
+    if (!context) return [];
+    const result = await context({ ...event, signal: AbortSignal.any([signal, event.signal]) });
+    signal.throwIfAborted();
+    return result;
+  }
   const controller = new AbortController();
   const { signal } = controller;
-  channel.onclose = () => { controller.abort(); host.ready = false; db.close(); void client.close(); };
+  const close = channel.onclose;
+  channel.onclose = () => {
+    controller.abort();
+    host.ready = false;
+    db.close();
+    close();
+  };
   async function handle({ action, space, text, commandId, threadId, messageId, runId }) {
     if (signal.aborted) fail(503, "Connection closed.");
     if (action === "hello") return { name, environmentId, result: true, prepare: true };
+    if (action === "guidanceProviders" && host.guidance) {
+      const config = await client.getConfig();
+      if (signal.aborted || !config.environment.capabilities.scopedGuidance) return [];
+      return config.providers.filter(p => p.enabled && p.installed && !p.applicationOnly && p.availability !== "unavailable" &&
+        (p.driver === "claudeAgent" || p.driver === "codex")).map(({ instanceId, driver, displayName }) =>
+        ({ instanceId, driver, displayName }));
+    }
     if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {
       fail(400, "Invalid Space.");
     }
@@ -64,7 +91,16 @@ export function serveWork(channel, path, grant, host) {
       if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, initialMessageId);
       // The caller must checkpoint both IDs before any work can be dispatched.
       if (action === "start") {
+        const context = host.guidance?.job(host.peer, space, ref.threadId);
+        if (context && !contexts.has(ref.threadId)) {
+          contexts.set(ref.threadId, context);
+          registered ??= client.applicationAgents.register({
+            agentId: "work", instructions: "Private work guidance", tools: [], turnContext: "work",
+          }, privateContext);
+        }
+        if (registered) await registered;
         await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+        if (contexts.has(ref.threadId)) return { ref, messageId: initialMessageId, guided: true };
       }
       return { ref, messageId: initialMessageId };
     }
@@ -73,7 +109,9 @@ export function serveWork(channel, path, grant, host) {
       const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
         .get(grant, space, threadId, messageId);
       if (!record) fail(403, "Work unavailable.");
-      return workResult(host, { environmentId, threadId: record.threadId, messageId: record.messageId }, signal);
+      const result = await workResult(host, { environmentId, threadId: record.threadId, messageId: record.messageId }, signal);
+      if (["completed", "failed", "cancelled"].includes(result.status)) contexts.delete(threadId);
+      return result;
     }
     if (action === "jobs") {
       // The home can lose the acknowledgement after a launch. Resolve the
@@ -128,8 +166,9 @@ export function serveWork(channel, path, grant, host) {
   channel.onmessage = message => {
     const { id } = message;
     if (!Number.isSafeInteger(id)) return channel.close();
-    handle(message).then(value => channel.send({ id, value }), error =>
-      channel.send({ id, status: error.status ?? 503 })).catch(() => channel.close());
+    const reply = data => { if (!signal.aborted) return channel.send({ id, ...data }); };
+    handle(message).then(value => reply({ value }), error =>
+      reply({ status: error.status ?? 503 })).catch(() => channel.close());
   };
 }
 

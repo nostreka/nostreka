@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, dialog, el, field, request, t } from "./ui.js";
-import { guidance, guidanceTitle } from "./guidance.js";
+import { guidanceAction } from "./guidance.js";
 import { chooseSpace } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
@@ -83,7 +83,8 @@ export function menu(state, focus) {
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }
-  if (state.guidanceTargets?.length && !state.offline) add(guidanceTitle, "file", () => guidance(state));
+  const editor = guidanceAction(state);
+  if (editor) add(editor.label, "file", editor.open);
   if (state.libraryAvailable) {
     add("History and files", "search", () => request("openSpaces", { spaceId }));
     if (!tet) add(t("Open Tet", "Otwórz Teta"), "panel", () => request("openTet", { spaceId }));

@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { tetRequest } from "../client/home.mjs";
-import { endpoint } from "./seszat.mjs";
+import { loadSample, readHostLoad } from "../client/inspection.mjs";
+import { endpoint, fail } from "./seszat.mjs";
 
 const origin = "https://remote.invalid";
 const limit = 190_000;
@@ -177,7 +178,9 @@ export function contactGrant(tet) {
           const { targetThreadId, requestId, answers, questionIds, dismiss } = params;
           return call({ targetThreadId, requestId, answers, files, questionIds, dismiss });
         }
-        return call({ text, quote, reply, source, preview, files, commandId, targetRunId, queue, origin: selected, visibleThreads: [] });
+        // A supervised relay can hold the local socket. Downgrade the call before it crosses that boundary.
+        return post({ method: "sendContact", spaceId, params: { text, quote, reply, source, preview, files,
+          commandId, targetRunId, queue, origin: selected, visibleThreads: [] } }, signal);
       }
       default: return denied;
     }
@@ -185,7 +188,7 @@ export function contactGrant(tet) {
   return { owner, homeEnvironmentId, contactOnly: true, request };
 }
 
-export function serveRemote(channel, { host, tet }) {
+export function serveRemote(channel, { host, tet, client, current }) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
   const uploads = new Map();
@@ -196,7 +199,8 @@ export function serveRemote(channel, { host, tet }) {
     if (!environmentId || !name || auth?.type !== "bearer" || !auth.token) throw new Error("Missing host grant.");
     target = endpoint(host.url, host.local);
     token = auth.token;
-    hello = { host: { environmentId, name, person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
+    hello = { host: { environmentId, name, threadRead: !!host.readThreadResource,
+      person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
     post = contactGrant(tet).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
@@ -267,18 +271,23 @@ export function serveRemote(channel, { host, tet }) {
     reply({ ...head, body: text });
   }
 
-  function open(id, reply, search) {
+  function open(id, reply, search, browser) {
     const params = new URLSearchParams(search);
     const ticket = tickets.get(params.get("wsTicket"));
     tickets.delete(params.get("wsTicket"));
     if (!ticket) return reply({ close: { code: 1008, reason: "" } });
     params.set("wsTicket", ticket);
-    const ws = new WebSocket(target.replace(/^http/, "ws") + "/ws?" + params);
+    const address = target.replace(/^http/, "ws") + "/ws?" + params;
+    let ws;
+    try {
+      ws = browser === undefined ? new WebSocket(address) : channel.browser?.open(address, ticket, browser);
+    } catch { /* Do not expose local paths or ticket details. */ }
+    if (!ws) return reply({ close: { code: 1008, reason: "" } });
     active.set(id, message => {
       if (typeof message.send === "string" && ws.readyState === WebSocket.OPEN) ws.send(message.send);
       else if (message.send === undefined) ws.close();
     });
-    ws.onopen = () => reply({ open: true });
+    ws.onopen = () => reply({ open: true, browserOpening: channel.browser?.id });
     ws.onmessage = ({ data }) => typeof data === "string" ? reply({ message: data }) : ws.close();
     ws.onclose = ({ code, reason }) => {
       active.delete(id);
@@ -315,9 +324,25 @@ export function serveRemote(channel, { host, tet }) {
     if (active.has(id)) return active.get(id)(message);
     const reply = data => void channel.send({ id, ...data }).catch(() => {});
     if (active.size >= 32) return reply({ error: true });
-    if (message.hello) reply(hello);
+    if (message.readThreadResource !== undefined) {
+      if (!host?.readThreadResource || !current?.() || !channel.active) return reply({ error: true });
+      void request(id, reply, async signal => {
+        const value = await host.readThreadResource(message.readThreadResource, signal);
+        if (channel.active && current() && !signal.aborted) reply({ value });
+        else reply({ error: true });
+      });
+    } else if (message.hostLoad !== undefined) {
+      // Only the operator's authenticated host session can supply the sample.
+      if (message.hostLoad !== true || Object.keys(message).length !== 2 ||
+          !host || !client || !channel.active || !current?.()) return reply({ error: true });
+      void request(id, reply, async signal => {
+        const sample = await readHostLoad(client, signal);
+        if (channel.active && current()) reply({ sample });
+        else reply({ error: true });
+      });
+    } else if (message.hello) reply(hello);
     else if (host && message.fetch) void request(id, reply, signal => relay(id, reply, message.fetch, signal));
-    else if (host && typeof message.open === "string") open(id, reply, message.open);
+    else if (host && typeof message.open === "string") open(id, reply, message.open, message.browser);
     else if (tet && message.call) {
       const { method, spaceId, params } = message.call;
       void request(id, reply, async signal => {
@@ -466,7 +491,8 @@ export async function remote(channel) {
   }
 
   // The SDK's socket service: a WebSocket-like object whose frames cross the channel.
-  function webSocketConstructor(address) {
+  let opening;
+  function connectSocket(address, browser) {
     const url = new URL(address);
     const id = ++next;
     const socket = Object.assign(new EventTarget(), { readyState: 0, binaryType: "blob",
@@ -495,19 +521,40 @@ export async function remote(channel) {
     handlers.set(id, message => {
       if (!message) end(1006, "");
       else if (message.open && socket.readyState === 0) {
+        opening = message.browserOpening;
         socket.readyState = 1;
         socket.dispatchEvent(new Event("open"));
       } else if (typeof message.message === "string" && socket.readyState === 1) {
         socket.dispatchEvent(new MessageEvent("message", { data: message.message }));
       } else if (message.close) end(message.close.code, message.close.reason);
     });
-    send({ id, open: url.search }).catch(() => handlers.get(id)?.(null));
+    send({ id, open: url.search, browser }).catch(() => handlers.get(id)?.(null));
     return socket;
   }
 
   const { environmentId, name, person } = host;
+  async function hostLoad(signal) {
+    if (!channel.active) return null;
+    const { sample } = await exchange({ hostLoad: true }, signal);
+    return channel.active && !signal.aborted ? loadSample(sample) : null;
+  }
+  async function readThreadResource(input, signal) {
+    const { value } = await exchange({ readThreadResource: input }, signal).catch(() => {
+      signal.throwIfAborted();
+      fail(403, "File access unavailable.");
+    });
+    signal.throwIfAborted();
+    if (!channel.active) fail(403, "Host disconnected.");
+    return value;
+  }
   // A fresh placeholder per channel makes pool.register replace the previous connection.
   // It never leaves this process: the relay sends only the headers listed above.
   return { host: { environmentId, name, url: origin, auth: { type: "bearer", token: randomUUID() },
-    person, personal: !person, fetch, webSocketConstructor } };
+    person, personal: !person, fetch, webSocketConstructor: address => connectSocket(address), hostLoad,
+    readThreadResource: host.threadRead === true ? readThreadResource : undefined,
+    browserSocket(grant) {
+      if (!channel.active || !opening) fail(403, "Browser access requires a permanent host connection.");
+      const browser = { ...grant, opening };
+      return address => connectSocket(address, browser);
+    } } };
 }

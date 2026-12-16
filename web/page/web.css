@@ -14,6 +14,9 @@
 #actions .command { border-radius:12px; padding:10px 8px 10px 16px; background:var(--fog); gap:8px }
 #actions .command button { min-height:32px; font-size:13px }
 #actions small { margin-top:2px }
+#documents { display:flex; flex-wrap:wrap; gap:0 16px; margin-top:20px; font-size:13px }
+#documents a { color:var(--muted); line-height:2.5; text-underline-offset:3px }
+#documents a:is(:hover, :focus-visible) { color:var(--ink) }
 :root[data-theme=dark] { color-scheme:dark }
 :root[data-theme=light] { color-scheme:light }
 #desk { display:grid; grid-template-columns:256px minmax(0,1fr); height:100dvh }

@@ -1,35 +1,3 @@
-diff --git a/src/browser/base/content/zen-commands.inc.xhtml b/src/browser/base/content/zen-commands.inc.xhtml
-index fa752f1..005829f 100644
---- a/src/browser/base/content/zen-commands.inc.xhtml
-+++ b/src/browser/base/content/zen-commands.inc.xhtml
-@@ -25,5 +25,4 @@
-   <command id="cmd_zenSplitViewLinkInNewTab" />
-   <command id="cmd_zenSplitViewContextMenu" />
--  <command id="cmd_zenCtxShareSplitView" />
-   <command id="cmd_zenNewEmptySplit" />
- 
-@@ -49,5 +48,4 @@
- 
-   <command id="cmd_zenCtxDeleteWorkspace" />
--  <command id="cmd_zenCtxShareWorkspace" />
-   <command id="cmd_zenUnloadWorkspace" />
-   <command id="cmd_zenUnloadAllOtherWorkspace" />
-diff --git a/src/browser/base/content/zen-panels/popups.inc b/src/browser/base/content/zen-panels/popups.inc
-index deef156..6ae8b71 100644
---- a/src/browser/base/content/zen-panels/popups.inc
-+++ b/src/browser/base/content/zen-panels/popups.inc
-@@ -41,5 +41,4 @@
-   <menuseparator/>
-   <menuitem data-l10n-id="zen-panel-ui-workspaces-create" command="cmd_zenOpenWorkspaceCreation"/>
--  <menuitem id="context_zenShareWorkspace" data-l10n-id="zen-share-space" command="cmd_zenCtxShareWorkspace"/>
-   <menuitem id="context_zenDeleteWorkspace" data-l10n-id="zen-workspaces-panel-context-delete" command="cmd_zenCtxDeleteWorkspace"/>
-   <menuseparator/>
-@@ -65,5 +64,4 @@
-   </menu>
-   <menuitem id="context_zenFolderToSpace" data-l10n-id="zen-folders-panel-convert-folder-to-space" />
--  <menuitem id="context_zenShareFolder" data-l10n-id="zen-share-folder"/>
-   <menuseparator />
-   <menuitem id="context_zenFolderUnpack" data-l10n-id="zen-folders-panel-unpack-folder"/>
 diff --git a/src/zen/boosts/ZenBoostsEditor.mjs b/src/zen/boosts/ZenBoostsEditor.mjs
 index 0aba786..bbe389e 100644
 --- a/src/zen/boosts/ZenBoostsEditor.mjs
@@ -159,34 +127,6 @@ index ca20f39..6fb6590 100644
 -
  .big-button {
    width: 100% !important;
-diff --git a/src/zen/common/zen-sets.js b/src/zen/common/zen-sets.js
-index 64a0787..97325ec 100644
---- a/src/zen/common/zen-sets.js
-+++ b/src/zen/common/zen-sets.js
-@@ -51,5 +51,4 @@
-     cmd_zenCtxDeleteWorkspace: event =>
-       gZenWorkspaces.contextDeleteWorkspace(event),
--    cmd_zenCtxShareWorkspace: () => gZenWorkspaces.contextShareWorkspace(),
-     cmd_zenChangeWorkspaceName: () =>
-       gZenTabRenamer.start({
-@@ -116,5 +115,4 @@
-       ),
-     cmd_zenSplitViewContextMenu: () => gZenViewSplitter.contextSplitTabs(),
--    cmd_zenCtxShareSplitView: () => gZenViewSplitter.contextShareSplitView(),
-     cmd_zenSplitViewLinkInNewTab: () => gZenViewSplitter.splitLinkInNewTab(),
-     cmd_zenNewEmptySplit: () => {
-diff --git a/src/zen/folders/ZenFolders.mjs b/src/zen/folders/ZenFolders.mjs
-index 95d033f..ae2a44f 100644
---- a/src/zen/folders/ZenFolders.mjs
-+++ b/src/zen/folders/ZenFolders.mjs
-@@ -188,7 +188,4 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
-           this.changeFolderUserIcon(this.#lastFolderContextMenu);
-           break;
--        case "context_zenShareFolder":
--          gZenShareManager.shareFolder(this.#lastFolderContextMenu);
--          break;
-       }
-     });
 diff --git a/src/zen/share/ZenShareClient.sys.mjs b/src/zen/share/ZenShareClient.sys.mjs
 index 99866b9..ae09007 100644
 --- a/src/zen/share/ZenShareClient.sys.mjs
@@ -703,32 +643,6 @@ index 9d53197..86ec672 100644
  *       content/browser/zen-styles/zen-share.css                                (../../zen/share/zen-share.css)
 -*       content/browser/zen-components/windows/zen-share-confirm.xhtml          (../../zen/share/zen-share-confirm.inc.xhtml)
 -        content/browser/zen-components/windows/zen-share-confirm.js             (../../zen/share/zen-share-confirm.js)
-diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
-index d6b9147..b54c9b8 100644
---- a/src/zen/spaces/ZenSpaceManager.mjs
-+++ b/src/zen/spaces/ZenSpaceManager.mjs
-@@ -1459,7 +1459,4 @@ class nsZenWorkspaces {
-     document.getElementById("context_zenLockSpacesNow").hidden =
-       !lazy.ZenSpaceLock.hasUnlockedSpaces();
--    document
--      .getElementById("context_zenShareWorkspace")
--      .toggleAttribute("disabled", lazy.ZenSpaceLock.isLocked(space));
-   }
- 
-@@ -3396,13 +3393,4 @@ class nsZenWorkspaces {
-   }
- 
--  contextShareWorkspace() {
--    const workspaceId =
--      this.#contextMenuData?.workspaceId || this.activeWorkspace;
--    if (this.isSpaceLocked(workspaceId)) {
--      return;
--    }
--    gZenShareManager.shareSpace(workspaceId);
--  }
--
-   async contextDeleteWorkspace() {
-     const workspaceId =
 diff --git a/src/zen/split-view/ZenViewSplitter.mjs b/src/zen/split-view/ZenViewSplitter.mjs
 index 3fd46ef..78d66b4 100644
 --- a/src/zen/split-view/ZenViewSplitter.mjs

@@ -90,15 +90,44 @@
   box-shadow: var(--shadow);
   border: 1px solid var(--line);
 }
-.host-details .location { padding-block: 6px; }
-.host-details .location bdi { font: 12px/1.5 var(--mono); display: block; }
+.previewing .pro-results { display: none; }
+.pro-results { max-height: 42cqh; overflow: auto; overscroll-behavior: contain; padding-top: 8px; font-size: 13px; }
+.file-locations { background: var(--fog); border-radius: 11px; padding: 3px 12px; }
+.file-locations > button { width: 100%; padding-inline: 0; text-align: start; }
+.file-locations > button:hover:enabled { color: var(--blue); }
+.file-locations small, .file-popover small { font-size: 12px; }
+.file-locations > button small { max-width: 54%; }
+@container chat (max-height: 595px) {
+  .pro-results .result-row { padding-block: 6px; }
+  .file-locations:has([aria-expanded=true]) + .result-row small { display: none; }
+}
+.file-popover {
+  position: fixed; inset: 56px 10px auto auto; margin: 0; width: min(390px, 100% - 20px);
+  max-height: calc(100dvh - 70px); background: var(--raised); color: var(--ink);
+  font-size: 13px; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--lift); padding: 6px 12px;
+}
+:is(.host-details, .file-locations, .file-popover) .location { padding-block: 6px; }
+.open-path { display: flex; align-items: end; gap: 6px; margin-block: 4px 10px; }
+.open-path label { flex: 1; }
+.open-path input { margin-top: 5px; font: 13px/1.35 var(--mono); }
+.open-path button { flex: none; }
+:is(.host-details, .file-locations, .file-popover) .location bdi { font: 12px/1.5 var(--mono); display: block; }
 .host-details > .stack { padding-top: 8px; }
 .panel-bar select { border: none; padding: 5px; background: var(--paper); font-size: 13px; }
+.panel-bar button[aria-pressed=true] { color: var(--blue); background: var(--tint); }
+.change-sources { margin: 8px 10px; flex-wrap: wrap; }
+.change-sources button { flex: auto; }
 .pro-panel .patches .step { padding-inline: 12px; }
 .patches .diff button { grid-column: 1; justify-content: start; border-radius: 0; font: inherit; padding: 0 12px; min-height: 24px; min-width: max-content; white-space: pre; }
 .patches .diff button:hover { box-shadow: inset 3px 0 var(--blue); }
 .patches .diff { max-height: none; }
+.patches .git-context, .patches > p, .git-file > p { display: block; padding: 9px 14px; color: var(--muted); overflow-wrap: anywhere; }
+.git-context span { display: block; }
+.pro-panel .git-file summary { gap: 7px; overflow-wrap: anywhere; }
+.git-file .code-block { margin: 0; border-radius: 0; }
+.git-file .diff { overflow: auto; }
 @container chat (max-width: 829px) {
+  .open-path input { font-size: 16px; }
   .panel-bar .maximize { display: none; }
   .pro-panel .panel-bar > .tool { width: 36px; min-height: 38px; }
   .environment button { min-height: 42px; }

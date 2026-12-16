@@ -142,47 +142,16 @@ export async function grantCollection(client, name, state, device) {
   await seal(client, name, field, opened, opened.data);
 }
 
-export async function revokeCollection(client, name, state, id, remaining) {
+export async function revokeCollection(client, name, state, ids, remaining) {
+  if (!Array.isArray(ids)) ids = [ids];
   const field = state[name];
-  if (!field?.keys[id]) return;
-  const opened = id !== client.id && field.keys[client.id] && await readCollection(client, name, field);
-  delete field.keys[id];
+  if (!ids.some(id => field?.keys[id])) return;
+  const opened = !ids.includes(client.id) && field.keys[client.id] && await readCollection(client, name, field);
+  for (const id of ids) delete field.keys[id];
   if (!Object.keys(field.keys).length) delete state[name];
   else if (opened) await rotateKey(client, name, state, remaining, opened, opened.data);
   // Neither a departing device nor a manager without access can issue the
   // next key. The first remaining reader rotates it before writing.
-}
-
-export async function recoveryKeys(client, state) {
-  const extra = {};
-  for (const name of collections) {
-    const field = state[name];
-    if (!field?.keys[client.id]) continue;
-    const { rotate, secret } = await readCollection(client, name, field);
-    if (!rotate) extra[name] = { generation: field.generation, secret };
-  }
-  return extra;
-}
-
-export async function restoreKeys(client, state, device, extra) {
-  const missing = [];
-  for (const name of collections) {
-    const field = state[name];
-    const key = extra?.[name];
-    if (!field) continue;
-    // A sidebar member can replace the collection and keep its generation.
-    const opened = key && key.generation === field.generation && await open(client, name, field, key.secret).catch(error => {
-      if (error.status === 426 || error.status === 413) throw error;
-      return null;
-    });
-    if (!opened || opened.rotate) {
-      missing.push(name);
-      continue;
-    }
-    await wrap(client, name, field, device, key.secret);
-    await seal(client, name, field, opened, opened.data);
-  }
-  return missing;
 }
 
 export function destination(value, allowLocal, excluded) {

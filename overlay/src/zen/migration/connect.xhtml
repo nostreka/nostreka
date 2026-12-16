@@ -3,7 +3,7 @@
 <?csp default-src chrome:; style-src chrome: 'unsafe-inline'; ?>
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
-        title="Connected computers" style="width: 39em">
+        title="Fleet" style="width: 39em">
   <dialog id="connect" buttons="cancel" buttonlabelcancel="Close">
     <linkset>
       <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
@@ -11,7 +11,7 @@
     </linkset>
     <script src="chrome://browser/content/nostreka/connect.js"/>
     <html:main>
-      <html:h1>Connected computers</html:h1>
+      <html:h1>Fleet</html:h1>
       <html:nav aria-label="Connection settings">
         <html:button type="button" aria-pressed="true" aria-controls="computers">Devices</html:button>
         <html:button type="button" aria-pressed="false" aria-controls="sync">Sync</html:button>
@@ -21,10 +21,10 @@
       <html:div id="panels">
         <html:section id="computers">
           <html:section id="setup">
-            <html:p>Sign in on each computer, then choose which devices can share data or use your hosts.</html:p>
+            <html:p>Sign in, then unlock Fleet to choose what this computer can access.</html:p>
             <html:label for="name">Name of this computer</html:label>
             <html:input type="text" id="name" maxlength="60" autocomplete="off"/>
-            <html:p>Choose a name you’ll recognize. Your Connect server can see it.</html:p>
+            <html:p>Choose a name you’ll recognize.</html:p>
             <html:details id="custom">
               <html:summary>Use another server</html:summary>
               <html:label for="server">Connect server</html:label>
@@ -36,27 +36,15 @@
             </html:div>
           </html:section>
           <html:section id="joining" hidden="hidden">
-            <html:p id="signIn">Check the server and account in the sign-in tab, then return to Tools → Connected computers… → Devices.</html:p>
+            <html:p id="signIn">Check the server and account in the sign-in tab, then return to Fleet → Devices.</html:p>
             <html:section id="first" hidden="hidden">
               <html:h2>First computer on this account</html:h2>
               <html:p>This profile will be able to approve and remove devices. If you expected other devices, stop and check your server and account.</html:p>
-              <html:p>Choose what to share later in Sync.</html:p>
+              <html:p>Pair the first host before setting up Fleet. You can add more computers later.</html:p>
             </html:section>
             <html:section id="pending" hidden="hidden">
-              <html:h2>Waiting for approval</html:h2>
-              <html:p>On a trusted computer, open Devices → Incoming request. Compare all four words and five digits. Requests expire after ten minutes.</html:p>
-              <html:output class="phrase" id="phrase" dir="ltr"/>
-              <html:details>
-                <html:summary>Verify this computer on a server</html:summary>
-                <html:code id="pendingId" dir="ltr"/>
-              </html:details>
-              <html:details id="recover" hidden="hidden">
-                <html:summary>Use a recovery key</html:summary>
-                <html:p>This uses the key once to restore sidebar access and device management. You’ll need new grants for hosts and Tet.</html:p>
-                <html:label for="key">Recovery key</html:label>
-                <html:input type="password" id="key" autocomplete="off" spellcheck="false"/>
-                <html:button type="button" id="restore">Recover access</html:button>
-              </html:details>
+              <html:h2>Connect this computer</html:h2>
+              <html:p>Unlock Fleet on this computer to choose what it can access.</html:p>
             </html:section>
             <html:div class="row">
               <html:button class="primary" id="openSignIn" type="button">Sign in to Nostreka</html:button>
@@ -64,59 +52,79 @@
               <html:button id="cancelJoin" type="button">Cancel</html:button>
             </html:div>
           </html:section>
-          <html:section id="linked" hidden="hidden">
-            <html:section id="add" hidden="hidden">
-              <html:h2>Incoming request</html:h2>
-              <html:select id="request" aria-label="Device requesting access"/>
-              <html:p id="requestType"/>
-              <html:p id="webOrigin" dir="ltr"/>
-              <html:p id="localMatch" dir="ltr"/>
-              <html:output class="phrase" id="matchPhrase" dir="ltr"/>
-              <html:label class="choice">
-                <html:input type="checkbox" id="matches" aria-describedby="matchPhrase"/>
-                I see the same words and digits
-              </html:label>
-              <html:section id="permissions">
-                <html:label class="choice" id="includeSidebar">
-                  <html:input type="checkbox" id="shareSidebar"/>Share sidebar
-                </html:label>
-                <html:p>Merge Spaces and tabs. Closing a shared tab closes it everywhere.</html:p>
-                <html:div id="includeCollections">
-                  <html:label class="choice"><html:input type="checkbox" id="shareBookmarks"/>Bookmarks</html:label>
-                  <html:label class="choice"><html:input type="checkbox" id="shareHistory"/>Browsing history</html:label>
-                  <html:p>Each needs separate approval here and must also be turned on in Sync on the other computer.</html:p>
-                </html:div>
-                <html:label class="choice"><html:input type="checkbox" id="manager"/>Manage devices</html:label>
-                <html:p>Allow this computer to approve and remove devices and grant access to others.</html:p>
-                <html:details id="includeHost">
-                  <html:summary>Direct invitation</html:summary>
-                  <html:label class="choice"><html:input type="checkbox" id="shareHost"/>Share this computer’s conversation host</html:label>
-                  <html:p>Allow reading conversations and running agents at this host’s independent HTTPS address.</html:p>
-                  <html:div id="hostOffer">
-                    <html:label for="shareOrigin">This host’s HTTPS address</html:label>
-                    <html:input type="url" id="shareOrigin" placeholder="https://host.example.org" autocomplete="off" spellcheck="false"/>
+          <html:section id="add" hidden="hidden">
+            <html:h2>Incoming operator request</html:h2>
+            <html:select id="request" aria-label="Host requesting access"/>
+            <html:p>Compare the phrase and enter the full ID shown on the host. Trusting it grants no access to your data.</html:p>
+            <html:p id="localMatch" dir="ltr"/>
+            <html:output class="phrase" id="matchPhrase" dir="ltr"/>
+            <html:label class="choice">
+              <html:input type="checkbox" id="matches" aria-describedby="matchPhrase"/>
+              I see the same words and digits on the host
+            </html:label>
+            <html:label for="operatorId">Full host ID from the host itself</html:label>
+            <html:input type="text" id="operatorId" dir="ltr" autocomplete="off" spellcheck="false"/>
+            <html:button id="approve" type="button" class="primary" disabled="disabled">Trust operator</html:button>
+          </html:section>
+          <html:section id="fleet" hidden="hidden">
+            <html:section id="fleetSetup" hidden="hidden">
+              <html:h2>Set up Fleet</html:h2>
+              <html:p id="fleetWarning">We cannot retrieve, reset or change your passphrase or recover encrypted data if you lose it.</html:p>
+              <html:p>Verify at least one host. Enter its full ID from the host itself and a private name. You can add more computers later.</html:p>
+              <html:div id="fleetHosts"/>
+            </html:section>
+            <html:section id="fleetLocked">
+              <html:label for="passphrase">Fleet passphrase</html:label>
+              <html:input type="password" id="passphrase" autocomplete="off" spellcheck="false"/>
+              <html:div id="repeat" hidden="hidden">
+                <html:label for="repeatPhrase">Repeat passphrase (at least 15 characters)</html:label>
+                <html:input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
+              </html:div>
+              <html:button type="button" class="primary" id="unlock"/>
+            </html:section>
+            <html:section id="fleetAccess" hidden="hidden">
+              <html:div class="row" id="fleetActions">
+                <html:h2>Fleet</html:h2>
+                <html:button type="button" id="addComputer">Add computer</html:button>
+                <html:button type="button" id="lock">Lock Fleet</html:button>
+              </html:div>
+              <html:section id="computerPair" hidden="hidden"/>
+              <html:section id="accessChoices">
+                <html:section id="hostResources" hidden="hidden">
+                  <html:div class="row">
+                    <html:h2 id="resourceTitle">Hosts</html:h2>
+                    <html:button type="button" id="refreshLoad">Refresh</html:button>
                   </html:div>
+                  <html:ul id="loadedHosts" aria-labelledby="resourceTitle"/>
+                </html:section>
+                <html:h2 id="accessTitle">Access for this computer</html:h2>
+                <html:code id="pendingId" dir="ltr"/>
+                <html:div id="offers"/>
+                <html:p id="homeConflict" hidden="hidden">Choose one Tet home for all devices and tools.</html:p>
+                <html:label class="choice" id="includeSidebar">
+                  <html:input type="checkbox" id="shareSidebar" aria-describedby="shareWarning"/><html:span id="shareTitle">Allow sync on this browser</html:span>
+                </html:label>
+                <html:p id="shareWarning">Choose when to merge your tabs in Sync.</html:p>
+                <html:button type="button" class="primary" id="allow">Allow on this computer</html:button>
+                <html:details id="ownerInfo">
+                  <html:summary id="ownerTitle">Owner ID for terminal pairing</html:summary>
+                  <html:div id="ownerFields"/>
                 </html:details>
               </html:section>
-              <html:div id="offers"/>
-              <html:div id="webHome" hidden="hidden">
-                <html:label for="webTet">Tet (optional)</html:label>
-                <html:select id="webTet"/>
-                <html:p>Tet can work on its own. Choose a computer above to also use threads there.</html:p>
-              </html:div>
-              <html:p id="toolsHint">Choose a Tet home only if it should be able to start and manage tasks on this host.</html:p>
-              <html:p id="noOffers" hidden="hidden">Link a Tet home or a computer that offers Conversations and agents first.</html:p>
-              <html:p id="homeConflict" hidden="hidden">Choose one Tet home for all devices and tools.</html:p>
-              <html:div class="row">
-                <html:button id="approve" type="button" class="primary" disabled="disabled">Approve</html:button>
-                <html:p id="approveStatus" role="status"/>
-              </html:div>
             </html:section>
+          </html:section>
+          <html:section id="assignments" hidden="hidden">
+            <html:h2 id="assignmentTitle">Host assignments</html:h2>
+            <html:p id="assignmentHint" role="status"/>
+            <html:ul id="verified"/>
+            <html:button id="assignment" type="button" aria-describedby="assignmentHint verified"/>
+          </html:section>
+          <html:section id="linked" hidden="hidden">
             <html:h2 id="address" dir="ltr"/>
             <html:p id="sidebarHint"/>
             <html:ul id="devices"/>
             <html:details id="identity">
-              <html:summary>Verify this computer on a server</html:summary>
+              <html:summary>Verify the owner ID on a host</html:summary>
               <html:output id="ownPhrase" class="phrase" dir="ltr"/>
               <html:code id="ownId" dir="ltr"/>
             </html:details>
@@ -125,42 +133,18 @@
           </html:section>
         </html:section>
         <html:section id="sync" hidden="hidden">
-          <html:h2>Sync on this computer</html:h2>
-          <html:p id="syncHint"/>
-          <html:div id="syncSettings">
-            <html:label class="choice"><html:input type="checkbox" id="sidebar" aria-describedby="sidebarWarning"/>Share sidebar</html:label>
-            <html:p id="sidebarWarning">Merge Spaces, Essentials, folders, tabs and Split View. Closing a shared tab closes it on every computer. Full URLs can include private details.</html:p>
-            <html:label class="choice"><html:input type="checkbox" id="bookmarks" aria-describedby="bookmarksWarning"/>Bookmarks</html:label>
-            <html:p id="bookmarksWarning">Share existing bookmarks, folders and full URLs. Edits and deletions sync too.</html:p>
-            <html:label class="choice"><html:input type="checkbox" id="history" aria-describedby="historyWarning"/>Browsing history</html:label>
-            <html:p id="historyWarning">Share visited URLs, page titles and visit times. This can reveal searches and private details.</html:p>
+          <html:h2 id="syncTitle"/>
+          <html:p id="syncHint" role="status"/>
+          <html:button id="sidebar" type="button" aria-describedby="syncHint" hidden="hidden"/>
+          <html:div id="syncSettings" hidden="hidden">
+            <html:label class="choice"><html:input type="checkbox" id="bookmarks" aria-describedby="bookmarksWarning"/><html:span id="bookmarksTitle"/></html:label>
+            <html:p id="bookmarksWarning">Share bookmarks, folders and full URLs. Edits and deletions sync too.</html:p>
+            <html:label class="choice"><html:input type="checkbox" id="history" aria-describedby="historyWarning"/><html:span id="historyTitle"/></html:label>
+            <html:p id="historyWarning">Share visited URLs, page titles and visit times. Deletions sync too.</html:p>
             <html:p id="grantHint"/>
-            <html:p id="missing" role="status"/>
-            <html:section id="recovery">
-              <html:h2>Recovery</html:h2>
-              <html:p>Store a single-use key outside this profile. A new key replaces the old one. Removing this computer also invalidates its key.</html:p>
-              <html:p id="renew" hidden="hidden"></html:p>
-              <html:button type="button" id="create">Create recovery key</html:button>
-              <html:div id="issued" hidden="hidden">
-                <html:p>This is the only time you’ll see this key. Save it privately now.</html:p>
-                <html:output class="phrase" id="newKey" dir="ltr"/>
-                <html:button type="button" id="saved">I’ve saved the key</html:button>
-              </html:div>
-            </html:section>
           </html:div>
         </html:section>
         <html:section id="hosts" hidden="hidden">
-          <html:section id="assignments" hidden="hidden">
-            <html:h2>Host assignments</html:h2>
-            <html:p id="assignmentHint"/>
-            <html:ul id="verified"/>
-            <html:div class="row">
-              <html:button type="button" id="check">Check Connect access</html:button>
-              <html:button type="button" class="primary" id="switch">Use Connect after restart</html:button>
-              <html:button type="button" id="previous">Use previous assignments after restart</html:button>
-              <html:button type="button" id="undo">Cancel change</html:button>
-            </html:div>
-          </html:section>
           <html:section id="local">
             <html:h2>This computer</html:h2>
             <html:p id="localHint"/>
@@ -184,7 +168,8 @@
               <html:button type="button" id="link">Link this host</html:button>
             </html:section>
             <html:section id="localPair" hidden="hidden">
-              <html:p>Sign in, then compare this phrase with the incoming request in Devices before approving.</html:p>
+              <html:p>Sign in, then use this host ID and phrase to verify the request in Devices.</html:p>
+              <html:code id="localId" dir="ltr"/>
               <html:output class="phrase" id="localPhrase" dir="ltr"/>
               <html:div class="row">
                 <html:button type="button" id="openLocal">Sign in to Nostreka</html:button>
@@ -202,9 +187,9 @@
               <html:button type="button" id="chooseHome">Use this Tet home</html:button>
             </html:div>
           </html:section>
-          <html:button type="button" id="newHost">Add a host manually</html:button>
+          <html:button type="button" id="newHost">Connect directly without Fleet</html:button>
           <html:section id="pairHost" hidden="hidden">
-            <html:h2>Add a host manually</html:h2>
+            <html:h2 id="directTitle">Connect directly without Fleet</html:h2>
             <html:p>A one-time pairing key lets this browser read conversations and run agents. Removing Connect access won’t end this separate pairing.</html:p>
             <html:label for="endpoint">Host address</html:label>
             <html:input type="url" id="endpoint" placeholder="https://host.example.org" autocomplete="off" spellcheck="false"/>

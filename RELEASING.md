@@ -28,17 +28,38 @@ the verified image as `nostreka-ai-linux-amd64.oci.tar.gz` (checking
 `oci-layout` and `index.json`), runs `python3 sources.py --ai`, and uploads
 `nostreka-ai-release`.
 
+The Ubuntu image records the binary package, version, architecture, source
+package and source version in `/usr/share/doc/nostreka-ai/system-packages.tsv`.
+This includes earlier versions retained in the base layer. See each package's
+`/usr/share/doc/*/copyright` for license terms. CI uses the image's archive
+keyring and isolated APT indexes to fetch the corresponding distribution
+sources, including patches and build rules. For a local image, run
+`bash .github/system-sources.sh IMAGE build/archives` on Linux amd64 with APT.
+Check the Ubuntu snapshot in that script when updating the base image.
+Keep `system-packages.tsv` and `system-sources.tar` beside the OCI archive
+for that build, including when distributing images outside GitHub. Retain the
+source files for previously distributed images.
+
+For published images use the matching [AI release](https://github.com/nostreka/nostreka/releases).
+Verify the assets with `sha256sum -c --ignore-missing SHA256SUMS`, extract
+`system-sources.tar` and run `sha256sum -c SHA256SUMS` in `sources/`. Use
+`dpkg-source -x` on the matching `.dsc`. Run `dpkg-buildpackage -b -us -uc`
+in the extracted tree in an Ubuntu build environment with the declared build
+dependencies. A derived image can replace the system libraries without
+changing the host archive.
+
 ## 2. Releasing `nostreka-ai` (`.github/workflows/release-ai.yml`)
 
 1. Wait for the latest `CI` (`push`) run on current `main` to finish green.
 2. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (default
-   `ai-v0.1.0-alpha.4`).
+   `ai-v0.1.0-alpha.6`).
 3. The workflow checks remote `main` HEAD and that the latest `push` CI run for
    that exact SHA completed with `success`, downloads `nostreka-ai-release` via
    `gh run download`, signs `nostreka-ai.json` (covering both `.tar.gz`
    archives) in one secret-bearing step via `ai-release.mjs sign`, verifies it
    without the private key via `ai-release.mjs verify`, publishes both `.tar.gz`
-   archives, `nostreka-ai-linux-amd64.oci.tar.gz`, matching sources,
+   archives, `nostreka-ai-linux-amd64.oci.tar.gz`, `system-packages.tsv`,
+   `system-sources.tar`, matching application sources,
    `nostreka-ai.json`, and checksums pinned to `GITHUB_SHA`, and reads back
    every asset against the locally computed `SHA256SUMS`.
 
@@ -57,7 +78,7 @@ directory (`nostreka-<ver>-linux-x64.tar.gz`, `nostreka-<ver>-darwin-arm64.dmg`,
 Publish the GitHub prerelease and verify live downloads:
 
 ```bash
-.github/scripts/publish-browser-release.sh release v0.1.0-alpha.6 build/archives
+.github/scripts/publish-browser-release.sh release v0.1.0-alpha.7 build/archives
 ```
 
 Verify the real GitHub redirect with Gecko on an isolated test channel. Run
@@ -78,7 +99,7 @@ GIT_AUTHOR_NAME="<name>" \
 GIT_AUTHOR_EMAIL="<github-noreply-email>" \
 GIT_COMMITTER_NAME="<name>" \
 GIT_COMMITTER_EMAIL="<github-noreply-email>" \
-.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.6 build/archives
+.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.7 build/archives
 ```
 
 In an isolated Arch installation, [add the repository](arch/README.md) and

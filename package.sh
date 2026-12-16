@@ -82,8 +82,7 @@ if ! bash seszat/inputs.sh --client | cmp - "$runtime/inputs.sha256"; then
   echo 'Rebuild the client archive with ./build-seszat.sh --client.' >&2
   exit 1
 fi
-# The npm tarball includes the libwebrtc notices but omits werift’s own license.
-cp seszat/werift-LICENSE "$runtime/node_modules/werift/LICENSE"
+cmp seszat/werift-LICENSE "$runtime/node_modules/werift/LICENSE"
 
 # An optional companion archive stays outside the app. Pin only the matching release.
 host=nostreka-ai-$key.tar.gz

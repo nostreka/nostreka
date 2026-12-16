@@ -9,6 +9,23 @@ const text = value => value && !sensitive(value) ? value : undefined;
 const childOf = (thread, parent) => thread.lineage?.relationshipToParent === "subagent" &&
   thread.lineage.parentThreadId === parent && !thread.deletedAt && !thread.lineage.sideChat && !thread.lineage.workflowStep;
 
+// Project at the host before encryption and again when reading a peer's response.
+export function loadSample(resources) {
+  const { sampledAt, cpuUtilization, availableMemoryBytes, totalMemoryBytes } = resources ?? {};
+  if (!Number.isSafeInteger(sampledAt) || sampledAt <= 0 || !Number.isFinite(new Date(sampledAt).getTime()) ||
+      (cpuUtilization !== null && (!Number.isFinite(cpuUtilization) || cpuUtilization < 0 || cpuUtilization > 1)) ||
+      !Number.isSafeInteger(totalMemoryBytes) || totalMemoryBytes <= 0 ||
+      !Number.isSafeInteger(availableMemoryBytes) || availableMemoryBytes < 0 || availableMemoryBytes > totalMemoryBytes) return null;
+  return { sampledAt, cpuUtilization, availableMemoryBytes, totalMemoryBytes };
+}
+
+export async function readHostLoad(client, signal) {
+  signal.throwIfAborted();
+  const resources = await client.rpc(WS_METHODS.serverGetHostResources, {}, signal).catch(() => null);
+  signal.throwIfAborted();
+  return loadSample(resources);
+}
+
 export function modelLabel(config, selection) {
   if (!selection) return;
   const provider = config.providers.find(p => p.instanceId === selection.instanceId);

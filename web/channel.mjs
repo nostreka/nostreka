@@ -1,20 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./host.mjs";
-import { contactGrant, receiveFiles, sendBytes, sendFile } from "../shared/remote.mjs";
+import { serveGuidance } from "../connect/guidance.mjs";
+import { contactGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
 
-export async function serveContact(channel, device, home, tet) {
+export async function serveContact(channel, route, home, tet, active) {
   const generation = home.generation;
-  const current = () => home.ready && granted(home) && generation === home.generation;
+  const current = () => active() && home.ready && granted(home) && generation === home.generation;
   if (!current()) return channel.close();
   if (!home.person) await requirePersonal(home.client);
   if (!current()) return channel.close();
-  servePage(channel, device, null, tet, current);
+  if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
+  if (route.service !== "tet") return channel.close();
+  serveDevice(channel, route.device, { tet }, current);
+}
+
+// Both clients prove possession of the same kind of device grant. Only an
+// encrypted first message selects the protocol. It cannot change the service.
+export function serveDevice(channel, device, service, current, onHostHello) {
+  channel.onmessage = message => {
+    if (!current()) return channel.close();
+    const finish = channel.onclose;
+    if (message?.hello === true && Number.isSafeInteger(message.id)) {
+      serveRemote(channel, service);
+    } else if (Number.isSafeInteger(message?.request) && typeof message.action === "string") {
+      servePage(channel, device, service.host, service.tet, current);
+    } else return channel.close();
+    const close = channel.onclose, receive = channel.onmessage;
+    channel.onclose = () => { try { close(); } finally { finish?.(); } };
+    channel.onmessage = next => current() ? receive(next) : channel.close();
+    channel.onmessage(message);
+    if (message.hello === true && Number.isSafeInteger(message.id) && current()) onHostHello?.();
+  };
 }
 
 // Each grant owns a separate workspace, even when both services run on one computer.
-export function servePage(channel, device, host, tet, current = () => true) {
+function servePage(channel, device, host, tet, current) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const client = { id: device };
   const lifetime = new AbortController();
@@ -23,12 +45,18 @@ export function servePage(channel, device, host, tet, current = () => true) {
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
-    if (host && ["navigation", "open", "search", "resolve"].includes(action)) {
+    if (host && ["navigation", "open", "search", "resolve", "hostLoad"].includes(action)) {
       const ready = await Promise.race([app.firstShell, delay(12_000, false, { signal })]);
       signal.throwIfAborted();
       if (!ready) fail(503, "This host is offline.");
     }
     if (!authorized(client)) return channel.close();
+    if (action === "hostLoad") {
+      if (!host || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
+        fail(403, "Host access unavailable.");
+      }
+      return app.hostLoad(client, signal);
+    }
     if (action === "navigation") return app.navigation();
     if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);
@@ -75,7 +103,8 @@ export function servePage(channel, device, host, tet, current = () => true) {
       controller.abort();
       active.delete(request);
     }
-    if (!lifetime.signal.aborted) await channel.send(reply);
+    if (!authorized(client)) return channel.close();
+    await channel.send(reply);
   }
   if (binary) channel.onbinary = async (id, bytes) => {
     if (!current()) return channel.close();

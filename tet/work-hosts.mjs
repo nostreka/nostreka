@@ -2,12 +2,11 @@
 import { lstatSync, watch } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
-import { binding, bindingPath } from "../connect/pair.mjs";
+import { binding, bindingPath, requireBinding } from "../connect/pair.mjs";
 import { observe, serve } from "../connect/listener.mjs";
 import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { workClient } from "../connect/work.mjs";
-import { serveRemote } from "../shared/remote.mjs";
 import { routes } from "../shared/routes.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { serveContact } from "../web/channel.mjs";
@@ -22,7 +21,7 @@ export function workHosts(file, home, changed, tet) {
   let saved;
   function idle(target) {
     clearTimeout(target.idle);
-    if (!target.lazy || target.users) return;
+    if (!target.lazy || target.users || target.guided?.size) return;
     target.idle = setTimeout(() => {
       if (!target.users && targets.get(target.id) === target && update.park(target.id)) target.request = null;
     }, 5000);
@@ -38,21 +37,28 @@ export function workHosts(file, home, changed, tet) {
       const request = target.request;
       const result = await request(action, fields);
       if (target.request !== request || targets.get(target.id) !== target) fail(403, "Work access changed.");
+      // A guided job can request a private skill long after the ordinary idle timeout.
+      if (action === "start" && result?.guided) {
+        (target.guided ??= new Set()).add(result.ref.threadId);
+        return { ref: result.ref, messageId: result.messageId };
+      }
+      if (action === "result" && ["completed", "failed", "cancelled"].includes(result?.status)) {
+        target.guided?.delete(fields.threadId);
+      }
       return result;
     } finally { target.users--; idle(target); }
   }
   const update = routes(async (route, channel, current) => {
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current);
-      if (route.web) return serveContact(channel, route.scope ?? route.device, home, tet);
-      return serveRemote(channel, { tet });
+      return serveContact(channel, route, home, tet, current);
     }
     const request = workClient(channel);
     const { environmentId, name, result, prepare } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
-    const target = targets.get(route.id) ?? { id: route.id, environmentId, users: 0 };
+    const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
     const refresh = !target.ready || target.name !== name || target.result !== (result === true);
     Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === true, prepare });
@@ -63,6 +69,7 @@ export function workHosts(file, home, changed, tet) {
     const item = targets.get(route.id);
     if (!item) return;
     clearTimeout(item.idle);
+    item.guided?.clear();
     item.ready = false;
     item.request = null;
     if (removed) targets.delete(route.id);
@@ -97,16 +104,18 @@ export function workHosts(file, home, changed, tet) {
         directory = key = null;
         if (!stat) return;
         saved = binding(file);
-        if (!saved || saved.hostOnly || saved.environmentId !== home.environmentId || (tet && tet.owner !== saved.owner)) return;
+        if (!saved || saved.hostOnly || saved.person || saved.home || saved.environmentId !== home.environmentId ||
+            (tet && (!tet.owner || tet.owner !== saved.owner || tet.homeEnvironmentId !== saved.environmentId))) return;
+        requireBinding(saved);
         if (local) {
-          if (file !== bindingPath(local) || saved.home || saved.owner) return;
+          if (file !== bindingPath(local) || saved.owner) return;
           await requireWorkHost(local);
         }
         const client = await Connect.restore(saved.credentials);
         if (stop.signal.aborted) return;
         key = current;
         directory = operator(saved, client, update, {
-          file, services: local ? ["host", "tet"] : ["tet"], retire: true, signal: stop.signal,
+          file, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;
@@ -117,7 +126,7 @@ export function workHosts(file, home, changed, tet) {
               after = data.revision;
             }
           },
-          select: r => r.side === "device" ? r.service === "tools" : r.service === "tet" || (local && r.service === "host"),
+          select: r => r.side === "device" ? r.service === "tools" : ["tet", "guidance"].includes(r.service) || (local && r.service === "host"),
         });
       }
       await directory?.tick();
@@ -134,6 +143,27 @@ export function workHosts(file, home, changed, tet) {
   if (file) void refresh();
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    async sharing(spaceId) {
+      const current = directory;
+      const scope = current?.guidanceFor(spaceId);
+      if (!scope) return;
+      const peers = [...targets.values()].filter(t => t.ready);
+      const recipients = [];
+      await Promise.all(Array.from({ length: Math.min(3, peers.length) }, async () => {
+        while (peers.length) {
+          const target = peers.shift();
+          const providers = await invoke(target, "guidanceProviders", {}).catch(() => []);
+          if (!target.ready || targets.get(target.id) !== target) continue;
+          for (const { instanceId, driver, displayName } of providers) {
+            recipients.push({ device: target.device, environmentId: target.environmentId, instanceId, driver, displayName });
+          }
+        }
+      }));
+      if (current !== directory || JSON.stringify(scope) !== JSON.stringify(current.guidanceFor(spaceId))) {
+        fail(409, "Sharing changed. Reopen this list.");
+      }
+      return { ...scope, recipients };
+    },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result }) =>
         ({ environmentId, name, ready, result }));

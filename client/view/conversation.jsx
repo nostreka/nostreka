@@ -7,22 +7,23 @@ import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { preserveReadingPosition } from "../t3/preserveReadingPosition";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
-import { Requests } from "./requests.jsx";
+import { QuickAnswer, Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
+import { linkedFile } from "./file-links.js";
 import { Record, Tool } from "./controls.jsx";
 import { Message } from "./messages.jsx";
 import { ReplySelection } from "./replies.jsx";
-import { Panel } from "./panel.jsx";
+import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { TurnDivider, WorkLog } from "./work.jsx";
-import { Composer, Queue } from "./composer.jsx";
-import { canPreview, fileKey, Preview } from "./artifacts.jsx";
+import { Composer, GuidanceButton, Queue } from "./composer.jsx";
+import { canPreview, fileKey, HostPreview, Preview } from "./artifacts.jsx";
 import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
   const webThread = !tet && state.platform === "web";
@@ -59,8 +60,10 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
       </div>
+      {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
+      {!details && state.inspectable && state.readRevision && <ProResults state={state} links={links} compact />}
       {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
       {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
@@ -133,9 +136,11 @@ function Conversation({ ref, state }) {
   const [panel, setPanel] = useState();
   const [full, setFull] = useState(false);
   const canInspect = showWork && state.inspectable;
-  const panelOpen = canInspect && (panel ?? wide);
+  const panelOpen = state.inspectable && (panel === "changes" || showWork && (panel ?? wide));
   const panelRef = useRef(null);
+  const changesOrigin = useRef(null);
   const openTeam = useCallback(() => {
+    changesOrigin.current = null;
     setPanel(true);
     requestAnimationFrame(() => panelRef.current?.roster());
   }, []);
@@ -158,7 +163,8 @@ function Conversation({ ref, state }) {
   const resume = visible && entering.current && following.current && !state.focusId && !focused.current &&
     !requests.length && reading;
   const focusId = state.focusId ?? (resume && !resume.earlier ? resume.first : undefined);
-  const combined = showWork ? withWorkLog(history, state.workLog) : history;
+  const annotated = state.inspectable ? withTurnChanges(history, state.workLog, state.threadId) : history;
+  const combined = showWork ? withWorkLog(annotated, state.workLog) : annotated;
   const allRows = queue.length ? combined.filter(m => !m.queuedRunId) : combined;
   const [lastFocus, setLastFocus] = useState();
   if (lastFocus !== focusId) {
@@ -175,31 +181,41 @@ function Conversation({ ref, state }) {
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
-  const preview = !!selected && !!selection.shown;
+  const live = !!selection.live && !!state.readRevision && selection.live === state.readRevision;
+  const preview = (selection.live ? live : !!selected) && !!selection.shown && selection.access === state.accessRevision && !offline;
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     if (overlay) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
   }, [overlay]);
   function closePanel() {
+    const origin = changesOrigin.current;
+    changesOrigin.current = null;
     setPanel(false);
     setFull(false);
-    requestAnimationFrame(() => container.current?.querySelector(".toggle-panel")?.focus());
+    requestAnimationFrame(() => {
+      const target = origin?.isConnected ? origin : container.current?.querySelector(".toggle-panel");
+      target?.focus({ preventScroll: true });
+    });
   }
   const previewOrigin = useRef(null);
-  function showPreview(key, marker, marking = false) {
+  function showPreview(key, marker, marking = false, position, live) {
+    if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
     previewOrigin.current ??= document.activeElement;
-    setSelection({ key, marker, marking, shown: true });
+    setSelection({ key, marker, marking, position, live, shown: true, access: state.accessRevision });
   }
   useLayoutEffect(() => {
     if (preview) container.current.querySelector(".return").focus({ preventScroll: true });
     else if (previewOrigin.current) {
       const origin = previewOrigin.current;
       previewOrigin.current = null;
-      const target = origin.isConnected && origin !== document.body ? origin : container.current.querySelector(".view-preview");
+      const target = origin.isConnected && origin !== document.body ? origin : container.current.querySelector(".view-preview, .toggle-panel");
       target?.focus({ preventScroll: true });
     }
   }, [preview]);
   const hidePreview = () => setSelection({ key: selection.key });
+  useLayoutEffect(() => {
+    if (selection.shown && !preview) setSelection({});
+  }, [selection.shown, preview]);
   const current = useRef();
   current.current = { messages, artifacts };
   const links = useMemo(() => ({
@@ -207,17 +223,19 @@ function Conversation({ ref, state }) {
     messages: () => current.current.messages,
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
-    findFile(path) {
-      const id = path.replace(/^attachment:(?:\/\/)?/, "");
-      const file = current.current.artifacts.find(f => f.id === id);
-      if (file) return file;
-      if (/[\\/]/.test(id)) return null;
-      const matches = current.current.artifacts.filter(f => f.name === id);
-      return matches.length === 1 ? matches[0] : null;
+    offline, findFile: (ref, path) => linkedFile(current.current.messages, ref, path),
+    askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
+    canRead: source => !!state.readRevision && !offline && !readOnly && source?.source === "seszat" &&
+      source.environmentId === state.environmentId && source.threadId === state.threadId,
+    openCurrent: (position, key) => showPreview(key, undefined, false, position, state.readRevision),
+    openChanges(runId) {
+      changesOrigin.current = document.activeElement;
+      setPanel("changes");
+      panelRef.current?.changes(runId);
     },
-    openFile(file, marking = false) {
+    openFile(file, marking = false, position) {
       if (!canPreview(file)) return request("openFile", { ref: file.ref });
-      showPreview(fileKey(file.ref), undefined, marking);
+      showPreview(fileKey(file.ref), undefined, marking, position);
     },
     openPoint(point) {
       const key = fileKey(point.ref);
@@ -226,7 +244,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.environmentId, state.host]);
+  }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, readOnly, offline]);
 
   function bottom() {
     following.current = true;
@@ -243,6 +261,7 @@ function Conversation({ ref, state }) {
   }
   function select(show) {
     if (show === details) return;
+    if (panel === "changes") closePanel();
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
     scrolled();
   }
@@ -351,6 +370,7 @@ function Conversation({ ref, state }) {
     },
     draft(next) { composer.current?.replace(next); },
     flushDraft() { composer.current?.flushDraft(); },
+    draftStatus() { return composer.current?.draftStatus(); },
     currentDraft() { return composer.current?.currentDraft(); },
   }));
 
@@ -393,11 +413,12 @@ function Conversation({ ref, state }) {
         hidePreview();
       }
     }}>
-    <Header state={state} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
+    <Header state={state} links={links} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
       panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : setPanel(true) : null}
-      toggle={visuals.length ? preview ? hidePreview : () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
+      toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
+        {canInspect && <ProResults state={state} links={links} />}
         <div className="workspace-area">
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
             <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
@@ -426,7 +447,10 @@ function Conversation({ ref, state }) {
             {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
             {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
           </div>
-          {preview && <Preview file={selected} files={visuals} change={showPreview}
+          {preview && live && <HostPreview key={JSON.stringify([selection.live, selection.position])}
+            position={selection.position} revision={selection.live} threadId={state.threadId} links={links}
+            original={selected && (() => links.openFile(selected, false, selection.position))} close={hidePreview} />}
+          {preview && !live && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
             marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
             close={hidePreview} point={selection.marker || point} mark={p => {
               showPreview(selection.key);
@@ -442,7 +466,12 @@ function Conversation({ ref, state }) {
         </footer>
       </div>
       {state.inspectable && <Panel ref={panelRef} key={state.accessRevision} state={state} shown={panelOpen && !preview}
-        active={panelOpen && !preview && visible} full={full} maximize={() => setFull(!full)} close={closePanel}
+        active={panelOpen && !preview && visible} direct={panel === "changes"}
+        full={full} maximize={() => setFull(!full)} close={closePanel}
+        openFile={position => {
+          if (overlay) { setPanel(false); setFull(false); }
+          links.openCurrent(position);
+        }}
         comment={!readOnly && !offline ? (path, line) => {
           if (overlay) closePanel();
           composer.current?.comment(path, line);
@@ -452,8 +481,12 @@ function Conversation({ ref, state }) {
   </div>;
 }
 
-export function conversation(main) {
+export function conversation(main, initial) {
   const root = createRoot(main);
+  if (initial.mode === "quick") return {
+    update(state) { root.render(<QuickAnswer state={state} />); },
+    dispose() { root.unmount(); },
+  };
   const ref = createRef();
   let previous, pending, frame;
   function render() {
@@ -476,12 +509,13 @@ export function conversation(main) {
       if (prepend) ref.current?.capture();
       if (!previous || prepend || state.focusId || state.requests.length || previous.requests.length ||
           (previous.messages.at(-1)?.streaming && !state.messages.at(-1)?.streaming) ||
-          ["threadId", "accessRevision", "readOnly", "loading", "offline", "running", "steerRunId", "error"]
+          ["threadId", "accessRevision", "readRevision", "readOnly", "loading", "offline", "running", "steerRunId", "error"]
             .some(key => previous[key] !== state[key])) return flush();
       frame ??= requestAnimationFrame(render);
     },
     draft(next) { flush(); flushSync(() => ref.current.draft(next)); },
     flushDraft() { ref.current?.flushDraft(); },
+    draftStatus() { flush(); return ref.current?.draftStatus(); },
     focus() { flush(); ref.current.focus(); },
     currentDraft() { return ref.current.currentDraft(); },
     dispose() { cancelAnimationFrame(frame); root.unmount(); },

@@ -3,7 +3,7 @@
 <?csp default-src chrome:; style-src chrome: 'unsafe-inline'; ?>
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
-        title="Import from Zen" style="width: 32em">
+        title="Import browser data" style="width: 32em">
   <dialog id="import" buttons="accept,cancel" buttonlabelaccept="Import" buttondisabledaccept="true">
     <linkset>
       <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
@@ -11,7 +11,7 @@
     </linkset>
     <script src="chrome://browser/content/nostreka/import.js"/>
     <html:main>
-      <html:h1>Import from Zen</html:h1>
+      <html:h1>Import browser data</html:h1>
       <html:label for="profile">Zen profile</html:label>
       <html:div id="source">
         <html:select id="profile" disabled="disabled"/>
@@ -34,7 +34,7 @@
         </html:label>
       </html:div>
       <html:p role="status" id="status" aria-live="polite">Looking for Zen profiles…</html:p>
-      <html:p id="note">Items are added to this profile. Cookies, passwords and signed-in sessions stay in Zen.</html:p>
+      <html:p id="note">Items are added to this profile. Cookies, passwords and signed-in sessions stay in the source profile.</html:p>
     </html:main>
   </dialog>
 </window>

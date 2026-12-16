@@ -33,6 +33,52 @@ async function pair(t, deviceOptions) {
   return { host, device };
 }
 
+// Losing and regaining Fleet permission on a live channel must not revive an old read or preview.
+test("thread reads stop at lock even if the same encrypted channel is reused", { timeout: 15000 }, async t => {
+  const { bindThreadReads } = await import("../build/seszat/client/thread-read.mjs");
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const { host, device } = await pair(t);
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const threadId = "one";
+  const large = { text: "a".repeat(1024 * 1024) };
+  serveRemote(host.channel, { current: () => true, host: {
+    name: "Synthetic", environmentId: "test", url: "https://example.invalid",
+    auth: { type: "bearer", token: random() },
+    async readThreadResource(input, signal) {
+      if (input.kind === "diff") {
+        started.resolve(signal);
+        return pending.promise;
+      }
+      return input.kind === "file" ? large : { changes: [] };
+    },
+  } });
+  const peer = await remote(device.channel);
+  const target = { controller: new AbortController(), ready: true, threads: new Map([[threadId, {}]]) };
+  let unlocked = true;
+  bindThreadReads(target, peer.host.readThreadResource, () => unlocked);
+  const read = target.readThreadResource, preview = target.threadReadSignal;
+  await assert.rejects(read({ threadId: "other", kind: "changes" }), { status: 403 });
+  assert.deepEqual(await read({ threadId, kind: "file", path: "example" }), large);
+  const late = read({ threadId, kind: "diff" });
+  const signal = await started.promise;
+  const stopped = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+  unlocked = false;
+  target.refreshThreadReads();
+  assert.ok(preview.aborted);
+  assert.equal(target.readThreadResource, undefined);
+  unlocked = true;
+  target.refreshThreadReads();
+  await assert.rejects(late, { name: "AbortError" });
+  await stopped;
+  pending.resolve({ text: "stale" });
+  await assert.rejects(read({ threadId, kind: "changes" }), { name: "AbortError" });
+  assert.deepEqual(await target.readThreadResource({ threadId, kind: "changes" }), { changes: [] });
+  const current = target.threadReadSignal;
+  target.controller.abort();
+  assert.ok(current.aborted);
+  assert.ok(device.channel.active);
+});
+
 // Losing the relay after delivery could time out a short request without trying a direct path.
 test("brief navigation tries WebRTC when its relay disappears", { timeout: 5000 }, async t => {
   const negotiation = Promise.withResolvers(), delivered = Promise.withResolvers();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { fail, granted } from "../shared/seszat.mjs";
 import { conversationGuidance } from "./watch-guidance.mjs";
@@ -83,13 +84,21 @@ const finding = z.strictObject({
 
 export function createSkills(db, home) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_guides (
-    spaceId TEXT, kind TEXT, name TEXT, purpose TEXT, body TEXT, messageId TEXT,
+    spaceId TEXT, kind TEXT, name TEXT, purpose TEXT, body TEXT, messageId TEXT, id TEXT, revision INTEGER,
     PRIMARY KEY(spaceId,kind,name)
   )`);
   const sql = db.createTagStore();
+  if (!sql.get`SELECT 1 FROM pragma_table_info('tet_guides') WHERE name='revision'`) {
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE tet_guides ADD COLUMN id TEXT;
+      ALTER TABLE tet_guides ADD COLUMN revision INTEGER;
+      UPDATE tet_guides SET revision=1, id=lower(hex(randomblob(16)));
+      COMMIT`);
+  }
+  const revision = s => sql.get`SELECT coalesce(max(revision),0) AS value FROM tet_guides WHERE spaceId=${s}`.value;
   function entries(s, kind) {
-    return sql.all`SELECT name,purpose,body AS instructions FROM tet_guides
-      WHERE spaceId=${s} AND kind=${kind} ORDER BY name`;
+    return sql.all`SELECT id,revision,name,purpose,body AS instructions FROM tet_guides
+      WHERE spaceId=${s} AND kind=${kind} AND body IS NOT NULL ORDER BY name`;
   }
   return {
     snapshot(s) {
@@ -97,6 +106,7 @@ export function createSkills(db, home) {
       const personal = entries(s, "skill");
       const skills = procedures.concat(personal);
       return {
+        revision: revision(s),
         entries: [...instructions.map(row => ({ kind: "instruction", ...row })),
           ...personal.map(row => ({ kind: "skill", ...row }))],
         context: { skills: skills.map(({ name, purpose }) => ({ name, purpose })),
@@ -104,24 +114,36 @@ export function createSkills(db, home) {
         lookup(name) {
           const skill = skills.find(row => row.name === name);
           if (!skill) fail(404, "Skill unavailable in this Space.");
-          return skill;
+          return { name: skill.name, purpose: skill.purpose, instructions: skill.instructions };
         },
       };
     },
-    edit(s, messageId, { action, kind, name, purpose = "", instructions }) {
+    edit(s, messageId, { action, kind, name, purpose = "", instructions }, baseRevision) {
       if (kind === "skill" && procedures.some(row => row.name === name)) fail(409, "Built-in skill.");
+      // The home is the sole writer. Compare only the edited key against the editor's snapshot.
+      const now = revision(s);
+      const old = sql.get`SELECT id,revision,body FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
+      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now || old?.revision > baseRevision) {
+        fail(409, "This entry changed. Reload it before applying your draft.");
+      }
       if (action === "remove") {
-        sql.run`DELETE FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
+        if (!old?.body) fail(404, "Guidance entry unavailable.");
+        // Keep a tombstone for offline drafts. Recreating the name cannot restore an old grant.
+        sql.run`UPDATE tet_guides SET purpose=NULL,body=NULL,messageId=NULL,revision=${now + 1}
+          WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
         return { removed: name };
       }
       if (!instructions || (kind === "skill" && !purpose)) fail(400, "Provide the complete instruction and skill purpose.");
-      const others = entries(s, kind).filter(row => row.name !== name);
+      const others = entries(s, kind).filter(row => row.name !== name)
+        .map(({ name, purpose, instructions }) => ({ name, purpose, instructions }));
       if (others.length >= 40 || JSON.stringify(others).length + instructions.length + purpose.length > 12000) {
         fail(409, "Condense existing guidance before adding more.");
       }
-      sql.run`INSERT INTO tet_guides VALUES (${s},${kind},${name},${purpose},${instructions},${messageId})
+      const id = old?.body ? old.id : randomBytes(16).toString("hex");
+      sql.run`INSERT INTO tet_guides(spaceId,kind,name,purpose,body,messageId,id,revision)
+        VALUES (${s},${kind},${name},${purpose},${instructions},${messageId},${id},${now + 1})
         ON CONFLICT(spaceId,kind,name) DO UPDATE SET purpose=excluded.purpose,
-          body=excluded.body,messageId=excluded.messageId`;
+          body=excluded.body,messageId=excluded.messageId,id=excluded.id,revision=excluded.revision`;
       return { saved: name };
     },
     async run(skill, { question, evidence }, signal) {

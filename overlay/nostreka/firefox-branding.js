@@ -17,6 +17,11 @@ pref("zen.welcome-screen.seen", true);
 pref("zen.updates.show-update-notification", false);
 pref("browser.aboutwelcome.enabled", false);
 
+// Connect handles browser sync. A saved Sync username alone makes Gecko
+// treat an upgraded profile as configured, even without an account.
+pref("identity.fxaccounts.enabled", false, locked);
+pref("services.sync.username", "", locked);
+
 // The address bar also accepts private drafts. Suggestions stay local until Enter.
 pref("browser.search.suggest.enabled", false);
 pref("browser.urlbar.suggest.searches", false);

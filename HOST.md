@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. The 0.1a5 release (build 68) includes the [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.9](https://github.com/nostreka/seszat/releases/tag/v1.2.9) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -18,13 +18,13 @@ For a background service, extract it, enter `nostreka-ai/` and run:
 
 Choose **agent** to run work and ordinary conversations, **tet** for a dedicated assistant with its own private engine, or **both** for a personal computer that does both. Keep one Tet home per person. Setup creates the directories and registers one user service. It runs under your Linux systemd user manager or as a macOS LaunchAgent at login. To stay available after logout, the Linux user manager must already support lingering. The Mac requires a logged-in user. An awake machine and a configured provider are needed to run work.
 
-Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `./nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `./nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Connected computers. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
+Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `./nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `./nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
 
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
 To install the application files only:
 
-- **From Nostreka**, open **Tools → Connected computers… → Hosts → This computer → Install Nostreka AI**. Choose the matching archive from the separate AI release. The installer checks it against the digest bundled with the browser. If your browser has no matching digest, use the terminal installer.
+- **From Nostreka**, open **Fleet → Hosts → This computer → Install Nostreka AI**. Choose the matching archive from the separate AI release. The installer checks it against the digest bundled with the browser. If your browser has no matching digest, use the terminal installer.
 - **From a terminal**, extract an archive from a trusted source, enter `nostreka-ai/` and run `./nostreka-ai install`. It prints the path to the installed command. You can also [run the service directly](#run-the-service-without-the-browser).
 
 Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
@@ -55,19 +55,23 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ## Start a conversation
 
-Open **Tools → Connected computers… → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet → Hosts** and choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
 **Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-In **Pro**, choose a model and its options directly. Expand a group in the work log to inspect individual steps. Failed steps stay visible. Select a file under **Changed files** to jump to its latest recorded change and see the diff when available. The host may hide sensitive output.
+In **Pro**, choose a model and its options directly. Expand a group in the work log to inspect individual steps. Failed steps stay visible. The host may hide sensitive output.
 
 Select a folded message from another agent to read it, or select the thread name to visit the source.
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
-On your own local host, open **Instructions and skills** in the desktop conversation menu. Choose a Codex instance for your personal instructions, or open the menu in Tet to edit the current Space. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. When Codex starts a fresh context after a change, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
+With a local Tet home, open **Instructions and skills** in an existing private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
+
+Tet keeps instructions and skills separately in each Space. Open the conversation menu in Tet to edit the current Space. Remote editing requires a separate grant. On the web, choose **Allow editing Tet’s instructions…** and enter your passphrase again. This grant ends with the tab’s existing access to Tet. Choose **End editing access** to keep talking to Tet without the editor.
+
+In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
 Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
 
@@ -91,7 +95,9 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Select **Threads** below Essentials or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
+Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together.
+
+Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
 
 When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.
 
@@ -103,15 +109,25 @@ Choose **Threads** in the new tab field to browse conversations or type part of 
 
 Select the folder name or **No project** below the conversation title. Choose an existing project on the conversation host or use **Choose folder…** on the local computer. Check the full path and select **Use project**. You can do this in a draft or an idle conversation. The next message uses that folder. The thread, its history and the text you were typing stay together.
 
-Each Space remembers your last choice for that host in the current browser profile. A draft can show **No project** until you choose one. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
+Your choice applies to that conversation. New drafts use the default project configured for their host, or **No project** if none is set. A paired computer sees a thread’s current project through its host. The sidebar carries no project paths or folder permissions.
+
+## Open a file or review code
+
+A file link opens the copy attached to that reply when available. **Ask for file** adds a request to your draft if the copy is missing. You can edit the request before sending. Your text and attachments stay in place.
+
+Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file without a link, go to **Pro → Subagents and workspace → Locations** and enter its path. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
+
+In the same panel, open **Changes**. **Last response** and **Whole thread** show edits recorded by tools. Choose **Git** to see changes made by scripts as well. If there are no recorded edits, **Changes** opens Git directly. **Working tree** includes everyone’s changes since the last commit. Select a recorded commit range to compare revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
+
+The host checks who controls the conversation and the permissions of its Codex or Claude Code agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. A policy the reader cannot enforce can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.
 
 ## Find a saved result
 
 HTML results appear in the conversation. Open an image or HTML result, or select **Preview** in the header. The result fills the workspace above your draft. Select the file name to switch versions. Choose **Point out a change**, mark a spot and send your comment with a reference to that version. **Thread** returns to the messages. Interactive HTML runs in a sandbox.
 
-Choose **Files** in the new tab field or in the browser library. **This Space** shows results from conversations here and files you opened here. **All files** searches across Spaces and connected hosts. You can search by file name, host or conversation title.
+Choose **Files** in the new tab field or in the browser library. **This sidebar** shows results from conversations here and files you opened here. **All files** searches across connected hosts and saved tab sets. You can search by file name, host or conversation title.
 
-Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another Space adds a reference to the same document there. You can pin the tab in either Space.
+Select a file to open the latest revision. Use **…** to open a specific version or the original conversation. Each message keeps its own link to the version shown at the time. Opening the file in another saved tab set adds a reference to the same document there. You can pin the tab in either set.
 
 To ask about an earlier version, right-click the open result and choose **Discuss version**. If you select text first, **Discuss selection** also adds a quote. The original conversation opens with a removable reference to that exact version. Review your draft before sending.
 
@@ -125,21 +141,31 @@ A reaction stays with the original message. It starts no work and grants no perm
 
 ## Browse with an agent
 
-Ask a local agent to open a page. Its tabs appear under the conversation and share an isolated cookie jar. A filled dot marks the page in use. Right-click the conversation and choose **Follow agent** to keep that page beside the conversation in Split View. You can switch to another tab without losing the split. Choose **Stop following** to separate the two tabs, or **Hide agent tabs** to fold the pages away.
+Ask a local agent to open a page. For an agent on a remote Fleet host, right-click the running conversation, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. This applies to the current turn on this computer.
 
-Drag an agent tab out of the group or choose **Take over** to keep the session for yourself. This ends the agent’s access to every tab using that isolated session. Settling the conversation closes the remaining agent tabs.
+The agent’s tabs appear under the conversation. They share a session separate from your own tabs. Right-click the conversation and choose **Follow agent** to keep the current page beside it in Split View. Choose **Stop following** to separate the two tabs or **Hide agent tabs** to fold the pages away.
 
-To share a page where you are already signed in, drop its tab on the middle of the conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. The agent can ask to open a new page in your profile. Check the site and conversation before accepting.
+- Scroll to look around. The agent can still scroll the same page. **Open in my profile** opens the current URL in your own tab without copying the agent’s session or granting it access.
+- Choose **Take over tab** to keep the page and its current form. A click or keypress also takes over the tab. The agent can continue in other tabs that share the same sign-in. Choose **Give tab back** to resume.
+- To sign in, choose **Sign in** first. Wait until the browser shows you are in control. This pauses agent access to the entire session. Check the site before entering anything. Returning the tabs gives the agent access to the signed-in account. Choose **End access** to keep the tabs yourself.
+
+For a remote conversation, **Share with agent → Share URL** opens the address in a new isolated tab for the agent to watch. Check the full URL before sharing. A change of origin ends this access.
+
+To share your existing signed-in page with a local agent, drop its tab on the middle of the conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. The agent can ask to open a new page in your profile. Check the site and conversation before accepting.
 
 - **Let agent watch** gives the agent the visible text and interactive elements on that page. It can read sensitive information displayed there.
 - **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.
 - **Stop sharing** ends access. Access to a personal tab also ends on a change of origin, when the turn ends or when the browser loses its connection.
 
-The browser tools work on the top-level page. Screenshots are limited to isolated tabs. The host needs a connected local Nostreka window to use these tools. Pairing another computer or opening the web app does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
+The browser tools work on the top-level page. An agent can wait for text, an element or a URL even in watch mode. Control adds hovering and changing the tab’s color scheme. Only isolated agent tabs under agent control allow screenshots, reading page errors and running JavaScript.
+
+For a development site, start the HTTP server on the computer running the agent and ask it to open that port. The tab uses a private address for that site. It supports streaming and WebSockets. The site stays open when you take over the tab. Leaving the site, pausing for sign-in or ending access closes the connection. You can’t copy this route into your profile with **Open in my profile**. An app with a hardcoded API or hot-reload address may need to use the page’s origin instead.
+
+Pairing another computer or opening the web app does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
 
 ## Connect to another host
 
-Open **Tools → Connected computers → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
+Open **Fleet → Hosts → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
 
 ### Pair a personal host directly
 
@@ -158,7 +184,7 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 ### Connect and shared hosts
 
-[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Tools → Connected computers… → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Grant access to each host and Tet separately. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
+[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Grant access to each host and Tet separately. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
 
 To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
@@ -194,13 +220,12 @@ A dedicated home normally listens on a private socket. For a native client behin
 
 Keep the host state and `HOME` on persistent storage. Seszat defers automatic work, including reminder signals, when either filesystem has less than 10 GiB or less than 5% free. Give the service a writable temporary directory and a private, writable `CODEX_HOME` when using Codex.
 
-Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the host directory and enables Connect invitations for it. With `--config`, Tet runs from your own configuration. Keep that file and its directory accessible only to their owner. Tet needs access to a running Seszat home host. Use a separate session for Tet on each assigned host. See [host sessions](connect/OWNER.md#serve-assigned-hosts) for the fields and scopes. A minimal configuration for an individual host with Connect invitations looks like this.
+Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the host directory and can serve it over a verified Connect channel. With `--config`, Tet runs from your own configuration. Keep that file and its directory accessible only to their owner. Tet needs access to a running Seszat home host. Use a separate session for Tet on each assigned host. See [host sessions](connect/OWNER.md#serve-assigned-hosts) for the fields and scopes. A minimal configuration for an individual host looks like this.
 
 ```json
 {
   "owner": "example-owner",
   "homeEnvironmentId": "REPLACE_WITH_HOST_ENVIRONMENT_ID",
-  "connect": true,
   "port": 4823,
   "devices": [],
   "hosts": [{
@@ -233,9 +258,11 @@ Supply provider tools separately, for example a read-only mount with `/opt/provi
 
 The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
 
+The bundled host hides the private context attached to older Tet messages from conversation readers. For a separately managed Seszat host holding Tet conversations, upgrade the engine and set `SESZAT_PRIVATE_CONTEXT_KIND=tet` on the server before sharing access. This keeps the original records intact. Earlier replies and tool results may still contain private text.
+
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-**Seszat 1.2.8 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
+**Seszat 1.2.9 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
 
 Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
 
@@ -346,15 +373,11 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-For the integrated 0.1a5 portal, point `CONNECT_AI_DIR` on [Connect 0.2.0](https://github.com/nostreka/connect/releases/tag/v0.2.0) at the extracted `nostreka-ai/` directory. Without it, Connect shows the private host picker. Keep the existing origin and Clerk issuer. [Upgrade Connect first](https://github.com/nostreka/connect/blob/v0.2.0/README.md#upgrade-from-011), followed by the operators on work hosts and Tet homes, then the portal bundle and native clients. The portal bundle marker `connect-api=2` is separate from the negotiated transport version.
+The Fleet client requires the matching [Connect server](https://github.com/nostreka/connect) and an extracted Nostreka AI package with `connect-api=4` in `CONNECT_AI_DIR`. Keep the origin and issuer stable. Follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5) before serving existing accounts. Historically, the 0.1a4 portal was required with Connect 0.1.1 and the 0.1a5 portal used API 2 with Connect 0.2.0. Neither provides Fleet authorization.
 
-On an upgraded server a service registers on `/v2/control`. An idle operator needs no inbound port or relay per grant. A thread or file request opens an encrypted channel to its original service. Clients can connect directly over WebRTC or use `/v2/relay`. The reverse proxy must pass upgrades on both paths and on `/v1/relay` for older endpoints. A connection using the old wire can coexist with upgraded peers. Keep the 0.1a4 portal with [Connect 0.1.1](https://github.com/nostreka/connect/releases/tag/v0.1.1) until upgrading the server.
+Operators register on `/v2/control`. An idle operator needs no inbound port. Preserve WebSocket upgrades for control and `/v2/relay`, the complete binary `/v2/` API and unrelated proxy routes. Clients try WebRTC and can use an encrypted relay.
 
-Set up [Web access](connect/README.md#open-a-personal-host-on-the-web) once for your account. Grant **Tet** for the assistant and **Conversations and agents** on each computer whose threads you want to open. Existing web approvals apply to every browser signed in to that account. Review them before upgrading.
-
-Open the Connect portal and sign in with Clerk. You can now use **Tet** and **Threads** from any browser without pairing it or keeping the manager online. On a shared computer, open **Account** and choose **Sign out** when you finish.
-
-The portal keeps each thread’s draft and attachments in tab memory. Files upload when you send. After the tab wakes up, your drafts return once Connect verifies the same account, session and access grants. Signing out, reloading or closing the tab clears the drafts. Revoking access to a service clears its drafts.
+[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web) and complete sign-in in a separate tab. Unlock locally with the encryption passphrase and grant this tab access to Tet or the original work hosts. No approval on the first computer is required. Lock the tab to end access. The client keeps drafts and attachments in memory until the tab is closed, locked, reloaded or access ends.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 
@@ -365,8 +388,6 @@ The separate web app requires approval on the host for each browser. A browser t
 ./nostreka-ai web approve ID
 ./nostreka-ai web revoke ID
 ```
-
-To give this separate web app a private HTTPS address, [enroll a directory-based operator](connect/OWNER.md#open-the-web-app-from-connect) and run `./nostreka-ai web --connect DIR`. Open the web address, choose **Open Connect**, sign in with Clerk and pick this computer. This mode still requires approval on the host.
 
 To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app never receives host credentials or control of browser tabs.
 

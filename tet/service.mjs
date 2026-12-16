@@ -7,7 +7,7 @@ import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { createLibrary } from "./library.mjs";
-import { listThreads, loadThreads, sourceThread } from "./lineage.mjs";
+import { listed, listThreads, loadThreads, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { workHosts } from "./work-hosts.mjs";
@@ -54,6 +54,14 @@ export function createHome(path, config, changed = () => {}) {
   home.tetOnly = config.tetOnly === true;
   const work = workHosts(config.connectFile, home, changed, config.connectTet);
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  // The local host checks this view on demand. A move changes access in the same transaction.
+  db.exec(`
+    CREATE VIEW IF NOT EXISTS seszat_personal_threads AS
+      SELECT home AS environment_id, key->>'threadId' AS thread_id
+      FROM tet_owner, lib_threads JOIN lib_spaces ON lib_spaces.id=lib_threads.spaceId
+      WHERE owner='local:' || home AND key->>'source'='seszat' AND key->>'environmentId'=home
+        AND spaceId='personal' AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key);
+  `);
   const catalog = createCatalog(lib, hosts);
   const memory = createMemory({ lib, hosts, home });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
@@ -82,13 +90,22 @@ export function createHome(path, config, changed = () => {}) {
       { space: s, threadId: p.ref.threadId, text: p.text, runId: p.runId, commandId: p.commandId }));
   }
 
-  async function call(method, s, p, signal) {
+  async function call(method, s, p, signal, localOwner = false) {
     signal.throwIfAborted();
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     if (method === "getGuidance" || method === "editGuidance") {
+      if (!localOwner) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
+      if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
+      if (method === "getGuidance" && p?.sharing === true) {
+        const sharing = await work.sharing(s);
+        signal.throwIfAborted();
+        if (!sharing || !granted(home) || !lib.spaces().some(row => row.id === s && !row.archived))
+          fail(503, "Reconnect to Fleet to share entries.");
+        return { ...assistant.guidance(s), sharing };
+      }
       return method === "getGuidance" ? assistant.guidance(s) : modified(assistant.guidance(s, p));
     }
     if (method === "contactReference") return readContact(method, space, p, signal);
@@ -145,7 +162,9 @@ export function createHome(path, config, changed = () => {}) {
         for (const { environmentId, threadId } of refs) {
           if (!hosts.has(environmentId)) continue;
           const ref = liveRef(environmentId, threadId);
-          const spaceId = lib.spaceOf(ref);
+          // Older local conversations were implicitly personal. Bind only roots seen by the home itself.
+          const spaceId = lib.spaceOf(ref, { bindPersonal: environmentId === homeEnvironmentId &&
+            owner === `local:${homeEnvironmentId}` && listed(home, threadId) });
           if (spaceId !== "personal") assignments.push({ ref, spaceId });
         }
         const history = lib.threads(s);
@@ -229,7 +248,8 @@ export function createHome(path, config, changed = () => {}) {
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
       case "respondTet": return modified(await readContact(method, space, p, signal));
-      case "sendTet": return conversation.submit(s, "tet", p, signal, assistant);
+      case "sendContact": case "sendTet":
+        return conversation.submit(s, "tet", p, signal, assistant, localOwner && method === "sendTet");
       case "continueArchive":
         requireWorker();
         return conversation.submit(s, "archive", p, signal);
@@ -238,10 +258,14 @@ export function createHome(path, config, changed = () => {}) {
           requireWorker();
           return conversation.submit(s, "work", p, signal);
         }
+        // Bind the worker's reserved ID before its first turn can ask for private context.
+        const reserved = await work.call(p.targetEnvironmentId, "prepare", { space: s, commandId: p.commandId });
+        signal.throwIfAborted();
+        lib.assign(reserved.ref, s);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, commandId: p.commandId, requireResult: p.requireResult === true,
         });
-        lib.assign(result.ref, s);
+        if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);
       }
       case "steerWork": return assistant.background.controlJob(s, p, false);

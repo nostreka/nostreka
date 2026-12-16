@@ -8,8 +8,19 @@ const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
 let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const connect = document.querySelector('meta[name="connect"]').content;
 const isPortal = !!document.querySelector('meta[name="portal"]');
+get("documents").firstElementChild.textContent = t("Licenses and source", "Licencje i kod źródłowy");
+// Connect and the sign-in page share an origin. Keep routes, pending
+// sends, per-host preferences and drafts private to the unlocked document.
+const memory = Object.create(null);
+const temporary = {
+  getItem: name => memory[name] ?? null,
+  setItem(name, value) { memory[name] = String(value); },
+  removeItem(name) { delete memory[name]; },
+};
+const localStorage = isPortal ? temporary : window.localStorage;
+const sessionStorage = isPortal ? temporary : window.sessionStorage;
+const sessionKeys = () => Object.keys(isPortal ? memory : sessionStorage);
 const drafts = new Map();
 const opening = el("p", "empty muted", t("Loading…", "Wczytywanie…"));
 opening.role = "status";
@@ -65,12 +76,11 @@ function clear(message = "") {
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
   sessionStorage.removeItem(slot);
   sessionStorage.removeItem(slot + ".route");
-  for (const name of Object.keys(sessionStorage)) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
+  for (const name of sessionKeys()) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
   key = null;
   drafts.clear();
-  const start = connect ? el("a", "primary", "Open Connect") : button("Request access", () => signIn(true), "primary");
-  if (connect) start.href = connect;
-  gate(message || "Open this host", connect ? "Sign in with Clerk in Connect and choose this computer." :
+  const start = button("Request access", () => signIn(true), "primary");
+  gate(message || "Open this host",
     "Approve this browser on the host to read conversations and run agents.", start);
 }
 
@@ -100,16 +110,14 @@ async function leave() {
   clear("Disconnected");
 }
 
-async function signIn(begin, ticket) {
+async function signIn(begin) {
   clearTimeout(loginTimer);
   try {
-    if (ticket) key ??= localStorage.getItem(slot);
     key ??= crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
     sessionStorage.setItem(slot, key);
-    const session = await post(begin ? "begin" : "session", { ticket });
+    const session = await post(begin ? "begin" : "session");
     if (session.approved) {
       login = session.id;
-      if (connect) localStorage.setItem(slot, key);
       const route = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
       try { return await open(route); }
       catch (error) {
@@ -403,8 +411,9 @@ function showSearch(query) {
 }
 
 function executorHelp() {
-  return t("On a trusted device, open Connect → Devices. Grant Web access to Conversations and agents on a computer for this account.",
-    "Na zaufanym urządzeniu otwórz Connect → Urządzenia. Przyznaj temu kontu dostęp przez WWW do rozmów i agentów na wybranym komputerze.");
+  if (!portal) return t("No computer is available.", "Żaden komputer nie jest dostępny.");
+  return t("To open agent threads, choose Account → Lock this tab. Sign in again and select Conversations and agents for a computer.",
+    "Aby otworzyć wątki agentów, wybierz Konto → Zablokuj kartę. Zaloguj się ponownie i zaznacz Wątki i agenci przy wybranym komputerze.");
 }
 
 function newConversation(spaceId) {
@@ -445,7 +454,7 @@ function chooseComputer(spaceId) {
 function pruneDrafts(data) {
   // A host can revoke its grant while another host's tab stays open.
   const allowed = new Set(data.environments.map(host => host.environmentId));
-  for (const name of new Set([...drafts.keys(), ...Object.keys(sessionStorage)])) {
+  for (const name of new Set([...drafts.keys(), ...sessionKeys()])) {
     if (!name.startsWith(slot + ".draft.")) continue;
     const [mode, environment] = JSON.parse(name.slice((slot + ".draft.").length).replace(/\.context$/, ""));
     if (mode === "tet" && environment === data.homeId) continue;
@@ -479,7 +488,7 @@ function renderNav(data) {
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
     contact.title = "Tet";
-    contact.prepend(Object.assign(el("img"), { src: "/tet-small.svg", alt: "", width: 25, height: 25 }));
+    contact.prepend(Object.assign(el("img"), { src: "./tet-small.svg", alt: "", width: 25, height: 25 }));
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
     if (current.mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);
@@ -527,7 +536,7 @@ function rememberThread({ threadId, environmentId }) {
 }
 
 function forgetSends(grant) {
-  for (const name of Object.keys(sessionStorage)) {
+  for (const name of sessionKeys()) {
     if (name.startsWith(slot + ".send.") && (!grant || JSON.parse(sessionStorage.getItem(name)).grant === grant)) {
       sessionStorage.removeItem(name);
     }
@@ -602,12 +611,61 @@ async function submit(active, method, params, call) {
   } finally { active.sending = false; }
 }
 
+function guidanceState(state) {
+  const access = portal?.guidanceAccess(state);
+  return { ...state, guidanceAccess: access, guidanceTargets: access?.ready ? [{ name: access.space }] : undefined };
+}
+
+function guidanceChanged() {
+  if (!current || !view || current.mode !== "tet") return;
+  const next = guidanceState(current);
+  if (JSON.stringify(next.guidanceAccess) === JSON.stringify(current.guidanceAccess)) return;
+  current = next;
+  if (opened) publish({ type: "state", state: current });
+}
+
+function manageGuidance(active, grant) {
+  const state = current;
+  const access = state.guidanceAccess;
+  if (!portal || !access || grant !== access.grant) throw new Error(t("Access changed.", "Dostęp się zmienił."));
+  const label = t("Encryption passphrase", "Fraza szyfrująca");
+  const input = !grant && Object.assign(el("input"), { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
+  const title = grant ? t("End editing access?", "Cofnąć dostęp do edycji?") :
+    t("Edit Tet’s instructions and skills", "Edycja instrukcji i skilli Teta");
+  const accept = button(grant ? t("End editing access", "Cofnij dostęp do edycji") : t("Allow editing", "Zezwól na edycję"), async () => {
+    if (active !== view || state.spaceId !== current.spaceId || !box.open) return;
+    if (input && !input.value) return input.focus();
+    const pending = portal.changeGuidance(active, state, input?.value);
+    if (input) input.value = "";
+    try { await pending; }
+    catch {
+      if (!box.open) return;
+      input && input.focus();
+      throw new Error(grant ? t("Couldn’t confirm removal. Check the connection and try again.",
+        "Nie udało się potwierdzić cofnięcia. Sprawdź połączenie i spróbuj ponownie.") :
+        t("Couldn’t enable editing. Check your passphrase and connection.", "Nie udało się włączyć edycji. Sprawdź frazę i połączenie."));
+    }
+    box.close();
+  }, grant ? "danger" : "primary");
+  const box = dialog(title, el("strong", "", access.host, " · ", access.space),
+    el("p", "muted", grant ? t("You can still talk to Tet in this tab.", "Nadal możesz rozmawiać z Tetem w tej karcie.") :
+      t("This tab can read and change entries in this Space until its current access to Tet ends. Your passphrase stays in this tab.",
+        "Ta karta będzie mogła czytać i zmieniać wpisy w tej przestrzeni do końca obecnego dostępu do Teta. Fraza zostaje w tej karcie.")),
+    input, el("div", "row end", button(t("Cancel", "Anuluj"), () => box.close()), accept));
+  box.className = "guidance";
+  if (input) {
+    input.onkeydown = event => { if (!event.isComposing && event.key === "Enter") accept.click(); };
+    box.addEventListener("close", () => { input.value = ""; }, { once: true });
+    input.focus();
+  }
+}
+
 function update(data, opening) {
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
-    current = { ...data.state, platform: "web",
-      multipleHosts: (data.navigation || nav)?.environments.length > 1 };
+    current = guidanceState({ ...data.state, platform: "web",
+      multipleHosts: (data.navigation || nav)?.environments.length > 1 });
     rememberThread(current);
     current.draftScope = view.draft;
     current.answerDrafts = view.answers;
@@ -636,7 +694,7 @@ async function open(route, reconnect = false) {
         ...nav.environments.filter(h => h.ready).map(h => button(h.name, async () => {
           await open({ environmentId: h.environmentId });
           if (current?.environmentId === h.environmentId) localStorage.setItem(slot + ".defaultHost", h.environmentId);
-        }, "secondary")), button(t("Sign out", "Wyloguj się"), leave));
+        }, "secondary")), button(isPortal ? t("Lock this tab", "Zablokuj kartę") : t("Sign out", "Wyloguj się"), leave));
     }
     route.environmentId = environmentId;
   }
@@ -842,6 +900,12 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "allowGuidance": case "revokeGuidance":
+      if (params.spaceId === current.spaceId) manageGuidance(active, params.grant);
+      return;
+    case "getGuidance": case "editGuidance":
+      if (!portal || !current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
+      return portal.guidance(active, current, method, params);
     case "visit":
       if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
         return call(method, params);
@@ -938,7 +1002,7 @@ get("thread-head").append(tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
-  button(t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
+  button(isPortal ? t("Lock this tab", "Zablokuj kartę") : t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
 profile.id = "account";
 profile.title = account;
 profile.append(el("span", "truncate", account, el("small", "truncate")));
@@ -988,17 +1052,16 @@ window.addEventListener("pagehide", () => {
   get("desk").hidden = true;
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-const proof = document.querySelector('meta[name="ticket"]');
 if (isPortal) {
-  // Portal drafts belong only to this verified tab session. Discard older stored copies.
-  for (const name of Object.keys(sessionStorage)) {
-    if (name.startsWith("nostreka.portal.") && name.includes(".draft.")) sessionStorage.removeItem(name);
-  }
   const { connectPortal } = await import("./portal.js");
-  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view,
+  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       clearSearch();
+      if (!grant) {
+        for (const name of sessionKeys()) delete memory[name];
+        lastThread = null;
+      }
       forgetSends(grant);
       for (const [key, draft] of drafts) if (!grant || draft.grant === grant) drafts.delete(key);
       if (lastThread?.grant === grant) lastThread = null;
@@ -1011,10 +1074,5 @@ if (isPortal) {
     },
   });
   portal.start();
-} else if (proof) {
-  const ticket = proof.content;
-  proof.remove();
-  history.replaceState(null, "", "/");
-  signIn(true, ticket);
 } else if (key) signIn(false);
 else clear();

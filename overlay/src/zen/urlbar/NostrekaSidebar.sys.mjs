@@ -197,11 +197,24 @@ export function checkedItems(input) {
   return reconcile(items);
 }
 
+// An OS lock is local, even during a temporary authenticated session. The
+// shared model cannot represent it, and filtering would publish deletions.
+export function hasProtectedSidebar() {
+  const protectedSpace = space => space.locked;
+  return !!(ZenSessionStore.getSidebarData()?.spaces?.some(protectedSpace) ||
+    ZenWindowSync.firstSyncedWindow?.gZenWorkspaces?.getWorkspaces().some(protectedSpace));
+}
+
+export function checkSidebar() {
+  if (hasProtectedSidebar()) throw Object.assign(new Error("Sync paused for a protected space."), { status: 423 });
+}
+
 export async function collect() {
   const win = ZenWindowSync.firstSyncedWindow;
   if (!win) throw new Error("No normal window");
   await win.gZenWorkspaces.promiseInitialized;
   await SessionSaver.run();
+  checkSidebar();
   const source = ZenSessionStore.getSidebarData();
   if (!source?.spaces?.length) throw new Error("Sidebar not ready");
   const references = new Map();
@@ -301,6 +314,7 @@ async function hasLocalEdit(id) {
 }
 
 export async function apply(items, local, firstJoin = false) {
+  checkSidebar();
   const win = ZenWindowSync.firstSyncedWindow;
   if (!win) throw new Error("No normal window");
   const spaces = win.gZenWorkspaces;
@@ -344,6 +358,7 @@ export async function apply(items, local, firstJoin = false) {
     }
   }
   if (!records.length) return local;
+  checkSidebar();
   const failed = await ZenSpacesSyncApplier.applyBatch(records, { connect: true });
   for (const [id, ref] of bind) win.Nostreka.bindReference(id, ref);
   if (failed.length) throw new Error("Could not restore the entire sidebar");

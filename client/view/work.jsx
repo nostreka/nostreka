@@ -12,13 +12,14 @@ function failure(entry) {
 const polish = new Intl.PluralRules("pl");
 
 export const TurnDivider = memo(function TurnDivider({ fold, open, toggle }) {
-  const seconds = fold.seconds;
+  const seconds = fold.seconds ?? 0;
   const duration = [seconds >= 3600 && Math.floor(seconds / 3600) + t("h", " godz."),
     seconds >= 60 && Math.floor(seconds / 60) % 60 + t("m", " min"),
     seconds < 3600 && seconds % 60 + t("s", " s")].filter(Boolean).join(" ");
   return <button className="turn-divider" aria-expanded={open} onClick={() => toggle(fold.id)}>
     <Clock aria-hidden="true" />
-    {fold.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca")}
+    {fold.seconds == null ? t("Work details", "Szczegóły pracy") :
+      fold.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca")}
     {seconds > 0 && t(" for ", " · ") + duration}
     {fold.steps > 0 && <span>{fold.steps} {t(fold.steps === 1 ? "step" : "steps",
       { one: "krok", few: "kroki", many: "kroków" }[polish.select(fold.steps)])}</span>}

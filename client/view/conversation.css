@@ -59,10 +59,14 @@
 @media (hover: hover) and (pointer: fine) {
   .conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) {
     position: absolute; z-index: 1; bottom: -22px; border-radius: 8px; background: var(--raised); box-shadow: var(--shadow);
+    width: max-content; max-width: calc(100cqw - 2 * var(--pad));
   }
   .conversation:not(.detailed) article.user .meta { right: 0; }
-  @container chat (min-width: 760px) {
-    .conversation:not(.detailed) article.user .meta:not(.marked) { bottom: 50%; right: 100%; transform: translateY(50%); flex-wrap: nowrap; }
+  @container chat (min-width: 830px) {
+    .conversation:not(.detailed) article.user .meta:not(.marked) {
+      bottom: 50%; right: 100%; transform: translateY(50%);
+      max-width: calc(50cqw + var(--column) / 2 - 100% - 12px);
+    }
   }
   .conversation:not(.detailed) article:not(:hover):not(:focus-within) .meta:not(.marked) { opacity: 0; pointer-events: none; }
 }
@@ -81,6 +85,7 @@
 .conversation .meta { gap: 2px; color: var(--muted); min-height: 24px; margin-top: 4px; flex-wrap: wrap; }
 .conversation .meta small, .conversation time { color: var(--muted); font-size: 12px; font-weight: 430; font-variant-numeric: tabular-nums; }
 .meta small { margin-inline: 5px; }
+.meta time { white-space: nowrap; }
 .meta .tool, .code-block .tool { width: 26px; min-height: 25px; padding: 0; border-radius: 7px; }
 .meta .tool svg, .code-block .tool svg { width: 14px; height: 14px; }
 .user .meta { justify-content: end; }

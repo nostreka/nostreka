@@ -407,8 +407,7 @@ function Conversation({ ref, state }) {
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
                 <div className="messages">
                   {rows.map(item => item.divider ?
-                    <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id) || item.divider.inspecting}
-                      toggle={item.divider.inspecting ? () => toggle(item.id + ":closed") : toggle} /> :
+                    <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id)} toggle={toggle} /> :
                     item.entries && !item.ref ?
                     <WorkLog key={item.id} group={item} team={canInspect ? openTeam : null} offline={offline} open={open} toggle={toggle} /> :
                     <Message key={rowKey(item)} message={item} flags={flags} links={links}

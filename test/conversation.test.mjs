@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { transcript } from "../build/seszat/client/transcript.mjs";
-import { foldWork } from "../client/view/details.js";
+import { foldWork, withWorkLog } from "../client/view/details.js";
 
 // Older live answers put paths in the message and the actual files only on the question.
 test("an answer keeps its message ID and file without exposing a provider path", () => {
@@ -24,12 +24,36 @@ test("an answer keeps its message ID and file without exposing a provider path",
   assert.doesNotMatch(transcript(projection, "host").messages[0].text, /userdata/);
 });
 
-// A final answer used to hide a manually opened tool when the outer turn folded.
-test("a completed turn keeps inspected work open and failures outside the fold", () => {
-  const group = { entries: [{ id: "cmd" }], fold: { id: "turn" } };
-  const failure = { entries: [{ id: "failed" }] };
-  const rows = [group, failure];
-  assert.deepEqual(foldWork(rows, new Set()).slice(1), [failure]);
-  assert.deepEqual(foldWork(rows, new Set(["cmd:stage"])).slice(1), rows);
-  assert.deepEqual(foldWork(rows, new Set(["cmd:stage", "turn:closed"])).slice(1), [failure]);
+// Live turns used to list every tool group until the final answer arrived.
+test("one work fold keeps its state from the first tool through completion", () => {
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const at = "2026-01-01T00:00:00Z";
+  const run = { id: "run", threadId: thread.id, status: "running", startedAt: at };
+  const items = [{ type: "command_execution", input: "cat file", status: "running" }];
+  const rows = (open = new Set()) => {
+    const visibleTurnItems = items.map((item, i) => ({ sourceThreadId: thread.id, sourceItemId: String(i),
+      item: { runId: run.id, updatedAt: at, status: "completed", ...item } }));
+    const { messages, workLog } = transcript({ thread, runs: [run], visibleTurnItems,
+      turnItems: items, runtimeRequests: [], messages: [] }, "host");
+    return foldWork(withWorkLog(messages, workLog), open);
+  };
+  const [first] = rows();
+  assert.equal(first.divider.steps, 1);
+  const open = new Set([first.id]);
+  const tool = rows(open)[1].entries[0];
+  open.add(tool.id + ":stage");
+  items[0].status = "completed";
+  items.push({ type: "assistant_message", messageId: "progress", phase: "commentary", text: "Checking" },
+    { type: "compaction" }, { type: "dynamic_tool", toolName: "check" },
+    { type: "command_execution", input: "cat missing", exitCode: 1 });
+  const [summary, progress, failure] = rows();
+  assert.equal(summary.divider.steps, 3);
+  assert.equal(progress.text, "Checking");
+  assert.equal(failure.entries[0].exitCode, 1);
+  items.push({ type: "assistant_message", messageId: "answer", phase: "final_answer", text: "Done" });
+  run.status = "completed";
+  run.completedAt = "2026-01-01T00:00:03Z";
+  assert.equal(rows(open)[1].entries[0].id, tool.id);
+  open.delete(first.id);
+  assert.deepEqual(rows(open).map(row => row.divider?.seconds ?? row.entries?.[0].exitCode ?? row.text), [3, 1, "Done"]);
 });

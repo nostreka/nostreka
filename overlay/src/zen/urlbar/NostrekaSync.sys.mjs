@@ -29,6 +29,7 @@ function homeOperator(route) {
 
 class SidebarSync {
   #client;
+  #legacyManager;
   #local;
   #latest;
   #loading;
@@ -91,8 +92,12 @@ class SidebarSync {
   }
   get canSetupFleet() {
     const credentials = this.#client?.credentials();
-    return this.connected && this.status !== "denied" && this.#local.manager &&
-      credentials.owner === this.#client.id && !credentials.sealed;
+    return this.connected && this.status !== "denied" && this.#local.manager && !credentials.sealed &&
+      (credentials.owner === this.#client.id ||
+        (!credentials.owner && this.#legacyManager === this.#client.id && this.#roster.length > 0));
+  }
+  get needsFleetSetup() {
+    return this.canSetupFleet && (!!this.#client.credentials().owner || Object.keys(this.#local.operators ?? {}).length > 0);
   }
   get checkedHosts() { return this.#verified?.hosts; }
   get checkedHome() { return !!this.#verified?.tet; }
@@ -209,9 +214,12 @@ class SidebarSync {
     }, "quit-application-granted");
     if (!(await IOUtils.exists(file))) return;
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
-    this.#client = await Connect.restore(credentials, {
-      originalOwner: local.active && local.manager && !local.denied, checkSidebar,
-    });
+    this.#client = await Connect.restore(credentials, { checkSidebar });
+    // A paired 0.1a5 manager may need to unlock another manager's vault.
+    // Keep local setup authority separate from the owner established by the vault.
+    if (local.active && local.manager && !local.denied && !credentials.owner) {
+      this.#legacyManager = this.#client.id;
+    }
     this.#instance = credentials.instance;
     this.#local = local;
     this.#changes = new Set(collections);
@@ -611,10 +619,17 @@ class SidebarSync {
     });
   }
 
+  async #setupClient() {
+    if (!this.canSetupFleet) throw new Error("Use the original owner profile.");
+    const credentials = this.#client.credentials();
+    return credentials.owner ? this.#client : Connect.restore(credentials, { originalOwner: true, checkSidebar });
+  }
+
   setupFleet(passphrase, hosts) {
     return this.#run(async () => {
-      if (!this.canSetupFleet) throw new Error("Use the original owner profile.");
-      await this.#client.createFleetVault(passphrase, hosts);
+      const owner = await this.#setupClient();
+      await owner.createFleetVault(passphrase, hosts);
+      this.#client = owner;
       await this.#save();
       return this.#unlockFleet(passphrase);
     });
@@ -624,7 +639,11 @@ class SidebarSync {
     this.#fleet = await this.#client.unlockFleet(passphrase);
     await this.#save();
     if (this.connected) await this.#members(await this.#client.status());
-    this.#status(this.status);
+    if (this.connected && this.#failures) {
+      this.#failures = 0;
+      this.#schedule(0);
+      this.#status("ready");
+    } else this.#status(this.status);
     return this.fleet;
   }
 
@@ -718,7 +737,9 @@ class SidebarSync {
       if (!this.canSetupFleet || !device || !trustOperator || phrase !== device.phrase) {
         throw new Error("Verify the host and prepare its owner key first.");
       }
-      await this.#client.trustOperator(id);
+      const owner = await this.#setupClient();
+      await owner.trustOperator(id);
+      this.#client = owner;
       this.#local.operators ??= {};
       this.#local.operators[id] = device.publicKey;
       await this.#save();
@@ -851,7 +872,8 @@ class SidebarSync {
         return;
       } else {
         if (!this.#local.denied) {
-          this.#status(({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
+          const unlock = error.status === 403 && this.#local.sidebar && !this.#client.credentials().owner;
+          this.#status(unlock ? "unlock" : ({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
         }
         this.#dirty = true;
         const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);

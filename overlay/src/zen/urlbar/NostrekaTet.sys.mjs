@@ -58,19 +58,10 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     waiting = !!needsAttention;
   }
 
-  function open() {
-    if (signal.aborted) return;
-    if (!browser || browser.hidden) {
-      const active = doc.activeElement;
-      previousFocus =
-        active === doc.body || active === doc.documentElement || prompt.contains(active)
-          ? null
-          : active;
-    }
-    prompt.hidden = true;
-    button.setAttribute("aria-expanded", "true");
+  function prepare() {
     if (!browser) {
       browser = doc.createXULElement("browser");
+      browser.hidden = true;
       browser.id = "nostreka-tet-browser";
       browser.setAttribute("aria-label", "Tet");
       browser.setAttribute("type", "content");
@@ -82,6 +73,21 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
       area.append(browser);
       created(browser);
     }
+    return browser;
+  }
+
+  function open() {
+    if (signal.aborted) return;
+    if (!browser || browser.hidden) {
+      const active = doc.activeElement;
+      previousFocus =
+        active === doc.body || active === doc.documentElement || prompt.contains(active)
+          ? null
+          : active;
+    }
+    prompt.hidden = true;
+    button.setAttribute("aria-expanded", "true");
+    prepare();
     browser.hidden = false;
     browser.docShellIsActive = true;
     browser.focus();
@@ -188,6 +194,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     get pinned() {
       return pinned;
     },
+    prepare,
     open,
     dismiss,
     pin,

@@ -33,6 +33,24 @@ sign() {
   verify "$1"
 }
 
+# GitHub can cache the old redirects for the index and its signature independently.
+wait_for_index() {
+  local index=$1 delay
+  for delay in 0 5 10 20 40 60 60 60; do
+    if ((delay)); then
+      echo "Waiting ${delay}s for the public $index and signature to update." >&2
+      sleep "$delay"
+    fi
+    if download "$index" && download "$index.sig" &&
+       cmp -s "$index" "remote-$index" && cmp -s "$index.sig" "remote-$index.sig" &&
+       verify "remote-$index"; then
+      return 0
+    fi
+  done
+  echo "The public $index and signature still don't match the uploaded pair." >&2
+  return 1
+}
+
 # A retry can complete a missing signature but must never replace a package.
 if ! grep -Fxq "$package" <<<"$assets"; then
   sign "$package"
@@ -56,9 +74,6 @@ for index in nostreka.files nostreka.db; do
   fi
   sign "$index"
   gh release upload "$tag" --repo "$repo" --clobber "$index" "$index.sig"
-  download "$index"
-  download "$index.sig"
-  cmp "$index" "remote-$index"
-  verify "remote-$index"
+  wait_for_index "$index"
 done
 echo "Verified $package and signed pacman databases on $tag."

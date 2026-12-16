@@ -9,7 +9,7 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
+import { Connect, fleetWarning } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
 class SetupError extends Error {}
 function check(ok, message) {
@@ -52,7 +52,7 @@ async function manager(origin) {
       .catch(() => { throw new SetupError("Wrong passphrase or damaged manager file."); });
     const credentials = JSON.parse(new TextDecoder().decode(data));
     check(credentials.origin === origin, "The manager belongs to a different server.");
-    client = await Connect.restore(credentials);
+    client = await Connect.restore(credentials, { originalOwner: true });
     if (!credentials.instance) {
       await client.status();
       if (client.credentials().instance) {
@@ -90,6 +90,7 @@ async function manager(origin) {
       return;
     }
     if (!saved) {
+      console.log(fleetWarning);
       console.log("Keep a private backup of this encrypted file and your passphrase. Sign-in alone cannot recover it.");
       console.log(path);
       const passphrase = await password("New manager passphrase (at least 15 characters): ");
@@ -115,42 +116,30 @@ async function manage() {
   console.log("Use an owner account separate from work hosts and agents.");
   const client = await manager(origin);
   if (!client) return;
-  console.log("Manager verification:", client.signIn.phrase);
+  console.log("Owner ID:", client.id);
+  console.log("Read each full host ID directly from the trusted host. Enter a blank line when finished.");
+  const hosts = [];
   for (;;) {
+    const id = (await terminal.question("Host ID: ")).trim();
+    if (!id) break;
     const { devices } = await client.status();
-    const pending = devices.filter(d => d.pending && (d.web || (d.operator && d.services.length)));
-    const operators = devices.filter(d => d.operator && !d.pending && d.approvedBy === client.id);
-    if (!operators.length) console.log("Run nostreka-ai connect pair --origin " + origin + " on your server and sign in using its link.");
-    if (!pending.some(d => d.web)) console.log("For new web access, open " + origin + "/web-access and request access once for this account.");
-    pending.forEach((d, i) => console.log(i + 1, d.web ? "Account web access" : "Server", d.name, "·", d.phrase));
-    const answer = await terminal.question("Request number, Enter to refresh, or q to quit: ");
-    if (answer.trim() === "q") return;
-    const device = pending[Number(answer) - 1];
-    if (!device) continue;
-    console.log(device.name, "·", device.phrase);
-    if (device.operator) {
-      if (await confirm("Do these match the server terminal? Trust this server for " + device.services.join(", ") + "?")) {
-        await client.approve(device, { trustOperator: true });
-        console.log("Confirm these manager words and digits on the server:", client.signIn.phrase);
-      }
-      continue;
-    }
-    if (!operators.length || !await confirm("Do the words and digits match the web access request for this account?")) continue;
-    const services = [];
-    for (const host of operators) {
-      for (const service of host.services) {
-        if (service !== "host" && service !== "tet") continue;
-        const label = service === "tet" ? "Tet" : "Conversations and agents";
-        if (await confirm("Allow all browsers signed in to this account to use " + label + " on " + host.name + " (" + host.phrase + ")?")) {
-          services.push({ host: host.id, service });
-        }
-      }
-    }
-    if (!services.length) continue;
-    await client.approve(device, { services });
-    console.log("Web access approved. Sign in to open your conversations.");
-    return;
+    const host = devices.find(d => d.id === id && d.operator && !d.blocked &&
+      (d.pending || d.approvedBy === client.id));
+    check(host && !hosts.some(h => h.id === id), "Check the host ID and sign-in.");
+    const name = (await terminal.question("Private host name: ")).trim();
+    check(name && name.length <= 60, "Use a name of 1–60 characters.");
+    check(await confirm("Trust this host for " + host.services.join(", ") + "?"), "Cancelled.");
+    if (host.pending) await client.trustOperator(id);
+    hosts.push({ id, name, services: host.services });
+    console.log("Verify the owner ID on that host:", client.id);
   }
+  check(hosts.length && await confirm("Seal this list of verified hosts for your other devices?"), "Cancelled.");
+  console.log(fleetWarning);
+  const phrase = await password("Fleet passphrase (at least 15 characters): ");
+  check(phrase.trim().length >= 15 && phrase === await password("Repeat passphrase: "),
+    "Passphrases must match and be at least 15 characters.");
+  await client.createFleetVault(phrase, hosts);
+  console.log("Verified the encrypted vault. Sign in from the client to grant access.");
 }
 
 process.umask(0o077);

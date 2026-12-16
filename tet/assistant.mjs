@@ -65,7 +65,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const available = canWork ? tools : tools.filter(tool => tool.name !== "start_work");
     registration = Promise.resolve(previous).then(async agent => {
       await agent?.close();
-      return home.client.applicationAgents.register({ agentId, installationKey, instructions: role, tools: available }, invoke);
+      return home.client.applicationAgents.register({ agentId, installationKey, turnContext: "application", instructions: role, tools: available }, invoke);
     }).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
@@ -227,7 +227,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return data;
   }
 
-  async function prepare(s, ref, create, text, visibleThreads, signal, threads) {
+  async function prepare(s, ref, create, text, visibleThreads, signal, threads, localOwner = false) {
     check(s, ref, signal);
     const agent = await register(threads);
     if (!create) await agent.bind(ref.threadId);
@@ -239,12 +239,11 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     if (sql.get`SELECT digest FROM tet_requests WHERE messageId=${messageId}`.digest !== digest(text)) {
       fail(409, "Retry the original message.");
     }
-    // Keep on-demand reads on the same revision as this message's instructions.
-    const guidance = skills.snapshot(s);
-    turns.set(messageId, { space: s, guidance,
+    // A restart drops conversational edit authority. It is never reconstructed from a message.
+    turns.set(messageId, { space: s, localOwner,
       visible: [liveRef(home.environmentId, ref.threadId), ...(visibleThreads ?? [])] });
     if (turns.size > 32) turns.delete(turns.keys().next().value);
-    return { agentId, context: context(s, guidance.context, true) };
+    return agentId;
   }
 
   function visible(s, ref, item, open = matters.list(s)) {
@@ -287,7 +286,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       AND delivered=1 AND rowid > (SELECT rowid FROM tet_posts WHERE messageId=${ref.messageId}) LIMIT 1`;
     if (later) fail(409, "Check the person's latest message before acting.");
     switch (name) {
-      case "edit_guidance": return skills.edit(s, ref.messageId, args);
+      case "edit_guidance": return skills.edit(s, ref.messageId, args, turns.get(ref.messageId)?.guidance?.revision);
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: feed.id, agreement: words, confirmed: true });
       case "change_matter": return subject.feedId ? watches[args.action](args.id, s) : matters.manage(s, args.id, args.action);
@@ -309,7 +308,6 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   }
 
   async function request({ threadId, runId, userMessageId, name, arguments: input, signal }) {
-    const { args, change } = parseCall(name, input);
     const post = sql.get`SELECT p.spaceId, r.length, r.digest FROM tet_posts p
       JOIN tet_requests r ON p.messageId=r.messageId
       WHERE p.threadId=${threadId} AND p.messageId=${userMessageId} AND p.kind='tet'`;
@@ -325,6 +323,22 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         target.runId !== runId || target.messageId !== userMessageId || target.role !== "user" ||
         digest(words) !== post.digest) fail(403, "Message provenance changed.");
     check(s, ref, signal);
+    const turn = turns.get(userMessageId);
+    if (name === "seszat_turn_context") {
+      // Only the engine calls this, after routing and dequeue. No private payload in message history.
+      const current = turn ?? { space: s, localOwner: false, visible: [] };
+      if (current.space !== s) fail(403, "The Space changed.");
+      if (current.runId && current.runId !== runId) current.localOwner = false;
+      current.guidance = skills.snapshot(s);
+      current.runId = runId;
+      turns.set(userMessageId, current);
+      if (turns.size > 32) turns.delete(turns.keys().next().value);
+      return JSON.stringify(context(s, current.guidance.context, true));
+    }
+    const { args, change } = parseCall(name, input);
+    if (name === "edit_guidance" && (!turn?.localOwner || turn.space !== s || turn.runId !== runId)) {
+      fail(403, "Only a local owner request can change guidance in conversation.");
+    }
     if (change) {
       const id = digest([ref, name, args]);
       const done = sql.get`SELECT result FROM tet_receipts WHERE id=${id}`;
@@ -338,9 +352,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       return action;
     }
     // A cold start cannot grant an older message access to new skills or sources.
-    const turn = turns.get(userMessageId);
     const visibleThreads = turn?.visible ?? [];
-    const guidance = turn?.space === s ? turn.guidance : skills.snapshot(null);
+    const guidance = turn?.space === s && turn.runId === runId ? turn.guidance : skills.snapshot(null);
     switch (name) {
       case "home": {
         const panel = await call("panel", s, {}, signal);
@@ -379,9 +392,12 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   }
   return {
     guidance(s, edit) {
-      if (edit !== undefined) skills.edit(s, null, parseCall("edit_guidance", edit).args);
-      const { entries, context } = skills.snapshot(s);
-      return { entries, preview: JSON.stringify(context, null, 2) };
+      if (edit !== undefined) {
+        const { baseRevision, ...fields } = edit;
+        skills.edit(s, null, parseCall("edit_guidance", fields).args, baseRevision);
+      }
+      const { entries, context, revision } = skills.snapshot(s);
+      return { entries, revision, preview: JSON.stringify(context, null, 2) };
     },
     prepare, needsRefresh, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },

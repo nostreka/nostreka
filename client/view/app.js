@@ -31,6 +31,7 @@ function render(state) {
   if (previous && state.accessRevision !== previous.accessRevision) clearAnswers();
   if (previous && document.querySelector("dialog.guidance") && (state.offline ||
       state.accessRevision !== previous.accessRevision ||
+      JSON.stringify(previous.guidanceAccess) !== JSON.stringify(state.guidanceAccess) ||
       JSON.stringify(previous.guidanceTargets) !== JSON.stringify(state.guidanceTargets))) reset();
   const changed = !previous || previous.mode !== state.mode ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
@@ -70,6 +71,12 @@ subscribe(event => {
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
   } else if (event.type === "state") render(event.state);
+  else if (event.type === "guidanceAccess" && previous?.mode === "tet" &&
+      JSON.stringify(event.access) !== JSON.stringify(previous.guidanceAccess))
+    render({ ...previous, guidanceAccess: event.access });
+  else if (event.type === "draftStatus") {
+    request("draftStatus", { token: event.token, status: view.draftStatus?.() }).catch(report);
+  }
   else if (event.type === "flushDraft") view.flushDraft?.();
   else if (event.type === "draft") view?.draft?.(event.draft);
   else if (event.type === "focus") view?.focus?.();

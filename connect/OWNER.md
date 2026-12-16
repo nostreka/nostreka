@@ -10,9 +10,9 @@ Use either a [trusted Nostreka profile](README.md#connect-the-first-profile) or 
    ./nostreka-ai connect manage --origin https://connect.example.org
    ```
 
-2. Open the link yourself. Verify the account, compare all four words and five digits and confirm on both screens. Only a new account can start this way. The terminal becomes its manager without sidebar sync. Set a long, unique passphrase.
-3. On the server, start the service and run the [pair command](#grant-access-to-an-existing-browser) for that service. Open its link in a second tab and sign in to the same account. In the manager terminal press Enter to refresh, select the server request, compare its words and digits with the server terminal and approve. Compare the manager phrase on both terminals before confirming on the server.
-4. Open `https://connect.example.org/web-access` on your own portal and choose **Request web access**. Refresh the manager terminal, select **Account web access** and compare the words and digits. Approve only the services you want to make available to all browsers signed in to that account. Choose **Open Nostreka AI**. Other browsers can now sign in without the manager.
+2. Verify the origin and full terminal ID in the sign-in tab. A new account can start with this terminal as manager without sidebar sync. Protect the local manager file with a long, unique passphrase.
+3. Start each service and run its [pair command](#grant-access-to-an-existing-browser). Check the account and paste the full host ID from the trusted host terminal into the manager. Check the offered services and enter a private name. On the host, paste the full owner ID directly from the manager.
+4. Finish the list and choose a separate Fleet encryption passphrase. **We cannot retrieve, reset or change it or recover encrypted data after its loss.** A browser can then [unlock and request access](README.md#open-a-personal-host-on-the-web) without keeping the first computer online.
 
 Keep a private backup of the encrypted file in `~/.nostreka-connect/` and store the passphrase separately. Keep the manager account, its home directory and its copy of the package outside the reach of agents and work hosts. File permissions and encryption at rest cannot isolate a running terminal from other processes under the same user. Losing the only manager and its backup or forgetting the passphrase cannot be resolved by signing in again.
 
@@ -34,9 +34,9 @@ Start [Nostreka AI](../HOST.md#run-the-service-without-the-browser) and keep it 
 For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostreka profile, follow these steps.
 
 1. Open the printed link on a trusted device. Check the server address and sign in to the intended account.
-2. On the manager, open **Tools → Connected computers… → Devices → Incoming request**. Compare the four words and five digits with the terminal. Check the services, select **I see the same words and digits** and choose **Approve**.
-3. Compare the approving computer’s words and digits with the second prompt in the terminal. Answer `yes` only if they match.
-4. For the [web portal](README.md#open-a-personal-host-on-the-web), approve **Web access** once for the account. For native devices, use **Devices → [device name] → Manage access**. Grant **Conversations and agents** on its hosts and **Tet** on its home. To let that home run work on another host, explicitly grant **Allow Tet to run tasks here**.
+2. Before setting up Fleet, compare the incoming request's words and digits with the terminal and approve the offered services. If Fleet is already set up, unlock it, choose **Add computer** and paste the full **Host ID** from the trusted host terminal. Confirm the services and private name.
+3. Paste the full **Owner ID** from the trusted profile into the host terminal. When setting up Fleet for the first time, verify the full **Host ID** before sealing the list.
+4. Unlock on each [receiving profile](README.md#add-another-profile) or [web tab](README.md#open-a-personal-host-on-the-web) and choose access separately. Explicitly approve any work host that Tet may use.
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 
@@ -100,87 +100,24 @@ Run `plutil -lint ~/Library/LaunchAgents/org.nostreka.connect.plist`. Log out an
 
 Revoke the intended grant in **Devices**. Keep the operator and host online until cleanup finishes. To unlink a whole operator, use `./nostreka-ai connect unpair` for a local host, `./nostreka-ai connect unpair --seszat` for a separate installation or `./nostreka-ai connect unpair --tet /srv/home/config.json` for a standalone Tet home. Independent pairings and assigned sessions remain in place.
 
-## Direct invitations and private web deployments
+## Upgrade from 0.1a5
 
-The remaining instructions cover installations with their own reachable HTTPS endpoints and a directory-based operator. Use `./nostreka-ai connect DIR COMMAND` for this mode. It is independent of `connect pair` and opens no listener. [Start with a server](#start-with-a-server-instead) only for a new Connect account.
+Plan one coordinated maintenance window. Keep access to the original owner keys. No production account should be assumed to be the only one.
 
-## Configure a local operator
+1. Inventory all accounts, owner profiles, native readers, host bindings and independently issued credentials. Record each full owner and host ID from the trusted endpoints. Check that the retained manager key matches each host's local `managerId` and that the Connect origin, installation ID and salt are pinned. If a pin is missing or different, keep that host isolated and verify the owner locally before pairing it again.
+2. Let active work finish. Stage the [signed host update](../HOST.md#storage-and-updates) using the installed command. A managed service switches at its next cold start. A manual installation switches the command immediately. Stop or isolate **every** old operator and local web service, including dormant processes and hosts that may wake later. Prevent automatic restarts of old binaries. Closing the relay alone cannot guarantee that an old direct channel has stopped.
+3. Drain traffic, stop the old Connect writer and take a consistent private backup of the database including committed WAL data. Back up profiles and bindings. Older backups may contain readable names and addresses. Keep the same origin, Clerk issuer and account policy. Start the compatible [Connect server](https://github.com/nostreka/connect) with the matching API 4 web package. Keep unrelated reverse-proxy routes intact.
+4. Check every account and retained reader against the inventory. The transition retires old service routes, Web devices, pending requests, invitations and recovery credentials. It preserves native credentials and encrypted sync data. Do not start the old server on the upgraded database.
+5. Start the updated services with external access and outbound Connect traffic still isolated. Verify the active build, original environment ID, endpoint and Tet home. Run `./nostreka-ai connect DIR reconcile` from the matching new package for every old owner directory. This revokes all issued direct sessions and unused invitations recorded there. The new CLI cannot reconcile against a running 0.1a5 engine with a pending database migration. Keep the installation isolated until reconciliation succeeds. Review independent manual pairings separately.
+6. Update the clients. Use the original local owner profile or its encrypted terminal manager file. Verify the full host IDs and services locally and seal the list. To obtain an existing operator's ID, compute the unpadded base64url SHA-256 digest of the UTF-8 string `credentials.publicKey` in its private binding. Never copy or print the binding itself.
+7. Reconnect each verified operator to the upgraded directory. Keep its `<binding>.fleet.sqlite` with the private binding, including in backups. This file records withdrawals across restarts. Confirm that old sessions cannot resume, then issue fresh grants. Check the original conversations and synced tabs on each authorized reader before reopening traffic. The separate local web app needs fresh approval.
 
-Create a private directory (`DIR`, mode `0700`) containing a regular `owner.json` file (`0600`). Both must belong to the user running the command. Use absolute local paths and trusted HTTPS origins without paths or trailing slashes. Omit unused services and omit `webOrigin` unless you want to open the personal web app from Connect.
+## Serve assigned hosts
 
-```json
-{
-  "origin": "https://connect.example.org",
-  "name": "Studio operator",
-  "webOrigin": "https://web.example.org",
-  "hosts": [
-    { "name": "Studio", "home": "/srv/studio", "origin": "https://studio.example.org" }
-  ],
-  "tet": {
-    "config": "/srv/studio/userdata/secrets/tet/config.json",
-    "url": "https://web.example.org"
-  }
-}
-```
-
-- `origin` at the top level is Connect. For each running personal Seszat host, give a unique name, its local home (the directory containing `userdata`) and an HTTPS origin that reaches that same host. Use the [direct person mapping](#map-a-person-for-a-direct-invitation) for homes with other people’s conversations, including archived ones.
-- For Tet, give its private configuration and an HTTPS `url` that reaches this Tet home. `./nostreka-ai serve` without `--host-only` creates `userdata/secrets/tet/config.json` with Connect enabled. Set `url` to `webOrigin` to let [the web service](#open-the-web-app-from-connect) carry Tet on the same origin. A browser can receive one Tet home at a time.
-- Set `webOrigin` before enrollment. It is the private HTTPS address of the web app, and the approving browser sees it. Arrange HTTPS access to each service separately. Connect does not proxy traffic to any of them.
-
-## Send a direct invitation
-
-1. Run `./nostreka-ai connect DIR enroll`. Open the printed URL in a trusted browser, check the Connect address and sign in with Clerk using the receiving profile’s account. Confirm the request. Run `./nostreka-ai connect DIR list` and expect `pending`.
-2. In the **receiving profile**, open **Tools → Connected computers**. It must be able to approve devices. Select the operator request and compare all four words and five digits with `enroll`. Check the exact web address if present. Stop on any mismatch. Confirm the match and choose **Approve**. This operator can offer services only to this profile. It receives no sidebar, host access or device management rights.
-3. Run `./nostreka-ai connect DIR list` again. Expect `connected`. Match the approving computer’s words and digits to its row in `devices`. Use the **browser’s** full ID and phrase below. The top-level `id` belongs to the operator.
-
-```sh
-./nostreka-ai connect DIR approve ID 'WORD WORD WORD WORD 01234' --host Studio --tet
-```
-
-Choose only the grants you want. Repeat `--host NAME` for additional hosts. Each lets the recipient read conversations and run agents. `--tet` grants Tet access independently. Use a separate operator directory for each receiving profile.
-
-Keep the browser online. The operator encrypts the invitation for that profile. A successful command confirms submission only. Verify receipt in the browser within ten minutes. Personal host pairing keys expire after five minutes.
-
-## Map a person for a direct invitation
-
-After enrollment, verify the signed-in person’s identity and take `accountId` from the connected operator’s `list` output. Match it manually to the intended person already on the host’s roster. Add an entry like this to `hosts` before issuing access.
+Use the following fields in a private assignment file. Keep separate sessions for every consumer.
 
 ```json
 {
-  "name": "Team",
-  "home": "/srv/team",
-  "origin": "https://team.example.org",
-  "person": {
-    "accountId": "REPLACE_WITH_VERIFIED_CONNECT_ACCOUNT_ID",
-    "prefix": "team:",
-    "subject": "member-42"
-  }
-}
-```
-
-Use the host’s configured subject `prefix` including the final colon and the exact roster `subject` without that prefix. Never infer the mapping from a display name or email. The operator checks `accountId` against Connect and verifies the session as that person on the running host. Use `--host Team` in the approval command. The browser receives a 30-day session for that person. Clerk through Connect is the only sign-in.
-
-[Revoke every affected grant](#revoke-access) before changing a mapping or removing someone from the roster. Neither change triggers operator reconciliation.
-
-## Open the web app from Connect
-
-After a browser approves this operator with its `webOrigin`, run the web service on the same machine and forward `webOrigin` to its port (4822 unless you pass `--port`).
-
-```sh
-./nostreka-ai web --connect DIR
-```
-
-It attaches to the running `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. If set, `NOSTREKA_WEB_ORIGIN` must equal `webOrigin`. Only this operator’s Connect account can sign in, and each web browser still needs [approval on the host](../HOST.md#open-conversations-on-the-web).
-
-When `tet.url` equals `webOrigin`, the same origin also accepts native Tet requests (`POST /call`) from browsers holding this operator’s Tet grant. Web sessions cannot use that route.
-
-### Serve assigned hosts
-
-To serve hosts that an administrator assigned to this account instead of a local `serve`, add `"webConfig": "/absolute/path/web.json"` to `owner.json`. Make that file private (`0600`). Run the web service with a separate `NOSTREKA_HOME` that holds no host and without `--host-only`.
-
-```json
-{
-  "accountId": "REPLACE_WITH_VERIFIED_CONNECT_ACCOUNT_ID",
   "hosts": [
     {
       "environmentId": "REPLACE_WITH_HOST_ENVIRONMENT_ID",
@@ -193,7 +130,7 @@ To serve hosts that an administrator assigned to this account instead of a local
 }
 ```
 
-`accountId` must equal this operator’s verified account from `list`. Each host needs a session with exactly `orchestration:read` and `orchestration:operate`. On a shared host, issue it for the admitted person and place its `token` and `expiresAt` in the private configuration. Keep session output in an owner-only file. Set `person.subject` to the roster subject without the prefix. For a personal host, omit `--subject` and `person`.
+Each host needs a session with exactly `orchestration:read` and `orchestration:operate`. On a shared host, issue it for the admitted person and place its `token` and `expiresAt` in the private configuration. Keep session output in an owner-only file. Set `person.subject` to the roster subject without the prefix. For a personal host, omit `--subject` and `person`.
 
 ```sh
 umask 077
@@ -202,34 +139,3 @@ umask 077
 ```
 
 An optional `tet` object with `url`, `token`, `owner` and `homeEnvironmentId` adds a Tet home. Its home host must be listed in `hosts`.
-
-### When web access ends
-
-The web service checks this operator in Connect every 30 seconds. If Connect removes the operator, rejects it or reports a different account, all web sessions end and the service refuses requests until restarted. During a temporary outage the running service retries. Previously approved sessions keep working until expiry. Starting the web service and signing in through Connect require a connection. Changing the operator, `webOrigin` or assigned hosts also ends existing web sessions. Run `./nostreka-ai web revoke ID` to end one browser’s access. Revoking a host or Tet grant leaves web approval in place. For assigned hosts, also revoke their sessions on each host.
-
-## Start with a server instead
-
-If `list` shows `first` after sign-in, stop if you expected an existing account. Check the origin and account. Choose once for a new account.
-
-- `./nostreka-ai connect DIR start --sidebar` creates an empty encrypted sidebar. The operator holds its key. Include `--sidebar` when approving a browser to share it and grant device management.
-- `./nostreka-ai connect DIR start` keeps the operator as sole manager for service-only approvals. The CLI cannot enable sharing later.
-
-[Sign in from a new profile](README.md#add-another-profile). Match its ID and phrase to exactly one pending browser in `list`. Use that ID and quoted phrase with `approve`. Include all intended grants at once (`--sidebar`, `--host NAME`, `--tet`, or a combination). This manager can approve only pending browsers. The CLI’s `--sidebar` option also grants device management. The browser offers these permissions separately.
-
-## Revoke access
-
-Use the recipient’s full browser ID on each issuing machine. Revoke a grant before replacing it, changing the mapping or removing the person from Seszat. Keep the original paths and configuration until revocation succeeds.
-
-```sh
-./nostreka-ai connect DIR revoke ID Team
-./nostreka-ai connect DIR revoke ID Studio
-./nostreka-ai connect DIR revoke ID --tet
-```
-
-To remove a device from Connect, use a browser manager or run `./nostreka-ai connect DIR remove ID` as a manager. Use another manager to remove this operator. Removal cannot erase downloaded data.
-
-Keep `./nostreka-ai connect DIR reconcile --watch` running on each granting machine. It checks Connect membership immediately and 30 seconds after each pass. Offline grants may remain usable. Restore connectivity and local services, then run `./nostreka-ai connect DIR reconcile` to retry pending revocations. If Connect rejects the operator with HTTP 401, reconciliation attempts to revoke all its grants and reports lost authorization. Verify revocation at the services before retiring the operator.
-
-Keep `owner.sqlite` private (`0600`). It holds credentials and grant records. Never repoint configured paths at different homes.
-
-After an interrupted approval, check `list`, reconcile and verify each service before retrying. An operator approved by a browser can resend to that browser after revocation. An initial manager cannot repeat approval for an enrolled profile. For an expired, never-approved enrollment, use a fresh directory. Repeating `enroll` returns the original ten-minute request.

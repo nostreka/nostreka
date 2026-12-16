@@ -14,7 +14,7 @@ index f9f7496..7ba83c2 100644
  library-downloads-section-title = Downloads
  library-boosts-section-title = Boosts
 diff --git a/src/zen/library/ZenLibrary.mjs b/src/zen/library/ZenLibrary.mjs
-index 1d94375..fecd953 100644
+index 1d94375..69f8061 100644
 --- a/src/zen/library/ZenLibrary.mjs
 +++ b/src/zen/library/ZenLibrary.mjs
 @@ -18,6 +18,7 @@ let lazy = {};
@@ -25,15 +25,35 @@ index 1d94375..fecd953 100644
      ZenLibraryHistorySection:
        "moz-src:///zen/library/sections/ZenLibraryHistorySection.mjs",
      ZenLibraryDownloadsSection:
-@@ -100,7 +101,7 @@ export class ZenLibrary extends MozLitElement {
+@@ -26,10 +27,6 @@ ChromeUtils.defineESModuleGetters(
+       "moz-src:///zen/library/sections/ZenLibraryBoostsSection.mjs",
+     ZenLibraryMediaSection:
+       "moz-src:///zen/library/sections/ZenLibraryMediaSection.mjs",
+-    ZenLibrarySpacesSection:
+-      "moz-src:///zen/library/sections/ZenLibrarySpacesSection.mjs",
+-    ZenLibrarySpaceRoutingSection:
+-      "moz-src:///zen/library/sections/ZenLibrarySpaceRoutingSection.mjs",
+   },
+   { global: "current" }
+ );
+@@ -100,16 +97,11 @@ export class ZenLibrary extends MozLitElement {
      super();
      this.zenLibrarySections = {
        ...(!window.gZenWorkspaces.privateWindowOrDisabled
 -        ? { "space-routing": lazy.ZenLibrarySpaceRoutingSection }
-+        ? { files: lazy.NostrekaFiles, "space-routing": lazy.ZenLibrarySpaceRoutingSection }
++        ? { files: lazy.NostrekaFiles }
          : {}),
        media: lazy.ZenLibraryMediaSection,
        downloads: lazy.ZenLibraryDownloadsSection,
+       boosts: lazy.ZenLibraryBoostsSection,
+-      ...(!window.gZenWorkspaces.privateWindowOrDisabled
+-        ? {
+-            spaces: lazy.ZenLibrarySpacesSection,
+-          }
+-        : {}),
+       history: lazy.ZenLibraryHistorySection,
+     };
+     this.customizing = false;
 diff --git a/src/zen/library/moz.build b/src/zen/library/moz.build
 index 25e2efd..5b84939 100644
 --- a/src/zen/library/moz.build

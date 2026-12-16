@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { pageDiagnostic, pageErrors, stopDiagnostics, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
 
 const inputs = ["pointerdown", "keydown", "wheel", "pagehide"];
 const controls =
@@ -38,8 +39,8 @@ function visibleText(root, limit) {
   return text.slice(0, limit);
 }
 
-// This actor never evaluates agent code. References belong to one granted document
-// and point to the exact nodes the agent saw, even when the page reorders them.
+// References belong to one granted document and point to the exact nodes
+// the agent saw, even when the page reorders them.
 export class NostrekaPageChild extends JSWindowActorChild {
   #grant;
   #refs = new Map();
@@ -48,6 +49,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
   handleEvent(event) {
     if (!event.isTrusted || !this.#grant) return;
     if (event.type !== "pagehide" && !this.#grant.control) return;
+    if (event.type === "wheel" && this.#grant.isolated) return;
     const { id } = this.#grant;
     this.#stop();
     if (event.type !== "pagehide") this.sendAsyncMessage("TakeBack", { id });
@@ -55,6 +57,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
 
   #stop() {
     if (!this.#grant) return;
+    stopDiagnostics(this.#grant);
     this.#grant = null;
     this.#refs.clear();
     for (const type of inputs) this.contentWindow.removeEventListener(type, this, true);
@@ -83,27 +86,39 @@ export class NostrekaPageChild extends JSWindowActorChild {
     return {
       visibleText: visibleText(this.document.body, 20000),
       accessibilityTree: lines.join("\n"),
+      consoleEntries: pageErrors(this, this.#grant),
     };
   }
 
-  receiveMessage({ name, data }) {
+  async receiveMessage({ name, data }) {
     if (name === "ShareText" && this.manager.isCurrentGlobal) {
       const selection = this.contentWindow.getSelection()?.toString();
       return selection ? selection.trim().slice(0, 12000) : visibleText(this.document.body, 12000);
     }
     if (name === "Grant") {
+      if (!this.manager.isCurrentGlobal) return false;
       this.#stop();
       this.#grant = data;
       for (const type of inputs)
         this.contentWindow.addEventListener(type, this, { capture: true, passive: true });
       return true;
     }
-    if (!this.#grant || data.id !== this.#grant.id || !this.manager.isCurrentGlobal) return null;
     if (name === "Stop") {
+      if (this.#grant && data.id !== this.#grant.id) return false;
       this.#stop();
-      return null;
+      return true;
     }
+    const grant = this.#grant;
+    if (!grant || data.id !== grant.id || !this.manager.isCurrentGlobal) return null;
+    // A queued action may reach the content process after chrome revoked it.
+    // Stop can also run while the permission check is in flight.
+    if (grant.isolated && (!await this.sendQuery("Check", { id: grant.id }) ||
+        this.#grant !== grant || !this.manager.isCurrentGlobal)) return null;
     if (name === "snapshot") return this.#snapshot();
+    if (supportsDiagnostic(name)) {
+      const result = await pageDiagnostic(this, grant, this.#refs, visible, name, data);
+      return this.#grant === grant && this.manager.isCurrentGlobal ? result : null;
+    }
     if (!this.#grant.control) return null;
     const { input } = data;
     if (name === "scroll" && Number.isFinite(input.deltaY)) {
@@ -124,27 +139,23 @@ export class NostrekaPageChild extends JSWindowActorChild {
       return null;
     const win = this.contentWindow;
     el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
-    const { x, y, width, height } = el.getBoundingClientRect();
-    this.sendAsyncMessage("Point", {
-      id: data.id,
-      x: (x + width / 2) / win.innerWidth,
-      y: (y + height / 2) / win.innerHeight,
-    });
     if (name === "click") {
       if (el.localName === "a" && !["https:", "http:"].includes(el.protocol)) return null;
       el.focus({ preventScroll: true });
+      if (this.#grant !== grant) return null;
       el.click();
       return {};
     }
     if (name === "press" && input.key === "Enter" && editable(el)) {
       const init = { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true };
-      if (el.dispatchEvent(new win.KeyboardEvent("keydown", init)) && el.localName === "input")
+      if (el.dispatchEvent(new win.KeyboardEvent("keydown", init)) && this.#grant === grant && el.localName === "input")
         el.form?.requestSubmit();
       el.dispatchEvent(new win.KeyboardEvent("keyup", init));
       return {};
     }
     if (name === "type" && editable(el) && typeof input.text === "string") {
       el.focus({ preventScroll: true });
+      if (this.#grant !== grant) return null;
       el.value = (input.clear ? "" : el.value) + input.text;
     } else if (name === "select" && el.localName === "select" && Array.isArray(input.values)) {
       const values = new Set(input.values);

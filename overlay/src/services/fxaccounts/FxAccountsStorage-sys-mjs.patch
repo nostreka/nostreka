@@ -1,0 +1,15 @@
+diff --git a/services/fxaccounts/FxAccountsStorage.sys.mjs b/services/fxaccounts/FxAccountsStorage.sys.mjs
+--- a/services/fxaccounts/FxAccountsStorage.sys.mjs
++++ b/services/fxaccounts/FxAccountsStorage.sys.mjs
+@@ -251,6 +251,11 @@ FxAccountsStorageManager.prototype = {
+      protected via _queueStorageOperation() nor _promiseInitialized.
+   */
+   async _readPlainStorage() {
++    // Leave existing accounts untouched. If we load one while FxA is
++    // disabled, getSignedInUser() signs it out locally and on the server.
++    if (!Services.prefs.getBoolPref("identity.fxaccounts.enabled")) {
++      return false;
++    }
+     let got;
+     try {
+       got = await this.plainStorage.get();

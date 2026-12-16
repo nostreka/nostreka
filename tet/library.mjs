@@ -159,7 +159,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
   const allowed = (s, target) => Boolean(valid(s) && target &&
     sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${target}`);
 
-  function spaceOf(ref) {
+  function spaceOf(ref, { bindPersonal = false, requireAssignment = false } = {}) {
     const thread = threadRef(ref);
     const at = original(ref);
     if (removed(thread) || (at.messageId && removed({ ...thread, messageId: at.messageId }))
@@ -167,6 +167,10 @@ export function createLibrary(db, sourceThread = ref => ref) {
     const source = sourceThread(thread);
     if (!source || (source !== thread && removed(source))) return null;
     const row = sql.get`SELECT spaceId FROM lib_threads WHERE key=${json(source)}`;
+    if (!row && requireAssignment) return null;
+    if (!row && bindPersonal && source === thread && thread.source === 'seszat') {
+      sql.run`INSERT INTO lib_threads(key,spaceId) VALUES (${json(thread)},'personal')`;
+    }
     return row?.spaceId ?? (thread.source === 'seszat' ? 'personal' : null);
   }
   const canRead = (s, ref) => allowed(s, spaceOf(ref));

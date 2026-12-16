@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { DatabaseSync } from "node:sqlite";
-import { createHash, createHmac, randomUUID } from "node:crypto";
-import { webSecret } from "../shared/transport.mjs";
 import { spawn } from "node:child_process";
-import { mkdirSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -32,58 +30,35 @@ function removeBinding(file, previous) {
   unlinkSync(file);
 }
 
-// Pin upgraded v1 bindings under the same lock as unpair. Another process
-// may have installed a different key while we were waiting for the server.
-export function pinBinding(file, saved, client) {
-  if (!file || saved.credentials.instance || !client.credentials().instance) return;
-  using lock = new DatabaseSync(file + ".pair.lock", { timeout: 1000 });
-  lock.exec("BEGIN EXCLUSIVE");
-  const current = binding(file);
-  const credentials = client.credentials();
-  if (current?.credentials.publicKey !== credentials.publicKey) throw new Error("Binding changed.");
-  if (!current.credentials.instance) {
-    const temp = file + "." + randomUUID();
-    writeFileSync(temp, JSON.stringify({ ...current, credentials }), { mode: 0o600, flag: "wx", flush: true });
-    try { renameSync(temp, file); } catch (error) { unlinkSync(temp); throw error; }
-  } else if (current.credentials.instance !== credentials.instance || current.credentials.salt !== credentials.salt) {
-    throw new Error("Connect installation changed.");
+const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
+
+// The owner key and installation must already be known locally. Nothing
+// returned by status can enroll an existing host or replace either pin.
+export function requireBinding(saved) {
+  const { managerId, accountId, person, credentials } = saved;
+  if (!validId(managerId) || !credentials?.instance || !credentials.salt ||
+      !credentials.origin || credentials.pinnedOrigin !== credentials.origin ||
+      (accountId !== undefined && !validId(accountId)) || (person && (!accountId || person.accountId !== accountId))) {
+    throw Object.assign(new Error("Verify the owner and pair this host again."), { status: 403 });
   }
-  saved.credentials = credentials;
 }
 
-export async function grants(saved, client, signal) {
-  const status = await client.status(signal);
-  if (status.status !== "connected") return { pending: [], list: [] };
+function offeredServices(owner, hostOnly) {
+  return owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
+}
+
+export function checkOperator(saved, client, status) {
   const self = status.devices.find(d => d.id === client.id);
-  if (!self?.operator || self.approvedBy !== saved.managerId || (saved.accountId && saved.accountId !== status.accountId)) {
-    throw Object.assign(new Error(), { status: 403 });
+  const manager = status.devices.find(d => d.id === saved.managerId);
+  const services = offeredServices(saved.owner, saved.hostOnly);
+  if (status.fleet !== 1 || status.wire !== 2 || status.instance !== saved.credentials.instance ||
+      status.salt !== saved.credentials.salt || !validId(status.accountId) ||
+      (saved.accountId !== undefined && saved.accountId !== status.accountId) ||
+      !self?.operator || self.pending || self.blocked || self.approvedBy !== saved.managerId ||
+      !manager?.manager || manager.pending || manager.blocked ||
+      self.services?.length !== services.length || !services.every(s => self.services.includes(s))) {
+    throw Object.assign(new Error("Operator authorization changed."), { status: 403 });
   }
-  const pending = status.routes.filter(r => r.host === client.id && r.pending);
-  const list = await client.routes(status);
-  if (!status.webSessions) return { pending, list, status, self };
-  // Only a manager-authenticated web grant can back a tab. An operator,
-  // native client or tools grant is never enough, even on the same account.
-  const serving = list.filter(r => !r.web);
-  if (status.webSessions.length) {
-    const key = await crypto.subtle.importKey("pkcs8", Buffer.from(saved.credentials.privateKey, "base64url"),
-      { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
-    for (const { id, source, service, publicKey, device, token, expires, login } of status.webSessions) {
-      const grant = list.find(r => r.web && r.side === "host" && r.id === source && r.service === service);
-      if (!grant ||
-          !["host", "tet"].includes(service) || !Number.isSafeInteger(expires) || expires <= Date.now() ||
-          expires > Date.now() + 310_000 || createHash("sha256").update(publicKey).digest("base64url") !== device) continue;
-      const route = { id, host: client.id, device, service, token, expires, web: true,
-        origin: client.origin, stun: status.stun, side: "host" };
-      // A reopened tab has a different ECDH key. Receipts stay bound to the
-      // verified login and manager-approved grant, independently of that key.
-      if (typeof login === "string" && /^[\w-]{43}$/.test(login)) {
-        route.scope = createHmac("sha256", grant.secret).update("nostreka/web/2/" + login).digest("base64url");
-      }
-      route.secret = await webSecret(key, publicKey, route);
-      serving.push(route);
-    }
-  }
-  return { pending, list: serving, status, self };
 }
 
 function listen(home, external) {
@@ -105,8 +80,9 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     process.kill(runtime.pid, 0);
     target.environmentId = readFileSync(join(home, "userdata/environment-id"), "utf8").trim();
   }
-  const services = target.owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
+  const services = offeredServices(target.owner, hostOnly);
   if (previous) {
+    requireBinding(previous);
     const prior = await Connect.restore(previous.credentials);
     const url = new URL(origin.trim());
     if (previous.home !== target.home || previous.owner !== target.owner || previous.hostOnly !== hostOnly ||
@@ -120,31 +96,32 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
       return null;
     });
     if (status) {
-      const self = status.devices?.find(d => d.id === prior.id);
-      if (status.status !== "connected" || !self?.operator || self.approvedBy !== previous.managerId ||
-          (previous.accountId && status.accountId !== previous.accountId) || !services.every(s => self.services.includes(s)) ||
-          self.services.length !== services.length) throw new Error("Access changed.");
+      if (status.status !== "connected") throw new Error("Access changed.");
+      checkOperator(previous, prior, status);
       if (target.localPair) throw new Error("Already linked.");
       return null;
     }
   }
   const client = await Connect.begin(origin, name, undefined, { operator: true, services });
-  function save(managerId, accountId) {
-    if (!/^[\w-]{43}$/.test(managerId)) throw new Error("Verify the approving device first.");
+  function save(managerId, status) {
+    if (previous && previous.managerId !== managerId) throw new Error("Different owner.");
+    const accountId = status?.accountId ?? previous?.accountId;
     const { environmentId, owner, home: external, person } = target;
-    if (target.localPair && previous) accountId = previous.accountId;
     const data = { environmentId, managerId, accountId, hostOnly, owner, home: external,
       person: person && { ...person, accountId }, credentials: client.credentials() };
+    requireBinding(data);
+    if (status) checkOperator(data, client, status);
     if (previous?.accountId && previous.accountId !== accountId) throw new Error("Different Connect account.");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     if (previous) removeBinding(file, previous);
-    writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600 });
+    writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600, flush: true });
     if (hostOnly && !managed) listen(home, external);
   }
   return { client, save };
 }
 
 export async function startLocalPair(home, { name, origin, hostOnly, managerId }) {
+  if (!validId(managerId)) throw new Error("Unlock the owner key before pairing.");
   const { client, save } = await begin(home, name, origin, !!hostOnly, { localPair: true, managerId });
   try { save(managerId); } catch (error) {
     await client.cancel().catch(() => {});
@@ -223,7 +200,8 @@ async function main(home, command, args) {
   const { client, save } = pair;
   console.log("Pairing", JSON.stringify(values.name), "for", values.tet ? "Tet" :
     values.seszat || values["host-only"] ? "agent work" : "agent work and Tet");
-  console.log("Sign in on a trusted device at", client.signIn.url);
+  console.log("Sign in at", client.signIn.url);
+  console.log("Host ID:", client.id);
   console.log("Compare this request before approving it:", client.signIn.phrase);
   let prompted = false;
   for (;;) {
@@ -231,26 +209,18 @@ async function main(home, command, args) {
     if (!prompted && (status.status === "first" || status.status === "pending")) {
       prompted = true;
       if (status.status === "first") console.log("First set up a trusted manager for this account.");
-      console.log("Approve this server in Connected computers → Devices or your private manager terminal, then return here.");
+      console.log("Approve this server in the unlocked client, then return here.");
     }
     if (status.status === "connected") {
-      const self = status.devices.find(d => d.id === client.id);
-      const manager = status.devices.find(d => d.manager && d.id === self?.approvedBy);
-      if (!manager) throw new Error("Unverified manager.");
       const prompt = createInterface({ input: process.stdin, output: process.stdout });
       try {
-        console.log("Compare the approving computer in Connected computers:", manager.phrase);
-        if (await prompt.question("Do the words and digits match? [yes/no] ") !== "yes") {
-          await client.remove(client.id);
-          throw new Error("Verification cancelled.");
-        }
-        try { save(manager.id, status.accountId); } catch (error) {
+        const managerId = await prompt.question("Paste the full owner ID from your independently verified, unlocked client: ");
+        try { save(managerId.trim(), status); } catch (error) {
           await client.remove(client.id).catch(() => {});
           throw error;
         }
         console.log(values["no-listen"] ? "Paired." : values.seszat ? "Paired. Use nostreka-ai connect listen --seszat after a reboot." :
           "Paired. The service reconnects when it starts.");
-        console.log("To allow signed-in browsers, grant Web access in Devices. For first setup open", client.origin + "/web-access");
       } finally { prompt.close(); }
       return;
     }

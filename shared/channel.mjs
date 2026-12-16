@@ -23,6 +23,40 @@ async function keys(route, link, peerNonce) {
   return Promise.all([derive(route.side), derive(route.side === "host" ? "device" : "host")]);
 }
 
+// Guidance has its own confirmed channel. Never route a library request
+// through the contact or give a workspace the underlying transport keys.
+export function guidanceSession(channel, route, current) {
+  const waiting = new Map();
+  let next = 0;
+  channel.onmessage = reply => waiting.get(reply?.id)?.(reply);
+  channel.onclose = () => { for (const finish of waiting.values()) finish(); };
+  return {
+    guidance: route.guidance,
+    request(call, signal) {
+      return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        if (!channel.active || !current() || waiting.size >= 16) return reject(disconnected());
+        const id = ++next;
+        const timer = setTimeout(cancel, 30_000);
+        function finish(reply) {
+          if (!waiting.delete(id)) return;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+          if (reply && current() && channel.active) resolve({ status: reply.status, data: reply.data });
+          else reject(disconnected());
+        }
+        function cancel() {
+          finish();
+          void channel.send({ id, abort: true }).catch(() => {});
+        }
+        waiting.set(id, finish);
+        signal?.addEventListener("abort", cancel, { once: true });
+        channel.send({ id, call }).catch(() => finish());
+      });
+    },
+  };
+}
+
 // A channel has two independent, ordered credit windows. A file reader may
 // block its own window, but requests, cancellations and ACKs still make progress.
 export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath, brief }) {

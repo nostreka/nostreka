@@ -6,7 +6,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.8
+release=1.2.9
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -144,9 +144,21 @@ EOF
   bash seszat/inputs.sh > "$stage/inputs.sha256"
 fi
 cp install.py LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
+# The npm tarball includes the libwebrtc notices but omits werift’s own license.
+cp seszat/werift-LICENSE "$stage/node_modules/werift/LICENSE"
 cp client/*.mjs "$stage/client/"
 npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
 node client/build-view.js "$stage/client/view"
+if [[ $mode != --client ]]; then
+  {
+    printf 'Nostreka AI web client · Mozilla Public License 2.0\n'
+    printf 'Source for this build: https://github.com/nostreka/nostreka/archive/%s.tar.gz\n\n' "$revision"
+    cat LICENSE
+    printf '\n\nThird-party software and fonts\n\n'
+    cat "$stage/client/NOTICES"
+  } > "$stage/client/NOTICES.txt"
+  mv "$stage/client/NOTICES.txt" "$stage/client/NOTICES"
+fi
 echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"

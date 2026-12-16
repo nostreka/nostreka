@@ -10,7 +10,7 @@ export const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-
   "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; " +
   "frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
-const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2" };
+const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2", txt: "text/plain" };
 const view = new URL("./view/", import.meta.url);
 
 export function compress(bytes) {

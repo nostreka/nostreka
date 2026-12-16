@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { createSeszatClient } from "@seszat/sdk";
+import { WS_METHODS } from "@seszat/contracts";
+import { fail } from "../shared/seszat.mjs";
+import { closeDevServer, openDevServer } from "./dev-server.mjs";
+
+// Only privileged browser chrome can request this. The host approves the digest
+// separately for its authenticated session. A route or a saved host is no proof.
+export function browserTabs(host, native, emit, { browserSocket, browserAllowed }) {
+  const { environmentId, routeId } = host;
+  const person = host.person?.subject ?? null;
+  const grants = new Map();
+  const { signal } = host.controller;
+  const current = ({ threadId, runId }) => {
+    const thread = host.threads.get(threadId);
+    return !signal.aborted && host.ready && browserAllowed() && runId && thread?.activeRunId === runId &&
+      !thread.archivedAt && !thread.settledAt;
+  };
+  function stop({ threadId, browserId }) {
+    const grant = grants.get(threadId);
+    if (!grant || grant.browserId !== browserId) return;
+    grants.delete(threadId);
+    grant.controller.abort();
+    if (grant.started) emit("browserStopped", { browserId });
+  }
+  signal.addEventListener("abort", () => {
+    for (const grant of grants.values()) stop(grant);
+  }, { once: true });
+
+  function prepare({ threadId, runId, access, routeId: target, watchUrl }) {
+    if (!current({ threadId, runId }) || !["watch", "control"].includes(access) ||
+        (access === "watch" && (typeof watchUrl !== "string" || !watchUrl)) ||
+        !routeId || routeId !== target || !(host.personal || person) ||
+        grants.get(threadId)?.started) fail(409, "Browser approval unavailable for this run.");
+    const proof = randomBytes(32).toString("hex");
+    const browserId = createHash("sha256").update(proof).digest("hex");
+    const targetBrowser = { environmentId, routeId, person, threadId, runId, access, browserId };
+    const webSocketConstructor = browserSocket(targetBrowser);
+    grants.set(threadId, { ...targetBrowser, proof, watchUrl, webSocketConstructor,
+      controller: new AbortController(), expires: Date.now() + 60_000 });
+    return targetBrowser;
+  }
+
+  function start({ threadId, browserId }) {
+    const grant = grants.get(threadId);
+    if (!grant || grant.browserId !== browserId || grant.started || Date.now() >= grant.expires || !current(grant)) {
+      fail(409, "Request a new browser approval.");
+    }
+    grant.started = true;
+    const { proof, runId, access, controller } = grant;
+    const scope = { threadId, runId, access };
+    const ready = Promise.withResolvers();
+    // Use the ordinary SDK relay. Only this socket has a signed browser upgrade,
+    // and losing it must never replay consent on another connection.
+    const client = createSeszatClient({
+      url: host.url, auth: host.auth, fetch: host.fetch, expectedEnvironmentId: environmentId,
+      reconnect: { enabled: false },
+      webSocketConstructor(address) {
+        const socket = grant.webSocketConstructor(address);
+        // A refused upgrade can close before the SDK has a stream to interrupt.
+        socket.addEventListener("close", () => stop(grant), { once: true });
+        return socket;
+      },
+    });
+    controller.signal.addEventListener("abort", () => {
+      ready.reject(Object.assign(new Error("Browser authorization failed."), { status: 403 }));
+      void client.close().catch(() => {});
+    }, { once: true });
+    client.connect().then(() => serveTabs(host, { proof, scope }, native, emit, controller.signal, {
+      client, browserId, ready, watchUrl: grant.watchUrl, current: () => current(grant), stop: () => stop(grant),
+    })).catch(() => {}).finally(() => stop(grant));
+    return ready.promise;
+  }
+
+  function refresh() {
+    for (const grant of grants.values()) if (!current(grant)) stop(grant);
+  }
+  return { prepare, start, stop, refresh };
+}
+
+export async function serveTabs(host, credentials, native, emit, signal, grant) {
+  const { environmentId } = host;
+  const client = grant?.client ?? host.client;
+  const { scope } = credentials;
+  const firstAllowed = new Map();
+  const stale = ({ threadId, sequence }) => firstAllowed.has(threadId) &&
+    (!Number.isSafeInteger(sequence) || sequence < firstAllowed.get(threadId));
+  function localResume(connectionId, generation) {
+    return async ({ threadId, runId }) => {
+      const current = () => {
+        const thread = host.threads.get(threadId);
+        return !signal.aborted && !generation.aborted && host.ready && runId &&
+          thread?.activeRunId === runId && !thread.archivedAt && !thread.settledAt;
+      };
+      if (!current()) return false;
+      const next = await client.rpc(WS_METHODS.browserTabCheckpoint, { proof: credentials.proof, connectionId }, signal);
+      if (!current() || !Number.isSafeInteger(next) || next < (firstAllowed.get(threadId) ?? 0)) return false;
+      firstAllowed.set(threadId, next);
+      return true;
+    };
+  }
+
+  async function handle({ connectionId, request }, generation) {
+    if (signal.aborted || generation.aborted) return;
+    if (scope && (!grant.current() || request.threadId !== scope.threadId ||
+        (scope.access === "watch" && !["status", "snapshot", "waitFor"].includes(request.operation)))) {
+      throw new Error("Out of scope browser request.");
+    }
+    // Check both sides of the native pipe. A queued open has no tab ID to invalidate.
+    let response, server;
+    const dev = request.input?.target?.kind === "environment-port";
+    try {
+      if (!stale(request)) {
+        if (dev) {
+          if (!["open", "navigate"].includes(request.operation) || request.input.profileId === "shared" ||
+              request.input.url) throw new Error("Invalid development server target.");
+          server = await openDevServer(client, request, AbortSignal.any([signal, generation]));
+          request = { ...request, input: { ...request.input, target: { ...request.input.target, server } } };
+        }
+        if (!stale(request) && !signal.aborted && !generation.aborted)
+          response = await native("browserRequest", { browserRequest: request, environmentId,
+            ...(scope && { browserId: grant.browserId }) });
+      }
+    } catch (error) {
+      if (!dev) throw error;
+      response = { ok: false, error: {
+        _tag: "PreviewAutomationUnsupportedClientError", message: "Development server unavailable.",
+      } };
+    } finally {
+      if (server && (!response?.ok || stale(request))) closeDevServer(server.id);
+      if (dev && !server && !signal.aborted && !generation.aborted) {
+        const { threadId, requestId } = request;
+        await client.rpc(WS_METHODS.closeBrowserDevServer, { threadId, requestId }, signal).catch(() => {});
+      }
+    }
+    if (signal.aborted || generation.aborted || (scope && !grant.current())) return;
+    if (stale(request)) response = { ok: false, error: {
+      _tag: "PreviewAutomationControlInterruptedError", message: "Browser control changed.",
+    } };
+    await client.rpc(WS_METHODS.respondBrowserTab,
+      { ...response, ...credentials, connectionId, requestId: request.requestId }, signal);
+  }
+  while (!signal.aborted && host.ready) {
+    const generation = new AbortController();
+    let resume;
+    try {
+      let active;
+      for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs, credentials, signal)) {
+        if (signal.aborted) break;
+        if (event.type === "connected") {
+          if (active || (scope && !grant.current())) break;
+          active = event.connectionId;
+          if (scope) {
+            const binding = { environmentId, scope, browserId: grant.browserId };
+            if (!await native("browserStarted", { ...binding, watchUrl: grant.watchUrl }) ||
+                signal.aborted || !grant.current()) break;
+            grant.ready.resolve(binding);
+          } else {
+            resume = localResume(active, generation.signal);
+            host.resumeBrowserTabs = resume;
+          }
+        }
+        if (event.type === "request" && active && event.connectionId === active) {
+          handle(event, generation.signal).catch(() => grant?.stop());
+        }
+      }
+    } catch {
+      // Only the local launcher proof can register again.
+    } finally {
+      generation.abort();
+      if (resume && host.resumeBrowserTabs === resume) delete host.resumeBrowserTabs;
+      if (!scope) emit("browserStopped", { environmentId });
+    }
+    if (scope) return;
+    await delay(1500, undefined, { signal }).catch(() => {});
+  }
+}

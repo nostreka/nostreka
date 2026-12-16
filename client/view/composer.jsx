@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, ChevronLeft, ChevronRight, CornerUpRight, FileText, ListPlus, MapPin, Plus, Trash2, X } from "lucide-react";
+import { AppWindow, ChevronLeft, ChevronRight, CornerUpRight, FileText, ListPlus, MapPin, NotebookText, Plus, Trash2, X } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -12,7 +12,8 @@ import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrou
 import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileLabel } from "./content.js";
-import { flash, report, request, t } from "./ui.js";
+import { flash, report, request, run, t } from "./ui.js";
+import { guidanceAction } from "./guidance.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
@@ -107,6 +108,13 @@ function Prompt({ ref, text, cursor, placeholder, readOnly, submit, edit, add, f
   useLayoutEffect(() => { editor.setEditable(!readOnly, false); }, [editor, readOnly]);
   useImperativeHandle(ref, () => ({
     focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
+    append(text) {
+      if (!editor.isEditable || editor.view.composing) return false;
+      const before = value(editor);
+      if (before.endsWith(text)) return editor.commands.focus("end");
+      if (before.length + text.length + 2 > 120000) return false;
+      return editor.chain().focus("end").insertContent(content((before ? "\n" : "") + text).content).run();
+    },
   }));
 
   function accept() {
@@ -236,6 +244,15 @@ export function Queue({ messages, state, composer }) {
       </div>;
     })}
   </section>;
+}
+
+export function GuidanceButton({ state, disabled }) {
+  const editor = guidanceAction(state);
+  if (!editor) return null;
+  return <button type="button" className="guidance-trigger" title={editor.label} aria-label={editor.label}
+    disabled={disabled} onClick={event => run(event.currentTarget, editor.open)}>
+    <NotebookText aria-hidden="true" /><span>{state.mode === "tet" ? editor.label : t("Instructions", "Instrukcje")}</span>
+  </button>;
 }
 
 export function Composer({ ref, state, sent, preview, onPoint, jump }) {
@@ -397,6 +414,23 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
 
   useImperativeHandle(ref, () => ({
     currentDraft: () => draft, replace, add, restore, focus, flushDraft,
+    askFile(path, fromDisk) {
+      const file = JSON.stringify(path);
+      const message = fromDisk ? t("Please attach the current version of " + file + ".",
+        "Dołącz proszę aktualną wersję pliku " + file + ".") :
+        t("Please attach the version of " + file + " from your reply.",
+          "Dołącz proszę plik " + file + " w wersji z Twojej odpowiedzi.");
+      if (blocked || submitting.current || adding || !prompt.current?.append(message)) {
+        setError(t("Couldn’t add the request to this draft.", "Nie udało się dodać prośby do szkicu."));
+        return false;
+      }
+      return true;
+    },
+    draftStatus() {
+      flushDraft();
+      if (blocked || submitting.current || choosing || adding) return null;
+      return { canSend: !disabled && !problem, queue: next, targetRunId: steer };
+    },
     reply(reply) {
       if (submitting.current) return;
       if (draft.reply) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
@@ -470,6 +504,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
       <Prompt key={version} ref={prompt} text={draft.text} cursor={state.draftCursor} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
         edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
       <div className="compose-actions row">
+        {!tet && <GuidanceButton state={state} disabled={sending || choosing} />}
         {!tet && <Models state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
         {canQueue && steer && !empty && <Tool icon={ListPlus} label={t("Queue message", "Dodaj do kolejki") + " (Ctrl / ⌘ + Enter)"}
           disabled={!!(disabled || problem || unavailable)} action={() => submit(draft.text, true)} />}

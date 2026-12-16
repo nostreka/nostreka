@@ -157,6 +157,8 @@ class LocalHost:
         self.process = subprocess.Popen(
             [self.binary, "serve", "--mode", "web", "--host", HOST, "--port", str(self.port),
              "--base-dir", self.home, "--bootstrap-fd", "0", self.project],
+            env={**os.environ, "SESZAT_PERSONAL_THREADS_DB": str(self.tet_folder / "tet.sqlite"),
+                 "SESZAT_PRIVATE_CONTEXT_KIND": "tet"},
             cwd=self.project, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, text=True,
         )
@@ -358,7 +360,7 @@ class LocalHost:
     def attach(self, host, lock, pidfd, tet, tet_fd, *, native):
         watched = [pidfd] if tet_fd is None else [pidfd, tet_fd]
 
-        subject = ("--subject", "local-owner") if native else ()
+        subject = ("--subject", "local-home-owner") if native and tet is not None else ()
         session = self.issue("--scope", SCOPES[0], "--scope", SCOPES[1], *subject)
         path = self.clients / session["sessionId"]
         with self.client_lock() as registry, path.open("x") as client:

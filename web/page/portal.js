@@ -1,50 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
 import { connectRoute } from "./transport.mjs";
-// An API 2 portal can also be hosted by a released server without v2 assets.
-let binaryExchange;
+import { attachControl } from "./control.mjs";
+import { binaryExchange } from "./exchange.js";
+import { guidanceSession } from "./channel.mjs";
 import { button, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
 const ended = () => failure(410, "Reopen this conversation.");
 
-// Requests and view handles live for exactly one channel. Losing an answer to
-// a call is ambiguous. Only the reader in web.js may reopen a view and poll it.
-function exchange(channel) {
-  if (channel.binary === true) return binaryExchange(channel);
-  let next = 0;
-  const pending = new Map();
-  channel.onmessage = reply => pending.get(reply.request)?.(reply);
-  channel.onclose = () => {
-    for (const finish of pending.values()) finish();
-  };
-  return (action, data, signal) => new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const request = ++next;
-    const abort = () => finish();
-    function finish(reply) {
-      if (!pending.delete(request)) return;
-      signal?.removeEventListener("abort", abort);
-      if (signal?.aborted) reject(signal.reason);
-      else if (!reply && action === "call") reject(failure(503,
-        "No confirmation received. Check the conversation before repeating this action."));
-      else if (!reply) reject(action === "poll" ? ended() : offline());
-      else if (reply.status >= 200 && reply.status < 300) resolve(reply.value);
-      else reject(failure(reply.status, reply.error || "Couldn’t complete the request."));
-    }
-    pending.set(request, finish);
-    signal?.addEventListener("abort", abort, { once: true });
-    channel.send({ request, action, data }).catch(abort);
-  });
-}
-
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
   const hosts = new Map();
   const views = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let client, saved, opening, timer, waitForHome, control, watching, dirty;
+  let client, names, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
   const waiting = [];
   let working = 0;
   let revision = 0;
@@ -53,8 +24,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     ++revision;
     clearTimeout(timer);
     clearTimeout(waitForHome);
-    control?.close();
+    const previousControl = control;
     control = null;
+    previousControl?.close();
     waitForHome = opening = null;
     const previous = [...hosts.values()];
     hosts.clear();
@@ -76,6 +48,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!document.hidden) timer = setTimeout(watch, 0);
   }
   function stop() {
+    clearTimeout(expiry);
     controller.abort();
     disconnect();
   }
@@ -84,14 +57,17 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     document.documentElement.hidden = true;
     stop();
     if (client) forget();
-    location.replace("/login");
+    document.documentElement.hidden = false;
+    gate(t("Access ended", "Dostęp zakończony"),
+      t("Unlock a new tab to reconnect.", "Odblokuj nową kartę, by połączyć się ponownie."),
+      button(t("Start again", "Zacznij ponownie"), () => location.reload(), "primary"));
   }
   function leave() {
-    client?.logout();
-    sessionStorage.setItem("connect-sign-out", "1");
-    end();
+    stop();
+    forget();
+    location.replace("/");
   }
-  const exit = () => button(t("Sign out", "Wyloguj się"), leave);
+  const exit = () => button(t("Lock this tab", "Zablokuj kartę"), leave);
   const retry = host => button(t("Try again", "Spróbuj ponownie"), () => {
     if (!host) return location.reload();
     host.blockedUntil = 0;
@@ -120,7 +96,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     for (const host of executors) {
       if (!host.nav) continue;
       for (const row of host.nav.environments) {
-        environments.push(host.request ? row : { ...row, ready: false });
+        environments.push({ ...row, name: names.get(host.route.host) ?? row.name,
+          ready: !!host.request && row.ready });
       }
       threads.push(...host.nav.threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)));
     }
@@ -239,9 +216,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       views.set(id, { host, id: value.id });
       value.id = id;
     }
-    if ((action === "open" || action === "poll") && value.navigation) {
-      host.nav = value.navigation;
-      value.navigation = navigation();
+    if (action === "open" || action === "poll") {
+      if (value.state) value.state.host = names.get(host.route.host) ?? value.state.host;
+      if (value.navigation) {
+        host.nav = value.navigation;
+        value.navigation = navigation();
+      }
     }
     return { value };
   }
@@ -274,7 +254,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function refresh() {
     if (signal.aborted) return;
     const nav = navigation();
-    if (active()) return renderNav(nav);
+    if (active()) {
+      guidanceChanged();
+      return renderNav(nav);
+    }
     if (opening) return;
     // A different service can finish connecting before the one that owns the saved conversation.
     const owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
@@ -302,9 +285,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         t("Your conversations will open when a computer comes online.",
           "Rozmowy otworzą się, gdy któryś z komputerów będzie dostępny."), exit());
     } else {
-      gate(t("No services connected", "Brak podłączonych usług"),
-        t("Use a trusted device to grant Web access to Tet or a computer for this account. For first-time setup, open /web-access.",
-          "Na zaufanym urządzeniu przyznaj temu kontu dostęp przez WWW do Teta lub komputera. Przy pierwszej konfiguracji otwórz /web-access."), exit());
+      end();
     }
   }
 
@@ -391,7 +372,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       onopen(c) {
         if (hosts.get(host.route.id) !== host || host.channel !== c) return c.close();
         host.blockedUntil = 0;
-        ready.resolve(exchange(c));
+        if (host.route.service === "guidance") {
+          const grant = guidanceSession(c, host.route, () => hosts.get(host.route.id) === host &&
+            host.channel === c && !!host.request && !document.hidden && client.unlocked);
+          ready.resolve((action, call, signal) => {
+            if (action !== "guidance") throw ended();
+            return grant.request(call, signal);
+          });
+        } else ready.resolve(binaryExchange(c));
       },
       onclose(code, reason, retryAt) {
         ready.reject(offline());
@@ -454,7 +442,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function sync(routes, refreshAll) {
-    const granted = routes.filter(r => r.service === "host" || r.service === "tet");
+    const granted = routes.filter(r => r.service === "host" || r.service === "tet" ||
+      (r.service === "guidance" && r.guidance?.access === "edit"))
+      .map(route => ({ ...route, grant: route.id }));
     for (const host of hosts.values()) {
       if (!granted.some(r => r.id === host.route.id && r.grant === host.route.grant)) revoke(host, false);
     }
@@ -463,7 +453,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     for (const route of granted) {
       const host = hosts.get(route.id) ?? { route, users: 0, delay: 500 };
       hosts.set(route.id, host);
-      Object.assign(host.route, route, { expires: client.expires });
+      Object.assign(host.route, route);
       if (route.mode === "offline") {
         host.request = null;
         host.channel?.close();
@@ -473,9 +463,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const connected = !!host.request;
       if (!connected) host.blockedUntil = 0;
       host.request ??= service(host);
-      if (!connected || !host.nav || refreshAll && !selected(host)) readNavigation(host);
+      if (route.service !== "guidance" && (!connected || !host.nav || refreshAll && !selected(host))) readNavigation(host);
     }
-    control?.subscribe(document.hidden ? [] : granted.map(r => r.id));
+    control?.subscribe(document.hidden ? [] : granted.filter(r => r.service !== "guidance").map(r => r.id));
     refresh();
   }
 
@@ -499,13 +489,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (signal.aborted || current !== revision) return;
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
-      if (client.expires <= Date.now()) return client.suspend();
+      if (!routes.length || routes.some(r => !r.expires || r.expires <= Date.now())) return end();
+      // Status requests can be stalled. Never extend the local deadline.
+      expiry ??= setTimeout(end, Math.min(...routes.map(r => r.expires)) - Date.now());
       const initial = !control;
-      if (status.wire === 2 && !control) {
-        const [{ attachControl }, exchange, info] = await Promise.all([
-          import("./control.mjs"), import("./exchange.js"), client.attach(),
-        ]);
-        binaryExchange = exchange.binaryExchange;
+      if (!control) {
+        const info = await client.attach();
+        if (signal.aborted || current !== revision) return;
         const endpoint = await attachControl(location.origin, info, {
           signal, onchange: changed,
           onhint(id, source) {
@@ -523,10 +513,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (control && control.version !== status.version) dirty = true;
       sync(routes, initial || !control || document.documentElement.hidden);
       document.documentElement.hidden = document.hidden;
-      delay = control ? Math.max(1000, client.expires - Date.now() - 20000) : hosts.size ? 5000 : 2000;
+      delay = Math.min(20_000, ...routes.map(r => r.expires - Date.now()));
     } catch (error) {
       if (signal.aborted || current !== revision) return;
-      if (error.status === 401 || error.status === 403) return end();
+      if ([401, 403, 409, 426].includes(error.status)) return end();
+      document.documentElement.hidden = false;
       if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
     } finally {
@@ -544,36 +535,80 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return gate(t("Secure connection required", "Wymagane bezpieczne połączenie"),
           t("Open this page over HTTPS.", "Otwórz tę stronę przez HTTPS."));
       }
-      const token = sessionStorage.getItem("connect-session");
-      sessionStorage.removeItem("connect-session");
-      if (!token) return end();
       window.addEventListener("pagehide", stop, { once: true });
       const tabs = new BroadcastChannel("nostreka.sign-out");
       signal.addEventListener("abort", () => tabs.close(), { once: true });
       tabs.onmessage = end;
-      client = await device(token, signal, end, suspend);
+      ({ client, names } = await device(gate, signal));
       if (signal.aborted) return;
-      saved = restore(client.session ?? client.id);
-      // Never reveal a suspended tab until both account and grants are current.
-      document.addEventListener("visibilitychange", () => {
-        document.documentElement.hidden = true;
-        ++revision;
-        clearTimeout(timer);
-        if (!document.hidden) void watch();
-        else control?.subscribe([]);
-      }, { signal });
+      saved = restore(client.id);
+      // A suspended document must lose its channels and verify the current
+      // grants before it can show private data or resume any requests.
+      document.addEventListener("visibilitychange", suspend, { signal });
+      if (document.hidden) return suspend();
       await watch();
     } catch (error) {
       if (signal.aborted) return;
       if (error.status === 401) return end();
       if (error.status === 403) {
-        return gate(t("Access restricted", "Brak dostępu"),
-          t("Sign in with the account allowed to use this browser and server.",
-            "Zaloguj się na konto z dostępem do tej przeglądarki i serwera."), exit());
+        stop();
+        return gate(t("Host not verified", "Host niezweryfikowany"),
+          t("Check the host key and your access before trying again.",
+            "Sprawdź klucz hosta i uprawnienia przed ponowną próbą."), retry());
       }
       gate(t("Couldn’t open Nostreka AI", "Nie udało się otworzyć Nostreki AI"),
         t("Check your connection, then sign in again.", "Sprawdź połączenie z siecią i zaloguj się ponownie."), retry(), exit());
     }
   }
-  return { start, post, target, leave, unavailable, reconnect, navigation };
+  async function hostLoad(routeId, signal) {
+    const host = hosts.get(routeId);
+    if (!client?.unlocked || host?.route.service !== "host" || !host.request || document.hidden) return null;
+    const value = await host.request("hostLoad", {}, signal).catch(() => null);
+    return client.unlocked && hosts.get(routeId) === host && host.request && !document.hidden ? value : null;
+  }
+  function guidanceAccess(state) {
+    const view = active();
+    const contact = hosts.get(view?.route.grant);
+    if (!client?.unlocked || document.hidden || !contact?.request || contact.route.service !== "tet" ||
+        !selected(contact) || view.route.originRef || view.route.environmentId !== state?.environmentId ||
+        state.mode !== "tet" || !state.contactOnly || state.readOnly || state.offline ||
+        contact.route.expires <= Date.now() || navigation().homeId !== state.environmentId) return;
+    const space = state.spaces.find(s => s.id === state.spaceId && !s.archived);
+    if (!space) return;
+    const editor = grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
+      r.device === contact.route.device && r.expires <= contact.route.expires && r.expires > Date.now() &&
+      r.guidance.homeEnvironmentId === state.environmentId && r.guidance.spaceId === state.spaceId);
+    return { host: names.get(contact.route.host), space: space.name,
+      grant: editor?.route.id, ready: !!editor?.request };
+  }
+  async function changeGuidance(view, state, passphrase) {
+    const access = guidanceAccess(state);
+    if (active() !== view || !access || access.grant !== state.guidanceAccess?.grant) throw ended();
+    if (access.grant) {
+      await client.revoke(access.grant);
+      const current = hosts.get(access.grant);
+      if (current) revoke(current);
+    } else {
+      await client.allowTabGuidance(passphrase, { tetRouteId: view.route.grant,
+        homeEnvironmentId: state.environmentId, spaceId: state.spaceId }, view.controller.signal);
+    }
+    if (active() !== view) throw ended();
+    await watch();
+  }
+  async function guidance(view, state, method, params) {
+    const routeId = guidanceAccess(state)?.grant;
+    const host = hosts.get(routeId);
+    const request = host?.request;
+    if (!routeId || !request || view !== active() || routeId !== state.guidanceAccess?.grant ||
+        params.environmentId !== state.environmentId || params.spaceId !== state.spaceId ||
+        params.instanceId !== undefined) throw failure(403, "Editing access ended.");
+    const { environmentId, instanceId, spaceId, ...fields } = params;
+    const call = { method, spaceId, params: method === "editGuidance" ? fields : {} };
+    const { status, data } = await request("guidance", call, view.controller.signal);
+    if (active() !== view || guidanceAccess(state)?.grant !== routeId || request !== host.request) throw ended();
+    if (status !== 200) throw failure(status, data.error);
+    return data.value;
+  }
+  return { start, post, target, leave, unavailable, reconnect, navigation, hostLoad, guidance,
+    guidanceAccess, changeGuidance };
 }

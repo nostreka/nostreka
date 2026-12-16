@@ -30,7 +30,139 @@ function calendar({ clock, date, month }, polish) {
   };
 }
 
-export function installConversations(win, { locale, space, shortcutSpace, spaces, entries, search, create, onError }) {
+const rowOf = tab => tab.closest("tab-group[split-view-group]") || tab;
+
+// Only sort disposable navigation lists. SessionStore, Sync and tab positions
+// keep the original order, including hidden tabs and whole groups.
+export function sortSidebarRows(rows) {
+  // Hide agent children from numeric shortcuts, scrolling and drag targets too.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].matches("[nostreka-collapsed]:not([selected])")) rows.splice(i, 1);
+  }
+  const rank = item => {
+    // The pinned strip includes non-tab children such as its separator.
+    if (item.pinned || item.parentElement?.classList.contains("zen-workspace-pinned-tabs-section")) return -Infinity;
+    return Number(rowOf(item).style.getPropertyValue("--nostreka-thread-order"));
+  };
+  rows.sort((a, b) => rank(a) - rank(b));
+}
+
+function threadRows(strip, browserParent) {
+  const families = new Map();
+  const waiting = new Set();
+  const children = [];
+  for (const tab of strip.querySelectorAll(".tabbrowser-tab:not([hidden],[closing])")) {
+    // Follow uses a single split row. Never extract a tab from a manual folder.
+    const row = rowOf(tab);
+    if (row.parentElement !== strip) continue;
+    if (tab.hasAttribute("nostreka-thread")) {
+      families.set(row, [row]);
+      if (tab.getAttribute("nostreka-status") === "waiting") waiting.add(row);
+    } else children.push(tab);
+  }
+  if (!families.size) return new Set();
+  for (const tab of children) {
+    const parent = browserParent(tab);
+    if (parent) families.get(rowOf(parent))?.push(rowOf(tab));
+  }
+  const first = [], rest = [];
+  for (const [row, family] of families) {
+    (waiting.has(row) ? first : rest).push(...family);
+  }
+  return new Set([...first, ...rest]);
+}
+
+// Sharing by dropping onto a thread runs first. For ordinary moves, a row
+// in the other section is not a valid reference for the saved tab order.
+export function keepSectionOrder(win) {
+  const strip = win.gBrowser.tabContainer;
+  function guard(event) {
+    const dt = event.dataTransfer;
+    if (!event.isTrusted || !dt.mozItemCount || dt.mozTypesAt(0)[0] !== "application/x-moz-tabbrowser-tab") return;
+    const target = event.target.closest(".tabbrowser-tab");
+    if (!target) return;
+    const to = rowOf(target);
+    if (!to.parentElement?.hasAttribute("nostreka-tabs-label")) return;
+    const inThreads = row => !!row.style.getPropertyValue("--nostreka-thread-order");
+    for (let i = 0; i < dt.mozItemCount; i++) {
+      const source = dt.mozGetDataAt("application/x-moz-tabbrowser-tab", i);
+      if (!source || source.ownerDocument !== win.document || !win.gBrowser.isTab(source)) continue;
+      // Dragging a child out of its thread detaches it on TabMove.
+      if (dt.mozItemCount === 1 && source.hasAttribute("nostreka-child")) return;
+      const from = rowOf(source);
+      if (from.parentElement !== to.parentElement || inThreads(from) === inThreads(to)) continue;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dt.dropEffect = "none";
+      strip.tabDragAndDrop.clearDragOverVisuals();
+      return;
+    }
+  }
+  for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
+}
+
+// A plain click on a waiting thread opens the answer over the current page.
+// Keep modified clicks, the tab's own controls and native drag handling intact.
+export function installQuickAnswers(win, open) {
+  const strip = win.gBrowser.tabContainer;
+  const area = win.document.getElementById("zen-tabbox-wrapper");
+  if (!area) return;
+  function waiting(e) {
+    if (!e.isTrusted || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        e.target.closest("button, toolbarbutton, .tab-close-button, .tab-audio-button, zen-workspace[locked]")) return;
+    return e.target.closest('.tabbrowser-tab[nostreka-thread][nostreka-status="waiting"]:not([selected],[pinned])');
+  }
+  // Gecko selects on mousedown. Wait for click so a drag never opens a panel.
+  strip.addEventListener("mousedown", e => {
+    if (waiting(e)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  strip.addEventListener("click", e => {
+    const tab = waiting(e);
+    if (!tab) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const doc = win.document;
+    const panel = doc.createXULElement("browser");
+    panel.id = "nostreka-answer";
+    panel.setAttribute("aria-label", tab.label);
+    panel.setAttribute("type", "content");
+    for (const attr of ["remote", "maychangeremoteness", "nodefaultsrc", "disableglobalhistory", "disablefullscreen"])
+      panel.setAttribute(attr, "true");
+    area.append(panel);
+    const life = new win.AbortController();
+    const { signal } = life;
+    const workspace = tab.closest("zen-workspace");
+    function dismiss() {
+      if (signal.aborted) return;
+      life.abort();
+      if (doc.activeElement === panel) win.gBrowser.selectedBrowser.focus();
+      panel.remove();
+    }
+    const check = () => {
+      if (!tab.isConnected || tab.closing || tab.hidden || workspace?.locked ||
+          tab.getAttribute("nostreka-status") !== "waiting")
+        dismiss();
+    };
+    const observer = new win.MutationObserver(check);
+    observer.observe(tab, { attributeFilter: ["nostreka-status", "hidden", "closing"] });
+    if (workspace) observer.observe(workspace, { attributeFilter: ["locked"] });
+    signal.addEventListener("abort", () => observer.disconnect());
+    win.addEventListener("mousedown", event => {
+      if (event.target !== panel) dismiss();
+    }, { capture: true, signal });
+    win.addEventListener("TabClose", event => { if (event.target === tab) dismiss(); }, { signal });
+    for (const name of ["TabSelect", "unload", "fullscreen", "beforecustomization"])
+      win.addEventListener(name, dismiss, { signal });
+    panel.docShellIsActive = true;
+    panel.focus();
+    open(tab, panel, dismiss, signal);
+  }, true);
+}
+
+export function installConversations(win, { locale, browserParent, space, shortcutSpace, spaces, entries, search, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -70,15 +202,56 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
-  // Zen absolutely positions Essentials and reserves their height inside
-  // each workspace. The active indicator is the first row below that inset.
+  let strip;
+  let ordered = new Set();
+  function layout() {
+    const rows = strip ? threadRows(strip, browserParent) : new Set();
+    let order = -2 - rows.size; // Leave room for Tabs and the optional top New Tab button.
+    let changed = false;
+    for (const row of rows) {
+      const value = String(order++);
+      if (row.style.getPropertyValue("--nostreka-thread-order") !== value) {
+        row.style.setProperty("--nostreka-thread-order", value);
+        changed = true;
+      }
+    }
+    for (const row of ordered) {
+      if (rows.has(row)) continue;
+      row.style.removeProperty("--nostreka-thread-order");
+      changed = true;
+    }
+    ordered = rows;
+    if (changed) win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
+    if (!strip) return;
+    if (rows.size) strip.setAttribute("nostreka-tabs-label", pl ? "Karty" : "Tabs");
+    else strip.removeAttribute("nostreka-tabs-label");
+  }
+  const observer = new win.MutationObserver(records => {
+    if (records.some(({ target }) => target === strip || target.matches(
+      ".tabbrowser-tab, tab-group, .tab-group-container"
+    ))) layout();
+    if (records.some(record => record.attributeName === "nostreka-collapsed"))
+      win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
+  });
   function place() {
-    const indicator = workspaces.activeWorkspaceElement?.indicator;
-    if (indicator && door.nextElementSibling !== indicator) indicator.before(door);
+    const next = workspaces.activeWorkspaceElement?.tabsContainer;
+    if (strip === next && door.nextElementSibling === next) return;
+    observer.disconnect();
+    strip?.removeAttribute("nostreka-tabs-label");
+    strip = next;
+    if (strip) {
+      strip.before(door);
+      observer.observe(strip, {
+        subtree: true, childList: true,
+        attributeFilter: ["nostreka-thread", "nostreka-child", "nostreka-collapsed", "nostreka-status", "hidden", "closing", "split-view", "split-view-group"],
+      });
+    } else door.remove();
+    layout();
   }
   place();
   workspaces.addChangeListeners(place);
   win.addEventListener("ZenWorkspacesUIUpdate", place);
+  win.addEventListener("NostrekaBrowserChildrenChanged", layout);
 
   const input = element("input");
   input.type = "search";
@@ -347,6 +520,7 @@ export function installConversations(win, { locale, space, shortcutSpace, spaces
   }, true);
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
+    observer.disconnect();
     workspaces.removeChangeListeners(place);
     hide(false);
   }, { once: true });

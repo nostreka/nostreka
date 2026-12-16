@@ -3,6 +3,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { transcript } from "../build/seszat/client/transcript.mjs";
 import { foldWork } from "../client/view/details.js";
+import { linkedFile } from "../client/view/file-links.js";
+
+// A later attachment or a namesake on another host must never replace a linked revision.
+test("a reply opens its own copy or an explicit earlier attachment in this thread", () => {
+  const ref = { source: "seszat", environmentId: "host", threadId: "thread", messageId: "reply" };
+  const first = { id: "first", name: "terms.md" };
+  const newer = { id: "second", name: "terms.md" };
+  const messages = [
+    { ref: { ...ref, environmentId: "peer" }, files: [{ ...first, id: "foreign" }] },
+    { ref: { ...ref, threadId: "other" }, files: [{ ...first, id: "other" }] },
+    { ref, files: [first] },
+    { ref: { ...ref, messageId: "missing" }, files: [] },
+    { ref: { ...ref, messageId: "later" }, files: [newer] },
+  ];
+  assert.equal(linkedFile(messages, ref, "/docs/terms.md"), first);
+  assert.equal(linkedFile(messages, messages[4].ref, "terms.md"), newer);
+  assert.equal(linkedFile(messages, messages[4].ref, "attachment:first"), first);
+  for (const id of ["second", "foreign", "other"])
+    assert.equal(linkedFile(messages, ref, "attachment:" + id), undefined);
+  assert.equal(linkedFile(messages, messages[3].ref, "/docs/terms.md"), undefined);
+  assert.equal(linkedFile([{ ref, files: [first, newer] }], ref, "terms.md"), undefined);
+});
 
 // Older live answers put paths in the message and the actual files only on the question.
 test("an answer keeps its message ID and file without exposing a provider path", () => {

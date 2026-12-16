@@ -4,9 +4,11 @@ import { readFileSync, lstatSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { PROVIDER_DISPLAY_NAMES, WS_METHODS } from "@seszat/contracts";
 import { pages } from "./pages.mjs";
+import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
+import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
@@ -21,7 +23,6 @@ let localHome;
 let localService;
 let selectedHome;
 let verified;
-let remoteHome = false;
 let closing = false;
 
 // Only chrome can call these commands. The web page has no HTTP API, access
@@ -81,10 +82,10 @@ const pool = connections({ native, emit,
 function localOwner(host, tet = false) {
   return !managed && host?.ready && localService?.host === host && host === pool.hosts.get(host.environmentId) &&
     host.personal && !host.person && !host.routeId &&
-    (!tet || (!selectedHome && !remoteHome && host.environmentId === localHome));
+    (!tet || (!selectedHome && host.environmentId === localHome));
 }
 const app = workspace({ native, emit, hosts: pool.hosts, localOwner });
-const updateRoutes = connectedServices(pool, app, () => managed || remoteHome || !!localHome,
+const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
 
 function privateFile(filename) {
@@ -126,6 +127,16 @@ function providerStatus({ displayName, driver, instanceId, enabled, installed, a
 async function command(method, args) {
   switch (method) {
     case "configure": return configure(args.path);
+    case "prepareBrowserTabs":
+    case "startBrowserTabs": {
+      const tabs = pool.hosts.get(args.environmentId)?.tabs;
+      if (!tabs) throw Object.assign(new Error("No connected browser host for this thread."), { status: 403 });
+      return method === "prepareBrowserTabs" ? tabs.prepare(args) : tabs.start(args);
+    }
+    case "stopBrowserTabs": return pool.hosts.get(args.environmentId)?.tabs?.stop(args);
+    case "resumeBrowserTabs": return pool.hosts.get(args.environmentId)?.resumeBrowserTabs?.(args) ?? false;
+    case "closeDevServer": return closeDevServer(args.id);
+    case "hostLoad": return updateRoutes.hostLoad(args.routeId);
     case "checkRoutes":
       if (!managed) throw new Error();
       return checkRoutes(managed, args.routes, args.directory);
@@ -151,25 +162,21 @@ async function command(method, args) {
       const pair = await import(pathToFileURL(join(root, "connect/pair.mjs")));
       return method === "startLocalPair" ? pair.startLocalPair(home, args) : pair.cancelLocalPair(home, args.id);
     }
-    case "connectHome":
-      if (managed || selectedHome) throw new Error();
-      remoteHome = !!args.tet;
-      localHome = undefined;
-      app.setHome(args.tet ?? null);
-      return;
-    case "register":
+    case "register": {
       if (managed || verified?.hosts.some(h => h.environmentId === args.host.environmentId)) throw new Error();
-      pool.register(args.host);
-      if (args.home && args.root && args.host.browserProof && args.host.personal === true &&
-          /^http:\/\/127\.0\.0\.1:\d+$/.test(args.host.url)) {
+      const local = args.home && args.root && args.host.browserProof && args.host.personal === true &&
+        /^http:\/\/127\.0\.0\.1:\d+$/.test(args.host.url);
+      pool.register(local ? { ...args.host, threadReadSocket: threadReadSocket(args.home, args.host) } : args.host);
+      if (local) {
         const host = pool.hosts.get(args.host.environmentId);
         localService = { home: args.home, root: args.root, host };
       }
-      if (args.tet && !remoteHome && !selectedHome) {
+      if (args.tet && !selectedHome) {
         localHome = args.host.environmentId;
         app.setHome(args.tet);
       }
       return;
+    }
     case "suspend":
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);

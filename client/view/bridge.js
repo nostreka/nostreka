@@ -34,7 +34,7 @@ window.addEventListener("WebChannelMessageToContent", event => {
   if (requestId) {
     const pending = waiting.get(requestId);
     waiting.delete(requestId);
-    if (error) pending?.reject(new Error(error));
+    if (error) pending?.reject(Object.assign(new Error(error), { status: envelope.message.status }));
     else pending?.resolve(value);
   } else if (update) {
     if (update.type === "clear" || update.type === "open") generation++;

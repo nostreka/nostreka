@@ -11,7 +11,7 @@ const capacity = 1024 * 1024;
 // One generation per authenticated endpoint. Only single-use tickets cross
 // this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
 export async function attachControl(origin, info, {
-  services = [], signal, onchange, onoffer, onlegacy, onlost, onhint, onwatch,
+  services = [], signal, onchange, onoffer, onlost, onhint, onwatch,
 } = {}) {
   signal?.throwIfAborted();
   const base = origin.replace(/^http/, "ws");
@@ -221,7 +221,6 @@ export async function attachControl(origin, info, {
       clearTimeout(auth);
       version = v.version;
       ready.resolve(control);
-      for (const route of v.legacy) setTimeout(() => { if (!closed) onlegacy?.(route, control); }, 0);
       return;
     }
     if (v.type === "changed") {
@@ -231,7 +230,6 @@ export async function attachControl(origin, info, {
       onchange?.(control);
       return;
     }
-    if (v.type === "legacy") return onlegacy?.(v.id, control);
     if (v.type === "hint") return onhint?.(v.id, control);
     if (v.type === "watch") return onwatch?.(v.services, control);
     if (v.type === "ticket") return openRelay(v.ticket);

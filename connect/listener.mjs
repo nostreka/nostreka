@@ -5,50 +5,81 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSeszatClient } from "@seszat/sdk";
 import { connectHome } from "../client/home.mjs";
+import { openBrowserChannel } from "../client/browser-channel.mjs";
+import { readResource, threadReadSocket } from "../client/thread-read.mjs";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { requireWorkHost } from "../shared/host-grant.mjs";
 import { existingSessions } from "./existing.mjs";
 import { routes } from "../shared/routes.mjs";
-import { serveRemote } from "../shared/remote.mjs";
-import { servePage } from "../web/channel.mjs";
+import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
-import { binding, bindingPath } from "./pair.mjs";
+import { binding, bindingPath, requireBinding } from "./pair.mjs";
 import { operator } from "./directory.mjs";
 import { serveWork } from "./work.mjs";
+import { serveGuidance } from "./guidance.mjs";
+import { guidanceSession } from "../shared/channel.mjs";
 
 // Each channel owns a separate scoped session. The monitor verifies the
 // running installation and revokes that session on EOF, including a crash.
-export async function serve(home, saved, existing, route, channel, current) {
+export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver) {
   const { hostOnly, environmentId, credentials } = saved;
+  if (!current() || route.side !== "host" || !(hostOnly ? ["host", "tools"] : ["host", "tet", "guidance"]).includes(route.service)) {
+    return channel.close();
+  }
   const link = existing ? null : await attach(home, hostOnly, environmentId, () => channel.close());
-  const host = existing ? await existing.acquire(route) : { name: credentials.name, environmentId,
+  const host = existing ? { ...await existing.acquire(route, current) } : { name: credentials.name, environmentId,
     url: link.frame.origin, auth: { type: "bearer", token: link.frame.access }, personal: true };
   const tet = link?.frame.tet;
   const expiry = Date.parse(host.person?.expiresAt ?? host.expiresAt ?? link?.frame.expiresAt);
   if (Number.isFinite(expiry)) channel.expires = expiry;
-  try {
-    if (!current()) return link?.close();
-    const probe = createSeszatClient({ url: host.url, auth: host.auth, expectedEnvironmentId: environmentId,
-      reconnect: { enabled: false } });
-    try {
-      await probe.connect();
-      if (host.person) await requirePerson({ client: probe, ...host }, fetch, AbortSignal.timeout(12000));
-      else await requirePersonal(probe);
-      if (!current()) return link?.close();
-      if (route.service === "tools") {
-        serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, { ...host, client: probe, ready: true });
-      } else if (route.web) {
-        if (route.service === "tet") servePage(channel, route.scope ?? route.device, null, tet, current);
-        else servePage(channel, route.scope ?? route.device, host, null, current);
-      } else serveRemote(channel, route.service === "tet" ? { tet } : { host });
-    } finally {
-      if (route.service !== "tools" || !channel.onmessage) void probe.close();
-    }
-    const finish = channel.onclose;
-    channel.onclose = () => { try { finish(); } finally { link?.close(); } };
-  } catch (error) {
+  if (!current()) return link?.close();
+  const access = new AbortController();
+  let probe;
+  const close = () => {
+    access.abort();
+    void probe?.close();
     link?.close();
+  };
+  channel.onclose = close;
+  try {
+    const webSocketConstructor = route.service === "host" && route.mode === "control" && route.device
+      ? threadReadSocket(saved.home ?? home, host, route.device) : undefined;
+    probe = createSeszatClient({ url: host.url, auth: host.auth, expectedEnvironmentId: environmentId,
+      webSocketConstructor, reconnect: { enabled: false } });
+    await probe.connect();
+    if (host.person) await requirePerson({ client: probe, ...host }, fetch,
+      AbortSignal.any([access.signal, AbortSignal.timeout(12000)]));
+    else await requirePersonal(probe);
+    if (!current()) return channel.close();
+    if (route.service === "guidance") {
+      await serveGuidance(channel, route, tet, current);
+    } else if (route.service === "tools") {
+      serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, {
+        ...host, client: probe, ready: true,
+        ...(!existing && !saved.person && receiver && { guidance: receiver, peer: route.device }),
+      });
+    } else {
+      if (webSocketConstructor) {
+        host.readThreadResource = async (input, signal) => {
+          if (!current()) throw new Error("Host disconnected.");
+          const value = await readResource(probe, input, AbortSignal.any([signal, access.signal]));
+          if (!current()) throw new Error("Host disconnected.");
+          return value;
+        };
+      }
+      const service = route.service === "tet" ? { tet } : { host, client: probe, current };
+      // Only a permanent host grant can bind a native session. Neither the
+      // hello frame nor the directory supplies the identity or lifetime.
+      const device = route.device;
+      if (onHostHello === undefined) onHostHello = openBrowserChannel.bind(null, saved.home ?? home);
+      const confirmed = service.host && route.expires === undefined && onHostHello
+        ? () => { channel.browser = onHostHello(route, channel, current, host, { device, signal: access.signal }); }
+        : undefined;
+      serveDevice(channel, device, service, current, confirmed);
+    }
+  } catch (error) {
+    channel.close();
     throw error;
   }
 }
@@ -68,7 +99,7 @@ export async function observe(home, saved, existing, service, signal, hint) {
       await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
       return;
     }
-    const host = existing ? await existing.acquire({ id: ":navigation" }) :
+    const host = existing ? await existing.acquire({ id: ":navigation" }, () => !signal.aborted) :
       { url: link.frame.origin, auth: { type: "bearer", token: link.frame.access }, personal: true };
     signal.throwIfAborted();
     client = createSeszatClient({ url: host.url, auth: host.auth, expectedEnvironmentId: environmentId,
@@ -90,7 +121,8 @@ async function main(home, external) {
   const saved = binding(path);
   // On a personal host the local Tet process owns the whole binding.
   if (!saved?.hostOnly) return;
-  if (!!saved.home !== external) throw new Error("Wrong host binding.");
+  requireBinding(saved);
+  if (!!saved.home !== external || saved.owner || (!external && saved.person)) throw new Error("Wrong host binding.");
   await requireWorkHost(saved.home ?? home);
   // A replaced listener can still be finishing a status request (30s) or its
   // polling delay (4s). Wait for its exclusive lock before serving the new key.
@@ -98,8 +130,17 @@ async function main(home, external) {
   lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   const client = await Connect.restore(saved.credentials);
   const existing = external ? existingSessions(lock, saved) : null;
-  const update = routes((...args) => serve(home, saved, existing, ...args), route => {
-    existing?.release(route.id)?.catch(() => {});
+  const receiver = !existing && !saved.person
+    ? (await import("../shared/guidance.mjs")).guidanceReceiver(saved.environmentId) : null;
+  const update = routes(async (route, channel, current) => {
+    if (route.service !== "guidance") return serve(home, saved, existing, route, channel, current, undefined, receiver);
+    if (existing || saved.person || route.side !== "device" || route.guidance?.access !== "use" ||
+        route.guidance.environmentId !== saved.environmentId) return channel.close();
+    if (!current()) return;
+    receiver.setGuidance(route.id, { ...guidanceSession(channel, route, current), peer: route.host });
+  }, route => {
+    if (route.service === "guidance") receiver?.setGuidance(route.id, null);
+    else existing?.release(route.id)?.catch(() => {});
   });
   const runtime = () => JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
   const pid = existing ? null : runtime().pid;
@@ -107,13 +148,15 @@ async function main(home, external) {
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => stop.abort());
   const services = ["host", "tools"];
   const directory = operator(saved, client, update, {
-    file: path, services, retire: true, signal: stop.signal,
+    file: path, services, signal: stop.signal,
     observe: (...args) => observe(home, saved, existing, ...args),
-    select: r => r.side === "host" && services.includes(r.service),
+    select: r => r.side === "host" ? services.includes(r.service) :
+      !existing && !saved.person && r.service === "guidance" && r.guidance?.access === "use" &&
+        r.guidance.environmentId === saved.environmentId,
     reconcile: existing && (list => existing.reconcile(list)),
   });
   try {
-    while (!stop.signal.aborted && binding(path)?.credentials.publicKey === saved.credentials.publicKey) {
+    while (!stop.signal.aborted && JSON.stringify(binding(path)) === JSON.stringify(saved)) {
       if (!existing) {
         if (runtime().pid !== pid) return;
         process.kill(pid, 0);

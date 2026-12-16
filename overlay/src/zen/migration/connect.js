@@ -52,6 +52,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const messages = {
     connecting: "Connecting…",
     offline: "Can’t reach Connect. We’ll retry automatically.",
+    unlock: t("Unlock Fleet to resume sync on this computer.", "Odblokuj Fleet, żeby wznowić synchronizację na tym komputerze."),
     locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
     denied: "Access was removed. Disconnect before signing in again.",
     full: "The shared data is too large for this Connect server.",
@@ -215,7 +216,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
     const fleet = id && sync.fleet?.recipient === id ? sync.fleet : null;
     renderPairing(fleet);
-    const setup = !!id && !pending && !fleet && sync.canSetupFleet;
+    const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
     const routes = fleet ? sync.services.filter(r => r.device === id) : [];
@@ -846,6 +847,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function syncStep() {
     if (sync.protectedSidebar) return "protected";
     if (!signedIn()) return "devices";
+    if (sync.status === "unlock") return "unlock";
     if (!sync.canShare) {
       if (assignmentStep()) return "assignments";
       return Hosts.canSwitch && Hosts.managed ? "unlock" : "unavailable";
@@ -895,7 +897,7 @@ window.addEventListener("DOMContentLoaded", () => {
       : current === "merge" ? t("Access granted", "Masz dostęp do wspólnych kart")
       : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
-    const setup = current === "unlock" && sync.canSetupFleet;
+    const setup = current === "unlock" && sync.needsFleetSetup;
     message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Fleet.") : hints[current]);
     const control = get("sidebar");
     control.dataset.step = current;

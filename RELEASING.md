@@ -57,7 +57,7 @@ directory (`nostreka-<ver>-linux-x64.tar.gz`, `nostreka-<ver>-darwin-arm64.dmg`,
 Publish the GitHub prerelease and verify live downloads:
 
 ```bash
-.github/scripts/publish-browser-release.sh release v0.1.0-alpha.4 build/archives
+.github/scripts/publish-browser-release.sh release v0.1.0-alpha.6 build/archives
 ```
 
 Verify the real GitHub redirect with Gecko on an isolated test channel. Run
@@ -78,7 +78,7 @@ GIT_AUTHOR_NAME="<name>" \
 GIT_AUTHOR_EMAIL="<github-noreply-email>" \
 GIT_COMMITTER_NAME="<name>" \
 GIT_COMMITTER_EMAIL="<github-noreply-email>" \
-.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.4 build/archives
+.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.6 build/archives
 ```
 
 In an isolated Arch installation, [add the repository](arch/README.md) and

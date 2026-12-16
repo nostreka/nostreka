@@ -12,16 +12,18 @@
 
 [Nostreka](https://nostreka.com/) puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
 
-## Nostreka 0.1a5
+## Nostreka 0.1a6
 
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
-- [Browser · v0.1.0-alpha.5](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.5) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
+- [Browser · v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
 - [Nostreka AI · ai-v0.1.0-alpha.5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) includes [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
 
 For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
 
-Each release includes a [matching source archive](BUILDING.md#distribution) and `SHA256SUMS`. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+Download the [0.1a6 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+
+For browser versions 0.1a2 through 0.1a5, see [earlier browser sources](BUILDING.md#earlier-browser-sources).
 
 On Arch Linux x86_64, [install `nostreka-bin` from the signed pacman repository](arch/README.md) to receive browser updates with system upgrades.
 

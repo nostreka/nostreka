@@ -2,6 +2,8 @@
 
 The [signed pacman repository](https://github.com/nostreka/nostreka/releases/tag/arch-x86_64) distributes the browser and its conversation client as `nostreka-bin`. Pacman owns the installation under `/opt/nostreka` and handles updates. Run the browser as your regular user. [Nostreka AI](../HOST.md) is a separate installation.
 
+The 0.1a6 package uses the [browser source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar) and the [Arch packaging files](https://github.com/nostreka/nostreka/tree/v0.1.0-alpha.6/arch). See [earlier browser sources](../BUILDING.md#earlier-browser-sources) for the 0.1a5 package.
+
 ## Keep your existing profile
 
 If you're switching from the Linux archive, open `about:support` and note the **Profile Directory** before you quit Nostreka. Back up that directory with the browser closed. Changing the installation path can make Gecko select a new profile.

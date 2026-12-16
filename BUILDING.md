@@ -7,7 +7,7 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
-To build a released version, check out the tag for the component you want. The [0.1a5 browser](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.5) uses `v0.1.0-alpha.5`. [Nostreka AI build 68](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) uses `ai-v0.1.0-alpha.5`. The two tags point to different commits and pin the same Seszat 1.2.8 packages.
+To build a released version, check out the tag for the component you want. The [0.1a6 browser](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) uses `v0.1.0-alpha.6`. [Nostreka AI build 68](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) uses `ai-v0.1.0-alpha.5`. The two tags point to different commits and pin the same Seszat 1.2.8 packages.
 
 ## Browser
 
@@ -81,6 +81,15 @@ Build from a clean release commit. Run the matching command from that commit for
 Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 
 To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. Browser preparation uses tar and gzip to unpack `upstream/zen-<Zen revision>.tar.gz`, which retains upstream notices and omits the excluded SVGs. It creates a local commit in the generated directory for Surfer. After preparation, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/`. Dependencies and toolchains still require network access.
+
+### Earlier browser sources
+
+For the code, patches and notices from an older browser, download the Git tag for your version. These archives preserve the source code without republishing the original icon sets.
+
+- [0.1a2](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.2.tar.gz), [0.1a3](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.3.tar.gz) and [0.1a4](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.4.tar.gz) use [Seszat 1.2.5](https://github.com/nostreka/seszat/releases/tag/v1.2.5).
+- [0.1a5](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.5.tar.gz) uses [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8).
+
+All four versions share the Firefox 162.0, Zen and lamejs sources in `upstream/` in the [0.1a6 source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar) ([SHA-256](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar.sha256)). The Zen archive preserves the code and notices and omits the Nucleo and SF SVG files. The replacement artwork and icon manifest are in the [0.1a6 overlay](https://github.com/nostreka/nostreka/tree/v0.1.0-alpha.6/overlay/src/browser/themes/shared/zen-icons). Check the four Seszat downloads against `seszat/SHA256SUMS` from your browser tag.
 
 ### Replacing a media library
 

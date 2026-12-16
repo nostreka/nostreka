@@ -9,6 +9,8 @@ pref("app.update.interval", 86400);
 pref("app.update.checkInstallTime.days", 2);
 pref("app.update.url.manual", "https://github.com/nostreka/nostreka");
 pref("app.update.url.details", "https://github.com/nostreka/nostreka/releases");
+pref("app.releaseNotesURL.aboutDialog", "https://github.com/nostreka/nostreka/releases");
+pref("app.releaseNotesURL.prompt", "https://github.com/nostreka/nostreka/releases");
 
 // Nostreka opens its own new-tab field on first launch.
 pref("zen.welcome-screen.seen", true);

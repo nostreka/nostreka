@@ -13,7 +13,7 @@ To build a released version, check out the tag for the component you want. The [
 
 On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for the generated source tree, caches, toolchain and object files. Run `./build.sh`. On an Apple silicon Mac, follow [the Mac build instructions](BUILDING-macOS.md) and run `./build-macos.sh`. Each command prints the browser executable path. `./run.sh` starts this browser without agent support.
 
-`./build.sh --prepare` needs only Bash and Git. It checks out the [pinned Zen revision](zen.rev), applies the [patches](patches) and copies the [overlay](overlay). The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser.
+`./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
 Edit the inputs in this repository. Generated sources and caches live under `build/`. If a patch no longer applies to a generated checkout, first preserve any local edits there. Move that checkout aside and run preparation again.
 
@@ -80,7 +80,7 @@ Build from a clean release commit. Run the matching command from that commit for
 
 Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 
-To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. The scripts use the network for Git checkouts, dependencies and toolchains. For the browser, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/` after preparation.
+To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. Browser preparation uses tar and gzip to unpack `upstream/zen-<Zen revision>.tar.gz`, which retains upstream notices and omits the excluded SVGs. It creates a local commit in the generated directory for Surfer. After preparation, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/`. Dependencies and toolchains still require network access.
 
 ### Replacing a media library
 

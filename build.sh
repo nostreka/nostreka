@@ -29,17 +29,54 @@ fi
 revision=$(cat zen.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 zen="$PWD/build/zen-$revision"
-if [[ ! -d "$zen/.git" ]]; then
-  git init -q "$zen"
+icons=browser/themes/shared/zen-icons
+manifest="overlay/src/$icons/jar.inc.mn"
+if [[ ! -s $manifest ]] || grep -Eq '/(nucleo|sf)/' "$manifest"; then
+  echo "Expected the replacement browser icon manifest in $manifest" >&2
+  exit 1
 fi
-if ! git -C "$zen" rev-parse --verify --quiet HEAD >/dev/null; then
-  git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
-  git -C "$zen" checkout --quiet --detach "$revision"
+archive="upstream/zen-$revision.tar.gz"
+expected=$revision
+if [[ ! -e .git && -f $archive ]]; then
+  # Surfer needs a Git HEAD even when rebuilding from the source distribution.
+  if [[ ! -e $zen ]]; then
+    # Drain gzip after Git reads the archive header (pipefail).
+    [[ $(gzip -dc "$archive" | { git get-tar-commit-id; cat >/dev/null; }) == "$revision" ]] || {
+      echo "Unexpected Zen revision in $archive" >&2
+      exit 1
+    }
+    mkdir -p build
+    tar -xzf "$archive" -C build "zen-$revision"
+    git init -q "$zen"
+    git -C "$zen" add -f .
+    git -C "$zen" -c user.name=Builder -c user.email=build@example.invalid \
+      -c commit.gpgsign=false commit -qm "Import filtered Zen sources from $revision"
+    git -C "$zen" update-ref "refs/nostreka/source/$revision" HEAD
+  fi
+  expected=$(git -C "$zen" rev-parse --verify "refs/nostreka/source/$revision")
+else
+  if [[ ! -d "$zen/.git" ]]; then
+    git init -q "$zen"
+  fi
+  if ! git -C "$zen" rev-parse --verify --quiet HEAD >/dev/null; then
+    git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+    git -C "$zen" checkout --quiet --detach "$revision"
+  fi
 fi
-[[ "$(git -C "$zen" rev-parse HEAD)" == "$revision" ]] || {
+[[ "$(git -C "$zen" rev-parse HEAD)" == "$expected" ]] || {
   echo "Unexpected Zen revision in $zen" >&2
   exit 1
 }
+# Keep the originals in Git only. Surfer links every non-patch file under src/.
+git -C "$zen" sparse-checkout set --no-cone '/*' "!/src/$icons/nucleo/*.svg" "!/src/$icons/sf/*.svg"
+for svg in "$zen"/{src,engine}/"$icons"/{nucleo,sf}/*.svg; do
+  if [[ $svg == "$zen/engine/"* && -L $svg ]]; then
+    unlink "$svg"
+  elif [[ -e $svg || -L $svg ]]; then
+    echo "Unexpected local icon in the generated tree: $svg" >&2
+    exit 1
+  fi
+done
 for patch in "$PWD"/patches/*.patch; do
   if ! git -C "$zen" apply --reverse --check "$patch" 2>/dev/null; then
     git -C "$zen" apply "$patch"

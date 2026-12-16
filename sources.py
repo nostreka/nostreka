@@ -65,7 +65,12 @@ def build(ai):
             if not firefox.is_file() or digest(firefox, "sha512") != expected:
                 raise SystemExit(f"Build the browser first. Missing or incorrect {name}")
             archive = stage / f"zen-{zen}.tar.gz"
-            git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen)
+            icons = "src/browser/themes/shared/zen-icons"
+            manifest = git("show", f"{revision}:overlay/{icons}/jar.inc.mn")
+            if not manifest or "/nucleo/" in manifest or "/sf/" in manifest:
+                raise SystemExit("Expected the replacement browser icon manifest")
+            git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen,
+                "--", ".", f":(exclude){icons}/nucleo/*.svg", f":(exclude){icons}/sf/*.svg")
             sources.extend([firefox, archive])
 
         for library, (source, checksum) in LIBRARIES.items():

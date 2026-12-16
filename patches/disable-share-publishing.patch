@@ -1,0 +1,766 @@
+diff --git a/src/browser/base/content/zen-commands.inc.xhtml b/src/browser/base/content/zen-commands.inc.xhtml
+index fa752f1..005829f 100644
+--- a/src/browser/base/content/zen-commands.inc.xhtml
++++ b/src/browser/base/content/zen-commands.inc.xhtml
+@@ -25,5 +25,4 @@
+   <command id="cmd_zenSplitViewLinkInNewTab" />
+   <command id="cmd_zenSplitViewContextMenu" />
+-  <command id="cmd_zenCtxShareSplitView" />
+   <command id="cmd_zenNewEmptySplit" />
+ 
+@@ -49,5 +48,4 @@
+ 
+   <command id="cmd_zenCtxDeleteWorkspace" />
+-  <command id="cmd_zenCtxShareWorkspace" />
+   <command id="cmd_zenUnloadWorkspace" />
+   <command id="cmd_zenUnloadAllOtherWorkspace" />
+diff --git a/src/browser/base/content/zen-panels/popups.inc b/src/browser/base/content/zen-panels/popups.inc
+index deef156..6ae8b71 100644
+--- a/src/browser/base/content/zen-panels/popups.inc
++++ b/src/browser/base/content/zen-panels/popups.inc
+@@ -41,5 +41,4 @@
+   <menuseparator/>
+   <menuitem data-l10n-id="zen-panel-ui-workspaces-create" command="cmd_zenOpenWorkspaceCreation"/>
+-  <menuitem id="context_zenShareWorkspace" data-l10n-id="zen-share-space" command="cmd_zenCtxShareWorkspace"/>
+   <menuitem id="context_zenDeleteWorkspace" data-l10n-id="zen-workspaces-panel-context-delete" command="cmd_zenCtxDeleteWorkspace"/>
+   <menuseparator/>
+@@ -65,5 +64,4 @@
+   </menu>
+   <menuitem id="context_zenFolderToSpace" data-l10n-id="zen-folders-panel-convert-folder-to-space" />
+-  <menuitem id="context_zenShareFolder" data-l10n-id="zen-share-folder"/>
+   <menuseparator />
+   <menuitem id="context_zenFolderUnpack" data-l10n-id="zen-folders-panel-unpack-folder"/>
+diff --git a/src/zen/boosts/ZenBoostsEditor.mjs b/src/zen/boosts/ZenBoostsEditor.mjs
+index 0aba786..bbe389e 100644
+--- a/src/zen/boosts/ZenBoostsEditor.mjs
++++ b/src/zen/boosts/ZenBoostsEditor.mjs
+@@ -129,6 +129,4 @@ export class nsZenBoostEditor {
+       .getElementById("zen-boost-code")
+       .addEventListener("click", this.onCodeButtonPressed.bind(this));
+-    const shareButton = this.doc.getElementById("zen-boost-share");
+-    shareButton.addEventListener("click", this.onShareBoostPressed.bind(this));
+     this.doc
+       .getElementById("zen-boost-back")
+@@ -547,22 +545,4 @@ export class nsZenBoostEditor {
+   }
+ 
+-  onShareBoostPressed() {
+-    if (!this.currentBoostData?.changeWasMade) {
+-      this.openerWindow.gZenUIManager.showToast(
+-        "zen-boost-share-nothing-toast"
+-      );
+-      return;
+-    }
+-    this.saveBoost();
+-    const boost = gZenBoostsManager.loadBoostFromStore(
+-      this.boostInfo.domain,
+-      this.boostInfo.id
+-    );
+-    const browser =
+-      this.editorWindow.browser ??
+-      this.openerWindow.gBrowser.selectedTab.linkedBrowser;
+-    gZenBoostsManager.shareBoost(this.openerWindow, boost, browser);
+-  }
+-
+   /**
+    * Handles the back button in the code view, resizing and offsetting the window and changing back to boost view
+diff --git a/src/zen/boosts/ZenBoostsManager.sys.mjs b/src/zen/boosts/ZenBoostsManager.sys.mjs
+index 1c2edf1..509222c 100644
+--- a/src/zen/boosts/ZenBoostsManager.sys.mjs
++++ b/src/zen/boosts/ZenBoostsManager.sys.mjs
+@@ -799,19 +799,4 @@ class nsZenBoostsManager {
+   }
+ 
+-  /**
+-   * Opens the dialog that shares a boost as a link.
+-   *
+-   * @param {Window} parentWindow - The browser window to show the dialog in
+-   * @param {object} boost - The boost: { id, domain, boostEntry }
+-   * @param {MozBrowser} [browser] - The browser showing the boosted page
+-   * @returns {Promise<void>} Resolves once the dialog closes
+-   */
+-  shareBoost(parentWindow, boost, browser = null) {
+-    return parentWindow.gDialogBox.open(
+-      "chrome://browser/content/zen-components/windows/zen-boost-share.xhtml",
+-      { parentWindow, browser, boost }
+-    );
+-  }
+-
+   isValidSharedDomain(domain) {
+     if (typeof domain !== "string" || !/^[a-z0-9.-]{1,253}$/i.test(domain)) {
+diff --git a/src/zen/boosts/jar.inc.mn b/src/zen/boosts/jar.inc.mn
+index 7892edc..1f4d75a 100644
+--- a/src/zen/boosts/jar.inc.mn
++++ b/src/zen/boosts/jar.inc.mn
+@@ -14,6 +14,4 @@
+ *       content/browser/zen-components/windows/zen-boost-editor.xhtml           (../../zen/boosts/zen-boost-editor.inc.xhtml)
+         content/browser/zen-components/windows/zen-boost-editor.js              (../../zen/boosts/zen-boost-editor.js)
+-*       content/browser/zen-components/windows/zen-boost-share.xhtml            (../../zen/boosts/zen-boost-share.inc.xhtml)
+-        content/browser/zen-components/windows/zen-boost-share.js               (../../zen/boosts/zen-boost-share.js)
+ *       content/browser/zen-components/windows/zen-boost-receive.xhtml          (../../zen/boosts/zen-boost-receive.inc.xhtml)
+         content/browser/zen-components/windows/zen-boost-receive.js             (../../zen/boosts/zen-boost-receive.js)
+@@ -21,3 +19,2 @@
+         # Images
+         content/browser/zen-images/boost-indicator.svg                          (../../zen/images/boost-indicator.svg)
+-        content/browser/zen-images/boost-share-heart.png                        (../../zen/images/boost-share-heart.png)
+diff --git a/src/zen/boosts/moz.build b/src/zen/boosts/moz.build
+index 1faaef1..c1d37a7 100644
+--- a/src/zen/boosts/moz.build
++++ b/src/zen/boosts/moz.build
+@@ -6,5 +6,4 @@ EXTRA_JS_MODULES.zen.boosts += [
+   "ZenBoostReceiveDialog.mjs",
+   "ZenBoostsEditor.mjs",
+-  "ZenBoostShareDialog.mjs",
+   "ZenBoostsManager.sys.mjs",
+   "ZenSelectorComponent.sys.mjs",
+diff --git a/src/zen/boosts/zen-boost-editor.inc.xhtml b/src/zen/boosts/zen-boost-editor.inc.xhtml
+index fd279c1..01fba6a 100644
+--- a/src/zen/boosts/zen-boost-editor.inc.xhtml
++++ b/src/zen/boosts/zen-boost-editor.inc.xhtml
+@@ -98,9 +98,4 @@
+       </button>
+     </vbox>
+-    <hbox id="zen-boost-footer-wrapper">
+-      <button id="zen-boost-share" mode="blue" class="subviewbutton mod-button big-button">
+-        <html:p data-l10n-id="zen-boost-share" id="zen-boost-share-text"></html:p>
+-      </button>
+-    </hbox>
+   </vbox>
+   <vbox flex="1" id="zen-boost-code-editor-root">
+diff --git a/src/zen/boosts/zen-boosts.css b/src/zen/boosts/zen-boosts.css
+index ca20f39..6fb6590 100644
+--- a/src/zen/boosts/zen-boosts.css
++++ b/src/zen/boosts/zen-boosts.css
+@@ -283,27 +283,4 @@ body {
+ }
+ 
+-#zen-boost-footer-wrapper {
+-  -moz-window-dragging: drag;
+-
+-  height: var(--zen-size-70);
+-  min-height: var(--zen-size-70);
+-  max-height: var(--zen-size-70);
+-  align-items: center;
+-  padding: var(--zen-space-16);
+-  box-sizing: border-box;
+-
+-  background-color: var(--zen-boosts-footer-background);
+-  border-top: solid 1px var(--zen-boosts-primary-border-color);
+-
+-  @media (-moz-windows-mica) {
+-    background-color: var(--zen-boosts-mica-background);
+-    border-top: none;
+-  }
+-
+-  & > * {
+-    -moz-window-dragging: no-drag;
+-  }
+-}
+-
+ .big-button {
+   width: 100% !important;
+diff --git a/src/zen/common/zen-sets.js b/src/zen/common/zen-sets.js
+index 64a0787..97325ec 100644
+--- a/src/zen/common/zen-sets.js
++++ b/src/zen/common/zen-sets.js
+@@ -51,5 +51,4 @@
+     cmd_zenCtxDeleteWorkspace: event =>
+       gZenWorkspaces.contextDeleteWorkspace(event),
+-    cmd_zenCtxShareWorkspace: () => gZenWorkspaces.contextShareWorkspace(),
+     cmd_zenChangeWorkspaceName: () =>
+       gZenTabRenamer.start({
+@@ -116,5 +115,4 @@
+       ),
+     cmd_zenSplitViewContextMenu: () => gZenViewSplitter.contextSplitTabs(),
+-    cmd_zenCtxShareSplitView: () => gZenViewSplitter.contextShareSplitView(),
+     cmd_zenSplitViewLinkInNewTab: () => gZenViewSplitter.splitLinkInNewTab(),
+     cmd_zenNewEmptySplit: () => {
+diff --git a/src/zen/folders/ZenFolders.mjs b/src/zen/folders/ZenFolders.mjs
+index 95d033f..ae2a44f 100644
+--- a/src/zen/folders/ZenFolders.mjs
++++ b/src/zen/folders/ZenFolders.mjs
+@@ -188,7 +188,4 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
+           this.changeFolderUserIcon(this.#lastFolderContextMenu);
+           break;
+-        case "context_zenShareFolder":
+-          gZenShareManager.shareFolder(this.#lastFolderContextMenu);
+-          break;
+       }
+     });
+diff --git a/src/zen/share/ZenShareClient.sys.mjs b/src/zen/share/ZenShareClient.sys.mjs
+index 99866b9..ae09007 100644
+--- a/src/zen/share/ZenShareClient.sys.mjs
++++ b/src/zen/share/ZenShareClient.sys.mjs
+@@ -9,5 +9,4 @@ const lazy = {};
+ 
+ ChromeUtils.defineESModuleGetters(lazy, {
+-  JSONFile: "resource://gre/modules/JSONFile.sys.mjs",
+   JsonSchema: "resource://gre/modules/JsonSchema.sys.mjs",
+   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+@@ -33,13 +32,4 @@ XPCOMUtils.defineLazyPreferenceGetter(
+ const SCHEMA_URL = "resource:///modules/zen/share/share.schema.json";
+ 
+-const CACHE_FILE = "zen-share-cache.json";
+-const MAX_CACHE_ENTRIES = 200;
+-
+-// The server rejects bigger bodies at 25 MiB.
+-const MAX_SHARE_BYTES = 25 * 1024 * 1024;
+-const MAX_NAME_LENGTH = 200;
+-
+-// Uploads can be tens of MiB, reads are small JSON.
+-const CREATE_TIMEOUT_MS = 120000;
+ const READ_TIMEOUT_MS = 30000;
+ 
+@@ -63,5 +53,4 @@ export class ZenShareError extends Error {
+ class nsZenShareClient {
+   #validatorPromise = null;
+-  #cacheFile = null;
+ 
+   get #baseUrl() {
+@@ -109,7 +98,7 @@ class nsZenShareClient {
+   }
+ 
+-  async #request(url, options, timeoutMs = READ_TIMEOUT_MS) {
++  async #request(url) {
+     const controller = new AbortController();
+-    const timer = lazy.setTimeout(() => controller.abort(), timeoutMs);
++    const timer = lazy.setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
+     let response;
+     try {
+@@ -117,5 +106,5 @@ class nsZenShareClient {
+         credentials: "omit",
+         signal: controller.signal,
+-        ...options,
++        headers: this.#authHeaders(),
+       });
+     } catch (e) {
+@@ -152,127 +141,4 @@ class nsZenShareClient {
+   }
+ 
+-  /**
+-   * Uploads a share document.
+-   *
+-   * @param {object} doc - A document conforming to share.schema.json.
+-   * @param {{name?: string}} options - Optional sharer display name, shown on
+-   *   the share page as "A Space from {name}".
+-   * @returns {Promise<object>} The create response, plus `link`: the absolute
+-   *   public page URL to hand to the user.
+-   */
+-  async createShare(doc, { name } = {}) {
+-    const base = this.#baseUrl;
+-    const headers = this.#authHeaders();
+-    await this.#assertValidDocument(doc);
+-    const body = JSON.stringify(doc);
+-    if (new TextEncoder().encode(body).length > MAX_SHARE_BYTES) {
+-      throw new ZenShareError("too-large", "share document is over 25 MiB");
+-    }
+-    let url = `${base}/api/shares`;
+-    if (name) {
+-      url += `?name=${encodeURIComponent(name.slice(0, MAX_NAME_LENGTH))}`;
+-    }
+-    const response = await this.#request(
+-      url,
+-      {
+-        method: "POST",
+-        headers: { ...headers, "content-type": "application/json" },
+-        body,
+-      },
+-      CREATE_TIMEOUT_MS
+-    );
+-    const created = await response.json();
+-    return { ...created, link: base + created.webUrl };
+-  }
+-
+-  /**
+-   * Shares a document, reusing the link of an earlier identical share when
+-   * the server still has it.
+-   *
+-   * @param {object} doc - A document conforming to share.schema.json.
+-   * @param {{name?: string}} options - Optional sharer display name.
+-   * @returns {Promise<object>} As createShare, plus `reused`: whether an
+-   *   existing link was handed back.
+-   */
+-  async findOrCreateShare(doc, { name } = {}) {
+-    const hash = await this.hashDocument(doc, { name });
+-    const cache = await this.#cache();
+-    const cached = cache.data.shares[hash];
+-    if (
+-      cached?.link &&
+-      (!cached.expiresAt || Date.parse(cached.expiresAt) > Date.now())
+-    ) {
+-      try {
+-        await this.getShare(cached.id);
+-        return { ...cached, reused: true };
+-      } catch (e) {
+-        delete cache.data.shares[hash];
+-      }
+-    }
+-    const created = await this.createShare(doc, { name });
+-    const entry = {
+-      id: created.id ?? this.parseShareUrl(created.link)?.id,
+-      link: created.link,
+-      expiresAt: created.expiresAt ?? null,
+-      createdAt: Date.now(),
+-    };
+-    cache.data.shares[hash] = entry;
+-    this.#pruneCache(cache.data.shares);
+-    cache.saveSoon();
+-    return { ...created, ...entry, reused: false };
+-  }
+-
+-  /**
+-   * @param {object} doc - A share document.
+-   * @param {{name?: string}} options - The sharer name, part of the identity.
+-   * @returns {Promise<string>} A SHA-256 hex digest of the document with its
+-   *   keys sorted, so the same content always hashes the same.
+-   */
+-  async hashDocument(doc, { name } = {}) {
+-    const canonical = JSON.stringify(
+-      { ...doc, name: name || "" },
+-      (key, value) =>
+-        value && typeof value === "object" && !Array.isArray(value)
+-          ? Object.fromEntries(
+-              Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))
+-            )
+-          : value
+-    );
+-    const digest = await crypto.subtle.digest(
+-      "SHA-256",
+-      new TextEncoder().encode(canonical)
+-    );
+-    return Array.from(new Uint8Array(digest), byte =>
+-      byte.toString(16).padStart(2, "0")
+-    ).join("");
+-  }
+-
+-  async #cache() {
+-    if (!this.#cacheFile) {
+-      this.#cacheFile = new lazy.JSONFile({
+-        path: PathUtils.join(PathUtils.profileDir, CACHE_FILE),
+-      });
+-      await this.#cacheFile.load();
+-      this.#cacheFile.data.shares ??= {};
+-    }
+-    return this.#cacheFile;
+-  }
+-
+-  // Drops expired links and keeps only the newest entries.
+-  #pruneCache(shares) {
+-    const now = Date.now();
+-    const entries = Object.entries(shares)
+-      .filter(
+-        ([, entry]) => !entry.expiresAt || Date.parse(entry.expiresAt) > now
+-      )
+-      .sort(([, a], [, b]) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+-    for (const key of Object.keys(shares)) {
+-      delete shares[key];
+-    }
+-    for (const [key, entry] of entries.slice(0, MAX_CACHE_ENTRIES)) {
+-      shares[key] = entry;
+-    }
+-  }
+-
+   /**
+    * Recognizes public share page URLs on the configured server.
+@@ -323,7 +189,5 @@ class nsZenShareClient {
+    */
+   async getShare(id) {
+-    const response = await this.#request(`${this.#baseUrl}/api/shares/${id}`, {
+-      headers: this.#authHeaders(),
+-    });
++    const response = await this.#request(`${this.#baseUrl}/api/shares/${id}`);
+     return response.json();
+   }
+diff --git a/src/zen/share/ZenShareManager.mjs b/src/zen/share/ZenShareManager.mjs
+index eec65b3..ffab883 100644
+--- a/src/zen/share/ZenShareManager.mjs
++++ b/src/zen/share/ZenShareManager.mjs
+@@ -13,29 +13,15 @@ ChromeUtils.defineESModuleGetters(lazy, {
+     "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
+   ZenShareClient: "resource:///modules/zen/share/ZenShareClient.sys.mjs",
+-  ZenShareError: "resource:///modules/zen/share/ZenShareClient.sys.mjs",
+   ZenLittleWindow:
+     "resource:///modules/zen/littlewindow/ZenLittleWindow.sys.mjs",
+ });
+ 
+-const SHARE_DOCUMENT_VERSION = "1";
+-
+ const SHAREABLE_URL_RE = /^https?:\/\//i;
+ const SHAREABLE_ICON_RE = /^(data:|chrome:)/;
+ const FOLDER_ICON_RE = /^chrome:\/\//;
+ 
+-/**
+- * Shares spaces, folders and split views through the share server, and
+- * imports them back from share links.
+- */
++// Existing share links can still be imported.
+ class nsZenShareManager extends nsZenDOMOperatedFeature {
+   init() {
+-    if (!this.enabled) {
+-      for (const id of [
+-        "context_zenShareWorkspace",
+-        "context_zenShareFolder",
+-      ]) {
+-        document.getElementById(id)?.setAttribute("hidden", "true");
+-      }
+-    }
+     delayedStartupPromise.then(() => {
+       if (!this.enabled && !window.gZenLittleWindow) {
+@@ -54,287 +40,4 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
+   }
+ 
+-  // Mark: sharing
+-
+-  async shareSpace(workspaceId) {
+-    const workspace = gZenWorkspaces.getWorkspaceFromId(workspaceId);
+-    const element = gZenWorkspaces.workspaceElement(workspaceId);
+-    if (!workspace || !element) {
+-      return;
+-    }
+-    const item = {
+-      type: "space",
+-      name: workspace.name || "Space",
+-      items: [
+-        ...this.#serializeItems(element.pinnedTabsContainer.children, {
+-          pinned: true,
+-        }),
+-        ...this.#serializeItems(element.tabsContainer.children, {
+-          pinned: false,
+-        }),
+-      ],
+-    };
+-    const theme = this.#serializeTheme(workspace.theme);
+-    if (theme) {
+-      item.theme = theme;
+-    }
+-    await this.#createAndCopyLink(item);
+-  }
+-
+-  async shareFolder(folder) {
+-    if (!folder?.isZenFolder) {
+-      return;
+-    }
+-    await this.#createAndCopyLink(this.#serializeFolder(folder));
+-  }
+-
+-  async shareSplitView(group) {
+-    if (!group?.hasAttribute("split-view-group")) {
+-      return;
+-    }
+-    const item = this.#serializeSplitGroup(group);
+-    if (!item) {
+-      this.showCreateError(new lazy.ZenShareError("empty", "nothing to share"));
+-      return;
+-    }
+-    await this.#createAndCopyLink(item);
+-  }
+-
+-  #serializeSplitGroup(group) {
+-    const tabs = group.tabs
+-      .filter(tab => !tab.hasAttribute("zen-empty-tab"))
+-      .map(tab => this.#serializeTab(tab, { pinned: tab.pinned }))
+-      .filter(Boolean);
+-    return tabs.length >= 2
+-      ? { type: "splitView", tabs: tabs.slice(0, gZenViewSplitter.MAX_TABS) }
+-      : null;
+-  }
+-
+-  async #createAndCopyLink(item) {
+-    if (!this.enabled) {
+-      return;
+-    }
+-    if (!(await this.#confirmShare())) {
+-      return;
+-    }
+-    try {
+-      const created = await lazy.ZenShareClient.findOrCreateShare(
+-        { version: SHARE_DOCUMENT_VERSION, shared: item },
+-        { name: this.#displayName() }
+-      );
+-      Cc["@mozilla.org/widget/clipboardhelper;1"]
+-        .getService(Ci.nsIClipboardHelper)
+-        .copyString(created.link);
+-      // The description's l10n args come from the whole options object.
+-      gZenUIManager.showToast("zen-share-link-copied-toast", {
+-        descriptionId: created.expiresAt
+-          ? "zen-share-link-expires-description"
+-          : "zen-share-link-permanent-description",
+-        date: created.expiresAt
+-          ? new Date(created.expiresAt).toLocaleDateString()
+-          : "",
+-        timeout: 6000,
+-      });
+-    } catch (e) {
+-      this.showCreateError(e);
+-    }
+-  }
+-
+-  #displayName() {
+-    return (
+-      Services.prefs.getStringPref("zen.share.display-name", "") || undefined
+-    );
+-  }
+-
+-  async #confirmShare() {
+-    if (
+-      Services.prefs.getBoolPref("zen.share.dont-ask-before-sharing", false)
+-    ) {
+-      return true;
+-    }
+-    const args = {
+-      accepted: false,
+-      name: Services.prefs.getStringPref("zen.share.display-name", ""),
+-    };
+-    await gDialogBox.open(
+-      "chrome://browser/content/zen-components/windows/zen-share-confirm.xhtml",
+-      args
+-    );
+-    if (args.accepted) {
+-      Services.prefs.setStringPref("zen.share.display-name", args.name);
+-      if (args.dontAsk) {
+-        Services.prefs.setBoolPref("zen.share.dont-ask-before-sharing", true);
+-      }
+-    }
+-    return args.accepted;
+-  }
+-
+-  /**
+-   * Tells the user why a share could not be created.
+-   *
+-   * @param {Error} error - A ZenShareError or anything else that was thrown.
+-   */
+-  showCreateError(error) {
+-    console.error("ZenShare: could not create share:", error);
+-    const descriptions = {
+-      auth: "zen-share-error-auth-description",
+-      "too-large": "zen-share-error-too-large-description",
+-      "rate-limited": "zen-share-error-rate-limited-description",
+-      network: "zen-share-error-network-description",
+-      empty: "zen-share-error-empty-description",
+-    };
+-    gZenUIManager.showToast("zen-share-error-toast", {
+-      descriptionId:
+-        descriptions[error.code] || "zen-share-error-server-description",
+-      timeout: 6000,
+-    });
+-  }
+-
+-  // Mark: serialization
+-
+-  #serializeItems(children, { pinned }) {
+-    const items = [];
+-    for (const child of children) {
+-      if (gBrowser.isTab(child)) {
+-        if (
+-          child.hasAttribute("zen-empty-tab") ||
+-          child.hasAttribute("zen-glance-tab")
+-        ) {
+-          continue;
+-        }
+-        const tab = this.#serializeTab(child, { pinned });
+-        if (tab) {
+-          items.push(tab);
+-        }
+-      } else if (child.isZenFolder) {
+-        items.push(this.#serializeFolder(child));
+-      } else if (gBrowser.isTabGroup(child)) {
+-        const split = child.hasAttribute("split-view-group")
+-          ? this.#serializeSplitGroup(child)
+-          : null;
+-        if (split) {
+-          items.push(split);
+-          continue;
+-        }
+-        // Plain tab groups (and degenerate splits) keep their member tabs.
+-        for (const tab of child.tabs) {
+-          if (tab.hasAttribute("zen-empty-tab")) {
+-            continue;
+-          }
+-          const serialized = this.#serializeTab(tab, { pinned });
+-          if (serialized) {
+-            items.push(serialized);
+-          }
+-        }
+-      }
+-    }
+-    return items;
+-  }
+-
+-  #serializeFolder(folder) {
+-    return {
+-      type: "folder",
+-      name: folder.label || "Folder",
+-      items: this.#serializeItems(folder.allItems, { pinned: false }),
+-    };
+-  }
+-
+-  #serializeTab(tab, { pinned = false } = {}) {
+-    const url = tab.linkedBrowser?.currentURI?.spec;
+-    if (!url || !SHAREABLE_URL_RE.test(url)) {
+-      return null;
+-    }
+-    const item = { type: "tab", url };
+-    const label = tab.label;
+-    if (label) {
+-      item.label = label;
+-    }
+-    const image = this.#serializeIcon(tab);
+-    if (image) {
+-      item.image = image;
+-    }
+-    if (pinned) {
+-      item.isPinned = true;
+-    }
+-    return item;
+-  }
+-
+-  #serializeIcon(tab) {
+-    let icon = tab.getAttribute("image") || "";
+-    if (icon.startsWith("moz-remote-image:")) {
+-      try {
+-        icon =
+-          new URLSearchParams(Services.io.newURI(icon).query).get("url") || "";
+-      } catch (e) {
+-        return "";
+-      }
+-    }
+-    return SHAREABLE_ICON_RE.test(icon) ? icon : "";
+-  }
+-
+-  #serializeTheme(theme) {
+-    if (theme?.type !== "gradient" || !Array.isArray(theme.gradientColors)) {
+-      return null;
+-    }
+-    const gradientColors = theme.gradientColors
+-      .map(color => this.#serializeGradientColor(color))
+-      .filter(Boolean);
+-    if (!gradientColors.length) {
+-      return null;
+-    }
+-    return { type: "gradient", gradientColors };
+-  }
+-
+-  #serializeGradientColor(color) {
+-    let c = color?.c;
+-    if (typeof c === "string") {
+-      c = this.#parseCssColor(c);
+-    } else if (Array.isArray(c)) {
+-      c = c.slice(0, 3).map(Number);
+-    }
+-    if (
+-      !Array.isArray(c) ||
+-      c.length !== 3 ||
+-      c.some(n => !Number.isFinite(n))
+-    ) {
+-      return null;
+-    }
+-    const out = { c, type: typeof color.type === "string" ? color.type : "" };
+-    if (typeof color.isCustom === "boolean") {
+-      out.isCustom = color.isCustom;
+-    }
+-    if (typeof color.isPrimary === "boolean") {
+-      out.isPrimary = color.isPrimary;
+-    }
+-    if (typeof color.algorithm === "string") {
+-      out.algorithm = color.algorithm;
+-    }
+-    if (color.lightness !== undefined && color.lightness !== null) {
+-      out.lightness = String(color.lightness);
+-    }
+-    if (
+-      Number.isFinite(color.position?.x) &&
+-      Number.isFinite(color.position?.y)
+-    ) {
+-      out.position = { x: color.position.x, y: color.position.y };
+-    }
+-    return out;
+-  }
+-
+-  #parseCssColor(value) {
+-    const hex = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
+-    if (hex) {
+-      const full =
+-        hex.length === 3 ? [...hex].map(ch => ch + ch).join("") : hex;
+-      return [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16));
+-    }
+-    const numbers = value
+-      .match(/\d+(\.\d+)?/g)
+-      ?.slice(0, 3)
+-      .map(Number);
+-    return numbers?.length === 3 ? numbers : null;
+-  }
+-
+-  // Mark: importing
+-
+   #stylesLoaded = false;
+ 
+diff --git a/src/zen/share/jar.inc.mn b/src/zen/share/jar.inc.mn
+index 9d53197..86ec672 100644
+--- a/src/zen/share/jar.inc.mn
++++ b/src/zen/share/jar.inc.mn
+@@ -4,4 +4,2 @@
+ 
+ *       content/browser/zen-styles/zen-share.css                                (../../zen/share/zen-share.css)
+-*       content/browser/zen-components/windows/zen-share-confirm.xhtml          (../../zen/share/zen-share-confirm.inc.xhtml)
+-        content/browser/zen-components/windows/zen-share-confirm.js             (../../zen/share/zen-share-confirm.js)
+diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
+index d6b9147..b54c9b8 100644
+--- a/src/zen/spaces/ZenSpaceManager.mjs
++++ b/src/zen/spaces/ZenSpaceManager.mjs
+@@ -1459,7 +1459,4 @@ class nsZenWorkspaces {
+     document.getElementById("context_zenLockSpacesNow").hidden =
+       !lazy.ZenSpaceLock.hasUnlockedSpaces();
+-    document
+-      .getElementById("context_zenShareWorkspace")
+-      .toggleAttribute("disabled", lazy.ZenSpaceLock.isLocked(space));
+   }
+ 
+@@ -3396,13 +3393,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  contextShareWorkspace() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
+-    if (this.isSpaceLocked(workspaceId)) {
+-      return;
+-    }
+-    gZenShareManager.shareSpace(workspaceId);
+-  }
+-
+   async contextDeleteWorkspace() {
+     const workspaceId =
+diff --git a/src/zen/split-view/ZenViewSplitter.mjs b/src/zen/split-view/ZenViewSplitter.mjs
+index 3fd46ef..78d66b4 100644
+--- a/src/zen/split-view/ZenViewSplitter.mjs
++++ b/src/zen/split-view/ZenViewSplitter.mjs
+@@ -1259,6 +1259,4 @@ class nsZenViewSplitter extends nsZenDOMOperatedFeature {
+       tabCount: isExistingSplitView ? -1 : selectedTabs.length,
+     });
+-    document.getElementById("context_zenShareSplitView").hidden =
+-      !gZenShareManager.enabled || !isExistingSplitView;
+     if (isExistingSplitView) {
+       splitTabCommand.removeAttribute("hidden");
+@@ -1281,8 +1279,4 @@ class nsZenViewSplitter extends nsZenDOMOperatedFeature {
+                 data-l10n-args='{"tabCount": 1}'
+                 command="cmd_zenSplitViewContextMenu"/>
+-      <menuitem id="context_zenShareSplitView"
+-                data-lazy-l10n-id="zen-share-split-view"
+-                hidden="true"
+-                command="cmd_zenCtxShareSplitView"/>
+     `);
+     document.getElementById("context_moveTabToSplitView").before(element);
+@@ -1360,14 +1354,4 @@ class nsZenViewSplitter extends nsZenDOMOperatedFeature {
+   }
+ 
+-  /**
+-   * Shares the split view of the context tab.
+-   */
+-  contextShareSplitView() {
+-    const group = TabContextMenu.contextTab?.group;
+-    if (group?.hasAttribute("split-view-group")) {
+-      gZenShareManager.shareSplitView(group);
+-    }
+-  }
+-
+   /**
+    * Splits the selected tabs.

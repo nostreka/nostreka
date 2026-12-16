@@ -44,6 +44,8 @@ the verified image as `nostreka-ai-linux-amd64.oci.tar.gz` (checking
 
 ## 3. Releasing the browser (local builds + GitHub publication)
 
+For the in-browser AI installer, use the signed archives from the [AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) (build 68). Verify both archives and `nostreka-ai.json` with `ai-release.mjs verify` as in the AI release workflow. Place the matching archive and its `.sha256` in each builder’s `build/archives/`. When selecting a new AI release, update [both pins](updates/nostreka-ai.sha256) from the verified archives. `package.sh --release` checks the pin and compares the host inputs with the browser checkout, excluding only the separately maintained `HOST.md`. The browser ships just the checksum.
+
 Build and package both platforms locally from the same green `main` commit
 following [`updates/README.md`](updates/README.md) and
 [`BUILDING-macOS.md`](BUILDING-macOS.md), plus `python3 sources.py` for the

@@ -1,0 +1,100 @@
+diff --git a/locales/en-US/browser/browser/zen-about.ftl b/locales/en-US/browser/browser/zen-about.ftl
+index 8ada6f2..2739002 100644
+--- a/locales/en-US/browser/browser/zen-about.ftl
++++ b/locales/en-US/browser/browser/zen-about.ftl
+@@ -55,10 +55,9 @@ zen-about-update-learn-more = Learn more
+ ## Links
+ 
+-zen-about-release-notes = What’s new
+-zen-about-donate = Donate
++zen-about-release-notes = Releases
+ zen-about-report-issue = Report an issue
+ 
+-zen-about-community = { -brand-short-name } is free and open source, built on { -zen-engine-name } by a <a data-l10n-name="github-link">community of contributors</a>.
+-zen-about-license = License
+-zen-about-rights = Your rights
+-zen-about-privacy = Privacy
++zen-about-community = { -brand-short-name } is an independent browser. <a data-l10n-name="github-link">Source code and credits</a>
++zen-about-license = Licenses
++zen-about-trademarks = Trademarks
++zen-about-privacy-settings = Privacy settings
+diff --git a/src/browser/base/jar-mn.patch b/src/browser/base/jar-mn.patch
+index fd1ec70..65f366b 100644
+--- a/src/browser/base/jar-mn.patch
++++ b/src/browser/base/jar-mn.patch
+@@ -1,6 +1,12 @@
+ diff --git a/browser/base/jar.mn b/browser/base/jar.mn
+-index dd0f873535224344c8015d00a00d56e0b9392951..fcc013514836f2e26ea5c4cef2aa443f0368a3e6 100644
++index 769a943bea58760acaa79d8eec8a437b674084a9..610e53365e4eee10820eb61fe0e9ff374206a12b 100644
+ --- a/browser/base/jar.mn
+ +++ b/browser/base/jar.mn
++@@ -7,4 +7,4 @@
++         content/browser/aboutDialog-appUpdater.js     (content/aboutDialog-appUpdater.js)
++-*       content/browser/aboutDialog.xhtml                    (content/aboutDialog.xhtml)
+++*       content/browser/aboutDialog.xhtml                    (../../zen/about/zen-about.inc.xhtml)
++         content/browser/aboutDialog.js                (content/aboutDialog.js)
++         content/browser/aboutDialog.css               (content/aboutDialog.css)
+ @@ -108,3 +108,5 @@ browser.jar:
+  
+diff --git a/src/docshell/base/nsAboutRedirector-cpp.patch b/src/docshell/base/nsAboutRedirector-cpp.patch
+index dffc2db..71956f6 100644
+--- a/src/docshell/base/nsAboutRedirector-cpp.patch
++++ b/src/docshell/base/nsAboutRedirector-cpp.patch
+@@ -1,4 +1,4 @@
+ diff --git a/docshell/base/nsAboutRedirector.cpp b/docshell/base/nsAboutRedirector.cpp
+-index 9f6fc3eac6f20aedeb993306818fc536f5ce851a..7269a78061f4be829acd2e1b053565b2f945cb54 100644
++index dddede32d5738401abc29e58d72a041677018e81..d742406a7740e0d64d05b2c91492d0791cc4a15d 100644
+ --- a/docshell/base/nsAboutRedirector.cpp
+ +++ b/docshell/base/nsAboutRedirector.cpp
+@@ -8,5 +8,5 @@ index 9f6fc3eac6f20aedeb993306818fc536f5ce851a..7269a78061f4be829acd2e1b053565b2
+  #endif
+ -    {"credits", "https://www.mozilla.org/credits/",
+-+    {"credits", "https://zen-browser.app/about/",
+++    {"credits", "https://github.com/nostreka/nostreka#credits-and-license",
+       nsIAboutModule::URI_SAFE_FOR_UNTRUSTED_CONTENT |
+           nsIAboutModule::URI_MUST_LOAD_IN_CHILD},
+diff --git a/src/zen/about/zen-about.inc.xhtml b/src/zen/about/zen-about.inc.xhtml
+index e1180a6..88d65cc 100644
+--- a/src/zen/about/zen-about.inc.xhtml
++++ b/src/zen/about/zen-about.inc.xhtml
+@@ -48,16 +48,15 @@
+     <html:footer id="zen-about-footer">
+       <html:p id="zen-about-community" class="zen-about-muted" data-l10n-id="zen-about-community">
+-        <html:a data-l10n-name="github-link" href="https://github.com/zen-browser/desktop"/>
++        <html:a data-l10n-name="github-link" href="https://github.com/nostreka/nostreka#credits-and-license"/>
+       </html:p>
+       <html:div id="zen-about-link-group">
+         <html:nav id="zen-about-links" class="zen-about-muted">
+           <html:a id="zen-about-release-notes" href="" data-l10n-id="zen-about-release-notes"/>
+-          <html:a id="zen-about-donate" href="https://www.zen-browser.app/donate" data-l10n-id="zen-about-donate"/>
+-          <html:a id="zen-about-issues" href="https://github.com/zen-browser/desktop/issues" data-l10n-id="zen-about-report-issue"/>
++          <html:a id="zen-about-issues" href="https://github.com/nostreka/nostreka/issues" data-l10n-id="zen-about-report-issue"/>
+         </html:nav>
+         <html:nav id="zen-about-legal" class="zen-about-muted">
+           <html:a href="about:license" data-l10n-id="zen-about-license"/>
+-          <html:a href="about:rights" data-l10n-id="zen-about-rights"/>
+-          <html:a href="https://www.zen-browser.app/privacy-policy/" data-l10n-id="zen-about-privacy"/>
++          <html:a href="https://github.com/nostreka/nostreka/blob/main/TRADEMARK.md" data-l10n-id="zen-about-trademarks"/>
++          <html:a href="about:preferences#privacy" data-l10n-id="zen-about-privacy-settings"/>
+         </html:nav>
+       </html:div>
+diff --git a/src/zen/tests/about/browser_about_dialog.js b/src/zen/tests/about/browser_about_dialog.js
+index 3672200..4a091e6 100644
+--- a/src/zen/tests/about/browser_about_dialog.js
++++ b/src/zen/tests/about/browser_about_dialog.js
+@@ -82,11 +82,11 @@ add_task(async function test_about_links() {
+ 
+   is(
+-    doc.getElementById("zen-about-donate").href,
+-    "https://www.zen-browser.app/donate",
+-    "Donate link points at the donation page"
++    doc.querySelector("#zen-about-community a").href,
++    "https://github.com/nostreka/nostreka#credits-and-license",
++    "Source and credits point at the browser project"
+   );
+   is(
+     doc.getElementById("zen-about-issues").href,
+-    "https://github.com/zen-browser/desktop/issues",
++    "https://github.com/nostreka/nostreka/issues",
+     "Issues link points at the tracker"
+   );

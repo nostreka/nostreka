@@ -1,0 +1,12 @@
+diff --git a/browser/themes/moz.build b/browser/themes/moz.build
+--- a/browser/themes/moz.build
++++ b/browser/themes/moz.build
+@@ -45,2 +45,8 @@
+ with Files("windows/**"):
+     SCHEDULES.exclusive = ["windows"]
++
++LICENSES += ["lucide-icons"]
++LICENSES["lucide-icons"].title = "Lucide and Feather Icons"
++LICENSES["lucide-icons"].text = "shared/zen-icons/lucide/LICENSE.txt"
++LICENSES["lucide-icons"].spdx = "ISC AND MIT"
++LICENSES["lucide-icons"].paths = ["browser/themes/shared/zen-icons/lucide"]

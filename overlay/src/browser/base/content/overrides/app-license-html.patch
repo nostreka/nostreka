@@ -1,0 +1,15 @@
+diff --git a/browser/base/content/overrides/app-license.html b/browser/base/content/overrides/app-license.html
+--- a/browser/base/content/overrides/app-license.html
++++ b/browser/base/content/overrides/app-license.html
+@@ -3,7 +3,8 @@
+    - file, You can obtain one at http://mozilla.org/MPL/2.0/.  -->
+ <p>
+-  <b>Binaries</b> of this product have been made available to you by
+-  <a href="https://www.mozilla.org/">Mozilla</a> under the Mozilla Public
+-  License 2.0 (MPL). <a href="about:rights">Know your rights</a>.
++  The <a href="https://github.com/nostreka/nostreka#credits-and-license">Nostreka project</a>
++  distributes this independent browser under the Mozilla Public License 2.0 (MPL)
++  and the third-party licenses below.
++  See the <a href="https://github.com/nostreka/nostreka/blob/main/TRADEMARK.md">Nostreka trademark policy</a>.
+ </p>
+ <p>

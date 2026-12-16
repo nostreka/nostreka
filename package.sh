@@ -87,7 +87,12 @@ fi
 host=nostreka-ai-$key.tar.gz
 if [[ -f $out/$host ]]; then
   (cd "$out" && "${sha[@]}" "$host" | cmp - "$host.sha256")
-  bash seszat/inputs.sh | cmp - <(tar -xOzf "$out/$host" nostreka-ai/inputs.sha256)
+  if [[ ${1-} == --release ]]; then
+    grep -F "  $host" updates/nostreka-ai.sha256 | cmp - "$out/$host.sha256"
+  fi
+  # The host guide can change between the AI and browser releases.
+  bash seszat/inputs.sh | sed '/  HOST\.md$/d' > "$stage/host-inputs"
+  tar -xOzf "$out/$host" nostreka-ai/inputs.sha256 | sed '/  HOST\.md$/d' | cmp - "$stage/host-inputs"
   cp "$out/$host.sha256" "$runtime/nostreka-ai.sha256"
 fi
 cat > "$runtime/NOTICE" <<EOF

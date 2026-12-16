@@ -51,3 +51,5 @@ Created by [Kacper Bąk](https://github.com/i-kacba). Built on the work of [Zen]
 Seszat is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code), distributed under its [MIT license](seszat/T3-LICENSE). Nostreka and Seszat are independent of T3 Tools, Inc., which neither endorses nor maintains them.
 
 Nostreka’s original code and icons are licensed under [MPL 2.0](LICENSE). Third-party components retain their original licenses. See the [trademark policy](TRADEMARK.md) for use of the name and logo.
+
+Open `about:license` for component notices and the exact source archive name for your build. Download `nostreka-<revision>-source.tar` from the matching [browser release](https://github.com/nostreka/nostreka/releases) and follow the [build instructions](BUILDING.md).

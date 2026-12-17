@@ -161,6 +161,20 @@ function setBrowserHistory(tab, enabled) {
   }
 }
 
+// A tab can navigate away or be reused. Restore the browser's own transparency setting.
+function setBrowserSurface(browser, view) {
+  const enabled = !!view && view.mode !== "tet" && !view.attachmentId;
+  if (enabled === browser.hasAttribute("nostreka-surface")) return;
+  if (enabled) {
+    const transparent = browser.hasAttribute("transparent");
+    browser.setAttribute("nostreka-surface", transparent ? "preserve" : "restore-opaque");
+    if (!transparent) browser.setAttribute("transparent", "true");
+  } else {
+    if (browser.getAttribute("nostreka-surface") === "restore-opaque") browser.removeAttribute("transparent");
+    browser.removeAttribute("nostreka-surface");
+  }
+}
+
 function forget(tab) {
   detachBrowserTabs(tab);
   const view = viewFor(tab);
@@ -707,7 +721,8 @@ function event(frame) {
 function load(browser, view) {
   if (!viewOrigin || !browser?.isConnected) return;
   const url = page(view);
-  if (browser.currentURI?.specIgnoringRef === url || view.loading === url) return;
+  if (browser.currentURI?.specIgnoringRef === url) return setBrowserSurface(browser, view);
+  if (view.loading === url) return;
   view.loading = url;
   if (!view.attachmentId && !view.mode && view.threadId && !view.originRef) {
     const owner = ownerOf(view);
@@ -2603,17 +2618,19 @@ export function initWindow(win) {
           updateAddress(win);
         }
         if (sync.sharing) sync.changed();
+        const tab = win.gBrowser.getTabForBrowser(browser);
+        const view = tab && viewFor(tab);
+        const ownPage = viewOrigin && view?.id && uri.specIgnoringRef === page(view);
+        setBrowserSurface(browser, ownPage ? view : null);
         if (uri.spec === "about:blank" || uri.spec === placeholder) {
           return;
         }
-        const tab = win.gBrowser.getTabForBrowser(browser);
-        const view = tab && viewFor(tab);
         if (!view) {
           return;
         }
         const owner = ownerOf(view);
         if (!viewOrigin || !view.id) return;
-        if (uri.specIgnoringRef !== page(view)) {
+        if (!ownPage) {
           const thread = threadFor(view) || owner?.threads.get(view.sending);
           forget(tab);
           if (thread && busy(thread)) showWork(owner, thread);

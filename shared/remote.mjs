@@ -150,8 +150,8 @@ export function contactGrant(tet) {
       case "catalog": {
         const result = await call({ threads: [] });
         if (result.status !== 200) return result;
-        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, contactMemory, available, contacts, contact, spaces } = result.data.value;
-        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, contactMemory, available, contacts, contact,
+        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact, spaces } = result.data.value;
+        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact,
           contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
           assignments: [], history: [], files: [], feeds: [] } } };
       }

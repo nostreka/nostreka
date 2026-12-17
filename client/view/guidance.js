@@ -40,17 +40,30 @@ export async function memory(targetThreadId) {
   const content = el("div", "stack", t("Loading…", "Wczytywanie…"));
   const box = dialog(memoryTitle, content);
   box.className = "guidance";
+  let latest = 0, shown;
+  box.memoryChanged = revision => {
+    latest = Math.max(latest, revision ?? 0);
+    if (shown === undefined || shown >= latest) return;
+    shown = undefined;
+    const refresh = button(t("Refresh", "Odśwież"), () => show(), "secondary");
+    const focus = content.contains(document.activeElement);
+    content.replaceChildren(Object.assign(el("p", "", t("Memory changed.", "Pamięć się zmieniła.")), { role: "status" }), refresh);
+    if (focus) refresh.focus();
+  };
   async function show(undoRevision) {
     let data;
     try { data = await request("contactMemory", { targetThreadId, undoRevision }); }
     catch (error) {
-      if (undoRevision === undefined) content.replaceChildren();
+      if (undoRevision === undefined || error.status === 409) content.replaceChildren();
       if (error.status === 409) throw new Error(t("Memory changed. Reopen Memory to review it.",
         "Pamięć się zmieniła. Otwórz ją ponownie, żeby sprawdzić aktualną wersję."));
       throw error;
     }
     if (!box.open) return;
     const { change, revision } = data;
+    shown = revision;
+    if (shown < latest) return box.memoryChanged(latest);
+    const focus = content.contains(document.activeElement);
     const current = preview(true, data.preview);
     current.open = true;
     content.replaceChildren();
@@ -66,7 +79,7 @@ export async function memory(targetThreadId) {
     if (undoRevision !== undefined)
       content.append(Object.assign(el("p", "accent", t("Change undone.", "Cofnięto zmianę.")), { role: "status" }));
     content.append(current);
-    if (undoRevision !== undefined) current.querySelector("summary").focus();
+    if (focus || undoRevision !== undefined) current.querySelector("summary").focus();
   }
   await show();
 }

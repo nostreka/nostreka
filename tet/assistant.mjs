@@ -460,6 +460,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
+    memoryRevision: skills.revision,
     contactMemory(s, undoRevision) {
       if (undoRevision !== undefined) {
         skills.undo(s, undoRevision);

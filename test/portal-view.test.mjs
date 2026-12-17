@@ -128,8 +128,8 @@ test("web contact can review memory and manage reminders in the open conversatio
   const ok = value => ({ status: 200, data: { value } });
   const tet = { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "changes") return new Promise(() => {});
-    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true, contactMemory: true,
-      spaces: [{ id: "personal" }], contacts: [{ spaceId: "personal", ref }] });
+    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
+      spaces: [{ id: "personal" }], contacts: [{ spaceId: "personal", ref, memoryRevision: 7 }] });
     if (method === "contactWork") return ok({ requests: [], files: [] });
     if (method === "contactMemory") return ok(params.undoRevision);
     if (method === "reminders") return ok([{ id: "monday" }]);
@@ -144,7 +144,7 @@ test("web contact can review memory and manage reminders in the open conversatio
   const opened = await request("open", { mode: "tet", seen });
   const { id } = opened;
   const call = (method, params) => request("call", { id, method, params });
-  assert.equal(opened.state.contactMemory, true);
+  assert.equal(opened.state.memoryRevision, 7);
   assert.equal(await call("contactMemory", { targetThreadId: ref.threadId, undoRevision: 7 }), 7);
   await assert.rejects(call("contactMemory", { targetThreadId: "other" }));
   await assert.rejects(call("editGuidance", {}));

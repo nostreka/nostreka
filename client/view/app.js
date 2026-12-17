@@ -53,6 +53,7 @@ function render(state) {
   document.title = state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
     state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ?
       t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
+  document.querySelector("dialog.guidance[open]")?.memoryChanged?.(state.memoryRevision);
   view.update(state);
   if (changed && !state.focusId) view.focus?.();
   previous = state;

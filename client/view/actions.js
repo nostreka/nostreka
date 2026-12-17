@@ -83,7 +83,7 @@ export function menu(state, focus) {
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }
-  if (state.contactMemory && !state.offline && !state.readOnly) add(memoryTitle, "bookmark", () => memory(state.threadId));
+  if (state.memoryRevision !== undefined && !state.offline && !state.readOnly) add(memoryTitle, "bookmark", () => memory(state.threadId));
   const editor = guidanceAction(state);
   if (editor) add(editor.label, "file", editor.open);
   if (tet && !state.libraryAvailable && !state.offline) add(t("Watches", "Obserwowane"), "watch", showReminders);

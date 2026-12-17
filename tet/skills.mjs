@@ -104,6 +104,7 @@ export function createSkills(db, home) {
       WHERE spaceId=${s} AND kind=${kind} AND body IS NOT NULL ORDER BY name`;
   }
   return {
+    revision,
     snapshot(s) {
       const instructions = entries(s, "instruction");
       const personal = entries(s, "skill");
@@ -129,15 +130,15 @@ export function createSkills(db, home) {
       const row = sql.get`SELECT * FROM tet_guide_undo WHERE spaceId=${s}`;
       if (!row || row.revision !== expected || expected !== revision(s)) fail(409, "Memory changed. Check it again.");
       const { kind, name, before } = JSON.parse(row.change);
-      this.edit(s, null, { kind, name, action: before ? "save" : "remove", ...before }, expected);
+      this.edit(s, null, { kind, name, action: before ? "save" : "remove", ...before }, expected, true);
     },
-    edit(s, messageId, args, baseRevision) {
+    edit(s, messageId, args, baseRevision, restoring = false) {
       const { kind, name, action, purpose = "", instructions } = args;
       db.exec("SAVEPOINT edit_guidance");
       try {
         const before = sql.get`SELECT purpose,body AS instructions FROM tet_guides
           WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
-        const result = write(s, messageId, args, baseRevision);
+        const result = write(s, messageId, args, baseRevision, restoring);
         sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;
         if (messageId) {
           const after = action === "save" ? { purpose, instructions } : undefined;
@@ -160,7 +161,7 @@ Cite the supporting item numbers. Return any uncertainty that could change the a
       return { ...result, sources: [...new Set(result.sources)].map(id => evidence[id - 1].source) };
     },
   };
-  function write(s, messageId, { action, kind, name, purpose = "", instructions }, baseRevision) {
+  function write(s, messageId, { action, kind, name, purpose = "", instructions }, baseRevision, restoring) {
     if (kind === "skill" && procedures.some(row => row.name === name)) fail(409, "Built-in skill.");
     // The home is the sole writer. Compare only the edited key against the editor's snapshot.
     const now = revision(s);
@@ -176,10 +177,13 @@ Cite the supporting item numbers. Return any uncertainty that could change the a
       return { removed: name };
     }
     if (!instructions || (kind === "skill" && !purpose)) fail(400, "Provide the complete instruction and skill purpose.");
-    const others = entries(s, kind).filter(row => row.name !== name)
-      .map(({ name, purpose, instructions }) => ({ name, purpose, instructions }));
-    if (others.length >= 40 || JSON.stringify(others).length + instructions.length + purpose.length > 12000) {
-      fail(409, "Condense existing guidance before adding more.");
+    // Undo restores a previously accepted set, regardless of insertion order or JSON escaping.
+    if (!restoring) {
+      const others = entries(s, kind).filter(row => row.name !== name)
+        .map(({ name, purpose, instructions }) => ({ name, purpose, instructions }));
+      if (others.length >= 40 || JSON.stringify(others).length + instructions.length + purpose.length > 12000) {
+        fail(409, "Condense existing guidance before adding more.");
+      }
     }
     const id = old?.body ? old.id : randomBytes(16).toString("hex");
     sql.run`INSERT INTO tet_guides(spaceId,kind,name,purpose,body,messageId,id,revision)

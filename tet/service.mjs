@@ -179,6 +179,7 @@ export function createHome(path, config, changed = () => {}) {
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contacts = conversation.contacts();
+        if (ownerRequest) for (const row of contacts) row.memoryRevision = assistant.memoryRevision(row.spaceId);
         if (contacts.length && home.ready && (home.tetOnly || config.connectTet)) {
           const threads = await listThreads(home);
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
@@ -188,7 +189,7 @@ export function createHome(path, config, changed = () => {}) {
             row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
           }
         }
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, contactMemory: ownerRequest, spaces, assignments, history, files, contacts,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files, contacts,
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();

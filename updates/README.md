@@ -33,7 +33,7 @@ export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/downl
 ./package.sh --release
 ```
 
-The [0.1a6 browser release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) uses tag `v0.1.0-alpha.6` and BuildID `20261216103030` on both platforms. Both updates use the same [source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar). Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for that tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest. For a local trial, omit this variable to serve the MAR next to the manifest.
+The [0.1a8 browser release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.8) uses tag `v0.1.0-alpha.8` and BuildID `20261217095225` on both platforms. Both updates use the same [source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/nostreka-428caf3e5686077f49edc4eb60f32ef1f535793b-source.tar). Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for that tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest. For a local trial, omit this variable to serve the MAR next to the manifest.
 
 On macOS, supply the [Developer ID and notary inputs](../BUILDING-macOS.md#release-signing) before `--release`. This submits the app and then the DMG to Apple for notarization. Neither platform publishes release assets or changes a live feed.
 

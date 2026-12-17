@@ -27,6 +27,10 @@ export async function mediaSession(host, threadId, tab, signal) {
     waiting?.resolve();
   }
 
+  function transmit(data) {
+    if (socket?.readyState === 1) socket.send(data);
+  }
+
   function disconnect() {
     clearTimeout(admission);
     admitted = unavailable = false;
@@ -53,7 +57,7 @@ export async function mediaSession(host, threadId, tab, signal) {
   // still consumes a slot in the server's acknowledgement window.
   function frame(bytes) {
     if (!bytes.length || bytes.length > frameLimit) return close(1009);
-    if (!device && latest) socket.send(ack);
+    if (!device && latest) transmit(ack);
     // Keep the address with the actual pixels across dropped frames and
     // chunked reads. A later navigation must not relabel an earlier frame.
     latest = { bytes, origin };
@@ -119,7 +123,7 @@ export async function mediaSession(host, threadId, tab, signal) {
     if (!more) {
       if (active.origin !== undefined) result.origin = active.origin;
       active = null;
-      if (!device) socket.send(ack);
+      if (!device) transmit(ack);
     }
     return result;
   }
@@ -145,7 +149,7 @@ export async function mediaSession(host, threadId, tab, signal) {
 
   function previewMessage(data) {
     if (typeof data !== "string") {
-      if (data.byteLength === 0) socket.send(ack); // latency probe
+      if (data.byteLength === 0) transmit(ack); // latency probe
       else frame(Buffer.from(data));
       return;
     }
@@ -215,7 +219,7 @@ export async function mediaSession(host, threadId, tab, signal) {
           admitted = true;
           deviceControl();
         }
-      } else if (take) socket.send(JSON.stringify(take));
+      } else if (take) transmit(JSON.stringify(take));
     } catch (error) {
       if (!device || life.aborted) throw error;
       inputLost();

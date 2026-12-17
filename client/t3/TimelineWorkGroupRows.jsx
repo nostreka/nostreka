@@ -6,7 +6,7 @@
 import { useEffect, useRef } from "react";
 import { ChevronRight } from "lucide-react";
 import { t } from "../view/ui.js";
-import { WorkLogButton } from "./WorkLog.jsx";
+import { WorkLogLine } from "./WorkLog.jsx";
 
 function formatDuration(seconds) {
   const hours = Math.floor(seconds / 3600);
@@ -37,21 +37,19 @@ export function WorkingTimelineRow({ row }) {
   </div>;
 }
 
-export function TurnFoldTimelineRow({ row, expanded, toggle }) {
+// Keep one button mounted while a live turn becomes a completed turn.
+export function TurnFoldTimelineRow({ row, expanded, toggle, activity, children }) {
   const label = row.seconds == null ? t("Work details", "Szczegóły pracy") :
     row.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca");
-  return <div className="turn-fold">
+  const action = expanded ? t("Hide work", "Ukryj przebieg pracy") : t("Show work", "Pokaż przebieg pracy");
+  const chevron = <ChevronRight aria-hidden="true" />;
+  return <section className={activity ? "work-log live-work" : "turn-fold"} aria-label={t("Activity", "Aktywność")}>
+    {children}
     <button type="button" aria-expanded={expanded} data-fold={row.id} data-scroll-anchor-ignore=""
-      onClick={() => toggle(row.id)} className="turn-divider">
-      <span>{label}{row.seconds > 0 && t(" for ", " · ") + formatDuration(row.seconds)}</span>
-      <ChevronRight aria-hidden="true" />
+      title={action + " · " + row.steps} onClick={() => toggle(row.id)}
+      className={activity ? "work-log-row" : "turn-divider"}>
+      {activity ? <WorkLogLine {...activity} trailing={chevron} /> :
+        <><span>{label}{row.seconds > 0 && t(" for ", " · ") + formatDuration(row.seconds)}</span>{chevron}</>}
     </button>
-  </div>;
-}
-
-export function LiveWorkEntryTimelineRow({ row, label, icon, toggle }) {
-  const action = row.expanded ? t("Hide work", "Ukryj przebieg pracy") : t("Show work", "Pokaż przebieg pracy");
-  return <WorkLogButton icon={icon} label={label} data-fold={row.id} aria-expanded={row.expanded}
-    title={action + " · " + row.steps} onClick={() => toggle(row.id)}
-    trailing={<ChevronRight aria-hidden="true" />} />;
+  </section>;
 }

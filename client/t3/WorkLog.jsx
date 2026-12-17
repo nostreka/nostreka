@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/WorkLog.tsx.
 // See seszat/T3-LICENSE.
 
-function WorkLogLine({ icon, label, trailing, wrapLabel }) {
+export function WorkLogLine({ icon, label, trailing, wrapLabel }) {
   return <span className={"work-log-line" + (wrapLabel ? " wrap-label" : "")}>
     {icon && <span className="work-log-icon" aria-hidden="true">{icon}</span>}
     <span className={"grow" + (wrapLabel ? "" : " truncate")}>{label}</span>

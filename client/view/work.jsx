@@ -5,7 +5,7 @@ import { Brain, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleChe
 import { request, t } from "./ui.js";
 import { CopyText } from "./controls.jsx";
 import { WorkLogButton, WorkLogRow } from "../t3/WorkLog.jsx";
-import { LiveWorkEntryTimelineRow } from "../t3/TimelineWorkGroupRows.jsx";
+import { TurnFoldTimelineRow } from "../t3/TimelineWorkGroupRows.jsx";
 
 function failure(entry) {
   return entry.status === "failed" || !!entry.exitCode;
@@ -166,20 +166,21 @@ function activityLabel(item) {
   return name;
 }
 
-export function ActiveWork({ row, plan, toggle }) {
+export function TurnWork({ row, plan, toggle, expanded }) {
+  const live = row.kind === "work-live";
   const Icon = icons[row.entry?.type] || (row.summary ? Brain : Wrench);
-  const label = row.expanded ? t("Hide work", "Ukryj przebieg pracy") :
+  const label = expanded ? t("Hide work", "Ukryj przebieg pracy") :
     row.summary && !row.entry ? summary(row.summary.label) : activityLabel(row.entry);
-  return <section className="work-log live-work" aria-label={t("Activity", "Aktywność")}>
-    {!row.expanded && <>
+  return <TurnFoldTimelineRow row={row} expanded={expanded} toggle={toggle}
+    activity={live && { icon: <Icon />, label }}>
+    {live && !expanded && <>
       {row.beforePlan && <WorkLogButton icon={<Brain />} label={summary(row.beforePlan.label)}
         trailing={<ChevronRight />} onClick={() => toggle(row.id)} />}
       {row.hasPlan && <Plan steps={plan} inline />}
       {row.entry && row.summary && <WorkLogRow icon={<Brain />} wrapLabel
         label={<span className="live-summary">{summary(row.summary.label)}</span>} />}
     </>}
-    <LiveWorkEntryTimelineRow row={row} label={label} toggle={toggle} icon={<Icon />} />
-  </section>;
+  </TurnFoldTimelineRow>;
 }
 
 export const WorkLog = memo(function WorkLog({ group, offline, open, toggle, team }) {

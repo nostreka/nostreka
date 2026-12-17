@@ -250,6 +250,15 @@ impl Control {
             ready: Mutex::new(Some(ready_tx)),
         });
         let control = Self(inner);
+        struct CancelGuard(Option<Control>);
+        impl Drop for CancelGuard {
+            fn drop(&mut self) {
+                if let Some(control) = self.0.take() {
+                    control.close_intentionally();
+                }
+            }
+        }
+        let mut guard = CancelGuard(Some(control.clone()));
 
         // The writer holds only the byte count, so a closed control can be dropped.
         let buffered = control.0.buffered.clone();
@@ -302,13 +311,20 @@ impl Control {
         control.send(&json!({ "ticket": ticket, "wire": 2, "services": services }));
         let auth = control.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            if !auth.0.started.load(Ordering::SeqCst) {
-                auth.close(4008, false);
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                    if !auth.0.started.load(Ordering::SeqCst) {
+                        auth.close(4008, false);
+                    }
+                }
+                _ = auth.0.ended.wait() => {}
             }
         });
         match ready_rx.await {
-            Ok(true) => Ok(control),
+            Ok(true) => {
+                guard.0 = None;
+                Ok(control)
+            }
             _ => Err(ControlError("Cannot attach to Connect.")),
         }
     }
@@ -1001,4 +1017,48 @@ fn rand_unit() -> f64 {
     let mut bytes = [0u8; 8];
     let _ = getrandom::fill(&mut bytes);
     (u64::from_le_bytes(bytes) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Cancelling Control::attach while waiting for `ready` must close the socket instead of leaking tasks.
+    #[tokio::test]
+    async fn cancelled_attach_closes_socket_and_tasks() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ticket_tx, ticket_rx) = oneshot::channel();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let first = ws.next().await.unwrap().unwrap();
+            assert!(matches!(first, Message::Text(_)));
+            let _ = ticket_tx.send(());
+            while let Some(msg) = ws.next().await {
+                if matches!(msg, Ok(Message::Close(_)) | Err(_)) {
+                    let _ = closed_tx.send(true);
+                    return;
+                }
+            }
+            let _ = closed_tx.send(true);
+        });
+
+        let origin = format!("http://{addr}");
+        let info = json!({
+            "wire": 2,
+            "ticket": encode(&[7u8; 32]),
+            "relay": format!("ws://{addr}/v2/relay"),
+        });
+        let (events, _rx) = mpsc::unbounded_channel();
+        let mut attach = Box::pin(Control::attach(&origin, &info, &[], events, None));
+        tokio::select! {
+            _ = &mut attach => panic!("attach resolved before ready"),
+            res = ticket_rx => res.unwrap(),
+        }
+        drop(attach);
+        let closed = tokio::time::timeout(Duration::from_secs(2), closed_rx).await.unwrap().unwrap();
+        assert!(closed);
+    }
 }

@@ -1,0 +1,16 @@
+https://github.com/webrtc-rs/rtc/tree/1414099b968376e7547b5cf56240e6c06df054df
+rtc-crypto 0.21.4
+rtc-datachannel 0.21.4
+rtc-dtls 0.21.4
+rtc-ice 0.21.4
+rtc-interceptor 0.21.4
+rtc-mdns 0.21.4
+rtc-media 0.21.4
+rtc-rtcp 0.21.4
+rtc-rtp 0.21.4
+rtc-sctp 0.21.4
+rtc-sdp 0.21.4
+rtc-shared 0.21.4
+rtc-srtp 0.21.4
+rtc-stun 0.21.4
+rtc-turn 0.21.4

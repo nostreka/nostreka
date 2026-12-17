@@ -8,16 +8,11 @@ const service = document.querySelector('meta[name="public-service"]')?.content;
 function signIn(gate, signal) {
   const error = el("p", "warning");
   error.role = "alert";
-  const consent = service && sessionStorage.getItem("connect-terms") !== service;
-  const adult = Object.assign(el("input"), { type: "checkbox", required: true });
-  const start = button(consent ? t("Accept terms and sign in", "Akceptuję regulamin i loguję się")
-    : t("Sign in", "Zaloguj się"), async () => {
+  const start = button(t("Sign in", "Zaloguj się"), async () => {
     error.textContent = "";
-    if (consent && !adult.reportValidity()) return;
     let client;
     try {
       if (localStorage.getItem(browserSlot)) return location.reload();
-      if (consent) sessionStorage.setItem("connect-terms", service);
       client = await Connect.begin(location.origin, "Web", signal);
       await saveDevice(client, false, signal);
       location.replace("/login?app");
@@ -29,11 +24,10 @@ function signIn(gate, signal) {
         : t("Couldn’t reach Connect. Please try again.", "Nie udało się połączyć z Connect. Spróbuj ponownie.");
     }
   }, "primary");
-  gate(t("Open your conversations", "Otwórz swoje rozmowy"), consent
+  gate(t("Open your conversations", "Otwórz swoje rozmowy"), service
     ? t("Kacper Bąk runs this free alpha. Connect receives this browser’s public key. Clerk uses cookies and device data for sign-in and abuse prevention.",
       "Bezpłatną wersję alfa prowadzi Kacper Bąk. Connect otrzyma klucz publiczny przeglądarki. Clerk używa ciasteczek i danych urządzenia do logowania i wykrywania nadużyć.")
     : t("Sign in and unlock Fleet in this tab.", "Zaloguj się i odblokuj Fleet w tej karcie."),
-    ...(consent ? [el("label", "row adult", adult, t("I am at least 18 years old.", "Mam ukończone 18 lat."))] : []),
     start, error);
   return null;
 }

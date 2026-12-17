@@ -14,7 +14,6 @@
 #actions .command { border-radius:12px; padding:10px 8px 10px 16px; background:var(--fog); gap:8px }
 #actions .command button { min-height:32px; font-size:13px }
 #actions small { margin-top:2px }
-#actions .adult { gap:12px; min-height:40px }
 #actions .access { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:8px 0 }
 #actions .access :is(strong,small) { display:block; overflow-wrap:anywhere }
 #actions .access code { color:var(--muted); font-size:12px; white-space:nowrap }

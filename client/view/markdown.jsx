@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, FileText, X } from "lucide-react";
+import { ArrowUpRight, FileText, Globe, X } from "lucide-react";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { request, run, t } from "./ui.js";
@@ -47,14 +47,19 @@ function target(href, links) {
     const url = new URL(href);
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
   }
+  const preview = /^nostreka-preview:([^/?#\s]+)$/.exec(href);
+  if (preview) return links.openPreview && { icon: Globe, action: () => links.openPreview(preview[1]) };
   const thread = /^t3-thread:\/\/(?:v1\/|v2\/([^/?#]+)\/)([^/?#]+)(?:#([^/?#]+))?$/.exec(href);
-  if (thread && (thread[1] || !thread[3])) return { action: () => openReference({ source: "seszat",
-    environmentId: thread[1] || links.environmentId, threadId: thread[2], messageId: thread[3] }) };
+  if (thread && (thread[1] || !thread[3])) return { action: () => {
+    const ref = { source: "seszat", environmentId: thread[1] || links.environmentId, threadId: thread[2], messageId: thread[3] };
+    if (links.openThread) return links.openThread(ref);
+    return openReference(ref);
+  } };
   if (href.startsWith("#")) {
     let slug;
     try { slug = decodeURIComponent(href.slice(1)); } catch { return; }
     return { action: event => {
-      const heading = [...event.currentTarget.closest("article").querySelectorAll("[data-slug]")]
+      const heading = [...event.currentTarget.closest("article, .agent-history").querySelectorAll("[data-slug]")]
         .find(node => node.dataset.slug === slug);
       heading?.scrollIntoView({ block: "start" });
     } };
@@ -101,7 +106,7 @@ export function attachmentPosition(button, file, links) {
 function Link({ children, href }) {
   const link = target(href, useContext(Links));
   if (!link) return children;
-  const Icon = link.position ? FileText : ArrowUpRight;
+  const Icon = link.icon || (link.position ? FileText : ArrowUpRight);
   return <button type="button" className="md-link" title={href} data-file-path={link.position?.path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));

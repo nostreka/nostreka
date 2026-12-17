@@ -174,7 +174,7 @@ fn session_readiness_framing_and_revoke_on_close() {
     fs::write(
         &fake_bin,
         r#"#!/bin/sh
-echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","scopes":["orchestration:read","orchestration:operate"]}'
+echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","scopes":["orchestration:read","orchestration:operate","preview:operate"]}'
 "#,
     )
     .unwrap();

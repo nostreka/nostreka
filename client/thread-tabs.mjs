@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MPL-2.0
+import { isDeepStrictEqual } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { WS_METHODS } from "@seszat/contracts";
+import { isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { fail } from "../shared/seszat.mjs";
+import { sensitive } from "./work-detail.mjs";
+
+function previewTab({ tabId, navStatus, revealRequest }, seen) {
+  // URLs can contain login challenges or tokens. Do not copy them into the
+  // sidebar, search index or saved view when a site has no title yet.
+  let origin;
+  try {
+    const url = new URL(navStatus.url);
+    if (url.protocol === "https:" || url.protocol === "http:") origin = url.origin;
+  } catch {}
+  const title = navStatus.title;
+  return { kind: "preview", tabId, origin,
+    title: title && !sensitive(title) && !/^https?:\/\//i.test(title) ? title : origin || "Browser",
+    attention: revealRequest?.force === true && revealRequest.id !== seen };
+}
+
+const sameDevice = (a, b) => a.hostId === b.hostId && a.deviceId === b.deviceId;
+const deviceTab = ({ hostId, deviceId, platform, openedAt }, title) =>
+  ({ kind: "device", hostId, deviceId, platform, openedAt, title: title || deviceId });
+
+function devices(state) {
+  // The picker opens local/SSH simulators only. A cloud boot can start billing.
+  const hosts = new Set(state.hosts.filter(h => h.kind === "local" || h.kind === "ssh").map(h => h.id));
+  return state.devices.filter(d => !d.physical && hosts.has(d.hostId))
+    .map(d => deviceTab({ ...d, deviceId: d.id }, d.name));
+}
+
+export async function openDevice(host, threadId, input, signal) {
+  const list = devices(await host.client.rpc(WS_METHODS.deviceList, {}, signal));
+  if (input.deviceId === undefined && input.hostId === undefined) return { devices: list };
+  const selected = list.find(d => sameDevice(input, d));
+  if (!selected) fail(404, "Device unavailable.");
+  const { hostId, deviceId, platform } = selected;
+  signal.throwIfAborted();
+  const session = await host.client.rpc(WS_METHODS.deviceOpen, { threadId, hostId, deviceId, platform }, signal);
+  return { tab: deviceTab(session, selected.title) };
+}
+
+export function matchMediaTab(tabs, requested) {
+  return tabs?.find(tab => tab.kind === requested?.kind &&
+    (tab.kind === "preview" ? tab.tabId === requested.tabId : tab.kind === "device" && sameDevice(tab, requested)));
+}
+
+// One catalog per connected host. Only descriptors cross into a thread's
+// sidebar. Neither subscribing nor restoring a window attaches a viewer.
+export function threadTabs(host, notify) {
+  const { client, controller: { signal } } = host;
+  const previews = new Map(), changes = new Map(), seen = new Map();
+  let sessions = [];
+  let previous = new Map();
+
+  function refresh(updates) {
+    const grouped = new Map();
+    function add(id, tab) {
+      const row = host.threads.get(id);
+      if (!row || row.nested || row.archivedAt || row.settledAt) return;
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id).push(tab);
+    }
+    for (const [id, tab] of changes) {
+      if (!host.threads.has(id)) changes.delete(id);
+      else add(id, tab);
+    }
+    for (const preview of previews.values()) {
+      if (preview.runtime !== "server") continue;
+      if (preview.reveal === false) {
+        const opener = previews.get(preview.openerTabId);
+        if (!opener || opener.threadId !== preview.threadId || opener.reveal === false) continue;
+      }
+      add(preview.threadId, previewTab(preview, seen.get(preview.tabId)));
+    }
+    for (const { threadId, tab } of sessions) {
+      // The hub binds a simulator to the caller. A local subagent's session
+      // is visible in its parent, but close must still address that caller.
+      const parent = host.threads.get(threadId)?.parentId;
+      const owner = parent || threadId;
+      const list = grouped.get(owner);
+      const existing = matchMediaTab(list, tab);
+      if (!existing) add(owner, parent ? { ...tab, sessionThreadId: threadId } : tab);
+      else if (!parent) list[list.indexOf(existing)] = tab;
+    }
+    for (const row of host.threads.values()) {
+      if (row.parentId) add(row.parentId, { kind: "agent", childId: row.id,
+        title: row.title && !sensitive(row.title) ? row.title : "Subagent",
+        live: row.live, status: row.status });
+    }
+    // Preserve identity across unrelated shell deltas and never publish a
+    // second update for a parent already in the current snapshot.
+    const extra = [];
+    const present = new Set(updates?.map(row => row.id));
+    for (const id of new Set([...previous.keys(), ...grouped.keys()])) {
+      const row = host.threads.get(id);
+      if (!row) continue;
+      const same = isDeepStrictEqual(previous.get(id), grouped.get(id));
+      if (same) grouped.set(id, previous.get(id));
+      row.tabs = grouped.get(id);
+      if (!same && !present.has(id)) extra.push(row);
+    }
+    previous = grouped;
+    if (updates) updates.push(...extra);
+    else if (extra.length) notify(extra);
+  }
+
+  function edited(id, log) {
+    if (signal.aborted || changes.has(id) || !log?.some(group => group.entries.some(entry =>
+      entry.type === "file_change" && entry.runId && entry.files?.length && entry.status === "completed"))) return;
+    changes.set(id, { kind: "changes", title: "Changes" });
+    refresh();
+  }
+
+  function viewed(tabId) {
+    const request = previews.get(tabId)?.revealRequest;
+    if (!request?.force || request.id === seen.get(tabId)) return;
+    seen.set(tabId, request.id);
+    refresh();
+  }
+
+  async function observePreviews(stop) {
+    // Listen before taking the snapshot. A process restart or a missed
+    // revision invalidates the whole list, including any old tab IDs.
+    const events = client.subscribe(WS_METHODS.subscribePreviewEvents, {}, { signal: stop });
+    const iterator = events[Symbol.asyncIterator]();
+    let pending = iterator.next();
+    pending.catch(() => {});
+    const snapshot = await client.rpc(WS_METHODS.previewList, {}, stop);
+    stop.throwIfAborted();
+    let { revision } = snapshot;
+    previews.clear();
+    for (const row of snapshot.sessions) previews.set(row.tabId, row);
+    for (const id of seen.keys()) if (!previews.has(id)) seen.delete(id);
+    refresh();
+    while (!stop.aborted) {
+      const { value: event, done } = await pending;
+      if (stop.aborted || done || event.serverEpoch !== snapshot.serverEpoch || event.revision > revision + 1) return;
+      if (event.revision > revision) {
+        revision = event.revision;
+        if (event.type === "closed") {
+          previews.delete(event.tabId);
+          seen.delete(event.tabId);
+        }
+        else if (event.snapshot) previews.set(event.tabId, event.snapshot);
+        else if (event.type === "failed" && previews.has(event.tabId))
+          previews.set(event.tabId, { ...previews.get(event.tabId), navStatus: event });
+        refresh();
+      }
+      pending = iterator.next();
+    }
+  }
+
+  async function observeDevices(stop) {
+    for await (const state of client.subscribe(WS_METHODS.subscribeDeviceState, {}, { signal: stop })) {
+      if (stop.aborted) return;
+      const known = devices(state);
+      sessions = state.sessions.flatMap(session => {
+        const d = known.find(d => sameDevice(d, session));
+        return d ? [{ threadId: session.threadId, tab: deviceTab(session, d.title) }] : [];
+      });
+      refresh();
+    }
+  }
+
+  async function watch(observe) {
+    while (!signal.aborted) {
+      const attempt = new AbortController();
+      try { await observe(AbortSignal.any([signal, attempt.signal])); }
+      catch (error) {
+        if (signal.aborted || isEnvironmentAuthorizationError(error) || [401, 403, 404].includes(error?.status)) break;
+      } finally {
+        attempt.abort();
+        if (observe === observePreviews) previews.clear();
+        else sessions = [];
+        if (!signal.aborted) refresh();
+      }
+      await delay(3000, undefined, { signal }).catch(() => {});
+    }
+  }
+  if (host.config.environment.capabilities.serverBrowser) {
+    void watch(observePreviews);
+    void watch(observeDevices);
+  }
+  return { refresh, edited, viewed };
+}

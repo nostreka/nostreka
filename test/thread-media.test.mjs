@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mediaSession } from "../client/thread-media.mjs";
+
+function channel() {
+  const socket = new EventTarget();
+  socket.sent = [];
+  socket.send = data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data);
+  socket.close = () => { socket.closed = true; };
+  socket.receive = data => socket.dispatchEvent(new MessageEvent("message", {
+    data: data instanceof ArrayBuffer ? data : JSON.stringify(data),
+  }));
+  return socket;
+}
+
+// Watching must neither interrupt the agent nor stall on an empty probe, superseded frame or stale socket.
+test("preview watches first, acknowledges every frame and only accepts confirmed control", async t => {
+  const watch = channel(), input = channel();
+  const opens = [];
+  const host = { openMedia(options) { opens.push(options); return options.interactive ? input : watch; } };
+  const session = await mediaSession(host, "thread", { kind: "preview", tabId: "tab" });
+  t.after(() => session.close());
+  assert.deepEqual(opens, [{ threadId: "thread", tabId: "tab", interactive: false }]);
+  const control = { type: "control", controller: "agent", canOperate: false, private: false };
+  watch.receive(control);
+  watch.receive(new ArrayBuffer(0));
+  watch.receive({ type: "origin", origin: "https://previous.example" });
+  watch.receive(Uint8Array.of(1).buffer);
+  watch.receive({ type: "origin", origin: "https://current.example" });
+  watch.receive(Uint8Array.of(2).buffer);
+  assert.equal((await session.read()).controller, "agent");
+  const image = await session.read();
+  assert.equal(image.base64, "Ag==");
+  assert.equal(image.origin, "https://current.example");
+  assert.deepEqual(watch.sent, Array(3).fill({ type: "ack" }));
+  await assert.rejects(session.send({ type: "mouse", action: "down" }));
+  await session.send({ type: "takeControl", private: true });
+  assert.equal(watch.closed, true);
+  assert.equal(opens[1].interactive, true);
+  assert.deepEqual(input.sent, [{ type: "takeControl", private: true }]);
+  input.receive({ ...control, canOperate: true, controller: "you", dialog: { type: "auth" } });
+  assert.equal((await session.read()).private, false);
+  assert.equal(session.privateControl, false);
+  await session.send({ type: "describeElement", x: 45, y: 76 });
+  assert.deepEqual(input.sent.at(-1), { type: "describeElement", x: 45, y: 76 });
+  input.receive({ type: "element", selector: ":root", x: 45, y: 76, generation: 1 });
+  assert.equal((await session.read()).selector, ":root");
+  input.receive({ type: "clipboard", text: "Sample" });
+  assert.equal((await session.read()).text, "Sample");
+  await assert.rejects(session.send({ type: "dialog", accept: true }));
+  input.receive({ ...control, canOperate: true, controller: "you", private: true });
+  watch.receive(control);
+  assert.equal((await session.read()).private, true);
+  assert.equal(session.privateControl, true);
+  await assert.rejects(session.send({ type: "describeElement", x: 45, y: 76 }));
+  input.receive({ type: "clipboard", text: "Sample" });
+  input.receive({ type: "origin", origin: "https://sign-in.example" });
+  input.receive(new ArrayBuffer(610_000));
+  assert.ok((await session.read()).more);
+  input.receive({ type: "origin", origin: null });
+  input.receive(Uint8Array.of(3).buffer);
+  assert.equal((await session.read()).origin, "https://sign-in.example");
+  assert.equal((await session.read()).origin, null);
+  await session.send({ type: "key", action: "down", key: "Enter" });
+  assert.equal(input.sent.at(-1).type, "key");
+  const pending = session.read();
+  session.close();
+  assert.equal((await pending).type, "closed");
+  assert.equal(input.closed, true);
+  assert.equal(session.privateControl, false);
+  assert.ok(!input.sent.some(m => m.type === "releaseControl"));
+});
+
+// Device PNGs must survive bridge limits and hub input must stay bound to the selected device and protocol.
+test("device chunks, input admission, touch encoding and cancellation", async t => {
+  const png = Buffer.alloc(1536 * 1024, 17);
+  for (const platform of ["ios", "android"]) {
+    const target = { hostId: "local", deviceId: "phone", platform };
+    const ws = channel();
+    const host = {
+      openMedia(input) { assert.deepEqual(input, target); return ws; },
+      deviceScreenshot(input) { assert.deepEqual(input, target); return png; },
+    };
+    const session = await mediaSession(host, "thread", { kind: "device", ...target });
+    t.after(() => session.close());
+    assert.equal((await session.read()).controller, "unclaimed");
+    let base64 = "";
+    for (;;) {
+      const part = await session.read();
+      assert.equal(part.type, "frame");
+      assert.equal(part.start, !base64);
+      assert.ok(Buffer.byteLength(JSON.stringify(part)) < 1024 * 1024);
+      base64 += part.base64;
+      if (!part.more) break;
+    }
+    assert.ok(png.equals(Buffer.from(base64, "base64")));
+    await session.send({ type: "takeControl" });
+    if (platform === "ios") {
+      await assert.rejects(session.send({ type: "button", button: "home" }));
+      ws.receive(Uint8Array.of(0x83).buffer);
+    }
+    assert.equal((await session.read()).controller, "you");
+    await session.send({ type: "touch", action: "down", x: 0.1, y: 0.7, deviceId: "other" });
+    if (platform === "ios") {
+      assert.equal(ws.sent[0][0], 3);
+      assert.deepEqual(JSON.parse(ws.sent[0].toString("utf8", 1)), { type: "begin", x: 0.1, y: 0.7 });
+    } else assert.deepEqual(ws.sent[0], { type: "touch", action: "down", x: 0.1, y: 0.7 });
+    await assert.rejects(session.send({ type: "shell" }));
+    const stop = new AbortController();
+    const pending = session.read(stop.signal);
+    stop.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    session.close();
+    assert.equal(ws.closed, true);
+  }
+});

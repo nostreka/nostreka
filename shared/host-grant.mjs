@@ -12,6 +12,7 @@ import { endpoint, requirePersonal } from "./seszat.mjs";
 const cli = fileURLToPath(import.meta.resolve("@seszat/server/dist/bin.mjs"));
 const run = promisify(execFile);
 const scopes = ["orchestration:read", "orchestration:operate"];
+const viewScopes = [...scopes, "preview:operate"];
 
 // A dedicated home exposes Tet only, including when a caller selected the
 // underlying directory as an existing Seszat installation.
@@ -106,7 +107,7 @@ export async function inspectSeszat(home) {
     await client.connect();
     const { people, environmentOwnerSubject } = await client.rpc("people.get", {});
     if (!environmentOwnerSubject) await requirePersonal(client);
-    return { environmentId, people };
+    return { environmentId, people, environmentOwnerSubject };
   } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
@@ -122,8 +123,8 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
   }
   // A namespaced subject denotes a person even on a single-user server.
   const session = await auth(home, "session", "issue",
-    "--label", "Connect person " + tag, "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
-  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes) ||
+    "--label", "Connect person " + tag, ...viewScopes.flatMap(s => ["--scope", s]), "--ttl", "30d");
+  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes, viewScopes) ||
       !(Date.parse(session.expiresAt) > Date.now())) {
     await auth(home, "session", "revoke", session.sessionId);
     throw new Error("Unexpected Seszat session.");
@@ -160,8 +161,8 @@ export async function issue({ home, origin, name, tag }) {
   return { origin, name, environmentId, credential: link.credential, tag };
 }
 
-function exactScopes(granted) {
-  return Array.isArray(granted) && granted.length === scopes.length && scopes.every(s => granted.includes(s));
+function exactScopes(granted, expected) {
+  return Array.isArray(granted) && granted.length === expected.length && expected.every(s => granted.includes(s));
 }
 
 function personSession({ client, method, subject }, tag) {
@@ -187,21 +188,24 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
   if (origin !== local) await verify(origin, environmentId);
 
   const label = "Connect person " + tag;
+  // A grant to another household member never inherits the owner's browser.
+  const owner = (await inspectSeszat(home)).environmentOwnerSubject === subject;
+  const expected = owner ? viewScopes : scopes;
   const start = Date.now();
   const grant = await auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,
-    "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d");
+    ...expected.flatMap(s => ["--scope", s]), "--ttl", "30d");
   try {
     const { token, expiresAt, sessionId } = grant;
     const issuedAt = Date.parse(expiresAt) - 30 * 86400000;
     if (!token || !sessionId || grant.subject !== prefix + subject || !personSession(grant, tag) ||
-        !exactScopes(grant.scopes) || !(issuedAt >= start && issuedAt <= Date.now())) throw new Error();
+        !exactScopes(grant.scopes, expected) || !(issuedAt >= start && issuedAt <= Date.now())) throw new Error();
 
     const response = await fetch(local + "/api/auth/session", {
       headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(5000),
     });
     const state = response.ok && await response.json();
     if (!state.authenticated || state.sessionId !== sessionId || state.sessionMethod !== grant.method ||
-        state.expiresAt !== expiresAt || !exactScopes(state.scopes) || !exactScopes(state.permissions)) {
+        state.expiresAt !== expiresAt || !exactScopes(state.scopes, expected) || !exactScopes(state.permissions, expected)) {
       throw new Error();
     }
 
@@ -212,7 +216,8 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
     await client.connect();
     // A CLI subject alone proves neither admission nor the prefix in use by the running server.
     const { selfSubject, people, environmentOwnerSubject } = await client.rpc("people.get", {});
-    if (!environmentOwnerSubject || selfSubject !== subject || !people.some(p => p.subject === subject) ||
+    if (!environmentOwnerSubject || selfSubject !== subject || (owner && selfSubject !== environmentOwnerSubject) ||
+        !people.some(p => p.subject === subject) ||
         (await host(home, tag)).ownerId !== ownerId) throw new Error();
     return { origin, name, environmentId, tag, session: { token, subject, expiresAt, sessionId } };
   } catch {

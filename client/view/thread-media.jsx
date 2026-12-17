@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: MPL-2.0
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, LockKeyhole, MousePointer2, PanelsTopLeft, Power, RotateCw, X } from "lucide-react";
+import { Tool } from "./controls.jsx";
+import { flash, request, run, t } from "./ui.js";
+import { bindInput, screenPoint } from "./thread-media-input.js";
+import { stream } from "./thread-media-stream.js";
+
+const privateLogin = t("Private sign-in", "Prywatne logowanie");
+const cancel = t("Cancel", "Anuluj");
+const connecting = t("Connecting…", "Łączenie…");
+const retryLabel = t("Reconnect", "Połącz ponownie");
+const closeLabel = t("Close view", "Zamknij widok");
+
+function BrowserBar({ origin, send, enabled }) {
+  const [address, edit] = useState("");
+  const placeholder = t("Enter web address", "Wpisz adres strony");
+  return <form className="media-bar row" onSubmit={event => {
+    event.preventDefault();
+    const url = address.trim();
+    if (enabled && url) {
+      send({ type: "navigate", url });
+      edit("");
+      event.currentTarget.elements.address.blur();
+    }
+  }}>
+    <Tool icon={ArrowLeft} label={t("Back", "Wstecz")} disabled={!enabled} action={() => send({ type: "history", delta: -1 })} />
+    <Tool icon={ArrowRight} label={t("Forward", "Dalej")} disabled={!enabled} action={() => send({ type: "history", delta: 1 })} />
+    <Tool icon={RotateCw} label={t("Reload", "Odśwież")} disabled={!enabled} action={() => send({ type: "reload" })} />
+    <input className="grow" name="address" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
+      aria-label={placeholder} placeholder={origin || placeholder} title={origin || placeholder}
+      value={address} readOnly={!enabled} onChange={event => edit(event.target.value)} onBlur={() => edit("")}
+      onKeyDown={event => { if (event.key === "Escape") event.currentTarget.blur(); }} />
+  </form>;
+}
+
+function DeviceBar({ tab, enabled, send, native }) {
+  const button = (name, Icon, text) => <Tool icon={Icon} label={text} disabled={!enabled}
+    action={() => send({ type: "button", button: name })} />;
+  return <div className="media-bar row">
+    <strong className="grow truncate" title={tab.title}>{native ? tab.title : tab.platform === "ios" ? "iOS" : "Android"} · {tab.hostId}</strong>
+    {tab.platform === "android" && button("back", ArrowLeft, t("Back", "Wstecz"))}
+    {button("home", House, t("Home screen", "Ekran główny"))}
+    {button("recents", PanelsTopLeft, t("Recent apps", "Ostatnie aplikacje"))}
+    {button("power", Power, t("Lock or wake", "Zablokuj lub wybudź"))}
+  </div>;
+}
+
+function BrowserPrompt({ dialog, send, locked, privateAvailable }) {
+  const auth = dialog.type === "auth";
+  const answer = (accept, values) => send({ type: "dialog", accept, authChallengeId: dialog.authChallengeId, ...values });
+  return <form className="media-dialog stack" role="dialog" aria-label={dialog.type} autoComplete="off" onSubmit={event => {
+    event.preventDefault();
+    if (auth && !locked) return;
+    answer(true, Object.fromEntries(new FormData(event.currentTarget)));
+    event.currentTarget.reset();
+  }}>
+    <p>{dialog.message}</p>
+    {auth && (locked ? <>
+      <input name="username" required aria-label={t("Username", "Nazwa użytkownika")} placeholder={t("Username", "Nazwa użytkownika")} />
+      <input name="password" type="password" aria-label={t("Password", "Hasło")} placeholder={t("Password", "Hasło")} /></> :
+      <small>{privateAvailable ? t("Choose Private sign-in above to enter your credentials.", "Aby podać dane, wybierz wyżej Prywatne logowanie.") :
+        t("Sign-in requires a newer host.", "Logowanie wymaga nowszej wersji hosta.")}</small>)}
+    {dialog.type === "prompt" && <input name="promptText" defaultValue={dialog.defaultValue} aria-label={dialog.message} />}
+    <div className="row end">
+      <button type="button" onClick={() => answer(false)}>{cancel}</button>
+      {(!auth || locked) && <button className="primary">{auth ? t("Sign in", "Zaloguj się") : "OK"}</button>}
+    </div>
+  </form>;
+}
+
+function SelectMenu({ menu, choose }) {
+  const [index, set] = useState(menu.selectedIndex);
+  return <form className="media-dialog stack" onSubmit={event => { event.preventDefault(); choose(index); }}>
+    <select aria-label={t("Choose an option", "Wybierz opcję")} size={Math.min(8, Math.max(menu.options.length, 2))}
+      value={index} onChange={event => set(Number(event.target.value))}>
+      {menu.options.map(({ label, disabled }, i) => <option key={i} value={i} disabled={disabled}>{label}</option>)}
+    </select>
+    <div className="row end">
+      <button type="button" onClick={() => choose(-1)}>{cancel}</button>
+      <button className="primary" disabled={index < 0}>OK</button>
+    </div>
+  </form>;
+}
+
+function KeyboardInput({ send, locked, device }) {
+  const label = t("Type text", "Wpisz tekst");
+  return <form className="media-bar row" autoComplete="off" onSubmit={event => {
+    event.preventDefault();
+    const field = event.currentTarget.elements.message;
+    if (field.value) send({ type: "text", text: field.value });
+    field.value = "";
+  }}>
+    <input className="grow" name="message" aria-label={label} placeholder={label} type={locked ? "password" : "text"}
+      spellCheck={false} autoComplete="off" maxLength={device ? 4000 : 10000} />
+    <button className="accent">{t("Insert", "Wstaw")}</button>
+  </form>;
+}
+
+function ownerLabel(control, device) {
+  if (!control) return connecting;
+  if ((device || control.interactive) && !control.canOperate) return device ?
+    t("Input unavailable", "Sterowanie niedostępne") : t("View only", "Tylko podgląd");
+  if (control.controller === "another-viewer") return t("Another viewer controls this tab", "Kartą steruje inna osoba");
+  if (control.controller === "agent") return t("Agent in control", "Steruje agent");
+  if (control.controller === "you") return device ? t("Input enabled", "Sterowanie włączone") :
+    control.private ? privateLogin : t("You have control", "Ty sterujesz");
+  return t("Watching", "Podgląd");
+}
+
+function Surface({ threadId, tab, close, retry, readOnly, native, separate, comment }) {
+  const device = tab.kind === "device" && tab.platform;
+  const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
+  const [control, setControl] = useState();
+  const [pending, setPending] = useState("");
+  const [painted, setPainted] = useState(false);
+  const [origin, setOrigin] = useState();
+  const [delayed, setDelayed] = useState(false);
+  const [error, setError] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [menu, setMenu] = useState();
+  const [keyboard, setKeyboard] = useState(false);
+  const [gesture, setGesture] = useState();
+  const [reply, setReply] = useState();
+  const mine = control?.controller === "you" && control.canOperate;
+  const locked = mine && control.private === true;
+  const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
+  const available = !!control && !error && !readOnly && granted && control.controller !== "another-viewer";
+  const enabled = available && !pending;
+  const act = enabled && mine;
+  const input = act && painted && !confirm && !menu && !control.dialog;
+  const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
+  const picking = gesture?.type === "element";
+  const canTake = enabled && !mine;
+  const clickToTake = canTake && !device && painted;
+  function send(data) {
+    if (shared && data.type === "key" && data.action === "down" && data.key.toLowerCase() === "c" &&
+        [2, 4].includes(data.modifiers & 7)) {
+      setGesture({ type: "clipboard", generation: control.generation, origin });
+    }
+    session.current.send(data);
+  }
+
+  useLayoutEffect(() => {
+    let hide;
+    const cursor = pointer.current;
+    session.current = stream(threadId, tab, canvas.current, {
+      viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
+      // Paint the address and canvas together, including redirects during sign-in.
+      origin: value => flushSync(() => setOrigin(value)),
+      error(message) { setPending(""); setError(message); },
+      control(next) {
+        setControl(next);
+        if (next.controller !== "you") {
+          setMenu(null);
+          setKeyboard(false);
+        }
+        setPending(before => {
+          if (before === "release") return next.controller === "you" ? before : "";
+          if (next.controller === "another-viewer" || (device || next.interactive) && !next.canOperate) return "";
+          if (next.controller !== "you" || before === "private" && !next.private) return before;
+          return "";
+        });
+      },
+      pointer({ x, y, phase }) {
+        const size = viewport.current;
+        if (!size) return;
+        cursor.style.left = 100 * x / size.width + "%";
+        cursor.style.top = 100 * y / size.height + "%";
+        cursor.classList.toggle("click", phase === "click");
+        cursor.hidden = false;
+        clearTimeout(hide);
+        hide = setTimeout(() => { cursor.hidden = true; }, 1200);
+      },
+    });
+    return () => { clearTimeout(hide); session.current.close(); };
+  }, []);
+
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      session.current.close();
+      setPending("");
+      setError(pending === "private" ? t("Private sign-in was not confirmed.", "Nie udało się potwierdzić prywatnego logowania.") :
+        t("Control change was not confirmed.", "Nie udało się potwierdzić zmiany sterowania."));
+    }, 12000);
+    return () => clearTimeout(timer);
+  }, [pending]);
+
+  useLayoutEffect(() => {
+    if (input && !picking) return bindInput(canvas.current, device, viewport, send);
+  }, [input, picking, shared, device, origin, control?.generation]);
+
+  // Replies belong to one explicit gesture on the displayed page. Never
+  // turn a stream message by itself into a draft or an OS clipboard write.
+  useLayoutEffect(() => {
+    if (reply) setReply(null);
+    if (!gesture) return;
+    const changed = t("The page or control changed. Try again.", "Strona lub sterowanie się zmieniły. Spróbuj ponownie.");
+    if (!shared || document.hidden || gesture.generation !== control.generation || gesture.origin !== origin) {
+      setGesture(null);
+      if (picking) flash(changed);
+      return;
+    }
+    if (reply?.type !== gesture.type || gesture.text || picking && gesture.x === undefined) return;
+    setGesture(null);
+    if (!picking) {
+      if (typeof reply.text === "string" && reply.text) setGesture({ ...gesture, text: reply.text });
+      return;
+    }
+    const { x, y, width, height, selector, errors } = reply;
+    if (!comment || reply.generation !== gesture.generation || reply.origin !== origin ||
+        x !== gesture.x || y !== gesture.y || width !== gesture.width || height !== gesture.height ||
+        viewport.current?.width !== width || viewport.current?.height !== height || !Number.isSafeInteger(errors) || errors < 0)
+      return flash(changed);
+    if (!selector || typeof selector !== "string" || /[\r\n]/.test(selector))
+      return flash(t("No element found. Try another point.", "Nie znaleziono elementu. Wskaż inne miejsce."));
+    comment("Preview " + tab.tabId + " · " + origin, selector + " · (" + x + ", " + y + ") · " +
+      width + "×" + height + " · " + t("Console errors ", "Błędy konsoli ") + errors);
+  }, [gesture, reply, shared, origin, control?.generation]);
+
+  useEffect(() => {
+    if (!gesture || picking && gesture.x === undefined) return;
+    const timer = setTimeout(() => {
+      setGesture(null);
+      if (!gesture.text) flash(picking ? t("No element response. Try again.", "Brak odpowiedzi. Wskaż element ponownie.") :
+        t("No text received. Select text first.", "Nie odebrano tekstu. Najpierw go zaznacz."));
+    }, gesture.text ? 15000 : 5000);
+    return () => clearTimeout(timer);
+  }, [gesture]);
+
+  function pick(event) {
+    if (!shared || gesture.x !== undefined) return;
+    if (!viewport.current) {
+      setGesture(null);
+      return flash(t("Waiting for the viewport. Try again.", "Czekam na wymiary strony. Spróbuj ponownie."));
+    }
+    const point = screenPoint(canvas.current, event, viewport.current);
+    const x = Math.floor(point.x), y = Math.floor(point.y);
+    const { width, height } = viewport.current;
+    setGesture({ ...gesture, x, y, width, height });
+    send({ type: "describeElement", x, y });
+  }
+
+  useLayoutEffect(() => {
+    if (!act || device) return;
+    let timer;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      clearTimeout(timer);
+      if (width >= 100 && height >= 100) timer = setTimeout(() =>
+        send({ type: "resize", width: Math.round(width), height: Math.round(height) }), 90);
+    });
+    observer.observe(stage.current);
+    return () => { clearTimeout(timer); observer.disconnect(); };
+  }, [act, device]);
+
+  function take(privateMode) {
+    setPending(privateMode ? "private" : "take");
+    send({ type: "takeControl", private: privateMode });
+  }
+  function release() {
+    setConfirm("");
+    setPending("release");
+    send({ type: "releaseControl" });
+  }
+  const sessionLabel = device ? t("End device session", "Zakończ sesję urządzenia") :
+    t("Close browser tab", "Zamknij kartę przeglądarki");
+  const releaseLabel = device ? t("Disable input", "Wyłącz sterowanie") :
+    locked ? t("Share again", "Udostępnij ponownie") : t("Release control", "Oddaj sterowanie");
+  const action = mine ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take control", "Przejmij sterowanie");
+  const hint = t("Click to take control. Click again to interact.", "Kliknij, żeby przejąć sterowanie. Kliknij ponownie, żeby użyć strony.");
+  const privateAvailable = typeof control?.private === "boolean";
+  const screenLabel = device ? t("Device screen", "Ekran urządzenia") : t("Browser page", "Strona przeglądarki");
+  const keyboardLabel = t("Text input", "Wprowadzanie tekstu");
+  const watching = ownerLabel(control, device);
+  // The catalog intentionally freezes during private sign-in. Only the
+  // origin attached to the displayed frame belongs in the privacy strip.
+  const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
+  const reconnect = error || delayed && !painted;
+  const awaiting = !device && canTake && (control.controller === "unclaimed" || delayed) ?
+    t("If this tab is private, take control to see it.", "Jeśli karta jest prywatna, przejmij sterowanie, żeby ją zobaczyć.") :
+    control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
+  const place = separate ? t("Return to thread", "Przenieś do wątku") :
+    t("Keep as separate tab", "Zachowaj jako osobną kartę");
+  return <>
+    {device ? <DeviceBar tab={tab} enabled={act} send={send} native={native} /> :
+      <BrowserBar key={String(locked)} origin={address} send={send} enabled={act} />}
+    <div className="media-bar row wrap">
+      <small className={"grow" + (locked ? " accent" : "")} role="status">{pending ? connecting : error ? "" : watching}</small>
+      {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
+        request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
+      {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
+        title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
+          t("Private sign-in requires a newer host", "Prywatne logowanie wymaga nowszej wersji hosta")}
+        onClick={() => take(true)}><LockKeyhole />{privateLogin}</button>}
+      {device && control && !control.canOperate ? <button className="accent" onClick={retry}>{retryLabel}</button> :
+        !readOnly && <button className={mine ? "secondary" : "accent"} disabled={!enabled}
+        onClick={() => !mine ? take(false) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>}
+    </div>
+    {locked && !error && <small className="media-privacy"><LockKeyhole /><span>
+      <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>
+      {t("Hidden from agents and other viewers until you share again.",
+        "Karta pozostanie ukryta przed agentami i innymi osobami, dopóki jej ponownie nie udostępnisz.")}
+    </span></small>}
+    {keyboard && input && <KeyboardInput key={String(locked)} send={send} locked={locked} device={device} />}
+    <div ref={stage} className="media-stage">
+      {/* Keep keyboard focus while the interactive socket paints its first frame. */}
+      <div className={"media-display" + (!painted ? " waiting" : "")} hidden={!!error}>
+        <canvas ref={canvas} aria-label={screenLabel} tabIndex={input || clickToTake ? 0 : -1}
+          className={picking ? "pick" : input ? "active" : clickToTake ? "take" : ""} title={clickToTake ? hint : undefined}
+          onClick={event => {
+            if (picking && event.isTrusted && !event.button) return pick(event);
+            if (clickToTake && event.isTrusted && !event.button) {
+              event.currentTarget.focus({ preventScroll: true });
+              take(false);
+            }
+          }}
+          onKeyDown={event => {
+            if (picking && event.key === "Escape") setGesture(null);
+            if (clickToTake && event.isTrusted && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat &&
+                (event.key.length === 1 || event.key === "Enter")) {
+              event.preventDefault();
+              take(false);
+            }
+          }} />
+        <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
+      </div>
+      {(error || !painted) && <div className="preview-message" role="status">
+        <p>{error || awaiting}</p>
+        {reconnect && <button className="secondary" onClick={retry}>{retryLabel}</button>}
+      </div>}
+      {act && !confirm && control.dialog && <BrowserPrompt key={control.dialog.authChallengeId || control.dialog.message}
+        dialog={control.dialog} locked={locked} send={send} privateAvailable={privateAvailable} />}
+      {act && !confirm && !control.dialog && menu && <SelectMenu key={menu.id} menu={menu} choose={index => {
+        setMenu(null);
+        send({ type: "selectMenu", id: menu.id, index });
+      }} />}
+      {confirm && <div className="media-dialog stack" role="alertdialog">
+        <p>{confirm === "release" ? t("Let agents and other viewers see this page again, including anything still on screen?",
+          "Pozwolić agentom i innym osobom znów widzieć tę stronę wraz z tym, co jest na ekranie?") : device ?
+          t("End the device session for this thread? The device will stay on.", "Zakończyć sesję w tym wątku? Urządzenie pozostanie włączone.") :
+          t("Close this tab for everyone in the thread?", "Zamknąć tę kartę dla wszystkich w wątku?")}</p>
+        <div className="row wrap end">
+          <button onClick={() => setConfirm("")}>{cancel}</button>
+          {confirm === "release" ? <button className="primary" disabled={!act} onClick={release}>{releaseLabel}</button> :
+            <button className="danger" onClick={event => run(event.currentTarget, async () => {
+              await request("threadSessionClose", { threadId, tab });
+              await close();
+            })}>{sessionLabel}</button>}
+        </div>
+      </div>}
+    </div>
+    {gesture && shared ? <div className="media-bar row">
+      {gesture.text ? <button className="accent grow" onClick={event => run(event.currentTarget, async () => {
+        await navigator.clipboard.writeText(gesture.text);
+        setGesture(null);
+        flash(t("Copied", "Skopiowano"));
+      })}><Copy />{t("Copy to clipboard", "Kopiuj do schowka")}</button> :
+        <small className="grow" role="status">{picking ? gesture.x === undefined ?
+          t("Click the element to quote", "Kliknij element do zacytowania") : t("Finding element…", "Szukam elementu…") :
+          t("Reading selection…", "Odczytuję zaznaczenie…")}</small>}
+      <button onClick={() => setGesture(null)}>{cancel}</button>
+    </div> : <div className="media-bar row">
+      {shared && comment && origin && <Tool icon={Crosshair} label={t("Point out a change", "Wskaż zmianę")}
+        action={() => setGesture({ type: "element", generation: control.generation, origin })} />}
+      {shared && <Tool icon={Copy} label={t("Copy selected text", "Kopiuj zaznaczony tekst")} action={() => {
+        const key = { type: "key", key: "c", code: "KeyC", modifiers: 2, keyCode: 67 };
+        send({ ...key, action: "down" });
+        send({ ...key, action: "up" });
+      }} />}
+      {device !== "ios" && input && <Tool icon={Keyboard} label={keyboardLabel} aria-pressed={keyboard}
+        action={() => setKeyboard(!keyboard)} />}
+      <span className="grow" />
+      {!readOnly && <button className="danger" disabled={!device && !granted} onClick={() => setConfirm("end")}>{sessionLabel}</button>}
+      {native && <Tool icon={X} label={closeLabel} action={close} />}
+    </div>}
+  </>;
+}
+
+export function ThreadMedia({ tab, state, close, comment }) {
+  const [visible, show] = useState(!document.hidden);
+  const [attempt, retry] = useState(0);
+  useLayoutEffect(() => {
+    const visibility = () => show(!document.hidden);
+    document.addEventListener("visibilitychange", visibility);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, []);
+  const current = state.threadTabs?.find(row => row.kind === tab.kind &&
+    (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
+  return <section className="thread-media" aria-label={tab.title}>
+    {visible && (!current || state.offline ? <div className="preview-message" role="status">
+      <p>{state.offline ? "Offline" : t("Session unavailable.", "Sesja niedostępna.")}</p>
+      <button className="secondary" onClick={close}>{closeLabel}</button>
+    </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
+      current.openedAt, current.sessionThreadId, attempt])}
+      threadId={state.threadId} tab={current} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
+      close={close} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
+  </section>;
+}

@@ -2,6 +2,7 @@
 import { subscribe } from "./bridge.js";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
+import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
 import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
 import { spacesView } from "./spaces.js";
 import { button, el, report, request, reset, t } from "./ui.js";
@@ -10,7 +11,7 @@ let main = document.querySelector("main");
 let view;
 let previous;
 let cleared = false;
-let pendingState, pendingDraft;
+let pendingState, pendingDraft, pendingComment;
 
 document.addEventListener("keydown", event => {
   if (!event.defaultPrevented && previous?.mode === "tet" && previous.platform !== "web" && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
@@ -29,7 +30,10 @@ function replace() {
 }
 
 function render(state) {
-  if (previous && state.accessRevision !== previous.accessRevision) clearAnswers();
+  if (previous && state.accessRevision !== previous.accessRevision) {
+    clearAnswers();
+    clearFileTabs();
+  }
   if (previous && document.querySelector("dialog.guidance") && (state.offline ||
       state.accessRevision !== previous.accessRevision ||
       JSON.stringify(previous.guidanceAccess) !== JSON.stringify(state.guidanceAccess) ||
@@ -46,7 +50,9 @@ function render(state) {
     view = state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
-  document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ? t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
+  document.title = state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
+    state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ?
+      t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
   view.update(state);
   if (changed && !state.focusId) view.focus?.();
   previous = state;
@@ -55,7 +61,7 @@ function render(state) {
 subscribe(event => {
   if (event.type === "open") {
     cleared = false;
-    pendingState = pendingDraft = null;
+    pendingState = pendingDraft = pendingComment = null;
     previous = null;
     return render(event.state);
   }
@@ -63,7 +69,8 @@ subscribe(event => {
   if (event.type === "clear") {
     cleared = true;
     clearAnswers();
-    pendingState = pendingDraft = null;
+    clearFileTabs();
+    pendingState = pendingDraft = pendingComment = null;
     replace();
     clearTimelinePositions();
     document.title = "Nostreka";
@@ -72,7 +79,9 @@ subscribe(event => {
     // The first push can race ready(), which also supplies the persisted draft.
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
+    if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") render(event.state);
+  else if (event.type === "threadTabComment" && previous?.nativeTabs === true && !previous.threadTab) view.comment?.(event);
   else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
     render({ ...previous, draftHosts: event.hosts });
   else if (event.type === "guidanceAccess" && previous?.mode === "tet" &&
@@ -91,7 +100,8 @@ async function ready() {
     const state = await request("ready");
     if (cleared) return;
     render({ ...(pendingState || state), draft: pendingDraft || state.draft });
-    pendingState = pendingDraft = null;
+    if (pendingComment && previous.nativeTabs === true && !previous.threadTab) view.comment?.(pendingComment);
+    pendingState = pendingDraft = pendingComment = null;
   } catch (error) {
     if (cleared || view) return;
     main.replaceChildren(el("section", "empty", el("p", "", "Couldn’t open this view."), button("Retry", ready, "secondary")));

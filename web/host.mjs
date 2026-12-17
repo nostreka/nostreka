@@ -381,6 +381,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
+      case "threadMediaOpen": case "threadMediaRead": case "threadMediaSend": case "threadMediaClose":
+      case "threadDeviceOpen": case "threadSessionClose":
+        return call(method, params);
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");
         return call(method, params);

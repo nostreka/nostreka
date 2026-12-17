@@ -26,7 +26,8 @@ export async function diagnose({ item, actor, request, deadline, live }) {
   };
   check();
   if ((!item.control && operation !== "waitFor") ||
-      (operation === "evaluate" && !item.group) || !supportsDiagnostic(operation)) fail(unsupported);
+      (item.personal && (operation === "evaluate" || input.selector !== undefined)) ||
+      !supportsDiagnostic(operation)) fail(unsupported);
   if (operation === "setColorScheme") {
     const { colorScheme } = input;
     if (!["light", "dark", "system"].includes(colorScheme)) fail(unsupported);
@@ -99,7 +100,9 @@ function waitFor(document, refs, input, grant, deadline) {
     function check() {
       if (Date.now() >= deadline) return finish({ error: timeout });
       try {
-        if ((urlIncludes === undefined || document.documentURI.includes(urlIncludes)) &&
+        // A wait must not become an oracle for a personal tab's query or fragment.
+        const url = grant.isolated ? document.documentURI : document.location.origin + document.location.pathname;
+        if ((urlIncludes === undefined || url.includes(urlIncludes)) &&
             (text === undefined || document.body?.innerText.includes(text)) &&
             ((locator === undefined && selector === undefined) || target(document, refs, input)))
           return finish({ value: {} });
@@ -155,6 +158,9 @@ async function evaluate(win, input, grant, deadline) {
 
 export async function pageDiagnostic(actor, grant, refs, visible, name, { input, deadline }) {
   if (!(deadline > Date.now())) return { error: timeout };
+  // Personal tabs expose only locators from the visible snapshot. Raw selectors
+  // can probe hidden inputs and arbitrary attributes one character at a time.
+  if (!grant.isolated && input.selector !== undefined) return { error: unsupported };
   try {
     if (name === "waitFor") return await waitFor(actor.document, refs, input, grant, deadline);
     if (!grant.control) return null;

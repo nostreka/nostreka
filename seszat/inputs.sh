@@ -8,7 +8,7 @@ if [[ ${1-} == --client ]]; then
   "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,inputs.sh,stage.py,T3-LICENSE,werift-LICENSE,client/package{,-lock}.json} \
     LICENSE TRADEMARK.md host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs \
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
-    overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,routes,transport,control,channel}.mjs
+    overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs
   exit 0
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json}

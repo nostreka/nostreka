@@ -80,6 +80,8 @@
 .document-reader { line-height: 1.65; scroll-padding-block: 18px; }
 .document-reader > .column { max-width: 72ch; padding-block: 24px 48px; }
 .document-reader > .column > pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono); }
+.tab-content .document-reader > .column:has(> pre) { width: calc(100% - 24px); max-width: none; padding-block: 12px; }
+.tab-content .document-reader > .column > pre { max-height: none; }
 .missing-file {
   padding: 6px 6px 6px 12px; margin-top: 10px; gap: 4px; background: var(--fog);
   border-radius: 10px; color: var(--ink); font-size: 13px; text-align: start;

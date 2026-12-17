@@ -130,7 +130,7 @@ Use the following fields in a private assignment file. Keep separate sessions fo
 }
 ```
 
-Each host needs a session with exactly `orchestration:read` and `orchestration:operate`. On a shared host, issue it for the admitted person and place its `token` and `expiresAt` in the private configuration. Keep session output in an owner-only file. Set `person.subject` to the roster subject without the prefix. For a personal host, omit `--subject` and `person`.
+Each host needs a session with `orchestration:read` and `orchestration:operate`. To allow control of server browser previews, add `--scope preview:operate` only for the environment owner. Leave other people's sessions at the two conversation scopes. On a shared host, issue it for the admitted person and place its `token` and `expiresAt` in the private configuration. Keep session output in an owner-only file. Set `person.subject` to the roster subject without the prefix. For a personal host, omit `--subject` and `person`.
 
 ```sh
 umask 077

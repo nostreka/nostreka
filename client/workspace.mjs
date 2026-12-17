@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
-import { findFile, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { allowedModes, childRequests, inspect, modelLabel } from "./inspection.mjs";
@@ -296,14 +296,24 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       return { instanceId: p.instanceId, name, unavailable: !supportedProvider(p) };
     });
   }
+  function canFork(v, host) {
+    const thread = direct(v) && v.stream?.projection()?.thread;
+    return !!(thread && v.ref?.threadId === thread.id && v.stream.threadId === thread.id &&
+      host?.ready && granted(host) && host.threads.has(thread.id) && !host.threads.get(thread.id).nested &&
+      (thread.ownerSubject == null || thread.ownerSubject === host.person?.subject) &&
+      !v.contactOnly && !thread.applicationAgent && !thread.workflowRun && (!thread.linkOrigin || thread.linkOrigin.adopted) && !v.live.modelLocked &&
+      !v.live.archived && !v.live.error && !readOnly(v) && (!needsHome(v) || (catalog && !homeOffline)));
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
+    const inspectable = direct(v) && !!v.stream && !live.modelLocked;
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
-      ...live, ...v.panel, inspectable: direct(v) && !!v.stream && !live.modelLocked,
+      ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: canFork(v, host),
       readRevision: threadRead(v)?.revision,
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -602,6 +612,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         continue;
       }
       if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
+      if (v.fork && (!host.ready || host.threads.has(v.fork.threadId))) v.fork.resolve();
       if (v.mode === "thread" && host.pools === undefined) loadLimits(host);
       if (!host.ready) {
         v.stream?.stop();
@@ -724,14 +735,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal) {
+  async function reserveThread(v, spaceId, signal, { fork = false } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
     const reserve = spaceId !== "personal" || (home && !homeOffline && localOwner(host, true) &&
       host.config.environment.capabilities.scopedGuidance);
-    const ref = v.ref ?? (reserve ? await library("reserve", spaceId, { environmentId }, signal) :
+    const ref = !fork && v.ref ? v.ref : (reserve ? await library("reserve", spaceId, { environmentId }, signal) :
       liveRef(environmentId));
-    return { ref, create: !v.ref };
+    return { ref, create: fork || !v.ref };
   }
 
   // A web view owns a single prepared operation. Only this view can consume it.
@@ -1177,6 +1188,36 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         return choice;
       }
       case "prepareSend": return prepareSend(v, params);
+      case "forkThread": {
+        const host = online(hosts, v.environmentId);
+        const generation = host.generation;
+        const { runId, messageId } = params;
+        const valid = () => active(v) && canFork(v, host) && currentSpace(v) === space &&
+          host === hosts.get(v.environmentId) && host.generation === generation &&
+          typeof messageId === "string" && forkableRuns(v.stream.projection()).get(runId) === messageId;
+        if (v.fork || !valid()) fail(409, "This reply is unavailable.");
+        const fork = v.fork = Promise.withResolvers();
+        try {
+          const { ref } = await reserveThread(v, space, signal, { fork: true });
+          if (!valid()) fail(409, "This reply is unavailable.");
+          fork.threadId = ref.threadId;
+          await thread().fork(v.ref.threadId, { targetThreadId: ref.threadId, sourcePoint: { type: "run", runId } });
+          ensure(v);
+          // Both navigation surfaces resolve the new thread through the shell.
+          if (!host.threads.has(ref.threadId)) {
+            const stop = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+            stop.addEventListener("abort", fork.resolve, { once: true });
+            await fork.promise;
+          }
+          ensure(v);
+          if (host !== hosts.get(v.environmentId) || !host.ready || !granted(host) || host.generation !== generation ||
+              !host.threads.has(ref.threadId) || currentSpace(v) !== space)
+            fail(409, "The fork was created. Reopen it from the thread list.");
+          if (space !== "personal") placement.set(threadKey(ref), space);
+          scheduleRefresh();
+          return { ref, spaceId: space };
+        } finally { v.fork = null; }
+      }
       case "sendOutcome": return sendOutcome(v, params);
       case "send": case "askMemory": return deliver(v, params, method === "askMemory", transfer?.signal, prepared);
       case "focusMessage": {

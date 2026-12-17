@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/MessagesTimeline.tsx.
+// See seszat/T3-LICENSE.
+
+import { createContext, use } from "react";
+import { WorkingTimelineRow, TurnFoldTimelineRow } from "./TimelineWorkGroupRows.jsx";
+import { ActiveWork, WorkLog } from "../view/work.jsx";
+import { Message } from "../view/messages.jsx";
+
+const TimelineRowCtx = createContext(null);
+
+export function keyExtractor(row) {
+  const ref = row.ref;
+  return ref ? JSON.stringify([ref.source, ref.environmentId, ref.threadId, row.id]) : row.id;
+}
+
+function TimelineRowContent({ row }) {
+  const { open, toggle, team, plan, flags, links, signature, focusId } = use(TimelineRowCtx);
+  if (row.kind === "working") return <WorkingTimelineRow row={row} />;
+  if (row.kind === "work-live") return <ActiveWork row={row} plan={plan} toggle={toggle} />;
+  if (row.divider) return <TurnFoldTimelineRow row={row.divider} expanded={open.has(row.id)} toggle={toggle} />;
+  if (row.entries && !row.ref) return <WorkLog group={row} team={team} offline={flags.offline} open={open} toggle={toggle} />;
+  return <Message message={row} flags={flags} links={links} signature={signature} focus={focusId === row.id} />;
+}
+
+export function MessagesTimeline({ rows, ...sharedState }) {
+  return <TimelineRowCtx value={sharedState}>
+    <div className="messages chat-content-lane" data-timeline-root="">
+      {rows.map(item => <TimelineRowContent key={keyExtractor(item)} row={item} />)}
+    </div>
+  </TimelineRowCtx>;
+}

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { transcript } from "../build/seszat/client/transcript.mjs";
 import { foldWork, withWorkLog } from "../client/view/details.js";
+import { buildTimelineRows } from "../client/t3/timelineRows.js";
 import { linkedFile } from "../client/view/file-links.js";
 
 // A later attachment or a namesake on another host must never replace a linked revision.
@@ -51,31 +52,43 @@ test("one work fold keeps its state from the first tool through completion", () 
   const thread = { id: "local", modelSelection: { model: "test" } };
   const at = "2026-01-01T00:00:00Z";
   const run = { id: "run", threadId: thread.id, status: "running", startedAt: at };
-  const items = [{ type: "command_execution", input: "cat file", status: "running" }];
+  const items = [{ type: "command_execution", input: "python3 file", status: "running" }];
   const rows = (open = new Set()) => {
-    const visibleTurnItems = items.map((item, i) => ({ sourceThreadId: thread.id, sourceItemId: String(i),
-      item: { runId: run.id, updatedAt: at, status: "completed", ...item } }));
-    const { messages, workLog } = transcript({ thread, runs: [run], visibleTurnItems,
+    const visibleTurnItems = items.map((item, i) => ({ sourceThreadId: thread.id, sourceItemId: String(i), visibility: "local",
+      item: { threadId: thread.id, runId: run.id, updatedAt: at, status: "completed", ...item } }));
+    const { messages, workLog, activeTurn } = transcript({ thread, runs: [run], visibleTurnItems,
       turnItems: items, runtimeRequests: [], messages: [] }, "host");
-    return foldWork(withWorkLog(messages, workLog), open);
+    const all = withWorkLog(messages, workLog);
+    const result = foldWork(all, open);
+    return activeTurn ? buildTimelineRows(result, all, open, activeTurn) : result;
   };
-  const [first] = rows();
-  assert.equal(first.divider.steps, 1);
+  const [clock, first] = rows();
+  assert.equal(clock.createdAt, at);
+  assert.equal(first.steps, 1);
+  assert.equal(first.entry.label, "python3");
   const open = new Set([first.id]);
-  const tool = rows(open)[1].entries[0];
-  open.add(tool.id + ":stage");
+  const tool = rows(open)[2].entries[0];
+  open.add(tool.id);
   items[0].status = "completed";
+  items.push({ type: "todo_list" }, { type: "reasoning", text: "Checking files" },
+    { type: "dynamic_tool", toolName: "check" });
+  assert.deepEqual(rows().map(row => row.kind), ["working", "work-live"]);
+  assert.equal(rows()[1].summary.label, "Checking files");
+  assert.equal(rows(open)[1].expanded, true);
+  items[2].text = "password";
+  assert.equal(rows()[1].summary, undefined);
   items.push({ type: "assistant_message", messageId: "progress", phase: "commentary", text: "Checking" },
-    { type: "compaction" }, { type: "dynamic_tool", toolName: "check" },
+    { type: "compaction" },
     { type: "command_execution", input: "cat missing", exitCode: 1 });
-  const [summary, progress, failure] = rows();
-  assert.equal(summary.divider.steps, 3);
+  const [, summary, progress, failure] = rows();
+  assert.equal(summary.divider.steps, 4);
   assert.equal(progress.text, "Checking");
   assert.equal(failure.entries[0].exitCode, 1);
   items.push({ type: "assistant_message", messageId: "answer", phase: "final_answer", text: "Done" });
   run.status = "completed";
   run.completedAt = "2026-01-01T00:00:03Z";
   assert.equal(rows(open)[1].entries[0].id, tool.id);
+  assert.equal(rows(open).at(-1).forkRunId, run.id);
   open.delete(first.id);
   assert.deepEqual(rows(open).map(row => row.divider?.seconds ?? row.entries?.[0].exitCode ?? row.text), [3, 1, "Done"]);
 });

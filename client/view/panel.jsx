@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, Circle, CircleAlert,
-  CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, ListChecks, LockKeyhole, Maximize, MessageCircleQuestion,
+  CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, LockKeyhole, Maximize, MessageCircleQuestion,
   MessageSquare, Minimize, Monitor, Network, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { Markdown } from "./markdown.jsx";
 import { Requests } from "./requests.jsx";
-import { Counts, Diff, Output } from "./work.jsx";
+import { Counts, Diff, Output, Plan } from "./work.jsx";
 import { request, t } from "./ui.js";
 
 const team = t("Subagents", "Subagenci");
@@ -96,17 +96,7 @@ function Agent({ agent, child, state, now, error }) {
   </>;
 }
 
-function Plan({ steps }) {
-  if (!steps?.length) return null;
-  const current = steps.find(step => step.status === "running");
-  return <details className="plan"><summary><ListChecks />Plan
-    <small className="count">{steps.filter(step => step.status === "completed").length}/{steps.length}</small>
-    <small className="grow truncate">{current?.text}</small><ChevronDown /></summary>
-    {steps.map(step => <div className="row" key={step.id}>
-      {step.status === "completed" ? <CircleCheck className="done" /> :
-        step.status === "running" ? <CircleDashed className="accent" /> : <Circle />}{step.text}</div>)}
-  </details>;
-}
+
 
 function totals(entries) {
   function count(key) {
@@ -358,39 +348,36 @@ function Locations({ state, openFile }) {
   </>;
 }
 
-export function ProResults({ state, links, compact }) {
+export function ProResults({ state, links, details }) {
   const id = useId();
   const sheet = useRef(null);
+  const trigger = useRef(null);
   const [open, setOpen] = useState(false);
   if (!state.inspectable || state.readOnly || (!state.readRevision && !state.offline)) return null;
-  const title = t("Open a file on ", "Otwórz plik na ") + state.host;
-  const body = open && <Locations key={state.readRevision} state={state} openFile={position => {
-    if (compact) sheet.current.hidePopover();
-    links.openCurrent(position);
-  }} />;
-  if (compact) return <>
-    <button type="button" className="tool" aria-label={title} title={title} popoverTarget={id}><Folder /></button>
+  const title = (details ? t("Files and changes on ", "Pliki i zmiany na ") :
+    t("Open a file on ", "Otwórz plik na ")) + state.host;
+  const git = t("Git changes", "Zmiany Git");
+  function close() {
+    sheet.current.hidePopover();
+    trigger.current.focus({ preventScroll: true });
+  }
+  return <>
+    <button ref={trigger} type="button" className="tool" aria-label={title} title={title} popoverTarget={id}><Folder /></button>
+    {details && <Tool className="open-git" icon={FileDiff} label={git} disabled={state.offline}
+      action={() => links.openChanges()} />}
     <section className="file-popover" popover="auto" id={id} ref={sheet} aria-label={locations}
       onToggle={event => setOpen(event.newState === "open")}>
       <div className="row"><Folder /><strong className="grow">{locations}</strong>
-        <Tool icon={X} label={t("Close", "Zamknij")} action={() => sheet.current.hidePopover()} /></div>
-      {body}
+        <Tool icon={X} label={t("Close", "Zamknij")} action={close} /></div>
+      {open && <Locations key={state.readRevision} state={state} openFile={position => {
+        close();
+        links.openCurrent(position);
+      }} />}
+      {details && <button className="result-row" disabled={state.offline} onClick={() => { close(); links.openChanges(); }}>
+        <FileDiff /><span className="grow">{git}</span><ChevronRight />
+      </button>}
     </section>
   </>;
-  return <div className="pro-results column">
-    <div className="file-locations">
-      <button className="row" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Folder /><strong className="grow">{locations}</strong>
-        <small className="truncate">{state.host}{state.offline && " · offline"}</small>{open ? <ChevronUp /> : <ChevronDown />}
-      </button>
-      {body}
-    </div>
-    <button className="result-row" disabled={state.offline} onClick={() => links.openChanges()}>
-      <FileDiff /><span className="grow">{t("Git changes", "Zmiany Git")}
-        <small>{state.offline ? state.host + " · offline" :
-          t("Working tree · Compare commits", "Drzewo robocze · porównaj commity")}</small></span><ChevronRight />
-    </button>
-  </div>;
 }
 
 function Environment({ state, data, openFile }) {

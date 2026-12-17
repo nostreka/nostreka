@@ -2,6 +2,7 @@
 import { subscribe } from "./bridge.js";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
+import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
 import { spacesView } from "./spaces.js";
 import { button, el, report, request, reset, t } from "./ui.js";
 
@@ -64,6 +65,7 @@ subscribe(event => {
     clearAnswers();
     pendingState = pendingDraft = null;
     replace();
+    clearTimelinePositions();
     document.title = "Nostreka";
     main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
   } else if (!view) {

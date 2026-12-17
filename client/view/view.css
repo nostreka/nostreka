@@ -10,6 +10,7 @@
 @import "./work.css";
 @import "./panel.css";
 @import "./replies.css";
+@import "./messages.css";
 
 :root {
   color-scheme: light dark;
@@ -128,8 +129,6 @@ main { display: flex; flex-direction: column; height: 100dvh; }
 .older { align-self: center; color: var(--blue); }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 article { scroll-margin-block: 24px; }
-article.user { align-self: end; width: fit-content; max-width: 80%; }
-.user .body { padding: 12px; border-radius: 19px 19px 5px 19px; color: #fff; background: var(--accent); }
 .system { color: var(--muted); font-size: 14px; }
 .target { outline: 2px solid var(--blue); outline-offset: 5px; border-radius: 10px; }
 .body { display: grid; gap: 10px; }

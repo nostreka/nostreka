@@ -1,31 +1,73 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useLayoutEffect, useState } from "react";
-import { Reply } from "lucide-react";
+// AssistantSelectionToolbar from T3 Code v0.1.16 (MIT, see seszat/T3-LICENSE).
+import { useLayoutEffect, useRef, useState } from "react";
+import { QuoteIcon, Reply } from "lucide-react";
+import { isSelectionRectVisible, observeSelectionActions, resolveSelectionToolbarPosition } from "../t3/MessageSelection";
 import { run, t } from "./ui.js";
 
 export function ReplySelection({ scroll, composer }) {
-  const [reply, setReply] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const toolbarRef = useRef(null);
   useLayoutEffect(() => {
-    function selected() {
-      const selection = document.getSelection();
-      const node = selection?.anchorNode;
-      const body = node && !selection.isCollapsed && selection.rangeCount === 1 &&
-        (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest("article[data-reply] .body > .markdown");
-      if (!body || !scroll.current.contains(body) || !body.contains(selection.focusNode)) {
-        setReply(null);
-        return;
-      }
-      const text = selection.toString().trim();
-      setReply(text ? { messageId: body.closest("article").dataset.message, text } : null);
-    }
-    document.addEventListener("selectionchange", selected);
-    return () => document.removeEventListener("selectionchange", selected);
+    const toolbar = toolbarRef.current;
+    if (!toolbar?.offsetParent || !selection) return;
+    const position = resolveSelectionToolbarPosition({
+      ...selection.placement,
+      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    });
+    const origin = toolbar.offsetParent.getBoundingClientRect();
+    toolbar.style.left = `${position.x - origin.left}px`;
+    toolbar.style.top = `${position.y - origin.top}px`;
+  }, [selection]);
+
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    const clear = () => setSelection(null);
+    const update = () => {
+      const native = document.getSelection();
+      if (!native || native.isCollapsed || native.rangeCount !== 1) return clear();
+      const range = native.getRangeAt(0);
+      const node = range.commonAncestorContainer;
+      const source = (node instanceof Element ? node : node.parentElement)?.closest(
+        "article[data-reply] .body > .markdown, article[data-reply] [data-user-message-body] .markdown",
+      );
+      if (!source || !viewport.contains(source)) return clear();
+      const rect = range.getBoundingClientRect();
+      const bounds = viewport.getBoundingClientRect();
+      const text = native.toString().trim();
+      if (!text || !isSelectionRectVisible(rect, [bounds])) return clear();
+      setSelection({
+        reply: { messageId: source.closest("article").dataset.message, text },
+        placement: { bounds, selection: rect, anchorLeft: source.getBoundingClientRect().left },
+      });
+    };
+    const actions = observeSelectionActions({
+      element: viewport, getActionElement: () => toolbarRef.current,
+      restoreAfterScroll: true, immediateMultiClick: true, onSelection: update, onDismiss: clear,
+    });
+    const focusActions = event => {
+      const toolbar = toolbarRef.current;
+      if (!toolbar || toolbar.contains(event.target) || event.key !== "Tab" || event.shiftKey ||
+        event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toolbar.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", focusActions, true);
+    document.addEventListener("selectionchange", actions.selectionChanged);
+    return () => {
+      document.removeEventListener("keydown", focusActions, true);
+      document.removeEventListener("selectionchange", actions.selectionChanged);
+      actions.dispose();
+    };
   }, [scroll]);
-  return reply && <button className="reply-selection" onPointerDown={event => event.preventDefault()}
-    onClick={() => {
+  return selection && <button type="button" ref={toolbarRef} className="reply-selection"
+    onPointerDown={event => event.preventDefault()} onClick={() => {
       document.getSelection()?.removeAllRanges();
-      composer.current?.reply(reply);
-    }}><Reply />{t("Reply with quote", "Odpowiedz z cytatem")}</button>;
+      setSelection(null);
+      composer.current?.reply(selection.reply);
+    }}><QuoteIcon aria-hidden="true" />{t("Reply with quote", "Odpowiedz z cytatem")}</button>;
 }
 
 export function ReplyQuote({ reply, jump }) {

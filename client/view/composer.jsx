@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, ChevronLeft, ChevronRight, CornerUpRight, FileText, ListPlus, MapPin, NotebookText, Plus, Trash2, X } from "lucide-react";
-import { EditorContent, useEditor } from "@tiptap/react";
-import { Extension } from "@tiptap/core";
-import Document from "@tiptap/extension-document";
-import Paragraph from "@tiptap/extension-paragraph";
-import Text from "@tiptap/extension-text";
-import { Placeholder, UndoRedo } from "@tiptap/extensions";
-import { Fragment, Slice } from "@tiptap/pm/model";
-import { COMPOSER_UNDO_GROUP_DELAY, groupUndoByChangeKind } from "../t3/undoGrouping";
-import { isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition } from "../t3/textPaste";
-import { splitTransferredFiles } from "../t3/workspaceFileDrop";
+import { AppWindow, ChevronLeft, ChevronRight, FileText, MapPin, NotebookText, Trash2, X } from "lucide-react";
+import { ComposerFrame } from "../t3/ComposerFrame.jsx";
+import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, report, request, run, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
@@ -18,139 +10,6 @@ import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
 import { ReplyQuote } from "./replies.jsx";
-
-// T3 Code's ComposerPromptEditorTiptap dispatch middleware (MIT, see seszat/T3-LICENSE).
-const grouping = Extension.create({
-  name: "composer-undo-grouping",
-  addStorage() { return { previous: null }; },
-  dispatchTransaction({ transaction, next }) {
-    this.storage.previous = groupUndoByChangeKind(transaction, this.storage.previous);
-    next(transaction);
-  },
-});
-
-function content(text) {
-  return { type: "doc", content: text.split(/\r\n?|\n/).map(line => ({
-    type: "paragraph", content: line ? [{ type: "text", text: line }] : [],
-  })) };
-}
-
-function value(editor) {
-  const lines = [];
-  editor.state.doc.forEach(node => lines.push(node.textContent));
-  return lines.join("\n");
-}
-
-function Prompt({ ref, text, cursor, placeholder, readOnly, submit, edit, add, files, offline, suggestion }) {
-  const [dismissed, setDismissed] = useState(null);
-  const offered = suggestion && suggestion.runId !== dismissed ? suggestion : null;
-  const pasteAsText = useRef(0);
-  const handlers = useRef();
-  handlers.current = { add, files, offline, edit };
-  // Prompt is keyed by draft version. Typing updates the editor's own document.
-  const [options] = useState(() => ({
-    content: content(text),
-    injectCSS: false,
-    extensions: [Document, Paragraph, Text, UndoRedo.configure({ newGroupDelay: COMPOSER_UNDO_GROUP_DELAY }),
-      grouping, Placeholder.configure({ placeholder })],
-    shouldRerenderOnTransaction: false,
-    editorProps: {
-      attributes: { id: "draft", role: "textbox", "aria-label": placeholder, "aria-multiline": "true", dir: "auto" },
-      handleKeyDown(view, event) {
-        if (view.composing || event.isComposing || event.keyCode === 229) return false;
-        pasteAsText.current = isPasteAsTextShortcut(event, /Mac|iP(hone|ad)/.test(navigator.platform))
-          ? performance.now() + 1000 : 0;
-        return false;
-      },
-      handlePaste(view, event) {
-        const { add, files, offline } = handlers.current;
-        const data = event.clipboardData;
-        if (!data) return false;
-        event.preventDefault();
-        const text = data.getData("text/plain");
-        const bypass = performance.now() < pasteAsText.current;
-        pasteAsText.current = 0;
-        const transfer = splitTransferredFiles(data);
-        if (!bypass && transfer.unreadyImages) {
-          report(new Error(t("Wait for all images to load and paste again.", "Poczekaj na załadowanie zdjęć i wklej ponownie.")));
-        } else if (!bypass && transfer.files.length) {
-          add(transfer.files);
-        } else if (transfer.unreadyImages && !text) {
-          report(new Error("The image is still loading. Paste it again in a moment."));
-        } else if (pastedTextDisposition({ text, canAttach: !offline, bypassAutoAttachment: bypass,
-          wouldExceedInputLimit: view.state.doc.textContent.length + text.length > 120000 }) === "attachment") {
-          add([new File([text], nextPastedTextFileName(files.map(f => f.name)), { type: "text/plain" })]);
-        } else if (text) {
-          // Parse neither HTML nor Markdown on input. A paste is one undoable edit.
-          const paragraphs = content(text).content.map(node => view.state.schema.nodeFromJSON(node));
-          const slice = new Slice(Fragment.fromArray(paragraphs), 1, 1);
-          view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());
-        }
-        return true;
-      },
-    },
-    onUpdate({ editor }) { handlers.current.edit(value(editor)); },
-  }));
-  const editor = useEditor(options);
-  // Keep the selection in this tab only. Restore once on remount, before focus,
-  // so later clicks, keyboard navigation and edits always win.
-  useLayoutEffect(() => {
-    if (!cursor) return;
-    if (cursor.text === text) {
-      const { state, view } = editor;
-      view.dispatch(state.tr.setSelection(cursor.bookmark.resolve(state.doc)));
-    }
-    return () => {
-      cursor.text = value(editor);
-      cursor.bookmark = editor.state.selection.getBookmark();
-    };
-  }, [editor, cursor]);
-  useLayoutEffect(() => { editor.setEditable(!readOnly, false); }, [editor, readOnly]);
-  useImperativeHandle(ref, () => ({
-    focus() { editor.commands.focus(undefined, { scrollIntoView: false }); },
-    append(text) {
-      if (!editor.isEditable || editor.view.composing) return false;
-      const before = value(editor);
-      if (before.endsWith(text)) return editor.commands.focus("end");
-      if (before.length + text.length + 2 > 120000) return false;
-      return editor.chain().focus("end").insertContent(content((before ? "\n" : "") + text).content).run();
-    },
-  }));
-
-  function accept() {
-    if (!offered || !editor.isEditable || editor.view.composing || value(editor)) return;
-    setDismissed(offered.runId);
-    editor.chain().focus().insertContent(content(offered.text).content).run();
-  }
-  function shortcut(event) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
-        editor.view.composing || !editor.isEditable || !editor.view.dom.contains(event.target)) return;
-    // ProseMirror can still hold the previous render's editorProps when Enter
-    // follows the first keystroke. Submit the editor's current document once.
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.shiftKey || event.altKey) editor.commands.splitBlock();
-      else if (!event.repeat) submit(value(editor), event.metaKey || event.ctrlKey);
-      return;
-    }
-    if (!offered || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || value(editor)) return;
-    if (event.key === "Escape") setDismissed(offered.runId);
-    else if (event.key === "Tab") accept();
-    else return;
-    event.preventDefault();
-    event.stopPropagation();
-  }
-  return <div className="prompt" onKeyDownCapture={shortcut}>
-    <EditorContent editor={editor} />
-    {offered && <div className="suggestion">
-      <span className="truncate" dir="auto" role="status" title={offered.text}>{offered.text}</span>
-      <button type="button" tabIndex={-1} onClick={accept} aria-label={"Use suggestion: " + offered.text}
-        onPointerDown={event => event.preventDefault()}
-        title="Use suggestion (Tab) · Dismiss (Esc)"><kbd>⇥ Tab</kbd><span>{t("Use", "Wstaw")}</span></button>
-    </div>}
-  </div>;
-}
 
 export function fileError(files, web) {
   const mb = 1024 * 1024;
@@ -201,6 +60,7 @@ export function Queue({ messages, state, composer }) {
   const [edit, setEdit] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const list = useRef(null);
   const disabled = saving || state.offline || state.archived || state.readOnly;
   function change(next) {
     setEdit(next);
@@ -215,9 +75,21 @@ export function Queue({ messages, state, composer }) {
     } catch (reason) { setError(reason.message); }
     finally { setSaving(false); }
   }
+  useLayoutEffect(() => {
+    if (!messages.length || edit || disabled) return;
+    function shortcut(event) {
+      if (event.defaultPrevented || event.isComposing || event.repeat || !event.altKey ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.key !== "ArrowUp" ||
+          event.target !== list.current?.parentElement.querySelector("#draft")) return;
+      event.preventDefault();
+      list.current.querySelector("[data-edit-queued]")?.click();
+    }
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, [messages.length, edit, disabled]);
   if (!messages.length && !edit) return null;
   const queued = messages.some(m => m.queuedRunId === edit?.targetRunId);
-  return <section className="outbox" aria-label={t("Queued messages", "Kolejka wiadomości")}>
+  return <section ref={list} className="outbox" aria-label={t("Queued messages", "Kolejka wiadomości")}>
     {edit ? <>
       <div className="row">
         <small className="grow truncate">{[t("Editing", "Edytujesz"), edit.model].filter(Boolean).join(" · ")}</small>
@@ -239,17 +111,16 @@ export function Queue({ messages, state, composer }) {
       return <div key={m.id} className="row">
         <small className="truncate">{[t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
         <button className="grow truncate" title={title} onClick={start} disabled={disabled}>{title}</button>
-        <button className="accent" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
+        <button className="accent" data-edit-queued="" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
         <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, true)} />
       </div>;
     })}
   </section>;
 }
 
-export function GuidanceButton({ state, disabled }) {
-  const editor = guidanceAction(state);
+export function GuidanceButton({ state, disabled, editor = guidanceAction(state) }) {
   if (!editor) return null;
-  return <button type="button" className="guidance-trigger" title={editor.label} aria-label={editor.label}
+  return <button type="button" role={state.mode === "tet" ? undefined : "menuitem"} className="guidance-trigger" title={editor.label} aria-label={editor.label}
     disabled={disabled} onClick={event => run(event.currentTarget, editor.open)}>
     <NotebookText aria-hidden="true" /><span>{state.mode === "tet" ? editor.label : t("Instructions", "Instrukcje")}</span>
   </button>;
@@ -257,7 +128,7 @@ export function GuidanceButton({ state, disabled }) {
 
 export function Composer({ ref, state, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
-  const row = useRef(null);
+  const models = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
@@ -455,26 +326,26 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
   const suggestion = !busy && !state.requests.length && !disabled && !draft.text && !hasContext && !draft.source && !point
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
-  // Measure the collapsed row even when the editor spans the full width.
-  // Measuring the live editor would make it oscillate at the wrapping point.
-  useLayoutEffect(() => {
-    const node = row.current;
-    const slot = node.querySelector(".inline-space");
-    const sample = slot.firstElementChild;
-    function fit() {
-      node.classList.toggle("expanded", draft.text.includes("\n") || slot.clientWidth < 106 ||
-        sample.getBoundingClientRect().width > slot.getBoundingClientRect().width);
+  const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") : t("Ask anything…", "Zapytaj o cokolwiek…");
+  const showModels = !tet && !!state.modelOptions && !state.modelLocked;
+  const guidance = !tet && guidanceAction(state);
+  const commands = [];
+  if (showModels && !blocked && !choosing && state.modelOptions.length) {
+    commands.push({ command: "model", description: t("Switch response model for this thread", "Zmień model odpowiedzi w tym wątku"),
+      run: () => models.current.open() });
+    if (state.currentModel?.available && state.currentModel.controls?.some(c => c.reasoning && c.options?.length)) {
+      commands.push({ command: "effort", description: t("Choose reasoning effort", "Wybierz poziom rozumowania"),
+        run: () => models.current.open("effort") });
     }
-    const observer = new ResizeObserver(fit);
-    observer.observe(slot);
-    observer.observe(sample);
-    fit();
-    return () => observer.disconnect();
-  }, [draft.text.includes("\n")]);
-  const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") : t("Write a message…", "Napisz wiadomość…");
-  return <section className="composer" aria-label="Message composer" onBlur={flushDraft}>
-    <div className="compose-row" ref={row}>
-      <div className="context stack" inert={sending}>
+    if (state.chatModes?.some(mode => mode.available)) {
+      commands.push({ command: "modes", description: t("Choose chat mode", "Wybierz tryb rozmowy"),
+        run: () => models.current.open("modes") });
+    }
+  }
+  return <ComposerFrame running={busy} onBlur={flushDraft}
+    error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
+    attachments={
+      <div className="context stack" data-composer-attachments="" inert={sending}>
         {draft.reply && <div className="row">
           <ReplyQuote reply={draft.reply} jump={jump} />
           <Tool icon={X} label={t("Remove quote", "Usuń cytat")} action={() => remove({ reply: undefined })} />
@@ -498,35 +369,30 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
           </div>)}
         </div>}
       </div>
-      <span className="inline-space" aria-hidden="true"><span>{draft.text.slice(0, 1000)}</span></span>
-      <div className="compose-leading row">
-        <Tool icon={Plus} label={t("Attach files", "Dołącz pliki")} disabled={blocked || adding > 0}
-          onPointerDown={event => event.preventDefault()}
-          action={() => { flushDraft(); return request("attach"); }} />
-        {tet && !web && <Tool icon={AppWindow} label="Attach from this page" disabled={blocked}
-          action={() => { flushDraft(); return request("attachTab"); }} />}
-      </div>
-      <Prompt key={version} ref={prompt} text={draft.text} cursor={state.draftCursor} placeholder={placeholder} readOnly={sending} suggestion={suggestion}
-        edit={text => change({ text })} submit={submit} add={add} files={files} offline={state.offline} />
-      <div className="compose-actions row">
-        {!tet && <GuidanceButton state={state} disabled={sending || choosing} />}
-        {!tet && <Models state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
-        {canQueue && steer && !empty && <Tool icon={ListPlus} label={t("Queue message", "Dodaj do kolejki") + " (Ctrl / ⌘ + Enter)"}
-          disabled={!!(disabled || problem || unavailable)} action={() => submit(draft.text, true)} />}
-        {(!busy || ((steer || canQueue) && !empty)) && <Tool className={next ? "primary next-turn" : "primary"}
-          label={steer ? t("Steer", "Doprecyzuj") : canQueue ? t("Queue message", "Dodaj do kolejki") : t("Send", "Wyślij")}
-          disabled={!!(disabled || empty || problem)} action={submit}
-          onClick={event => submit(draft.text, event.ctrlKey || event.metaKey)}>
-          {steer ? <CornerUpRight aria-hidden="true" /> : canQueue ? <><ListPlus aria-hidden="true" /><span>{t("Queue", "Do kolejki")}</span></> :
-            <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5V2.5M3 6.5l4-4 4 4" /></svg>}
-        </Tool>}
-        {busy && (!state.contactOnly || steer) && <Tool className="stop" label={t("Stop", "Zatrzymaj")} disabled={state.offline}
-          action={() => request("stop", { targetRunId: steer })}>
-          <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
-        </Tool>}
-      </div>
-      {(problem || error || adding > 0) && <p role="alert" className="warning">{problem || error || t("Preparing…", "Przygotowuję…")}</p>}
-    </div>
+    }
+    version={version} editor={{
+      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null,
+      ariaLabel: state.title ? t("Message ", "Wiadomość · ") + state.title : placeholder,
+      readOnly: sending, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
+      history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? state.messages : null,
+    }}
+    leading={{
+      disabled: blocked || adding > 0,
+      onOpenPicker: () => { flushDraft(); return request("attach"); },
+      alternateSend: canQueue && steer && !empty && !disabled && !problem && !unavailable ?
+        () => submit(draft.text, true) : undefined,
+      more: guidance ? <GuidanceButton state={state} editor={guidance} disabled={sending || choosing} /> :
+        tet && !web ? <Tool role="menuitem" icon={AppWindow} label={t("Attach from this page", "Dołącz z tej strony")}
+          action={() => { flushDraft(); return request("attachTab"); }}>
+          {t("Attach from this page", "Dołącz z tej strony")}
+        </Tool> : null,
+    }}
+    onChooseModel={showModels ? () => models.current?.open() : undefined}
+    controls={showModels && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!steer)}
+      runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
+      hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
+      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: steer })} />}>
     {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}
-  </section>;
+  </ComposerFrame>;
 }

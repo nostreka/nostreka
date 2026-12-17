@@ -876,6 +876,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) break;
       return win.openTrustedLinkIn(url.href, "tab", { relatedToCurrent: true });
     }
+    case "forkThread": {
+      const target = await call(method, params);
+      if (valid(entry)) return openReference(win, target);
+      return;
+    }
     case "openRef": {
       const target = await call("reference", { ref: params.ref });
       if (valid(entry)) return openReference(win, target);

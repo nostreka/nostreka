@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import highlight from "rehype-highlight";
-import { ArrowUpRight, FileText, WrapText, X } from "lucide-react";
+import { ArrowUpRight, FileText, X } from "lucide-react";
 import { splitFilePathPosition } from "../t3/fileLinks";
-import { githubHeadingSlug, splitMarkdownBlocks } from "../t3/markdownStreamBlocks";
+import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
 
@@ -110,71 +107,17 @@ function Link({ children, href }) {
   }}>{children}<Icon aria-hidden="true" /></button>;
 }
 
-const textOf = node => node.value ?? node.children?.map(textOf).join("") ?? "";
-
-function Code({ node, children }) {
-  const [wrap, setWrap] = useState(() => matchMedia("(max-width: 580px)").matches);
-  const language = node.children[0]?.properties?.className?.find(c => c.startsWith("language-"))?.slice(9);
-  return <div className="code-block">
-    <div className="row"><span className="grow truncate">{language || t("Code", "Kod")}</span>
-      <Tool icon={WrapText} label={t("Wrap lines", "Zawijaj wiersze")} aria-pressed={wrap} action={() => setWrap(!wrap)} />
-      <CopyText label={t("Copy code", "Kopiuj kod")} text={textOf(node).replace(/\n$/, "")} /></div>
-    <pre tabIndex={0} className={wrap ? "wrapped" : undefined}>{children}</pre>
-  </div>;
-}
-
-const headings = Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => ["h" + n, function Heading({ node, children }) {
-  const Tag = "h" + Math.min(n + 1, 6);
-  return <Tag data-slug={githubHeadingSlug(textOf(node))}>{children}</Tag>;
-}]));
-
 const components = {
-  ...headings, a: Link, pre: Code,
+  ...CHAT_MARKDOWN_COMPONENTS,
+  a: Link,
   img: ({ src, alt }) => <Link href={src}>{alt || t("Image", "Obraz")}</Link>,
-  table: ({ children }) => <div className="md-table" role="region" aria-label={t("Table", "Tabela")} tabIndex={0}>
-    <table>{children}</table></div>,
 };
-const remarkPlugins = [remarkGfm];
-const highlighting = [highlight];
-const noPlugins = [];
-const identityUrlTransform = url => url;
-const Block = memo(function Block({ source, colorize }) {
-  // The stream splitter includes the blank line that terminates a paragraph.
-  if (/^\p{L}[\p{L}\p{N}\p{Pd} ,.!?…]*\n*$/u.test(source) && !/www\./i.test(source)) return <p>{source.trimEnd()}</p>;
-  return <ReactMarkdown remarkPlugins={remarkPlugins} components={components}
-    rehypePlugins={colorize ? highlighting : noPlugins}
-    urlTransform={identityUrlTransform}>{source}</ReactMarkdown>;
-});
 
-function hasCode(source) {
-  return source.length <= 64 * 1024 && (source.includes("```") || source.includes("~~~"));
-}
-
-export const Markdown = memo(function Markdown({ text, streaming, links, source }) {
-  const root = useRef(null);
+export const Markdown = memo(function Markdown({ links, source, ...props }) {
   const [unavailable, missing] = useState(null);
   const context = useMemo(() => links && { ...links, source, missing }, [links, source]);
-  const [visible, setVisible] = useState(false);
-  const blocks = useMemo(() => {
-    if (streaming) return splitMarkdownBlocks(text) ?? [text];
-    // Isolate long paragraphs and code fences, but avoid starting a parser per short paragraph.
-    if (text.length < 8192 || !text.includes("\n")) return [text];
-    const parts = splitMarkdownBlocks(text);
-    return parts && parts.length * 1024 <= text.length ? parts : [text];
-  }, [text, streaming]);
-  const fenced = blocks.some(hasCode);
-  // Keep the text searchable. Only build syntax spans for code near the reader.
-  useEffect(() => {
-    if (!fenced || visible) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setVisible(true);
-    }, { root: root.current.closest(".scroll"), rootMargin: "320px" });
-    observer.observe(root.current);
-    return () => observer.disconnect();
-  }, [fenced, visible]);
   return <Links.Provider value={context}>
-    <div ref={root} className="markdown">{blocks.map((source, i) =>
-      <Block key={i} source={source} colorize={visible && hasCode(source) && (!streaming || i < blocks.length - 1)} />)}</div>
+    <ChatMarkdown {...props} components={components} />
     {links && unavailable && <MissingFile position={unavailable.position} links={context} close={(restore = true) => {
       missing(null);
       if (restore) unavailable.origin.focus();

@@ -59,17 +59,19 @@ To turn off the integration, move the `claude` directory created above outside t
 
 Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside the address bar. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
-Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
+Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. If several computers are available, select the computer under the title before the first send. Your text and attachments move with the draft. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
 **Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-In **Pro**, choose a model and its options directly. Expand a group in the work log to inspect individual steps. Failed steps stay visible. The host may hide sensitive output.
+In **Pro**, select the current activity to inspect the steps so far. Select **Tasks** to expand the plan. Failed steps stay visible. The host may hide sensitive output. Use the folder beside the title for **Locations** and **Git changes**. The side panel opens on demand.
+
+Type `/` at the start of the message to see available model commands. Use Page Up and Page Down to read the conversation from the editor. In a long conversation, hover over the marks on the left to preview turns and select one to jump to it. **Fork from this response** opens a new thread at a completed answer when the host supports it.
 
 Select a folded message from another agent to read it, or select the thread name to visit the source.
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
-With a local Tet home, open **Instructions and skills** beside the model picker in a private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
+With a local Tet home, open **+** → **Instructions and skills** in a private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
 
 Tet keeps instructions and skills separately in each Space. Select **Instructions and skills** below Tet’s status to edit the current Space. Remote editing requires a separate grant. On the web, choose **Enable instruction editing…** below Tet’s status and enter your Fleet passphrase again. This grant ends with the tab’s existing access to Tet. Choose **End editing in this tab…** and confirm to keep talking to Tet without the editor.
 
@@ -97,7 +99,7 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to answer a question over the current page. Approvals open in the thread. After you answer, the thread returns to its previous position. A dot marks an unread result.
+Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
 
 Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
 

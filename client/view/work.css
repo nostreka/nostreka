@@ -1,25 +1,59 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-.messages .turn-divider { justify-content: flex-start; font-size: 14px; font-weight: 480; color: var(--muted); min-height: 36px; padding: 4px 0; gap: 7px; }
+/* WorkLog and TimelineWorkGroupRows from T3 Code v0.1.16 (MIT, see seszat/T3-LICENSE). */
+.working-timeline-row, .turn-fold {
+  padding: 4px 4px 8px;
+  min-height: 37px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  color: var(--muted);
+  font: 400 14px/24px "Inter Variable", Inter, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.turn-fold { padding-inline: 0; }
+.messages .turn-divider {
+  justify-content: flex-start;
+  font: inherit;
+  color: inherit;
+  min-height: 24px;
+  padding: 0 4px;
+  gap: 4px;
+}
 .messages .turn-divider:hover:enabled { color: var(--ink); background: transparent; }
-.turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.turn-divider span { font-size: 12px; border-left: 1px solid var(--edge); padding-left: 8px; }
-.turn-divider svg { width: 14px; height: 14px; }
-.turn-divider[aria-expanded=true] svg:last-child, .step[aria-expanded=true] > svg:last-child { transform: rotate(90deg); }
-.work-log { color: var(--muted); font-size: 13px; }
-.work-log .step { width: 100%; justify-content: start; gap: 9px; padding: 6px; font-size: 13px; font-weight: 450; line-height: 1.5; text-align: start; min-height: 34px; border-radius: 8px; }
-.work-log .step:hover:enabled, .work-log [aria-expanded=true], .work-log .stage { color: var(--ink); }
-.work-log .stage { font-weight: 570; }
-.stage-count { border-radius: 6px; padding-inline: 5px; background: var(--fog); font-size: 12px; font-weight: 540; }
-.work-log .stage .grow { color: var(--muted); font-weight: 420; }
+.turn-divider svg, .work-log button > .work-log-line > svg:last-child { width: 14px; height: 14px; }
+.work-log { color: var(--muted); font-size: 14px; }
+.live-work .plan summary { display: block; cursor: pointer; color: color-mix(in srgb, var(--ink) 74%, transparent); }
+.live-work .plan .work-log-line > svg { width: 12px; }
+.live-work .plan[open] .work-log-line > svg { transform: rotate(90deg); }
+.live-work .plan > div { padding-left: 32px; overflow-wrap: anywhere; }
+.live-summary { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.work-log-row { width: 100%; padding: 2px; border-radius: 6px; text-align: start; color: inherit; }
+button.work-log-row { min-height: 28px; justify-content: start; }
+.work-log-line {
+  display: flex;
+  width: 100%;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.625;
+  user-select: none;
+}
+.work-log-line.wrap-label { align-items: start; overflow-wrap: anywhere; }
+.work-log-icon { flex: 0 0 24px; height: 24px; display: grid; place-items: center; }
+.work-log-row:hover:enabled, .work-log-row[aria-expanded=true] { color: var(--ink); }
 .work-log svg, .workspace svg { color: var(--muted); width: 16px; height: 16px; }
-.work-log button.step > svg:last-child { width: 14px; height: 14px; }
-.work-log .technical, .change bdi { color: var(--ink); font-family: var(--mono); }
+.work-log button > .work-log-line > svg:last-child { opacity: .7; width: 12px; }
+.turn-divider[aria-expanded=true] svg, .work-log-row[aria-expanded=true] > .work-log-line > svg:last-child { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .work-log-line > svg:last-child, .turn-divider svg { transition: transform 150ms ease; }
+}
+.change bdi { color: var(--ink); font-family: var(--mono); }
 .work-path { display: flex; font-family: var(--mono); }
 .work-path bdi:last-child { flex: 0 0 auto; max-width: 100%; color: var(--ink); }
 .work-log .step-state { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; font-weight: 560; }
 .step-state svg, .work-log .done { color: inherit; width: 14px; height: 14px; }
 .work-log .done { color: var(--green); }
-.work-log .steps, .work-log .step-body { margin: 2px 0 5px 14px; padding-left: 13px; border-left: 1px solid var(--line); }
+.work-log .step-body { margin: 2px 0 5px 14px; padding-left: 13px; border-left: 1px solid var(--line); }
 .work-log .step-body { display: grid; gap: 7px; padding-block: 3px 8px; }
 .work-log .change { font-size: 12px; }
 .change bdi { white-space: pre-wrap; }
@@ -34,8 +68,8 @@
 .diff .hunk { color: var(--blue); background: var(--tint); }
 .diff .file-header { color: var(--muted); font-weight: 600; }
 @container chat (max-width: 580px) {
-  .work-log .step, .messages .turn-divider { min-height: 44px; gap: 6px; padding-inline: 2px; }
-  .work-log .steps, .work-log .step-body { margin-inline-start: 9px; padding-inline-start: 8px; }
+  .work-log button.work-log-row, .messages .turn-divider { min-height: 44px; gap: 6px; padding-inline: 2px; }
+  .work-log .step-body { margin-inline-start: 9px; padding-inline-start: 8px; }
   .work-log .code-block .tool { min-height: 36px; width: 36px; }
   .work-log .code-block pre { font-size: 12px; }
 }

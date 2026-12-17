@@ -1,31 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useEffect, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Clock, FileDiff, Files, ListChecks,
+import { Brain, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDashed, Clock, FileDiff, Files, ListChecks,
   LockKeyhole, Search, Terminal, Wrench } from "lucide-react";
 import { request, t } from "./ui.js";
 import { CopyText } from "./controls.jsx";
+import { WorkLogButton, WorkLogRow } from "../t3/WorkLog.jsx";
+import { LiveWorkEntryTimelineRow } from "../t3/TimelineWorkGroupRows.jsx";
 
 function failure(entry) {
   return entry.status === "failed" || !!entry.exitCode;
 }
-
-const polish = new Intl.PluralRules("pl");
-
-export const TurnDivider = memo(function TurnDivider({ fold, open, toggle }) {
-  const seconds = fold.seconds ?? 0;
-  const duration = [seconds >= 3600 && Math.floor(seconds / 3600) + t("h", " godz."),
-    seconds >= 60 && Math.floor(seconds / 60) % 60 + t("m", " min"),
-    seconds < 3600 && seconds % 60 + t("s", " s")].filter(Boolean).join(" ");
-  return <button className="turn-divider" aria-expanded={open} onClick={() => toggle(fold.id)}>
-    <Clock aria-hidden="true" />
-    {fold.seconds == null ? t("Work details", "Szczegóły pracy") :
-      fold.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca")}
-    {seconds > 0 && t(" for ", " · ") + duration}
-    {fold.steps > 0 && <span>{fold.steps} {t(fold.steps === 1 ? "step" : "steps",
-      { one: "krok", few: "kroki", many: "kroków" }[polish.select(fold.steps)])}</span>}
-    <ChevronRight aria-hidden="true" />
-  </button>;
-}, (a, b) => a.open === b.open && a.toggle === b.toggle && JSON.stringify(a.fold) === JSON.stringify(b.fold));
 
 export function Counts({ item }) {
   return <span className="counts">
@@ -122,26 +106,21 @@ function Status({ item }) {
 
 function Step({ item, expanded, toggle, offline, team }) {
   const { files, type, status, label } = item;
+  if (type === "reasoning") return <WorkLogRow icon={<Brain />} label={summary(label)} wrapLabel />;
   const Icon = icons[type] || Wrench;
   const file = files?.length === 1 && type === "file_change" ? files[0] : null;
   const description = translated(label);
-  const summary = <>
-    <Icon aria-hidden="true" />
-    {file ? <Path path={filePath(file.path)} /> :
-      <bdi className={"grow truncate" + (type === "command_execution" ? " technical" : "")} title={description}>
-        {description}
-      </bdi>}
-    {files?.length > 1 && <span>{t("Files", "Pliki")} · {item.total || files.length}</span>}
-    <Counts item={file && item.additions == null && item.deletions == null ? file : item} />
-    <Status item={item} />
-  </>;
-  if (type === "subagent" && team) return <button className="step row" onClick={team}>
-    {summary}<ChevronRight aria-hidden="true" /></button>;
-  if (!item.expandable && !files?.length) return <div className="step row">{summary}</div>;
+  const props = { icon: <Icon />, label: file ? <Path path={filePath(file.path)} /> :
+    <bdi title={description}>{description}</bdi>, trailing: <>
+      {files?.length > 1 && <span>{t("Files", "Pliki")} · {item.total || files.length}</span>}
+      <Counts item={file && item.additions == null && item.deletions == null ? file : item} />
+      <Status item={item} />
+    </> };
+  if (type === "subagent" && team) return <WorkLogButton {...props} onClick={team} />;
+  if (!item.expandable && !files?.length) return <WorkLogRow {...props} />;
   return <div>
-    <button className="step row" data-step={item.id} aria-expanded={expanded} onClick={toggle}>
-      {summary}<ChevronRight aria-hidden="true" />
-    </button>
+    <WorkLogButton {...props} data-step={item.id} aria-expanded={expanded} onClick={toggle}
+      trailing={<>{props.trailing}<ChevronRight aria-hidden="true" /></>} />
     {expanded && <div className="step-body">
       {files?.map((change, index) => <div className="row change" key={index}>
         {change.kind && <span>{translated(change.kind)}</span>}
@@ -156,55 +135,57 @@ function Step({ item, expanded, toggle, offline, team }) {
   </div>;
 }
 
-const inspection = new Set(["rg", "ls", "cat", "grep", "find", "pwd", "head", "tail",
-  "git status", "git diff", "git log", "git show", "git grep", "git ls-files"]);
+export function Plan({ steps, inline }) {
+  if (!steps?.length) return null;
+  const current = steps.find(step => step.status === "running");
+  const count = steps.filter(step => step.status === "completed").length + "/" + steps.length;
+  return <details className="plan"><summary>
+    {inline ? <WorkLogRow icon={<ListChecks />} trailing={<ChevronRight />}
+      label={t("Tasks ", "Zadania ") + count + (current ? " · " + current.text : "")} /> :
+      <><ListChecks />Plan<small className="count">{count}</small>
+        <small className="grow truncate">{current?.text}</small><ChevronDown /></>}
+    </summary>
+    {steps.map(step => <div className="row" key={step.id}>
+      {step.status === "completed" ? <CircleCheck className="done" /> :
+        step.status === "running" ? <CircleDashed className="accent" /> : <Circle />}{step.text}</div>)}
+  </details>;
+}
 
-function stage(item) {
-  if (failure(item) || !["completed", "running", "pending", "starting"].includes(item.status)) return;
-  if (item.type === "file_search" || item.type === "web_search" ||
-      (item.type === "command_execution" && inspection.has(item.label))) return t("Exploration", "Rozpoznanie");
-  if (item.type === "command_execution") return t("Commands", "Polecenia");
-  if (item.type === "dynamic_tool") return t("Tools", "Narzędzia");
+function summary(text) {
+  return text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+}
+
+function activityLabel(item) {
+  if (!item) return t("Work details", "Szczegóły pracy");
+  const name = translated(item.label);
+  const running = item.status === "running";
+  if (item.type === "command_execution") return (running ? t("Running ", "Uruchamiam ") : t("Ran ", "Wykonano ")) + name;
+  if (item.type === "dynamic_tool") return (running ? t("Using ", "Używam ") : t("Used ", "Użyto ")) + name;
+  if (item.type === "file_change" && item.files?.length === 1)
+    return (running ? t("Editing ", "Edytuję ") : t("Edited ", "Zmieniono ")) + filePath(item.files[0].path).split(/[\\/]/).at(-1);
+  return name;
+}
+
+export function ActiveWork({ row, plan, toggle }) {
+  const Icon = icons[row.entry?.type] || (row.summary ? Brain : Wrench);
+  const label = row.expanded ? t("Hide work", "Ukryj przebieg pracy") :
+    row.summary && !row.entry ? summary(row.summary.label) : activityLabel(row.entry);
+  return <section className="work-log live-work" aria-label={t("Activity", "Aktywność")}>
+    {!row.expanded && <>
+      {row.beforePlan && <WorkLogButton icon={<Brain />} label={summary(row.beforePlan.label)}
+        trailing={<ChevronRight />} onClick={() => toggle(row.id)} />}
+      {row.hasPlan && <Plan steps={plan} inline />}
+      {row.entry && row.summary && <WorkLogRow icon={<Brain />} wrapLabel
+        label={<span className="live-summary">{summary(row.summary.label)}</span>} />}
+    </>}
+    <LiveWorkEntryTimelineRow row={row} label={label} toggle={toggle} icon={<Icon />} />
+  </section>;
 }
 
 export const WorkLog = memo(function WorkLog({ group, offline, open, toggle, team }) {
-  const { entries } = group;
-  const rows = [];
-  const step = (item, key) => <Step key={item.id} item={item} expanded={open.has(key)} offline={offline}
-    team={team} toggle={() => toggle(key)} />;
-  // Start collapsed even for a single live tool. Keep the same key as it finishes.
-  for (let i = 0; i < entries.length;) {
-    const first = entries[i];
-    const key = first.id + ":stage";
-    const expanded = open.has(key);
-    const name = stage(first);
-    if (!name) {
-      rows.push(step(first, first.id));
-      i++;
-      continue;
-    }
-    let end = i + 1;
-    while (end < entries.length && stage(entries[end]) === name) end++;
-    const items = entries.slice(i, end);
-    i = end;
-    const Icon = icons[first.type];
-    const live = items.find(item => item.status !== "completed");
-    const names = new Set();
-    for (const item of items) {
-      names.add(item.label);
-      if (names.size > 4) break;
-    }
-    rows.push(<div key={key}>
-      <button className="step row stage" aria-expanded={expanded} onClick={() => toggle(key)}>
-        <Icon aria-hidden="true" />{name} <span className="stage-count">{items.length}</span>
-        <span className="grow truncate">{!expanded && [...names].slice(0, 4).map(translated).join(", ")}
-          {!expanded && names.size > 4 && "…"}</span>
-        {live && <Status item={live} />}
-        <ChevronRight aria-hidden="true" />
-      </button>
-      {expanded && <div className="steps">{items.map(item => step(item, item.id))}</div>}
-    </div>);
-  }
-  return <section className="work-log" aria-label={t("Work log", "Przebieg pracy")}>{rows}</section>;
+  return <section className="work-log" aria-label={t("Work log", "Przebieg pracy")}>
+    {group.entries.map(item => <Step key={item.id} item={item} expanded={open.has(item.id)} offline={offline}
+      team={team} toggle={() => toggle(item.id)} />)}
+  </section>;
 }, (a, b) => a.open === b.open && a.offline === b.offline && a.team === b.team && a.toggle === b.toggle &&
   JSON.stringify(a.group.entries) === JSON.stringify(b.group.entries));

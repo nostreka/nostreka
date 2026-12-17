@@ -38,6 +38,15 @@
   accent-color: var(--blue);
 }
 
+/* Show the browser backdrop even while opening a tab. Tet and overlays cover other content. */
+:root[data-desktop]:not(:has(> body > main.tet)),
+[data-desktop] .thread .conversation-body:not(.overlay-panel) > .pro-panel,
+[data-desktop] .native-tab :is(.pro-panel, .thread-media, .media-bar:not(:last-child), .artifact, .artifact-bar) {
+  background: transparent;
+}
+[data-desktop] .thread .conversation > .top { border-bottom-color: transparent; }
+[data-desktop] .media-display canvas { background: var(--paper); }
+
 * { box-sizing: border-box; min-width: 0; scrollbar-width: thin; }
 body, h1, h2, h3, p, pre, fieldset, blockquote { margin: 0; }
 body { overflow: hidden; }

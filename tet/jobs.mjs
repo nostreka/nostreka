@@ -3,6 +3,7 @@ import { AuthOrchestrationReadScope, isListedThreadLineage, ProviderRequestKind,
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, expandTranscript, readAttachment, renderedPage } from "../client/transcript.mjs";
+import { ownsThread } from "./lineage.mjs";
 import { granted } from "../shared/seszat.mjs";
 
 const MAX_HISTORY_PAGES = 50;
@@ -200,7 +201,7 @@ export async function workResult(host, target = {}, signal) {
     const snapshot = await interruptible(client.threads.getSnapshot(threadId, { bounded: true }), signal);
     const projection = snapshot?.projection;
     if (!projection || projection.thread?.id !== threadId || projection.thread.deletedAt != null ||
-        !Array.isArray(projection.runs)) {
+        !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
     }
     const matches = projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId);

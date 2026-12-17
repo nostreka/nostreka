@@ -57,6 +57,7 @@ export async function requirePerson({ client, person, url, auth }, fetch, signal
   const { selfSubject, people, environmentOwnerSubject } = peopleResult.value;
   if (!environmentOwnerSubject || !person.subject || selfSubject !== person.subject ||
       !people.some(p => p.subject === selfSubject)) fail(403, "Unexpected host identity.");
+  return environmentOwnerSubject;
 }
 
 // Keep one authenticated subscription per environment. Neither a changed environment
@@ -112,7 +113,7 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
           }
           // A socket is usable only after checking this specific connection.
           try {
-            if (person) await requirePerson(host, fetch, control.signal);
+            if (person) host.environmentOwnerSubject = await requirePerson(host, fetch, control.signal);
             else await requirePersonal(client);
           } catch (error) {
             if (error.status !== 403) {

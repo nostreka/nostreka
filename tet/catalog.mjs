@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { busy, fail, online } from "../shared/seszat.mjs";
 import { readAttachment } from "../client/transcript.mjs";
-import { listed, loadThreads } from "./lineage.mjs";
+import { listed, loadThreads, ownsThread } from "./lineage.mjs";
 
 export function available(value) {
   if (!value) fail(404, "This source is unavailable here.");
@@ -35,9 +35,9 @@ export function createCatalog(lib, hosts) {
     const host = await checkSource(spaceId, ref);
     if (!host) return available(lib.open(spaceId, ref, { before: 0, after: 0 })?.messages[0]);
     const { threadId, messageId } = ref;
-    const { target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+    const { target, thread } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
     requireAccess(spaceId, ref);
-    available(target.messageId === messageId);
+    available(thread.id === threadId && ownsThread(host, thread) && target.messageId === messageId);
     return { id: messageId, text: target.text, role: target.role,
       author: target.author || (target.role === "user" ? "You" : "Assistant"),
       createdAt: target.createdAt.toJSON?.() ?? target.createdAt };

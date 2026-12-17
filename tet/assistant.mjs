@@ -4,6 +4,7 @@ import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { workResult } from "./jobs.mjs";
+import { ownsThread } from "./lineage.mjs";
 import { createMatters } from "./matters.mjs";
 import { authorize, createSkills, role } from "./skills.mjs";
 import { parseCall, tools } from "./tools.mjs";
@@ -108,7 +109,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const ref = conversation.contact(s);
     const { projection } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
     const { thread } = projection;
-    if (thread.id !== ref.threadId || thread.archivedAt || thread.deletedAt || lib.spaceOf(ref) !== s) {
+    if (!ownsThread(home, thread) || thread.id !== ref.threadId || thread.archivedAt || thread.deletedAt || lib.spaceOf(ref) !== s) {
       fail(404, "Conversation unavailable.");
     }
     const messages = [];
@@ -319,7 +320,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       threadId, messageId: userMessageId, before: 0, after: 0,
     });
     const words = target.text.slice(0, post.length);
-    if (thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
+    if (!ownsThread(home, thread) || thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
         target.runId !== runId || target.messageId !== userMessageId || target.role !== "user" ||
         digest(words) !== post.digest) fail(403, "Message provenance changed.");
     check(s, ref, signal);

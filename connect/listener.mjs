@@ -51,7 +51,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   probe = createSeszatClient({ url: host.url, auth: host.auth, expectedEnvironmentId: environmentId,
     webSocketConstructor, reconnect: { enabled: false } });
   await probe.connect();
-  if (host.person) await requirePerson({ client: probe, ...host }, fetch,
+  if (host.person) host.environmentOwnerSubject = await requirePerson({ client: probe, ...host }, fetch,
     AbortSignal.any([access.signal, AbortSignal.timeout(12000)]));
   else await requirePersonal(probe);
   if (!current()) return channel.close();

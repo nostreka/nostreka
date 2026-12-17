@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, send } from "../shared/seszat.mjs";
 import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
+import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
 import { jobRows, jobSummary, settledJob, workResult } from "./jobs.mjs";
 
@@ -288,7 +289,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const batch = await readHosts([...groups], async ([id, records], stop) => {
       const host = online(hosts, id);
       const { generation } = host;
-      const threads = await host.client.threads.list({ includeOlderSettled: true });
+      const threads = await listThreads(host);
       const jobs = await jobRows(records, threads, (row, thread) =>
         job(s, liveRef(id, row.threadId), thread, stop), stop);
       return { id, host, generation, jobs };

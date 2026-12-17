@@ -251,7 +251,9 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     if (visible && entering.current) {
       entering.current = false;
       const question = requests.find(r => r.kind === "question" && r.questions?.length);
-      if (question && state.mode === "thread" && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
+      // Even an empty editor can be about to receive a digit that chooses an option.
+      const reveal = state.mode === "thread" || (state.mode === "tet" && document.activeElement === document.body);
+      if (question && reveal && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
         showThread();
         if (!ids.has(active)) select(question.id);
         return;

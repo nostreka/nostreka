@@ -158,7 +158,7 @@ export function createHome(path, config, changed = () => {}) {
         const { targetThreadId, eventIds } = p;
         const ref = available(conversation.contact(s));
         available(home.ready && ref.threadId === targetThreadId && lib.spaceOf(ref) === s && Array.isArray(eventIds));
-        return { requests: assistant.background.requests(s, targetThreadId), files: conversation.jobFiles(targetThreadId, eventIds) };
+        return { ...assistant.background.contactWork(s, targetThreadId), files: conversation.jobFiles(targetThreadId, eventIds) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {

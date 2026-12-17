@@ -16,7 +16,8 @@ test("contact answers keep the original question and attachment binding across t
     thread: { id: threadId, title: "Tet", modelSelection: { model: "test" } }, runs: [], messages: [], visibleTurnItems: [],
     runtimeRequests: [request, { ...request, id: "approval", kind: "command", responseCapability: { type: "live" } }],
     turnItems: [
-      { threadId, type: "user_input_request", requestId, questions: [{ id: questionId, question: "Which one?" }] },
+      { threadId, type: "user_input_request", requestId, questions: [{ id: questionId,
+        question: "Który kolor?", options: [{ label: "Niebieski" }, { label: "Zielony" }] }] },
       { threadId, type: "approval_request", requestId: "approval", requestKind: "command" },
     ],
   };
@@ -49,9 +50,17 @@ test("contact answers keep the original question and attachment binding across t
   const { tet } = await remote(b);
   const signal = AbortSignal.timeout(5000);
   const call = (params, method = "respondTet") => tet.request({ method, spaceId: space.id, params }, signal);
-  const { requests } = (await call({}, "contact")).data.value;
+  projection.thread.applicationAgent = { agentId: "tet" };
+  const run = { id: "reply", threadId, status: "running" };
+  projection.runs.push(run);
+  projection.turnItems.push({ threadId, runId: run.id, type: "web_search", status: "running" });
+  assert.equal((await call({}, "contact")).data.value.activity, "web_search");
+  run.status = "completed";
+  const { requests, activity } = (await call({}, "contact")).data.value;
+  assert.equal(activity, undefined);
   assert.deepEqual(requests.map(r => [r.id, r.dismissible]), [[requestId, true]]);
-  const params = { requestId, targetThreadId: threadId, answers: { choice: "blue" } };
+  const label = requests[0].questions[0].options[0].label;
+  const params = { requestId, targetThreadId: threadId, answers: { choice: label } };
   assert.equal((await call({ ...params, targetThreadId: "other" })).status, 409);
   assert.equal((await call({ ...params, requestId: "approval" })).status, 409);
   assert.equal((await call({ ...params, decision: "accept" })).status, 403);
@@ -71,6 +80,7 @@ test("contact answers keep the original question and attachment binding across t
   assert.deepEqual(bytes, ["blue", "blue"]);
   assert.equal(replies.length, 1);
   assert.equal(replies[0].id, threadId);
+  assert.deepEqual(replies[0].response.answers, { choice: "Niebieski" });
   assert.equal(replies[0].response.attachmentsByQuestionId.choice[0].id, "pending-test");
   request.status = "pending";
   const dismiss = { requestId, targetThreadId: threadId, dismiss: true };
@@ -99,7 +109,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
       messages: [{ ref, eventId: "result", files: [] }] });
     if (method === "contactWork" && params.eventIds.length) {
       if (++calls !== 2) return { status: 503, data: {} };
-      return ok({ requests: [{ id: "color" }], files: [{ eventId: "result", id: "job-1" }] });
+      return ok({ requests: [{ id: "color" }], activeJob: "Report", files: [{ eventId: "result", id: "job-1" }] });
     }
     return new Promise(() => {});
   } });
@@ -112,6 +122,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   t.mock.timers.tick(5000);
   await new Promise(setImmediate);
   assert.equal(state.requests[0].id, "color");
+  assert.equal(state.activeJob, "Report");
   assert.equal(state.messages[0].files[0].id, "job-1");
   await open();
   app.close("v");

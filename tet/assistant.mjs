@@ -67,7 +67,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const available = canWork ? tools : tools.filter(tool => tool.name !== "start_work");
     registration = Promise.resolve(previous).then(async agent => {
       await agent?.close();
-      return home.client.applicationAgents.register({ agentId, installationKey, turnContext: "application", instructions: role, tools: available }, invoke);
+      return home.client.applicationAgents.register({ agentId, installationKey, turnContext: "application",
+        webSearch: true, requestUserInput: true, instructions: role, tools: available }, invoke);
     }).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
@@ -336,20 +337,43 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
 
+  // A message-mode answer starts a new application turn without going through
+  // prepare(). Follow answered questions back to the verified request. The
+  // model's question and option labels never become authorization for a tool.
+  async function originalRequest(threadId, runId, messageId, bounded = true) {
+    const { projection, historyCursor } = await home.client.threads.getSnapshot(threadId, { bounded });
+    const { thread, runs, turnItems } = projection;
+    if (thread.id !== threadId || !ownsThread(home, thread)) fail(403, "Conversation unavailable.");
+    let run = runs.find(r => r.threadId === threadId && r.id === runId && r.userMessageId === messageId);
+    while (run?.userMessageId?.startsWith("async-answer:")) {
+      const question = turnItems.find(item => item.threadId === threadId && item.type === "user_input_request" &&
+        item.questionAnswer?.requestId === item.requestId && run.userMessageId === "async-answer:" + item.requestId);
+      run = question && runs.find(r => r.threadId === threadId && r.id === question.runId && r.ordinal < run.ordinal);
+    }
+    // Pending cards survive outside the recent window. Once answered, an
+    // older question can move back into history before the new turn starts.
+    if (!run && bounded && historyCursor) return originalRequest(threadId, runId, messageId, false);
+    if (!run?.userMessageId) fail(403, "The original request is unavailable.");
+    return run;
+  }
+
   async function request({ threadId, runId, userMessageId, name, arguments: input, signal }) {
+    const original = userMessageId?.startsWith("async-answer:")
+      ? await originalRequest(threadId, runId, userMessageId) : null;
+    const messageId = original?.userMessageId ?? userMessageId;
     const post = sql.get`SELECT p.spaceId, r.length, r.digest FROM tet_posts p
       JOIN tet_requests r ON p.messageId=r.messageId
-      WHERE p.threadId=${threadId} AND p.messageId=${userMessageId} AND p.kind='tet'`;
+      WHERE p.threadId=${threadId} AND p.messageId=${messageId} AND p.kind='tet'`;
     if (!post || !runId) fail(403, "This call needs an active Tet request.");
     const s = post.spaceId;
-    const ref = { ...liveRef(home.environmentId, threadId), messageId: userMessageId };
+    const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
     const { target, thread } = await home.client.threads.readMessageContext({
-      threadId, messageId: userMessageId, before: 0, after: 0,
+      threadId, messageId, before: 0, after: 0,
     });
     const words = target.text.slice(0, post.length);
     if (!ownsThread(home, thread) || thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
-        target.runId !== runId || target.messageId !== userMessageId || target.role !== "user" ||
+        target.runId !== (original?.id ?? runId) || target.messageId !== messageId || target.role !== "user" ||
         digest(words) !== post.digest) fail(403, "Message provenance changed.");
     check(s, ref, signal);
     const turn = turns.get(userMessageId);

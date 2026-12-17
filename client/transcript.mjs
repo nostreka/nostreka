@@ -362,6 +362,19 @@ export function forkableRuns({ thread, runs, providerThreads, providerSessions, 
   return result;
 }
 
+function runActivity({ thread, turnItems }, run) {
+  if (thread.applicationAgent?.agentId === "tet" && run?.status === "running") {
+    const item = turnItems.findLast(item => item.threadId === thread.id && item.runId === run.id &&
+      item.status === "running" && (item.type === "web_search" || item.type === "dynamic_tool"));
+    if (item?.type === "web_search") return "web_search";
+    if (item?.toolName === "ask_memory") return "ask_memory";
+    if (item?.toolName === "start_work") return "start_work";
+    if (item?.type === "dynamic_tool") return "checking";
+    return "replying";
+  }
+  return run?.resourceWaitReason ?? run?.status;
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
@@ -497,7 +510,7 @@ export function transcript(projection, environmentId, subject) {
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,
     workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode,
       plan: projection.visibleTurnItems.findLast(row => row.sourceThreadId === thread.id && row.item.type === "todo_list")?.item.steps },
-    activity: run?.resourceWaitReason ?? run?.status, model: thread.modelSelection.model,
+    activity: runActivity(projection, run), model: thread.modelSelection.model,
     activeModel: run?.modelSelection,
     modelSelection: thread.modelSelection, modelLocked: thread.lineage?.relationshipToParent === "subagent",
     title: thread.title, projectId: thread.projectId, archived, readOnly,

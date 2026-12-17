@@ -106,19 +106,29 @@ export function createMatters(db, {
     return { ref, title, runId, running: !changes.some(change => change.stop) };
   }
 
-  function pendingJobs(s, threadId) {
+  function contactJobs(s, threadId) {
     return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status='active'
-      AND json_extract(origin,'$.threadId')=${threadId} AND json_extract(checkpoint,'$.card') IS NOT NULL`
+      AND json_extract(origin,'$.threadId')=${threadId} ORDER BY rowid DESC`
       .filter(row => {
         const data = JSON.parse(row.data);
-        return jobInSpace(s, data.work.ref) && !data.changes?.some(change => change.stop);
+        return data.work && jobInSpace(s, data.work.ref) && !data.changes?.some(change => change.stop);
       });
+  }
+  function contactWork(s, threadId) {
+    const requests = [];
+    let activeJob;
+    for (const row of contactJobs(s, threadId)) {
+      const checkpoint = JSON.parse(row.checkpoint);
+      if (checkpoint?.card) requests.push(checkpoint.card);
+      else if (!checkpoint && !row.risk) activeJob ??= JSON.parse(row.data).title;
+    }
+    return { requests, activeJob };
   }
   const answering = new Set();
   async function respond(s, params, signal) {
     const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
-    const row = pendingJobs(s, targetThreadId).find(row => JSON.parse(row.checkpoint).card.id === requestId);
-    if (!row || answering.has(requestId)) fail(409, "This job request changed.");
+    const row = contactJobs(s, targetThreadId).find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
+    if (!requestId || !row || answering.has(requestId)) fail(409, "This job request changed.");
     answering.add(requestId);
     try {
       const { work } = JSON.parse(row.data);
@@ -600,7 +610,7 @@ export function createMatters(db, {
   }
 
   return { list, add, launch, assignment, assignments, controlJob, manage, check, afterMessage, unavailable, initiative, setInitiative,
-    respond, requests: (s, threadId) => pendingJobs(s, threadId).map(row => JSON.parse(row.checkpoint).card),
+    respond, contactWork,
     nextJob: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind='job' AND status='active'`.due,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

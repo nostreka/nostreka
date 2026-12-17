@@ -121,6 +121,8 @@ A file link opens the copy attached to that reply when available. **Ask for file
 
 Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
 
+On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in the same reader. Browser screenshots embedded in an assistant reply can appear directly in the thread. When a reply has no saved copy, this preview depends on the screenshot still being available on the host. Ordinary file links and external images require a click.
+
 Select **Changes this turn** under a reply to review its edits. Return to **Thread** to continue in the same mode. In **Pro**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 
 The host checks who controls the conversation and the permissions of its Codex or Claude Code agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. A policy the reader cannot enforce can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.

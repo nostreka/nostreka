@@ -228,7 +228,7 @@ function Conversation({ ref, state }) {
   const current = useRef();
   current.current = { messages, artifacts };
   const links = useMemo(() => ({
-    environmentId: state.environmentId, host: state.host,
+    environmentId: state.environmentId, host: state.host, readRevision: state.readRevision,
     messages: () => current.current.messages,
     reply: !readOnly && (reply => composer.current?.reply(reply)),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),

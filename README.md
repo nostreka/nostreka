@@ -44,7 +44,7 @@ These instructions cover the 0.1a7 source tree. For browser 0.1a6, see the [0.1a
 - Select text on a page and choose **Ask about selection** to add it to a new or existing thread, or to Tet. You can keep the page beside the conversation and include its link when you send.
 - Select text in a message and choose **Reply with quote**. Preview attached images in the draft. While a message is [queued](HOST.md#start-a-conversation), you can withdraw it or bring it back to edit.
 - Switch between **Chat** and **Pro** in the same thread without changing the model. **Pro** includes the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
-- With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home this browser tab can use.
+- With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home to allow. You can remember access in a private browser profile or allow one tab for up to 30 minutes.
 - Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
 - Ask a local agent to use the browser. For an agent on a connected host, right-click its running conversation and choose **Allow agent tabs…**. [Take over a tab or pause all agent tabs to sign in](HOST.md#browse-with-an-agent).

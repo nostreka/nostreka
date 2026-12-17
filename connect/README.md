@@ -1,6 +1,6 @@
 # Pair browser profiles with Connect
 
-Use the same HTTPS origin and account on each device. Signing in at `/` lets you list opaque device IDs, check connection state and request a block. Unlocking in a trusted client lets you see private names and approve a specific recipient and scope. The first computer can be offline.
+Use the same HTTPS origin and account on each device. Signing in at `/login` lets you list opaque device IDs, check connection state and request a block. Unlocking in a trusted client lets you see private names and approve a specific recipient and scope. The first computer can be offline.
 
 ## Connect the first profile
 
@@ -8,6 +8,8 @@ Use the same HTTPS origin and account on each device. Signing in at `/` lets you
 2. Return and choose **Trust this computer** only for a new account. If you expected an existing account, stop. A fresh account cannot take over an existing host.
 3. [Link your hosts](#use-a-host-or-tet-from-another-machine). Use an independently verified terminal on each host to check its full ID and the original owner's ID. Check the offered services and give each host a private name.
 4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep a trusted owner profile and private backups. You can add hosts later without changing the passphrase.
+
+**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then manage Fleet. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
 
 A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 
@@ -49,7 +51,14 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 ## Open a personal host on the web
 
-Open the trusted Connect address and choose **Open Nostreka AI**. In `/app/`, sign in in a separate tab and return to the original tab. Unlock there, verify the host and grant **this tab** only the services you need. Every tab uses a fresh key. Access lasts at most 30 minutes. Lock the tab when done. Reloading or closing it discards unsent drafts. A suspended tab checks access again before showing content.
+Open the trusted Connect address and sign in. The website returns to the same tab. Enter the Fleet passphrase there, check the host names and IDs, then choose the services to allow.
+
+- **Allow and remember** saves an encrypted credential for the chosen services in this browser profile. New tabs and later visits can use it without another sign-in or passphrase. Anyone using this profile can open these conversations. Choose **Account → Lock this browser** to end access across these tabs. To change the selection, lock the browser and sign in again.
+- **Just this tab · 30 min** ends access when you reload, close or lock the tab, or after 30 minutes at the latest.
+
+The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. Editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
+
+Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device from an unlocked manager.
 
 Only use a computer and site you trust. The browser runs the client delivered by this origin. Code that replaces the client could capture the passphrase or content. The service carrying encrypted data and someone controlling sign-in cannot use those alone to decrypt content or authorize a new recipient. A weak passphrase can be guessed offline. A compromised service can interrupt access or withhold a block. Hosts and models see the work they process.
 
@@ -63,6 +72,6 @@ Once every enrolled sidebar reader and manager has reported support for incremen
 
 ## Remove access
 
-Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. Operators remember withdrawn routes locally. A disconnected operator checks grants again before resuming service.
+Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/login` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. Operators remember withdrawn routes locally. A disconnected operator checks grants again before resuming service.
 
 Remove blocked sidebar readers with an authorized manager to rotate keys before sharing new data. Keep a working manager and a reader. A block cannot erase downloads, old keys or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.

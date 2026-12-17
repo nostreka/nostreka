@@ -80,6 +80,11 @@
                 <html:label for="repeatPhrase">Repeat passphrase (at least 15 characters)</html:label>
                 <html:input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
               </html:div>
+              <html:label class="choice">
+                <html:input type="checkbox" id="rememberFleet" checked="checked" aria-describedby="rememberHint"/>
+                <html:span id="rememberTitle">Unlock Fleet automatically on this computer</html:span>
+              </html:label>
+              <html:p id="rememberHint">Anyone using this profile can manage Fleet until you choose Lock Fleet.</html:p>
               <html:button type="button" class="primary" id="unlock"/>
             </html:section>
             <html:section id="fleetAccess" hidden="hidden">

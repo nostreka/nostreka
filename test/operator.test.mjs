@@ -24,8 +24,10 @@ test("an operator remembers withdrawals across restarts, including outbound tool
   const b = { ...a, id: id() };
   const c = { id: id(), device: self.id, host: host.id, side: "device", service: "tools", mode: "control" };
   const status = { status: "connected", fleet: 1, wire: 2, version: 1, accountId, instance, salt: origin };
+  let socket;
   t.mock.property(globalThis, "WebSocket", class {
     constructor() {
+      socket = this;
       const ready = { type: "ready", wire: 2, version: 1, leaseMs: 15000, maxFrame: 65536 };
       queueMicrotask(() => this.onmessage({ data: JSON.stringify(ready) }));
     }
@@ -40,17 +42,27 @@ test("an operator remembers withdrawals across restarts, including outbound tool
     },
     retire: async () => { throw new Error("Lost retirement acknowledgement."); },
   };
-  async function restart(routes, peers = devices) {
-    client.status = async () => ({ ...status, devices: peers, routes });
-    let accepted;
-    const update = list => { accepted = list; };
+  async function restart(routes, peers = devices, change = false) {
+    let version = 1, accepted, authorized;
+    client.status = async () => ({ ...status, version, devices: peers, routes });
+    const update = (list, _control, policy) => { accepted = list; authorized = policy?.authorized; };
     update.prune = () => {};
     const directory = operator(saved, client, update, {
       file, services: self.services, select: () => true, signal: new AbortController().signal,
     });
-    try { await directory.tick(); return accepted; } finally { directory.close(); }
+    try {
+      await directory.tick();
+      if (change) {
+        // Pairing another device must not interrupt any already verified channel.
+        socket.onmessage({ data: JSON.stringify({ type: "changed", version: ++version, sequence: 1 }) });
+        assert.deepEqual(accepted, routes);
+        assert.ok(authorized());
+        await directory.tick();
+      }
+      return accepted;
+    } finally { directory.close(); }
   }
-  assert.deepEqual(await restart([a, b, c]), [a, b, c]);
+  assert.deepEqual(await restart([a, b, c], devices, true), [a, b, c]);
   await assert.rejects(restart([{ ...a, pending: true }, c], [...devices, { ...host, blocked: true }]),
     /Lost retirement acknowledgement/);
   const fresh = { ...a, id: id() };

@@ -71,11 +71,12 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
     archive.extractall(sys.argv[2])
 PY
 test -x "$runtime/node"
+test -x "$runtime/nostreka-install"
 [[ $(cat "$runtime/platform") == "$key" ]]
-for file in install.py client/{main.mjs,view/index.html,NOTICES} LICENSE-Node node_modules/@seszat/{sdk,contracts}/package.json; do
+for file in client/{main.mjs,view/index.html,NOTICES} LICENSE-Node rust-notices/THIRD_PARTY_NOTICES node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$runtime/$file" || { echo "Missing $file" >&2; exit 1; }
 done
-for file in seszat nostreka-ai local-session.py tet connect web node_modules/{@seszat/server,node-pty}; do
+for file in seszat nostreka-ai tet connect web node_modules/{@seszat/server,node-pty}; do
   [[ ! -e $runtime/$file ]] || { echo "Unexpected host component $file" >&2; exit 1; }
 done
 if ! bash seszat/inputs.sh --client | cmp - "$runtime/inputs.sha256"; then
@@ -100,7 +101,7 @@ cat > "$runtime/NOTICE" <<EOF
 Nostreka $version is an independent browser based on Zen and Firefox.
 Its conversation client uses the Seszat SDK, derived from T3 Code.
 T3 Tools, Inc. neither endorses nor maintains this build.
-See about:license in the browser, T3-LICENSE, LICENSE-Node, client/NOTICES
+See about:license in the browser, T3-LICENSE, LICENSE-Node, rust-notices/, client/NOTICES
 and each package's license.
 
 Corresponding source archive: nostreka-$revision-source.tar

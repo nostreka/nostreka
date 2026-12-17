@@ -18,6 +18,8 @@ import { canonicalJSON } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mj
 export const statusTopic = "nostreka-connect-changed";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
+// Lock can delete this immediately, even during a queued profile write or shutdown.
+const unlockFile = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
 
 function statusKey({ version, instance, status, devices, routes, sidebar, manager, stun }) {
   return JSON.stringify([version, instance, status, devices, routes, sidebar, manager, stun]);
@@ -58,6 +60,8 @@ class SidebarSync {
   status = "off";
   pairingError = false;
   #fleet;
+  #remembered;
+  #unlock = new AbortController();
   get localPair() { return this.#local?.pair; }
   get services() { return this.#routes; }
   canGrantServices(choices) {
@@ -206,8 +210,11 @@ class SidebarSync {
   }
 
   async #restore() {
+    const { signal } = this.#unlock;
     Services.obs.addObserver(() => {
       this.#stopping = true;
+      this.#unlock.abort();
+      this.#client?.lock();
       this.#observe();
       this.#watch?.abort();
       clearTimeout(this.#timer);
@@ -224,6 +231,10 @@ class SidebarSync {
     this.#local = local;
     this.#changes = new Set(collections);
     if (this.connected) {
+      if (!local.denied && credentials.sealed) {
+        const saved = await IOUtils.readJSON(unlockFile).catch(() => null);
+        if (!signal.aborted) this.#remembered = saved?.value;
+      }
       this.#status(local.denied ? "denied" : "connecting");
       this.#schedule(0);
     }
@@ -285,6 +296,7 @@ class SidebarSync {
         if (error.status !== 401) throw error;
       }
       await IOUtils.remove(file, { ignoreAbsent: true });
+      this.#remembered = null;
       this.#client = this.#local = null;
       this.#status("off");
     });
@@ -347,6 +359,9 @@ class SidebarSync {
 
   async #members(result) {
     if (result.status !== "connected") throw new Error("Expected an approved device");
+    if (this.#stopping) return;
+    if (this.#remembered && !this.fleet) await this.#resumeFleet();
+    if (this.#stopping) return;
     this.#roster = result.devices;
     // Direct invitations from the previous release are no longer authority.
     const issued = Object.values(this.#local.issued);
@@ -379,12 +394,15 @@ class SidebarSync {
       modified = true;
     }
     if (modified) await this.#save();
+    if (this.#remembered && this.fleet) await this.#saveUnlock();
     await this.#revoke();
     this.#statusKey = statusKey(result);
     if (!managed) {
       try {
+        const fleet = this.fleet;
         const directory = await this.#endpoint(result, this.#attached);
         const snapshot = { ...await this.initialRoutes(), routes: await this.#client.routes(result), directory };
+        if (this.#stopping || this.fleet !== fleet) return;
         this.#editors = snapshot.routes.filter(r => r.side === "device" && r.service === "guidance" &&
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
           .map(({ host, id, guidance }) => ({ host, id, guidance }));
@@ -625,20 +643,80 @@ class SidebarSync {
     return credentials.owner ? this.#client : Connect.restore(credentials, { originalOwner: true, checkSidebar });
   }
 
-  setupFleet(passphrase, hosts) {
+  setupFleet(passphrase, hosts, remember = false) {
+    const { signal } = this.#unlock;
     return this.#run(async () => {
+      signal.throwIfAborted();
       const owner = await this.#setupClient();
       await owner.createFleetVault(passphrase, hosts);
       this.#client = owner;
       await this.#save();
-      return this.#unlockFleet(passphrase);
+      return this.#unlockFleet(passphrase, remember, signal);
     });
   }
 
-  async #unlockFleet(passphrase) {
-    this.#fleet = await this.#client.unlockFleet(passphrase);
+  async #resumeFleet() {
+    let remembered;
+    try {
+      remembered = readLocal(this.#remembered);
+    } catch {
+      // A damaged unlock record must not prevent ordinary sidebar sync.
+      return this.#forgetUnlock();
+    }
+    try {
+      this.#fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered });
+      this.#remembered = null;
+    } catch (error) {
+      if (!this.#remembered || this.#stopping) return;
+      // A revoked vault owner need not be this profile. Keep the device and
+      // its sidebar connected. Transient errors use the regular sync retry.
+      if (error.status === 401 && remembered?.owner === this.#client.id) throw error;
+      if (![400, 401, 403, 404, 409, 410].includes(error.status)) throw error;
+      await this.#forgetUnlock();
+    }
+  }
+
+  async #saveUnlock() {
+    // A pending pairing isn't trusted until the owner actually approves it.
+    if (!this.connected || this.#stopping) return;
+    const unlock = this.#unlock;
+    const value = this.#remembered;
+    this.#remembered = null;
+    await IOUtils.writeJSON(unlockFile, { value }, { tmpPath: unlockFile + ".tmp" });
+    // A lock while the atomic write was in flight may have removed the old file.
+    if (unlock !== this.#unlock) return this.#forgetUnlock();
+    await IOUtils.setPermissions(unlockFile, 0o600);
+  }
+
+  #forgetUnlock() {
+    this.#remembered = null;
+    return IOUtils.remove(unlockFile, { ignoreAbsent: true });
+  }
+
+  async #unlockFleet(passphrase, remember, signal) {
+    signal.throwIfAborted();
+    if (this.#local.denied) throw new Error("Fleet locked.");
+    let saved;
+    const fleet = await this.#client.unlockFleet(passphrase, signal, {
+      remember: remember ? key => { saved = protectLocal(key); } : undefined,
+    });
+    if (!remember) await this.#forgetUnlock();
     await this.#save();
-    if (this.connected) await this.#members(await this.#client.status());
+    let status;
+    if (this.connected) {
+      try {
+        status = await this.#client.status(signal);
+        if (status.status !== "connected") throw new Error("Expected an approved device");
+      } catch (error) {
+        this.#client.lock();
+        if (error.status === 401) await this.#deny();
+        throw error;
+      }
+    }
+    signal.throwIfAborted();
+    this.#remembered = saved;
+    this.#fleet = fleet;
+    if (status) await this.#members(status);
     if (this.connected && this.#failures) {
       this.#failures = 0;
       this.#schedule(0);
@@ -647,8 +725,9 @@ class SidebarSync {
     return this.fleet;
   }
 
-  unlockFleet(passphrase) {
-    return this.#run(() => this.#unlockFleet(passphrase));
+  unlockFleet(passphrase, remember = false) {
+    const { signal } = this.#unlock;
+    return this.#run(() => this.#unlockFleet(passphrase, remember, signal));
   }
 
   allowFleet(selection) {
@@ -663,6 +742,9 @@ class SidebarSync {
   }
 
   lockFleet() {
+    this.#unlock.abort();
+    this.#unlock = new AbortController();
+    const forget = this.#forgetUnlock();
     this.#client?.lock();
     this.#fleet = null;
     this.#editors = [];
@@ -671,13 +753,14 @@ class SidebarSync {
     this.#verified = null;
     this.#watch?.abort();
     const detach = !managed && connectRoutes({ routes: [] }).catch(() => {});
-    return this.#run(async () => {
+    const lock = this.#run(async () => {
       await detach;
       this.#client?.lock();
       this.#fleet = null;
       if (!managed) await connectRoutes(await this.initialRoutes());
       this.#status(this.status);
     });
+    return Promise.all([forget, lock]);
   }
 
   async hostLoad(routeId) {
@@ -787,6 +870,7 @@ class SidebarSync {
     this.#roster = [];
     for (const entry of Object.values(this.#local.issued)) entry.pending = true;
     this.#status("denied");
+    await this.#forgetUnlock();
     await this.#save();
     await this.#cleanup();
   }
@@ -847,6 +931,7 @@ class SidebarSync {
       this.#changesPending = false;
       const status = await this.#client.status();
       await this.#members(status);
+      if (this.#stopping) return;
       if (this.sharing) await this.#exchange();
       else {
         this.#dirty = false;

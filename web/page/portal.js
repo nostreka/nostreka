@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
+import { browserSlot, forgetDevice } from "./profile.js";
 import { connectRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange } from "./exchange.js";
@@ -15,7 +16,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const views = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let client, names, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
+  let client, names, trusted, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
   const waiting = [];
   let working = 0;
   let revision = 0;
@@ -55,19 +56,25 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function end() {
     if (signal.aborted) return;
     document.documentElement.hidden = true;
+    if (trusted && localStorage.getItem(browserSlot) === client.id) void forgetDevice(client.id, true);
     stop();
     if (client) forget();
     document.documentElement.hidden = false;
     gate(t("Access ended", "Dostęp zakończony"),
-      t("Unlock a new tab to reconnect.", "Odblokuj nową kartę, by połączyć się ponownie."),
+      t("Sign in again to open your conversations.", "Zaloguj się ponownie, żeby otworzyć rozmowy."),
       button(t("Start again", "Zacznij ponownie"), () => location.reload(), "primary"));
   }
-  function leave() {
+  async function leave() {
+    const id = trusted ? client.id : !client && localStorage.getItem(browserSlot);
+    if (trusted) void client.leaveTab().catch(() => {});
     stop();
     forget();
-    location.replace("/");
+    if (id) await forgetDevice(id, true);
+    location.replace("/app/");
   }
-  const exit = () => button(t("Lock this tab", "Zablokuj kartę"), leave);
+  const lockLabel = () => trusted || !client && localStorage.getItem(browserSlot)
+    ? t("Lock this browser", "Zablokuj przeglądarkę") : t("Lock this tab", "Zablokuj kartę");
+  const exit = () => button(lockLabel(), leave);
   const retry = host => button(t("Try again", "Spróbuj ponownie"), () => {
     if (!host) return location.reload();
     host.blockedUntil = 0;
@@ -404,9 +411,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           gate(t("Relay limit reached", "Wyczerpano limit transferu"),
             t("Try a direct connection on another network. Your draft stays in this tab.",
               "Spróbuj bezpośredniego połączenia w innej sieci. Szkic zostaje w tej karcie."), retry(host), exit());
-        } else if (code === 4009 && !active()) {
-          gate(t("Already open", "Nostreka AI jest już otwarta"),
-            t("Close the other tab to continue here.", "Zamknij drugą kartę, żeby kontynuować tutaj."), retry(host), exit());
         } else refresh();
         retryHost(host);
       },
@@ -485,24 +489,27 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     watching = true;
     let delay = 3000;
     try {
-      const status = await client.status();
+      if (trusted && localStorage.getItem(browserSlot) !== client.id) return end();
+      const status = await client.status(signal);
       if (signal.aborted || current !== revision) return;
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
-      if (!routes.length || routes.some(r => !r.expires || r.expires <= Date.now())) return end();
+      if (!routes.some(r => r.service !== "guidance") || routes.some(r => !r.web ||
+          r.expires <= Date.now() || (!trusted || r.service === "guidance") && !r.expires)) return end();
       // Status requests can be stalled. Never extend the local deadline.
-      expiry ??= setTimeout(end, Math.min(...routes.map(r => r.expires)) - Date.now());
+      if (!trusted) expiry ??= setTimeout(end, Math.min(...routes.map(r => r.expires)) - Date.now());
       const initial = !control;
       if (!control) {
-        const info = await client.attach();
+        const info = await client.attach(signal);
         if (signal.aborted || current !== revision) return;
         const endpoint = await attachControl(location.origin, info, {
-          signal, onchange: changed,
+          signal, web: trusted, onchange: changed,
           onhint(id, source) {
             if (source === control && !document.hidden && !selected(hosts.get(id) ?? { route: {} })) readNavigation(hosts.get(id));
           },
-          onlost(_code, source) {
+          onlost(code, source) {
             if (source !== control || signal.aborted) return;
+            if (code === 4003) return end();
             control = null;
             suspend();
           },
@@ -513,10 +520,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (control && control.version !== status.version) dirty = true;
       sync(routes, initial || !control || document.documentElement.hidden);
       document.documentElement.hidden = document.hidden;
-      delay = Math.min(20_000, ...routes.map(r => r.expires - Date.now()));
+      delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {
       if (signal.aborted || current !== revision) return;
-      if ([401, 403, 409, 426].includes(error.status)) return end();
+      if ([401, 403, 409, 410].includes(error.status)) return end();
+      if (error.status === 426) {
+        stop();
+        document.documentElement.hidden = false;
+        return gate(t("Update required", "Wymagana aktualizacja"),
+          t("Reload to use the latest version.", "Odśwież stronę, aby użyć najnowszej wersji."), retry());
+      }
       document.documentElement.hidden = false;
       if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
@@ -539,8 +552,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const tabs = new BroadcastChannel("nostreka.sign-out");
       signal.addEventListener("abort", () => tabs.close(), { once: true });
       tabs.onmessage = end;
-      ({ client, names } = await device(gate, signal));
-      if (signal.aborted) return;
+      window.addEventListener("storage", event => {
+        if (trusted && (event.key === browserSlot || event.key === null) &&
+            localStorage.getItem(browserSlot) !== client.id) end();
+      }, { signal });
+      const access = await device(gate, signal);
+      if (!access || signal.aborted) return;
+      ({ client, names, trusted } = access);
       saved = restore(client.id);
       // A suspended document must lose its channels and verify the current
       // grants before it can show private data or resume any requests.
@@ -549,7 +567,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       await watch();
     } catch (error) {
       if (signal.aborted) return;
-      if (error.status === 401) return end();
+      if ([401, 409, 410].includes(error.status)) return end();
+      if (["SecurityError", "QuotaExceededError", "InvalidStateError"].includes(error.name)) {
+        return gate(t("Browser storage unavailable", "Brak dostępu do pamięci przeglądarki"),
+          t("Allow this site to save data and try again.",
+            "Zezwól tej stronie na zapis danych i spróbuj ponownie."), retry());
+      }
       if (error.status === 403) {
         stop();
         return gate(t("Host not verified", "Host niezweryfikowany"),
@@ -557,7 +580,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
             "Sprawdź klucz hosta i uprawnienia przed ponowną próbą."), retry());
       }
       gate(t("Couldn’t open Nostreka AI", "Nie udało się otworzyć Nostreki AI"),
-        t("Check your connection, then sign in again.", "Sprawdź połączenie z siecią i zaloguj się ponownie."), retry(), exit());
+        t("Check your connection and try again.", "Sprawdź połączenie z siecią i spróbuj ponownie."), retry(), exit());
     }
   }
   async function hostLoad(routeId, signal) {
@@ -576,7 +599,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const space = state.spaces.find(s => s.id === state.spaceId && !s.archived);
     if (!space) return;
     const editor = grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
-      r.device === contact.route.device && r.expires <= contact.route.expires && r.expires > Date.now() &&
+      r.device === contact.route.device && r.tetRouteId === contact.route.id &&
+      r.expires <= (contact.route.expires ?? Infinity) && r.expires > Date.now() &&
       r.guidance.homeEnvironmentId === state.environmentId && r.guidance.spaceId === state.spaceId);
     return { host: names.get(contact.route.host), space: space.name,
       grant: editor?.route.id, ready: !!editor?.request };
@@ -609,6 +633,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, target, leave, unavailable, reconnect, navigation, hostLoad, guidance,
+  return { start, post, target, leave, lockLabel, unavailable, reconnect, navigation, hostLoad, guidance,
     guidanceAccess, changeGuidance };
 }

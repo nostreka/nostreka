@@ -29,7 +29,7 @@ Install XZ and the NSS tools including `certutil`. Only the trusted packaging jo
 ```bash
 export NOSTREKA_MAR_DATABASE=/path/to/nss-database
 export NOSTREKA_MAR_NICKNAME=browser-updates
-export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.7/
+export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/
 ./package.sh --release
 ```
 

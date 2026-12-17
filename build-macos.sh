@@ -45,5 +45,5 @@ if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then
   python3 -B "$root/updates/check-build.py" "$image" "$NOSTREKA_UPDATE_CERT"
 fi
 browser="$image/Contents/MacOS/nostreka"
-lipo -verify_arch arm64 "$browser"
+lipo "$browser" -verify_arch arm64
 echo "Run $browser"

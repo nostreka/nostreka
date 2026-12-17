@@ -418,8 +418,8 @@ function showSearch(query) {
 
 function executorHelp() {
   if (!portal) return t("No computer is available.", "Żaden komputer nie jest dostępny.");
-  return t("To open agent threads, choose Account → Lock this tab. Sign in again and select Conversations and agents for a computer.",
-    "Aby otworzyć wątki agentów, wybierz Konto → Zablokuj kartę. Zaloguj się ponownie i zaznacz Wątki i agenci przy wybranym komputerze.");
+  return t("To open agent threads, choose Account → " + portal.lockLabel() + ". Sign in again and select Conversations and agents for a computer.",
+    "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się ponownie i zaznacz Wątki i agenci przy wybranym komputerze.");
 }
 
 function newConversation(spaceId) {
@@ -658,8 +658,8 @@ function manageGuidance(active, grant) {
   }, grant ? "danger" : "primary");
   const box = dialog(title, el("strong", "", access.host, " · ", access.space),
     el("p", "muted", grant ? t("You can still talk to Tet in this tab.", "Nadal możesz rozmawiać z Tetem w tej karcie.") :
-      t("This tab can read and change entries in this Space until its current access to Tet ends. Your passphrase stays in this tab.",
-        "Ta karta będzie mogła czytać i zmieniać wpisy w tej przestrzeni do końca obecnego dostępu do Teta. Fraza zostaje w tej karcie.")),
+      t("Only this tab can read and change entries in this Space for up to 30 minutes. Your passphrase stays here.",
+        "Tylko ta karta będzie mogła czytać i zmieniać wpisy w tej przestrzeni przez maksymalnie 30 minut. Hasło zostaje tutaj.")),
     input, el("div", "row end", button(t("Cancel", "Anuluj"), () => box.close()), accept));
   box.className = "guidance";
   if (input) {
@@ -704,7 +704,7 @@ async function open(route, reconnect = false) {
         ...nav.environments.filter(h => h.ready).map(h => button(h.name, async () => {
           await open({ environmentId: h.environmentId });
           if (current?.environmentId === h.environmentId) localStorage.setItem(slot + ".defaultHost", h.environmentId);
-        }, "secondary")), button(isPortal ? t("Lock this tab", "Zablokuj kartę") : t("Sign out", "Wyloguj się"), leave));
+        }, "secondary")), button(portal.lockLabel(), leave));
     }
     route.environmentId = environmentId;
   }
@@ -1036,7 +1036,9 @@ get("thread-head").append(tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
-  button(isPortal ? t("Lock this tab", "Zablokuj kartę") : t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
+  portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
+    { href: "/login", target: "_blank", rel: "noopener noreferrer" }),
+  button(portal ? portal.lockLabel() : t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
 profile.id = "account";
 profile.title = account;
 profile.append(el("span", "truncate", account, el("small", "truncate")));

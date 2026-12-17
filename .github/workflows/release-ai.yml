@@ -7,7 +7,7 @@ on:
       tag:
         description: Release tag pinned to current green main
         required: true
-        default: ai-v0.1.0-alpha.6
+        default: ai-v0.1.0-alpha.7
         type: string
 
 permissions: {}
@@ -113,7 +113,7 @@ jobs:
           for f in "${files[@]}"; do assets+=("build/archives/$f" "build/archives/$f.sha256"); done
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Nostreka AI $TAG" \
-            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
+            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). AI 0.1a5 and 0.1a6 require a one-time terminal upgrade to the Rust launcher. Follow the [upgrade instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/HOST.md#keep-an-existing-installation) before switching. For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
             "${assets[@]}"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')" = "$GITHUB_SHA"
           local_sums="$PWD/build/archives/SHA256SUMS"

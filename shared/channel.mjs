@@ -298,6 +298,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     });
   }
 
+  link.live = live;
   link.receive = receive;
   link.connected = nonce => {
     signaling = signaling.then(async () => {

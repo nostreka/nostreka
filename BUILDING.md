@@ -19,7 +19,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.9 release](https://github.com/nostreka/seszat/releases/tag/v1.2.9) for the browser client and the optional host.
+Use Bash and curl to download the pinned [Seszat v1.2.10 release](https://github.com/nostreka/seszat/releases/tag/v1.2.10) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream
@@ -29,7 +29,7 @@ The script checks the source archive and the contracts, SDK and server packages 
 
 ## Nostreka AI service
 
-Prepare the [Seszat release inputs](#seszat-release-inputs). Install tar, patch, Python 3.9+, Node.js 24.13.1 or later, npm 11 and pnpm 12.14.0 outside the browser build container. Use glibc on Linux.
+Prepare the [Seszat release inputs](#seszat-release-inputs). Install tar, patch, Python 3.9+, Rust (`cargo`, `rustc` and `rust-docs`), Node.js 24.13.1 or later, npm 11 and pnpm 12.14.0 outside the browser build container. Use glibc on Linux.
 
 ```sh
 ./build-seszat.sh --package
@@ -44,7 +44,7 @@ Staging runs `npm ci` with [the client lockfile](client/package-lock.json). [The
 
 ## Browser package
 
-Build the browser and stage the conversation client for the same platform. The client uses tar, Node.js 24.13.1 or later, npm 11, Python 3.9+ and just the `seszat-sdk` and `seszat-contracts` archives from the [Seszat release inputs](#seszat-release-inputs). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
+Build the browser and stage the conversation client for the same platform. The client uses tar, Rust (`cargo`, `rustc` and `rust-docs`), Node.js 24.13.1 or later, npm 11, Python 3.9+ and just the `seszat-sdk` and `seszat-contracts` archives from the [Seszat release inputs](#seszat-release-inputs). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
 
 ```sh
 ./build-seszat.sh --client
@@ -57,8 +57,8 @@ To enable the [in-browser installer](HOST.md#install-nostreka-ai), also run `./b
 
 Check the checksum in that directory with `sha256sum -c <filename>.sha256` on Linux or `shasum -a 256 -c <filename>.sha256` on macOS. A sidecar alone cannot authenticate a download. The development Mac app uses an ad hoc signature.
 
-- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The client requires `libatomic.so.1`. The optional local host also needs `/usr/bin/python3` with `os.pidfd_open` and `libvulkan.so.1` for the Vulkan transcription backend.
-- On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it. The optional host uses `/usr/bin/python3` from the Command Line Tools.
+- On Linux, extract the tarball to a directory you own and run `nostreka/nostreka`. The client requires `libatomic.so.1`. The optional local host also needs `libvulkan.so.1` for the Vulkan transcription backend.
+- On macOS, copy `Nostreka.app` from the disk image to a writable application directory before opening it.
 
 To update a test installation, quit all browser windows and replace the old application at the same path. Avoid merging two sets of application files. The browser profile, installed host and conversation history live outside the application. Reopen the browser and check the version and profile in `about:support`. For [signed browser updates](updates/README.md), configure the manifest base URL and public signing certificate before building the first installation.
 

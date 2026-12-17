@@ -4,14 +4,17 @@ import { encode } from "./transport.mjs";
 
 const nonce = () => encode(crypto.getRandomValues(new Uint8Array(32)));
 const clock = () => ({ mono: performance.now(), wall: Date.now() });
-const fresh = stamp => stamp && performance.now() - stamp.mono < 15000 && Date.now() - stamp.wall < 15000;
+const fresh = stamp => {
+  const wall = stamp && Date.now() - stamp.wall;
+  return !!stamp && performance.now() - stamp.mono < 15000 && wall >= 0 && wall < 15000;
+};
 const id = value => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const capacity = 1024 * 1024;
 
 // One generation per authenticated endpoint. Only single-use tickets cross
 // this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
 export async function attachControl(origin, info, {
-  services = [], signal, onchange, onoffer, onlost, onhint, onwatch,
+  services = [], web = false, signal, onchange, onoffer, onlost, onhint, onwatch,
 } = {}) {
   signal?.throwIfAborted();
   const base = origin.replace(/^http/, "ws");
@@ -72,7 +75,7 @@ export async function attachControl(origin, info, {
     const active = [];
     for (const link of channels.values()) {
       if (!link.operator) continue;
-      if (!link.alive()) stop(link);
+      if (!link.alive() || link.live?.() === false) stop(link);
       else if (link.accepted) active.push(link.id);
     }
     if (!active.length) {
@@ -163,7 +166,7 @@ export async function attachControl(origin, info, {
       quick = priority ? quick + 1 : 0;
       const { packet, link } = queues[priority ? 0 : 1].shift();
       queued -= packet.length;
-      if (!link.alive() || !link.bound) continue;
+      if (!link.alive() || !link.bound || link.live?.() === false) continue;
       try { data.send(packet); } catch { data.close(); return; }
     }
   }
@@ -238,7 +241,7 @@ export async function attachControl(origin, info, {
       challenge = null;
       for (const key of v.channels) {
         const link = channels.get(key);
-        if (link?.operator && link.alive() && link.lease.mono < sent.mono) link.lease = sent;
+        if (link?.operator && link.alive() && link.live?.() !== false && link.lease.mono < sent.mono) link.lease = sent;
       }
       return;
     }
@@ -296,7 +299,7 @@ export async function attachControl(origin, info, {
     if (closed) return;
     try { message(JSON.parse(event.data)); } catch { close(4000); }
   };
-  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services });
+  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, ...(web === true && { web: true }) });
   socket.onclose = event => close(event.code);
   socket.onerror = () => close(4000);
   return ready.promise;

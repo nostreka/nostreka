@@ -15,13 +15,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  host-macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test macOS host binaries
+        run: |
+          rustc --version
+          cargo --version
+          rustup component add rust-docs
+          cargo test --locked --manifest-path host/Cargo.toml
+          cargo build --release --locked --manifest-path host/Cargo.toml
+          python3 host/notices.py host/target/release
+          lipo host/target/release/nostreka-ai -verify_arch arm64
+          lipo host/target/release/nostreka-install -verify_arch arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nostreka-host-darwin-arm64
+          path: |
+            host/target/release/nostreka-ai
+            host/target/release/nostreka-install
+            host/target/release/rust-notices/
+          if-no-files-found: error
+          retention-days: 1
+
   verify:
+    needs: [host-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nostreka-host-darwin-arm64
+          path: ${{ runner.temp }}/host-darwin-arm64
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -43,10 +75,13 @@ jobs:
             export NOSTREKA_AI_BUILD="$GITHUB_RUN_NUMBER"
             export NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem"
           fi
-          for target in linux-x64 darwin-arm64; do
-            SESZAT_TARGET="$target" ./build-seszat.sh --package
-            SESZAT_TARGET="$target" ./build-seszat.sh --client
-          done
+          chmod +x "$RUNNER_TEMP/host-darwin-arm64/nostreka-ai" "$RUNNER_TEMP/host-darwin-arm64/nostreka-install"
+          rustup component add rust-docs
+          cargo test --locked --manifest-path host/Cargo.toml
+          SESZAT_TARGET=linux-x64 ./build-seszat.sh --package
+          SESZAT_TARGET=linux-x64 ./build-seszat.sh --client
+          NOSTREKA_HOST_BIN_DIR="$RUNNER_TEMP/host-darwin-arm64" SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --package
+          NOSTREKA_HOST_BIN_DIR="$RUNNER_TEMP/host-darwin-arm64" SESZAT_TARGET=darwin-arm64 ./build-seszat.sh --client
           (cd build/archives && sha256sum -c \
             nostreka-ai-linux-x64.tar.gz.sha256 nostreka-ai-darwin-arm64.tar.gz.sha256 \
             nostreka-client-linux-x64.tar.gz.sha256 nostreka-client-darwin-arm64.tar.gz.sha256)
@@ -85,7 +120,8 @@ jobs:
               test "$(cat /opt/nostreka-ai/platform)" = linux-x64
               ! touch /work/.ro-check 2>/dev/null
               seszat --version
-              python3 -c "import os, sqlite3; assert hasattr(os, \"pidfd_open\")"
+              ! command -v python3 >/dev/null
+              nostreka-ai --help >/dev/null
               cd /opt/nostreka-ai
               ./node --input-type=module -e "import \"@seszat/contracts\"; import { createSeszatClient } from \"@seszat/sdk\""
             '

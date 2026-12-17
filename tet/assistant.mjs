@@ -225,7 +225,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
-    lookup, trial: config.initiativeTrial,
+    lookup, initiativeSpaces: config.initiativeSpaces,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };
       return ref.environmentId === home.environmentId

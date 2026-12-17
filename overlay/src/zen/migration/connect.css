@@ -123,6 +123,7 @@ main button {
 }
 #connect nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-block: 14px 10px;
   padding: 3px;
@@ -130,9 +131,17 @@ main button {
   border-radius: var(--border-radius-medium, 8px);
 }
 #connect nav button {
-  flex: 1;
+  flex: 1 1 max-content;
   background-color: transparent;
   font-weight: 500;
+}
+@media (max-width: 28em) {
+  #connect {
+    padding-inline: 12px;
+  }
+  #connect nav button {
+    padding-inline: 0.25em;
+  }
 }
 #connect nav button:hover {
   background-color: color-mix(in srgb, currentColor 8%, transparent);
@@ -203,6 +212,54 @@ main button {
 #offers .choice {
   flex-wrap: wrap;
 }
+#connect #fleetActions {
+  margin: 0 0 14px;
+}
+#connect #fleetActions h2 {
+  margin: 0 auto 0 0;
+  font-size: 1.15em;
+}
+#computers:has(#computerPair:not([hidden])) > #linked,
+#fleetActions:has(+ #computerPair:not([hidden])) #addComputer {
+  display: none;
+}
+#fleetAccess {
+  padding-block-end: 14px;
+  margin-block-end: 14px;
+  border-block-end: 1px solid var(--border-color-deemphasized);
+}
+#computerPair code, #ownerFields code {
+  display: block;
+  margin-block-start: 8px;
+  padding: 8px 10px;
+  border-radius: var(--border-radius-small, 5px);
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  white-space: pre-wrap;
+  user-select: all;
+}
+#computerPair .row {
+  justify-content: flex-end;
+}
+#computerPair .destination {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  text-align: start;
+}
+#computerPair .destination span {
+  display: block;
+  margin-top: 3px;
+  font-weight: normal;
+  color: var(--text-color-deemphasized);
+}
+#computerPair .choice {
+  align-items: flex-start;
+}
+#computerPair :is(input[type="text"], code) {
+  font-size: 1em;
+  font-weight: normal;
+}
 #approveStatus {
   flex: 1;
   margin: 0;
@@ -240,25 +297,105 @@ main button {
 #connect li:first-child {
   border-block-start: 1px solid var(--border-color-deemphasized);
 }
-#devices li {
+#hostResources {
+  margin-bottom: 16px;
+}
+#connect #resourceTitle {
+  margin: 0 auto 0 0;
+}
+#loadedHosts li {
+  padding: 0;
+}
+#connect #loadedHosts details {
+  margin-top: 0;
+}
+#connect .hostSummary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-variant-numeric: tabular-nums;
+  padding: 12px 20px 12px 0;
+  position: relative;
+  font-weight: normal;
+  text-decoration: none;
+}
+#connect .hostSummary:hover bdi {
+  text-decoration: underline;
+}
+.hostSummary::after {
+  position: absolute;
+  inset-inline-end: 4px;
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+details[open] > .hostSummary::after {
+  transform: rotate(135deg);
+}
+.hostSummary > span:first-child {
+  flex: 1 1 10em;
+}
+.hostSummary small {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-color-deemphasized);
+  font-size: .9em;
+}
+.hostSummary bdi {
+  font-weight: 650;
+}
+.hostReading {
+  display: flex;
+  flex: 1 0 13em;
+  gap: 16px;
+}
+.hostReading:empty {
+  display: none;
+}
+.hostReading span {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: .94em;
+}
+.hostReading span::after {
+  content: "";
+  width: 100%;
+  height: 5px;
+  margin-top: 5px;
+  border-radius: 6px;
+  background: linear-gradient(to right, light-dark(#245aea, #90b3ff) var(--load, 0%),
+    color-mix(in srgb, currentColor 13%, transparent) var(--load, 0%));
+}
+#loadedHosts code {
+  display: block;
+  margin-block: 6px;
+  user-select: all;
+}
+:is(#devices, #loadedHosts) li {
   display: block;
 }
 #devices li > bdi {
   font-weight: 650;
 }
-#devices li p {
+:is(#devices, #loadedHosts) li p {
   margin-block-start: 2px;
 }
-#devices details {
+:is(#devices, #loadedHosts) details {
   margin-block-start: 6px;
 }
-#devices details[open] {
+:is(#devices, #loadedHosts) details[open] {
   margin-block-end: 4px;
 }
-#devices .row {
+:is(#devices, #loadedHosts) .row {
   margin-block-start: 8px;
 }
-#devices .row > bdi {
+:is(#devices, #loadedHosts) .row > bdi {
   flex: 1 1 12em;
 }
 #servers li > div {

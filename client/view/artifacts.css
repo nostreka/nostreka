@@ -5,6 +5,15 @@
 .result-file:not(.picture) svg { width: 16px; height: 16px; color: var(--muted); }
 .result-file:not(.picture) svg:first-child { color: var(--blue); }
 .result-file:not(.picture) .tool { margin-right: 4px; }
+.result-row, .result-file.reply-file {
+  width: 100%; border: none; border-bottom: 1px solid var(--line); border-radius: 0; text-align: start;
+}
+.result-row, .reply-file .open-result { padding: 10px 0; gap: 10px; font-weight: 600; }
+.reply-file .open-result { flex: 1; text-align: start; }
+.result-row > svg, .result-file.reply-file svg:first-child { color: var(--muted); }
+.result-row small, .reply-file small { font-size: 12px; margin-top: 2px; }
+.media:has(.reply-file) + .result-row { margin-top: -12px; }
+.result-file.reply-file { background: transparent; }
 .picture button.open-result { cursor: zoom-in; display: block; padding: 0; border-radius: 13px; overflow: hidden; min-height: 0; }
 .picture .tool { position: absolute; top: 6px; right: 6px; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 50%; min-height: 29px; width: 29px; }
 @media (hover:hover) {
@@ -37,6 +46,11 @@
   font-weight: 510;
 }
 .artifact-bar svg { color: var(--muted); width: 15px; height: 15px; }
+.file-versions { margin: 10px 14px; align-self: flex-start; max-width: calc(100% - 28px); }
+.file-versions button:first-child { flex: none; }
+.file-path { margin: 8px 14px 0; font: 12px/1.5 var(--mono); color: var(--muted); }
+.artifact-bar small { color: var(--muted); font-size: 12px; }
+.document-reader mark { color: inherit; background: color-mix(in srgb, var(--blue) 18%, transparent); }
 .artifact .mark, .artifact .tool { min-height: 29px; padding-block: 4px; font-weight: 490; }
 .artifact .mark:hover:enabled, .artifact .tool:hover:enabled { background: var(--line); }
 .artifact .mark[aria-pressed=true] { color: var(--blue); }
@@ -63,6 +77,25 @@
 .result-actions button:hover:enabled { color: var(--ink); }
 .preview-message { place-self: center; color: var(--muted); text-align: center; }
 .preview-message button { margin-top: 12px; }
+.document-reader { line-height: 1.65; scroll-padding-block: 18px; }
+.document-reader > .column { max-width: 72ch; padding-block: 24px 48px; }
+.document-reader > .column > pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono); }
+.missing-file {
+  padding: 6px 6px 6px 12px; margin-top: 10px; gap: 4px; background: var(--fog);
+  border-radius: 10px; color: var(--ink); font-size: 13px; text-align: start;
+}
+.missing-file .grow { flex-basis: 185px; }
+.missing-file .row { gap: 4px; max-width: 100%; }
+.missing-file .accent, .missing-file .file-tools { flex: none; }
+.missing-file .file-tools { margin-inline-start: auto; }
+@container chat (max-width: 620px) {
+  .missing-file.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .missing-file .file-tools { grid-column: 2; grid-row: 1; }
+  .missing-file .file-actions { grid-column: 1 / -1; }
+  .missing-file button { min-height: 38px; }
+  .missing-file .file-actions button { padding-inline: 8px; }
+}
+.missing-file button:hover:enabled { background: var(--raised); }
 .mark-hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); pointer-events: none; padding: 6px 12px; border-radius: 20px; font-size: 13px; white-space: nowrap; background: var(--ink); color: var(--paper); }
 .stage .mark-target, .stage .mark-target:hover:enabled {
   position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; border-radius: 0;

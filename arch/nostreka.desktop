@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nostreka
+GenericName=Web Browser
+Exec=/usr/bin/nostreka %u
+Terminal=false
+Icon=nostreka
+StartupWMClass=nostreka-nostreka
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;

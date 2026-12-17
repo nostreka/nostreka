@@ -7,19 +7,19 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
-To build a released version, check out the tag for the component you want. The [0.1a5 browser](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.5) uses `v0.1.0-alpha.5`. [Nostreka AI build 68](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5) uses `ai-v0.1.0-alpha.5`. The two tags point to different commits and pin the same Seszat 1.2.8 packages.
+To build a released version, check out the tag for the component you want. The [0.1a6 browser](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) uses `v0.1.0-alpha.6`. It pins Seszat 1.2.8. [Nostreka AI build 87](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.6) uses `ai-v0.1.0-alpha.6` and pins Seszat 1.2.9.
 
 ## Browser
 
 On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for the generated source tree, caches, toolchain and object files. Run `./build.sh`. On an Apple silicon Mac, follow [the Mac build instructions](BUILDING-macOS.md) and run `./build-macos.sh`. Each command prints the browser executable path. `./run.sh` starts this browser without agent support.
 
-`./build.sh --prepare` needs only Bash and Git. It checks out the [pinned Zen revision](zen.rev), applies the [patches](patches) and copies the [overlay](overlay). The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser.
+`./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
 Edit the inputs in this repository. Generated sources and caches live under `build/`. If a patch no longer applies to a generated checkout, first preserve any local edits there. Move that checkout aside and run preparation again.
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.8 release](https://github.com/nostreka/seszat/releases/tag/v1.2.8) for the browser client and the optional host.
+Use Bash and curl to download the pinned [Seszat v1.2.9 release](https://github.com/nostreka/seszat/releases/tag/v1.2.9) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream
@@ -67,7 +67,7 @@ To update a test installation, quit all browser windows and replace the old appl
 1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put the full commit ID in [zen.rev](zen.rev).
 2. Review [the branding patch](patches/identity.patch) against the new `surfer.json`. Surfer can choose a newer release candidate for custom brands when both are present. Update [the Firefox source checksum](overlay/nostreka/firefox.sha512) from Mozilla’s `SHA512SUMS` for the intended release.
 3. Run `./build.sh --prepare`. Resolve conflicts and check the overlay against the new tree. Rebuild the browser, then run `./package.sh` with the current client archive.
-4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pinned tabs, Spaces and Split View. Test replacing an older build at its original path and reconnecting to its existing host.
+4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pins, folders, Essentials, Split View and Nostreka Spaces. Check that there is no sidebar switcher. Only profiles with multiple saved tab sets should list them under Menu → History, including after import, sync and restart. For protected tabs, test cancellation, retry and relocking on macOS and verify they remain locked on Linux. Test replacing an older build at its original path and reconnecting to its existing host.
 
 ## Distribution
 
@@ -80,10 +80,19 @@ Build from a clean release commit. Run the matching command from that commit for
 
 Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 
-To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. The scripts use the network for Git checkouts, dependencies and toolchains. For the browser, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/` after preparation.
+To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. Browser preparation uses tar and gzip to unpack `upstream/zen-<Zen revision>.tar.gz`, which retains upstream notices and omits the excluded SVGs. It creates a local commit in the generated directory for Surfer. After preparation, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/`. Dependencies and toolchains still require network access.
+
+### Earlier browser sources
+
+For the code, patches and notices from an older browser, download the Git tag for your version. These archives preserve the source code without republishing the original icon sets.
+
+- [0.1a2](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.2.tar.gz), [0.1a3](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.3.tar.gz) and [0.1a4](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.4.tar.gz) use [Seszat 1.2.5](https://github.com/nostreka/seszat/releases/tag/v1.2.5).
+- [0.1a5](https://github.com/nostreka/nostreka/archive/refs/tags/v0.1.0-alpha.5.tar.gz) uses [Seszat 1.2.8](https://github.com/nostreka/seszat/releases/tag/v1.2.8).
+
+All four versions share the Firefox 162.0, Zen and lamejs sources in `upstream/` in the [0.1a6 source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar) ([SHA-256](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar.sha256)). The Zen archive preserves the code and notices and omits the Nucleo and SF SVG files. The replacement artwork and icon manifest are in the [0.1a6 overlay](https://github.com/nostreka/nostreka/tree/v0.1.0-alpha.6/overlay/src/browser/themes/shared/zen-icons). Check the four Seszat downloads against `seszat/SHA256SUMS` from your browser tag.
 
 ### Replacing a media library
 
 The host loads `@breezystack/lamejs` from disk. To test a modified build of that library, replace the compiled files under `node_modules/@breezystack/lamejs/` in an extracted runtime before signing or packaging. Include your modified source and build instructions with any redistribution.
 
-Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md) before sharing a build.
+Preserve the [T3 MIT notice](seszat/T3-LICENSE), third-party licenses and attributions. Packaging adds the [werift MIT license](seszat/werift-LICENSE) from [the upstream source for 0.29.4](https://github.com/shinyoshiaki/werift-webrtc/blob/9d821491371cfac409bce57d607f5481d2bc3407/LICENSE) alongside its libwebrtc notices. Review the [Nostreka trademark policy](TRADEMARK.md) and the [upstream branding rules](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/TRADEMARK.md) before sharing a build.

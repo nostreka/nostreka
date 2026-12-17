@@ -89,7 +89,9 @@ jobs:
               cd /opt/nostreka-ai
               ./node --input-type=module -e "import \"@seszat/contracts\"; import { createSeszatClient } from \"@seszat/sdk\""
             '
+          bash .github/system-sources.sh "$image" build/archives
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            (cd build/archives && for f in system-packages.tsv system-sources.tar; do sha256sum "$f" > "$f.sha256"; done)
             oci=build/archives/nostreka-ai-linux-amd64.oci.tar.gz
             docker save "$image" | gzip -n > "$oci"
             (cd build/archives && sha256sum nostreka-ai-linux-amd64.oci.tar.gz > nostreka-ai-linux-amd64.oci.tar.gz.sha256)
@@ -124,6 +126,10 @@ jobs:
             build/archives/nostreka-ai-darwin-arm64.tar.gz.sha256
             build/archives/nostreka-ai-linux-amd64.oci.tar.gz
             build/archives/nostreka-ai-linux-amd64.oci.tar.gz.sha256
+            build/archives/system-packages.tsv
+            build/archives/system-packages.tsv.sha256
+            build/archives/system-sources.tar
+            build/archives/system-sources.tar.sha256
             build/archives/nostreka-ai-${{ github.sha }}-source.tar
             build/archives/nostreka-ai-${{ github.sha }}-source.tar.sha256
           if-no-files-found: error

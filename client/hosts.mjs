@@ -2,6 +2,8 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { WS_METHODS } from "@seszat/contracts";
+import { browserTabs, serveTabs } from "./browser.mjs";
+import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
@@ -29,34 +31,6 @@ function summary(thread) {
 
 function projects(rows = []) {
   return rows.map(({ id, title, workspaceRoot, archivedAt }) => ({ id, title, workspaceRoot, archivedAt }));
-}
-
-async function serveTabs(host, proof, native, emit, signal) {
-  const { client } = host;
-  async function handle({ connectionId, request }, generation) {
-    const response = await native("browserRequest", { request });
-    if (signal.aborted || generation.aborted) return;
-    await client.rpc(WS_METHODS.respondBrowserTab,
-      { proof, connectionId, requestId: request.requestId, ...response }, signal);
-  }
-  while (!signal.aborted && host.ready) {
-    const generation = new AbortController();
-    try {
-      let active;
-      for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs, { proof }, signal)) {
-        if (event.type === "connected") active = event.connectionId;
-        if (event.type === "request" && active && event.connectionId === active) {
-          handle(event, generation.signal).catch(() => {});
-        }
-      }
-    } catch {
-      // The server ends a timed-out stream. Never restore its old grants.
-    } finally {
-      generation.abort();
-      emit("browserStopped");
-    }
-    await delay(1500, undefined, { signal }).catch(() => {});
-  }
 }
 
 export function draftAccount({ environmentId, url, person }) {
@@ -93,6 +67,7 @@ export function connections({ emit, native, changed }) {
         const prior = host.threads;
         host.threads = new Map(threads.map(row => [row.id, summary(row)]));
         host.projects = projects(current.projects);
+        host.tabs?.refresh();
         emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects });
         host.onSnapshot?.();
         host.onSnapshot = null;
@@ -125,6 +100,7 @@ export function connections({ emit, native, changed }) {
         }
         if (previous.projects !== current.projects) host.projects = projects(current.projects);
         if (updates.length || removed.length || previous.projects !== current.projects) {
+          host.tabs?.refresh();
           emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
           changed(host, updates, removed);
         }
@@ -141,7 +117,8 @@ export function connections({ emit, native, changed }) {
       if (!existing.suspended && !existing.parked && existing.url === url && existing.auth.token === auth.token) return;
       if (!existing.parked) suspend(environmentId);
     }
-    const host = connectHost(spec, current => {
+    const connection = spec.threadReadSocket ? { ...spec, webSocketConstructor: spec.threadReadSocket } : spec;
+    const host = connectHost(connection, current => {
       if (hosts.get(environmentId) !== current || current.parked) return;
       host.controller?.abort();
       host.limitRequest = null;
@@ -157,10 +134,14 @@ export function connections({ emit, native, changed }) {
         return;
       }
       const { signal } = host.controller = new AbortController();
+      if (spec.threadReadSocket) bindThreadReads(host, (input, signal) => readResource(host.client, input, signal));
+      else if (spec.readThreadResource) bindThreadReads(host, spec.readThreadResource, spec.readAllowed);
       const { capabilities } = host.config.environment;
       host.canReact = !!capabilities.threadReactions && typeof host.client.threads.react === "function";
       if (browserProof && capabilities.browserTabs && WS_METHODS.subscribeBrowserTabs) {
-        void serveTabs(host, browserProof, native, emit, signal);
+        void serveTabs(host, { proof: browserProof }, native, emit, signal);
+      } else if (!browserProof && routeId && spec.browserSocket && spec.browserAllowed) {
+        host.tabs = browserTabs(host, native, emit, spec);
       }
       observeModels(host, signal).catch(() => {});
       void (async () => {

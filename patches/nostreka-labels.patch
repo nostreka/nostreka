@@ -1,0 +1,459 @@
+diff --git a/locales/en-US/browser/browser/preferences/zen-preferences.ftl b/locales/en-US/browser/browser/preferences/zen-preferences.ftl
+--- a/locales/en-US/browser/browser/preferences/zen-preferences.ftl
++++ b/locales/en-US/browser/browser/preferences/zen-preferences.ftl
+@@ -160,12 +160,17 @@
+ zen-vertical-tabs-expand-tabs-header = How to expand tabs
+ zen-vertical-tabs-expand-tabs-description = Choose how to expand tabs in the sidebar
+ 
+-zen-theme-marketplace-header = Zen Mods
++nostreka-browser-data-section =
++    .heading = Browser and profiles
++nostreka-browser-data-title = Browser and profiles
++    .title = Browser and profiles
++
++zen-theme-marketplace-header = Appearance mods
+ zen-theme-disable-all-enabled =
+     .title = Disable all mods
+ zen-theme-disable-all-disabled =
+     .title = Enable all mods
+-zen-theme-marketplace-description = Find and install mods from the store.
++zen-theme-marketplace-description = Install mods from the external Zen catalog or import them from a file.
+ zen-theme-marketplace-remove-button =
+     .label = Remove mod
+ zen-theme-marketplace-check-for-updates-button =
+@@ -173,7 +178,7 @@
+ zen-theme-marketplace-import-button=
+     .label = Import mods
+ zen-theme-marketplace-export-button =
+-    .label = Export Mods
++    .label = Export mods
+ zen-theme-marketplace-import-success = Mods imported successfully
+ zen-theme-marketplace-import-failure = There was an error importing the mods
+ zen-theme-marketplace-export-success = Mods exported successfully
+@@ -192,12 +197,12 @@
+     .label = None
+ zen-theme-marketplace-input-default-placeholder =
+     .placeholder = Type something...
+-pane-zen-marketplace-title = Zen Mods
++pane-zen-marketplace-title = Appearance mods
+ zen-preferences-open-zen-settings = { -brand-short-name } Settings
+ zen-settings-workspaces-force-container-tabs-to-workspace =
+     .label = Switch to workspace where container is set as default when opening container tabs
+ 
+-zen-theme-marketplace-link = Visit Store
++zen-theme-marketplace-link = Browse mods on zen-browser.app
+ 
+ zen-dark-theme-styles-header = Dark Theme Styles
+ zen-dark-theme-styles-description = Customize the dark theme to your liking
+@@ -215,7 +220,7 @@
+     .tooltiptext = { pane-zen-CKS-title }
+ 
+ category-zen-marketplace =
+-    .tooltiptext = Zen Mods
++    .tooltiptext = { pane-zen-marketplace-title }
+ 
+ zenCKSOption-group-zen-workspace = Spaces
+ zenCKSOption-group-zen-tabs = Tabs
+diff --git a/locales/en-US/browser/browser/zen-boosts.ftl b/locales/en-US/browser/browser/zen-boosts.ftl
+--- a/locales/en-US/browser/browser/zen-boosts.ftl
++++ b/locales/en-US/browser/browser/zen-boosts.ftl
+@@ -58,7 +58,7 @@
+ zen-boost-receive-info =
+     .tooltiptext = About this Boost
+ zen-boost-receive-info-text = Boost creator names are not verified. Boosts can change how a page looks using CSS and visual filters. They can't run code or send your data anywhere. This Boost will only run on { $domain }.
+-zen-boost-receive-title = Add this Boost to Zen?
++zen-boost-receive-title = Add this Boost?
+ # The span carries the Library icon in front of the word.
+ zen-boost-receive-description = Try it on! You can always switch back from the <span data-l10n-name="library">Library</span>.
+ zen-boost-received-toast = Boost added!
+diff --git a/locales/en-US/browser/browser/zen-general.ftl b/locales/en-US/browser/browser/zen-general.ftl
+--- a/locales/en-US/browser/browser/zen-general.ftl
++++ b/locales/en-US/browser/browser/zen-general.ftl
+@@ -245,17 +245,9 @@
+ zen-sidebar-notification-updated-label = What's new in { -brand-short-name }
+ zen-sidebar-notification-updated-tooltip =
+     .title = View Release Notes
+-zen-sidebar-notification-donate-label = Support { -brand-short-name }
+-zen-sidebar-notification-donate-tooltip =
+-    .title = Donate to the project
+ zen-sidebar-notification-restart-safe-mode-label = Something broke?
+ zen-sidebar-notification-restart-safe-mode-tooltip =
+     .title = Restart in Safe Mode
+-
+-zen-window-sync-migration-dialog-title = Keep Your Windows in Sync
+-zen-window-sync-migration-dialog-message = Zen now syncs windows on the same device, so changes in one window are reflected across the others instantly.
+-zen-window-sync-migration-dialog-learn-more = Learn More
+-zen-window-sync-migration-dialog-accept = Got It
+ 
+ zen-appmenu-new-blank-window =
+     .label = New Blank Window
+@@ -266,13 +258,13 @@
+ zen-little-window-open-in-new-window = Open in { -brand-short-name }
+ zen-little-window-choose-space =
+     .tooltiptext = Choose a Space
+-zen-little-window-title = Little Zen
+-zen-little-window-intro-title = Opened in <i data-l10n-name="name">Little Zen</i>
++zen-little-window-title = Little Window
++zen-little-window-intro-title = Opened in <i data-l10n-name="name">Little Window</i>
+ zen-little-window-intro-description = Click “Open in” to move this page to a full window, or { $shortcut } to close
+ zen-little-window-shortcut-notice-title =
+-    .value = This shortcut opens Little { -brand-short-name } from any app.
++    .value = This shortcut opens Little Window from any app.
+ zen-little-window-shortcut-notice-title-key =
+-    .value = { $shortcut } opens Little { -brand-short-name } from any app.
++    .value = { $shortcut } opens Little Window from any app.
+ zen-little-window-shortcut-notice-description =
+     .value = You can turn it off here, or later in Settings.
+ zen-little-window-shortcut-notice-turn-off =
+diff --git a/locales/en-US/browser/browser/zen-library.ftl b/locales/en-US/browser/browser/zen-library.ftl
+--- a/locales/en-US/browser/browser/zen-library.ftl
++++ b/locales/en-US/browser/browser/zen-library.ftl
+@@ -8,8 +8,6 @@
+ 
+ library-footer-close-button =
+     .tooltiptext = Close library
+-library-footer-donate-button =
+-    .tooltiptext = Donate to Zen
+ library-footer-customize-button =
+     .tooltiptext = Choose tabs
+ library-tab-remove-button =
+@@ -75,7 +73,7 @@
+     .placeholder = Search Media…
+ library-media-loading = Looking for media…
+ library-media-opt-in-title = Your Media in the Library
+-library-media-opt-in-body = Quickly grab screenshots, images and videos from your computer by showing them in the Zen Library.
++library-media-opt-in-body = Quickly grab screenshots, images and videos from your computer by showing them in the Library.
+ library-media-opt-in-button = Show Media
+ library-media-opt-in-note = Media never leaves your computer and is not viewable by anyone but you.
+ library-media-filter-title = Filter Media…
+@@ -126,7 +124,7 @@
+ -library-space-routing-most-recent = Most recent space
+ library-space-routing-most-recent-space = { -library-space-routing-most-recent }
+     .label = { -library-space-routing-most-recent }
+--library-space-routing-little-window-name = Little Zen
++-library-space-routing-little-window-name = Little Window
+ library-space-routing-little-window = { -library-space-routing-little-window-name }
+     .label = { -library-space-routing-little-window-name }
+ library-space-routing-cancel = Cancel
+@@ -148,7 +146,7 @@
+ library-downloads-menu-copy =
+     .label = Copy { $name }
+ library-downloads-menu-hide =
+-    .label = Hide from Zen
++    .label = Hide from Downloads
+ library-downloads-menu-delete =
+     .label = Delete File
+ library-downloads-menu-clear-preview =
+diff --git a/locales/en-US/browser/browser/zen-settings.ftl b/locales/en-US/browser/browser/zen-settings.ftl
+--- a/locales/en-US/browser/browser/zen-settings.ftl
++++ b/locales/en-US/browser/browser/zen-settings.ftl
+@@ -27,9 +27,8 @@
+ zen-settings-window-link-passwords = Passwords & Autofill
+ zen-settings-window-link-permissions = Permissions
+ zen-settings-window-link-accessibility = Accessibility
+-zen-settings-window-link-mods = Mods
++zen-settings-window-link-mods = Appearance mods
+ zen-settings-window-link-more = More Settings
+-zen-settings-window-link-donate = Donate
+ zen-settings-window-link-about = About { -brand-short-name }
+ 
+ ## General
+@@ -129,13 +128,13 @@
+ 
+ ## Links
+ 
+-zen-settings-window-little-header = Little { -brand-short-name }
+-zen-settings-window-little-description = Little { -brand-short-name } is a smaller, simpler { -brand-short-name } window, perfect for links from other apps or temporary links you don’t want in the main { -brand-short-name } window.
+-zen-settings-window-little-global-shortcut = Open Little { -brand-short-name } with its shortcut from any app
++zen-settings-window-little-header = Little Window
++zen-settings-window-little-description = Open links from other apps in a smaller window, separate from your main browser window.
++zen-settings-window-little-global-shortcut = Open Little Window with its shortcut from any app
+ # Variables:
+ #   $shortcut (String): the keyboard shortcut, e.g. ⌥⌘N
+-zen-settings-window-little-global-shortcut-key = Open Little { -brand-short-name } when I press { $shortcut } in any app
+-zen-settings-window-little-external-links = Links from other apps open in Little { -brand-short-name }
++zen-settings-window-little-global-shortcut-key = Open Little Window when I press { $shortcut } in any app
++zen-settings-window-little-external-links = Links from other apps open in Little Window
+ zen-settings-window-glance-header = Glance
+ zen-settings-window-glance-description = Glance opens a link in a preview on top of the current tab. It’s perfect for quick lookups.
+ zen-settings-window-glance-trigger = Open Glance when clicking on links with { $shortcut } held
+diff --git a/locales/en-US/browser/browser/zen-share.ftl b/locales/en-US/browser/browser/zen-share.ftl
+--- a/locales/en-US/browser/browser/zen-share.ftl
++++ b/locales/en-US/browser/browser/zen-share.ftl
+@@ -2,42 +2,14 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-zen-share-space =
+-    .label = Share Space…
+-zen-share-folder =
+-    .label = Share Folder…
+-zen-share-split-view =
+-    .label = Share Split View…
+-
+-zen-share-link-copied-toast = Share link copied!
+-zen-share-link-expires-description = Anyone with the link can open it until { $date }
+-zen-share-link-permanent-description = Anyone with the link can open it
+-
+-zen-share-error-toast = Couldn't create a share link
+-zen-share-error-auth-description = The share server rejected your key
+-zen-share-error-too-large-description = This share is too big to upload
+-zen-share-error-rate-limited-description = You're sharing too fast, try again in a minute
+ zen-share-error-network-description = Couldn't reach the share server
+-zen-share-error-empty-description = There's nothing shareable here
+-zen-share-error-server-description = The share server returned an error
+-
+ zen-share-overlay-loading = Loading shared tabs…
+-zen-share-overlay-from-space = A Space from { $name }
+-zen-share-overlay-from-folder = A Folder from { $name }
++zen-share-overlay-from-space = Tabs from { $name }
++zen-share-overlay-from-folder = A folder from { $name }
+ zen-share-overlay-shared-with-you = Shared with you
+-zen-share-overlay-add-space = Add Space to Zen
+-zen-share-overlay-add-folder = Add Folder to Zen
++zen-share-overlay-add-space = Add shared tabs
++zen-share-overlay-add-folder = Add folder
+ zen-share-imported-toast = Added to your browser!
+ zen-share-import-error-toast = Couldn't import this share
+ zen-share-import-error-dead-description = The link has expired or doesn't exist
+ zen-share-import-error-invalid-description = The shared data is invalid
+-
+-zen-share-confirm-title = Share link
+-zen-share-confirm-dialog =
+-    .buttonlabelaccept = Share
+-zen-share-confirm-description = Zen uploads a copy of these tabs to the share server and copies a link anyone can open. The link expires after 30 days.
+-zen-share-confirm-anonymous = Sharing is anonymous unless you add a name.
+-zen-share-confirm-name-input =
+-    .placeholder = Your name (optional)
+-zen-share-confirm-dont-ask =
+-    .label = Don't ask me again
+diff --git a/src/browser/components/preferences/preferences-js.patch b/src/browser/components/preferences/preferences-js.patch
+--- a/src/browser/components/preferences/preferences-js.patch
++++ b/src/browser/components/preferences/preferences-js.patch
+@@ -10,7 +10,29 @@
+        ],
+        resizeCallback: async ({ title, frame }) => {
+          // Search within main document and highlight matched keyword.
+-@@ -493,6 +494,8 @@ const CONFIG_PANES = Object.freeze({
++@@ -469,19 +470,15 @@ const CONFIG_PANES = Object.freeze({
++   },
++   sync: {
++-    l10nId: "account-sync-section",
++-    iconSrc: "chrome://browser/skin/fxa/avatar-empty.svg",
+++    l10nId: "nostreka-browser-data-section",
+++    iconSrc: "chrome://browser/skin/preferences/category-general.svg",
++     groupIds: [
++       "defaultBrowserSync",
++-      "accountDisabled",
++-      "account",
++-      "sync",
++       "importBrowserData",
++       "profiles",
++       "backup",
++-      "referrals",
++     ],
++     module: "chrome://browser/content/preferences/config/account-sync.mjs",
++   },
++   moreFromMozilla: {
++     l10nId: "more-from-moz-page-header",
++     iconSrc: "chrome://browser/skin/preferences/mozilla-16.svg",
++@@ -493,6 +490,8 @@ const CONFIG_PANES = Object.freeze({
+    tabsBrowsing: {
+      l10nId: "tabs-browsing-section",
+      groupIds: [
+@@ -19,7 +41,7 @@
+        "browserLayout",
+        "tabs",
+        "pageNavigation",
+-@@ -545,7 +548,7 @@ function register_module(categoryName, categoryObject) {
++@@ -545,7 +544,7 @@ function register_module(categoryName, categoryObject) {
+        }
+        this._initted = true;
+        let template = document.getElementById("template-" + categoryName);
+@@ -28,7 +50,7 @@
+          // Replace the template element with the nodes inside of it.
+          template.replaceWith(template.content);
+  
+-@@ -586,6 +589,7 @@ function init_all() {
++@@ -586,6 +585,7 @@ function init_all() {
+      document.getElementById("category-general").hidden = false;
+      document.getElementById("nav-separator").hidden = true;
+    }
+diff --git a/src/browser/components/preferences/preferences-xhtml.patch b/src/browser/components/preferences/preferences-xhtml.patch
+--- a/src/browser/components/preferences/preferences-xhtml.patch
++++ b/src/browser/components/preferences/preferences-xhtml.patch
+@@ -11,7 +11,7 @@
+    <link rel="localization" href="branding/brand.ftl"/>
+    <link rel="localization" href="browser/browser.ftl"/>
+      <!-- Used by fontbuilder.js -->
+-@@ -105,12 +107,22 @@
++@@ -105,16 +107,26 @@
+    <hbox flex="1">
+  
+      <html:moz-page-nav id="categories" data-l10n-id="category-nav-heading" allownoselection="true">
+@@ -33,7 +33,13 @@
+ +      </html:moz-page-nav-button>
+        <html:moz-page-nav-button id="category-sync"
+          view="paneSync"
+-         iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
++-        iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
++-        data-l10n-id="pane-account-sync-title2">
+++        iconsrc="chrome://browser/skin/preferences/category-general.svg"
+++        data-l10n-id="nostreka-browser-data-title">
++       </html:moz-page-nav-button>
++       <html:moz-page-nav-button id="category-home"
++         view="paneHome"
+ @@ -242,6 +254,7 @@
+          <vbox id="mainPrefPane">
+  #include searchResults.inc.xhtml
+diff --git a/src/browser/components/preferences/zen-settings.js b/src/browser/components/preferences/zen-settings.js
+--- a/src/browser/components/preferences/zen-settings.js
++++ b/src/browser/components/preferences/zen-settings.js
+@@ -276,10 +276,10 @@
+ 
+       fp.init(
+         window.browsingContext,
+-        "Export Zen Mods",
++        "Export mods",
+         nsIFilePicker.modeSave
+       );
+-      fp.defaultString = "zen-mods-export";
++      fp.defaultString = "nostreka-mods.json";
+       fp.defaultExtension = "json";
+       fp.appendFilter("JSON Files", "*.json");
+       fp.appendFilters(nsIFilePicker.filterAll);
+diff --git a/src/zen/common/modules/ZenUpdates.mjs b/src/zen/common/modules/ZenUpdates.mjs
+--- a/src/zen/common/modules/ZenUpdates.mjs
++++ b/src/zen/common/modules/ZenUpdates.mjs
+@@ -35,11 +35,6 @@
+         l10nId: "zen-sidebar-notification-updated",
+         special: true,
+         icon: "chrome://browser/skin/zen-icons/sparkles.svg",
+-      },
+-      {
+-        url: "https://www.zen-browser.app/donate",
+-        l10nId: "zen-sidebar-notification-donate",
+-        icon: "chrome://browser/skin/zen-icons/heart-circle-fill.svg",
+       },
+       {
+         action: () => {
+diff --git a/src/zen/common/sys/ZenUIMigration.sys.mjs b/src/zen/common/sys/ZenUIMigration.sys.mjs
+--- a/src/zen/common/sys/ZenUIMigration.sys.mjs
++++ b/src/zen/common/sys/ZenUIMigration.sys.mjs
+@@ -9,8 +9,6 @@
+ ChromeUtils.defineESModuleGetters(lazy, {
+   CustomizableUI:
+     "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
+-  SessionStore:
+-    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+ });
+ 
+ class nsZenUIMigration {
+@@ -153,44 +151,6 @@
+     Services.prefs.setBoolPref("zen.site-data-panel.show-callout", true);
+   }
+ 
+-  _migrateV6() {
+-    lazy.SessionStore.promiseAllWindowsRestored.then(() => {
+-      const win = Services.wm.getMostRecentWindow("navigator:browser");
+-      win.setTimeout(async () => {
+-        const [title, message, learnMore, accept] =
+-          await win.document.l10n.formatMessages([
+-            "zen-window-sync-migration-dialog-title",
+-            "zen-window-sync-migration-dialog-message",
+-            "zen-window-sync-migration-dialog-learn-more",
+-            "zen-window-sync-migration-dialog-accept",
+-          ]);
+-
+-        // buttonPressed will be 0 for cancel, 1 for "more info"
+-        let buttonPressed = Services.prompt.confirmEx(
+-          win,
+-          title.value,
+-          message.value,
+-          Services.prompt.BUTTON_POS_0 *
+-            Services.prompt.BUTTON_TITLE_IS_STRING +
+-            Services.prompt.BUTTON_POS_1 *
+-              Services.prompt.BUTTON_TITLE_IS_STRING,
+-          learnMore.value,
+-          accept.value,
+-          null,
+-          null,
+-          {}
+-        );
+-        // User has clicked on "Learn More"
+-        if (buttonPressed === 0) {
+-          win.openTrustedLinkIn(
+-            "https://docs.zen-browser.app/user-manual/window-sync",
+-            "tab"
+-          );
+-        }
+-      }, 1000);
+-    });
+-  }
+-
+   _migrateV7() {
+     if (
+       AppConstants.platform === "macosx" &&
+diff --git a/src/zen/integrations/ZenIntegrationsUI.sys.mjs b/src/zen/integrations/ZenIntegrationsUI.sys.mjs
+--- a/src/zen/integrations/ZenIntegrationsUI.sys.mjs
++++ b/src/zen/integrations/ZenIntegrationsUI.sys.mjs
+@@ -617,7 +617,7 @@
+       case "feedback":
+         this.hide();
+         this.window.openTrustedLinkIn(
+-          "https://links.zen-browser.app/integration-feedback",
++          "https://github.com/nostreka/nostreka/issues",
+           "tab"
+         );
+         break;
+diff --git a/src/zen/library/ZenLibrary.mjs b/src/zen/library/ZenLibrary.mjs
+--- a/src/zen/library/ZenLibrary.mjs
++++ b/src/zen/library/ZenLibrary.mjs
+@@ -1050,14 +1050,6 @@
+         l10nId: "library-footer-customize-button",
+         id: "zen-library-customize-button",
+         command: () => this.#toggleCustomizing(),
+-      },
+-      {
+-        image: "chrome://browser/skin/zen-icons/heart-circle-fill.svg",
+-        l10nId: "library-footer-donate-button",
+-        command: () => {
+-          window.openTrustedLinkIn("https://www.zen-browser.app/donate", "tab");
+-          ZenLibrary.animateProgress(0);
+-        },
+       },
+     ];
+ 
+diff --git a/src/zen/settings/ZenSettingsWindow.mjs b/src/zen/settings/ZenSettingsWindow.mjs
+--- a/src/zen/settings/ZenSettingsWindow.mjs
++++ b/src/zen/settings/ZenSettingsWindow.mjs
+@@ -20,7 +20,6 @@
+ });
+ 
+ const kDefaultPane = "general";
+-const kDonateURL = "https://www.zen-browser.app/donate";
+ const kSubDialogStyleSheets = [
+   "chrome://browser/skin/preferences/dialog.css",
+   "chrome://browser/skin/preferences/preferences.css",
+@@ -410,7 +409,6 @@
+     };
+     const actions = {
+       "open-about": () => this.#openAboutAsChild(),
+-      "open-donate": () => window.openTrustedLinkIn(kDonateURL, "tab"),
+       "open-sync-settings": () => window.openPreferences("paneSync"),
+     };
+     for (const [action, pane] of Object.entries(preferencesPanes)) {
+diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.xhtml
+--- a/src/zen/settings/sidebar.inc.xhtml
++++ b/src/zen/settings/sidebar.inc.xhtml
+@@ -77,10 +77,6 @@
+           <html:img src="chrome://browser/skin/zen-icons/menu.svg" alt=""/>
+           <html:span data-l10n-id="zen-settings-window-link-more"/>
+         </html:button>
+-        <html:button class="zen-settings-category" data-action="open-donate">
+-          <html:img src="chrome://browser/skin/zen-icons/heart.svg" alt=""/>
+-          <html:span data-l10n-id="zen-settings-window-link-donate"/>
+-        </html:button>
+         <html:button class="zen-settings-category" data-action="open-about">
+           <html:img src="chrome://browser/skin/zen-icons/info.svg" alt=""/>
+           <html:span data-l10n-id="zen-settings-window-link-about"/>

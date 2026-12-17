@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, dropGrants, ensureClient, host, managed, offerHost,
-  protectLocal, readLocal, receiveGrants, usingConnect, withdrawHost,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, managed,
+  protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect } from "./NostrekaConnect.sys.mjs";
-import { apply, checkedItems, collect, isEmpty, merge, preferences } from "./NostrekaSidebar.sys.mjs";
 import {
-  collections, grantCollection, readCollection, recoveryKeys, restoreKeys,
+  apply, checkedItems, checkSidebar, collect, hasProtectedSidebar, isEmpty, merge, preferences,
+} from "./NostrekaSidebar.sys.mjs";
+import {
+  collections, grantCollection, readCollection,
   revokeCollection, writeCollection,
 } from "./NostrekaSharing.sys.mjs";
 import { applyPlaces, collectPlaces, mergePlaces, observePlaces } from "./NostrekaPlaces.sys.mjs";
@@ -17,14 +19,8 @@ export const statusTopic = "nostreka-connect-changed";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 
-function statusKey({ version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun }) {
-  return JSON.stringify([version, instance, status, devices, routes, grants, recovery, sidebar, manager, stun]);
-}
-
-function validWebAccess(services) {
-  return services.length > 0 &&
-    services.every(s => s.service === "host" || s.service === "tet") &&
-    services.filter(s => s.service === "tet").length <= 1;
+function statusKey({ version, instance, status, devices, routes, sidebar, manager, stun }) {
+  return JSON.stringify([version, instance, status, devices, routes, sidebar, manager, stun]);
 }
 
 function homeOperator(route) {
@@ -33,6 +29,7 @@ function homeOperator(route) {
 
 class SidebarSync {
   #client;
+  #legacyManager;
   #local;
   #latest;
   #loading;
@@ -48,6 +45,7 @@ class SidebarSync {
   #stopping = false;
   #roster = [];
   #routes = [];
+  #editors = [];
   #changes = new Set();
   #verified;
   #statusKey;
@@ -59,7 +57,7 @@ class SidebarSync {
 
   status = "off";
   pairingError = false;
-  recovery = false;
+  #fleet;
   get localPair() { return this.#local?.pair; }
   get services() { return this.#routes; }
   canGrantServices(choices) {
@@ -68,19 +66,38 @@ class SidebarSync {
   }
   get tetRouteId() { return this.#local?.tetRouteId; }
   get pendingSidebar() { return !!this.#local?.joinPending && this.sidebar; }
+  get protectedSidebar() { return hasProtectedSidebar(); }
+  get canJoinSidebar() {
+    return this.connected && this.canShare && !this.sidebar && !!this.fleet?.syncAvailable;
+  }
   get canShare() {
+    if (this.protectedSidebar) return false;
     if (usingConnect) return !!this.#local?.verified;
     return !managed || (this.sidebar && !this.pendingSidebar);
   }
   get sharing() { return this.sidebar && this.canShare && !this.pendingSidebar && !this.#local.paused; }
   get hasHomePin() { return usingConnect && !!this.#local?.verified?.tet; }
-  get recoveryMissing() { return this.#local?.recoveryMissing ?? []; }
-  get renewRecovery() {
-    if (!this.recovery || !this.#latest || !this.canApprove) return [];
-    return collections.filter(name => {
-      const field = this.#latest.state[name];
-      return field?.keys?.[this.#client.id] && field.recovery !== this.#latest.state.recovery;
-    });
+  get fleet() { return this.#client?.unlocked ? this.#fleet : null; }
+  tetEditor(homeEnvironmentId, spaceId) {
+    const fleet = this.fleet;
+    if (!fleet || !this.#attached || this.routeError) return;
+    const homes = this.#routes.filter(r => !r.pending && r.service === "tet" && r.device === fleet.recipient &&
+      (!this.tetRouteId || r.id === this.tetRouteId));
+    if (homes.length !== 1) return;
+    const home = fleet.hosts.find(h => h.id === homes[0].host && h.services.includes("tet"));
+    if (!home) return;
+    const editor = this.#editors.find(e => e.host === home.id && e.guidance.homeEnvironmentId === homeEnvironmentId &&
+      e.guidance.spaceId === spaceId);
+    return { home, grant: editor?.id };
+  }
+  get canSetupFleet() {
+    const credentials = this.#client?.credentials();
+    return this.connected && this.status !== "denied" && this.#local.manager && !credentials.sealed &&
+      (credentials.owner === this.#client.id ||
+        (!credentials.owner && this.#legacyManager === this.#client.id && this.#roster.length > 0));
+  }
+  get needsFleetSetup() {
+    return this.canSetupFleet && (!!this.#client.credentials().owner || Object.keys(this.#local.operators ?? {}).length > 0);
   }
   get checkedHosts() { return this.#verified?.hosts; }
   get checkedHome() { return !!this.#verified?.tet; }
@@ -104,18 +121,20 @@ class SidebarSync {
   get revision() { return this.#local?.revision ?? 0; }
   get sidebar() { return !!this.#local?.sidebar && this.status !== "denied"; }
   get identity() { return this.connected ? { id: this.#client.id, phrase: this.#client.signIn.phrase } : null; }
-  get canApprove() { return !!this.#local?.manager && this.status !== "denied"; }
-  get pending() { return this.canApprove ? this.#roster.filter(d => d.pending) : []; }
+  get canApprove() {
+    return this.canSetupFleet || (!!this.#local?.manager && this.status !== "denied" && this.fleet?.owner === this.#client.id);
+  }
+  get pending() { return this.canSetupFleet ? this.#roster.filter(d => d.pending && d.operator && !d.blocked) : []; }
   get pendingRevocations() {
     return Object.values(this.#local?.issued ?? {}).filter(entry => entry.pending).length;
   }
   get devices() {
     const active = this.#roster.filter(d => !d.pending);
-    const readers = active.filter(d => d.sidebar).length;
-    return active.map(({ id, name, sidebar, manager, operator, webOrigin, services, web, approvedBy, online }) => ({
-      id, name, sidebar, manager, operator, webOrigin, services, web, approvedBy, online,
+    const canRotate = this.sidebar && !this.protectedSidebar && active.filter(d => d.sidebar).length > 1;
+    return active.map(({ id, name, sidebar, manager, operator, blocked, services, approvedBy, online }) => ({
+      id, name, sidebar, manager, operator, blocked, services, approvedBy, online,
       here: id === this.#client.id, shared: !!this.#local.issued[id],
-      canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || (this.sidebar && readers > 1)) &&
+      canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || canRotate) &&
         (!manager || active.some(d => d.manager && d.id !== id)),
     }));
   }
@@ -144,6 +163,11 @@ class SidebarSync {
   }
 
   #sidebarChanged = () => {
+    if (this.#stopPlaces && this.protectedSidebar) {
+      this.#watch?.abort();
+      this.#status(this.status);
+      return;
+    }
     if (this.sharing) this.changed();
   };
 
@@ -190,7 +214,12 @@ class SidebarSync {
     }, "quit-application-granted");
     if (!(await IOUtils.exists(file))) return;
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
-    this.#client = await Connect.restore(credentials);
+    this.#client = await Connect.restore(credentials, { checkSidebar });
+    // A paired 0.1a5 manager may need to unlock another manager's vault.
+    // Keep local setup authority separate from the owner established by the vault.
+    if (local.active && local.manager && !local.denied && !credentials.owner) {
+      this.#legacyManager = this.#client.id;
+    }
     this.#instance = credentials.instance;
     this.#local = local;
     this.#changes = new Set(collections);
@@ -225,7 +254,7 @@ class SidebarSync {
     return this.#run(async () => {
       if (this.#client || this.status !== "off") throw new Error("Already connected");
       ensureClient();
-      this.#client = await Connect.begin(server, name.trim(), signal);
+      this.#client = await Connect.begin(server, name.trim(), signal, { checkSidebar });
       this.#local = { active: false, joinPending: true, items: {}, revision: 0, issued: {} };
       await this.#save();
       return this.signIn;
@@ -242,7 +271,7 @@ class SidebarSync {
         throw error;
       }
       if (result.status === "connected") await this.#activate(result);
-      return { status: result.status, recovery: !!result.recovery };
+      return { status: result.status };
     });
   }
 
@@ -319,70 +348,61 @@ class SidebarSync {
   async #members(result) {
     if (result.status !== "connected") throw new Error("Expected an approved device");
     this.#roster = result.devices;
-    this.recovery = !!result.recovery;
+    // Direct invitations from the previous release are no longer authority.
+    const issued = Object.values(this.#local.issued);
+    const retiring = issued.some(entry => !entry.pending);
+    for (const entry of issued) entry.pending = true;
     const routes = (result.routes ?? []).map(({ id, host, device, service, pending }) =>
       ({ id, host, device, service, pending })).sort((a, b) => a.id.localeCompare(b.id));
     if (!same(routes, this.#routes)) this.#verified = null;
     this.#routes = routes;
+    this.#editors = [];
     const local = this.#local;
-    let modified = local.sidebar !== result.sidebar || local.manager !== result.manager ||
+    let modified = retiring || local.sidebar !== result.sidebar || local.manager !== result.manager ||
       this.#instance !== result.instance;
-    if (local.pair && this.#roster.some(d => d.id === local.pair.id && !d.pending)) {
+    if (local.pair && !local.pair.fleet && this.#roster.some(d => d.id === local.pair.id && !d.pending)) {
       delete local.pair;
       modified = true;
+    }
+    if (this.fleet) this.#fleet.syncAvailable = result.syncAvailable === true;
+    // A grant can arrive after pairing or while the browser is closed.
+    // Only the profile that created the sidebar has already accepted its data.
+    if (!local.sidebar && result.sidebar && this.#client.credentials().owner !== this.#client.id) {
+      local.joinPending = true;
     }
     local.sidebar = result.sidebar;
     local.manager = result.manager;
     this.#observe();
     for (const id of Object.keys(local.operators ?? {})) {
       if (this.#roster.some(d => d.id === id && d.operator && !d.pending && d.approvedBy === this.#client.id)) continue;
-      await dropGrants(this.#client.id, id);
       delete local.operators[id];
       modified = true;
     }
-    for (const [id, issued] of Object.entries(local.issued)) {
-      if (!issued.pending && !this.#roster.some(d => d.id === id && !d.pending)) {
-        issued.pending = true;
-        modified = true;
-      }
-    }
     if (modified) await this.#save();
     await this.#revoke();
-    if (result.grants.length && !managed && !usingConnect) {
-      this.pairingError = false;
-      for (const grant of result.grants) {
-        try {
-          const source = Object.entries(local.operators ?? {}).find(([, key]) => key === grant.sender);
-          const issuer = source?.[0] ?? result.devices.find(d => d.id === this.#client.id)?.approvedBy;
-          if (!issuer) throw new Error("Unknown Connect sender");
-          const offer = await this.#client.offer(grant, issuer);
-          await receiveGrants(this.#client.id, offer, issuer);
-          await this.#client.accept(grant.id);
-        } catch {
-          this.pairingError = true;
-        }
-      }
-    }
     this.#statusKey = statusKey(result);
     if (!managed) {
       try {
         const directory = await this.#endpoint(result, this.#attached);
         const snapshot = { ...await this.initialRoutes(), routes: await this.#client.routes(result), directory };
+        this.#editors = snapshot.routes.filter(r => r.side === "device" && r.service === "guidance" &&
+          r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
+          .map(({ host, id, guidance }) => ({ host, id, guidance }));
         this.#attached = await connectRoutes(snapshot) === true;
         if (directory && !this.#attached) this.#schedule(3000);
         this.routeError = false;
       } catch {
         this.#attached = false;
         this.routeError = true;
-        // A transient failure must leave saved assignments and drafts intact.
-        // Control loss already suspends the affected channels at the broker.
+        // A failed authorization check must also retire an already open channel.
+        await connectRoutes(await this.initialRoutes()).catch(() => {});
         this.#schedule(3000);
       }
     }
   }
 
   async #endpoint(status, attached) {
-    if (status.wire !== 2) return;
+    if (!this.fleet) return;
     const client = this.#client;
     const { version, instance } = status;
     // The local broker never receives the enrollment or sync credential.
@@ -483,13 +503,36 @@ class SidebarSync {
 
   startLocalPair(name, hostOnly) {
     return this.#run(async () => {
-      if (managed || !host.enabled || !host.ready || !this.canApprove || this.localPair || !name.trim()) {
+      const fleet = this.fleet;
+      if (managed || !host.enabled || !host.ready || (!this.canSetupFleet && !fleet) || this.localPair || !name.trim()) {
         throw new Error("Connect a local host first.");
       }
       this.#local.pair = await broker("startLocalPair", {
-        name: name.trim(), hostOnly: !!hostOnly, origin: this.origin, managerId: this.#client.id,
+        name: name.trim(), hostOnly: !!hostOnly, origin: this.origin, managerId: fleet?.owner ?? this.#client.id,
       });
+      if (fleet) this.#local.pair.fleet = true;
       await this.#save();
+    });
+  }
+
+  inspectFleetHost(id) {
+    return this.#run(async () => {
+      if (!this.fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      const result = await this.#client.inspectFleetHost(id);
+      return result && { id, services: result.services, local: this.localPair?.id === id };
+    });
+  }
+
+  addFleetHost(host) {
+    return this.#run(async () => {
+      const fleet = this.fleet;
+      if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      const hosts = await this.#client.addFleetHost(host);
+      if (this.localPair?.id === host.id) delete this.#local.pair;
+      this.#fleet = { ...fleet, hosts };
+      await this.#save();
+      this.#status(this.status);
+      return this.fleet;
     });
   }
 
@@ -503,7 +546,7 @@ class SidebarSync {
   }
 
   #reader(id) {
-    const device = this.#roster.find(d => d.id === id && !d.pending && d.sidebar && !d.operator && !d.web);
+    const device = this.#roster.find(d => d.id === id && !d.pending && d.sidebar && !d.operator && !d.blocked);
     if (!device) throw new Error("Choose a sidebar reader.");
     return device;
   }
@@ -576,55 +619,103 @@ class SidebarSync {
     });
   }
 
-  createRecoveryKey() {
+  async #setupClient() {
+    if (!this.canSetupFleet) throw new Error("Use the original owner profile.");
+    const credentials = this.#client.credentials();
+    return credentials.owner ? this.#client : Connect.restore(credentials, { originalOwner: true, checkSidebar });
+  }
+
+  setupFleet(passphrase, hosts) {
     return this.#run(async () => {
-      if (!this.canApprove || !this.sharing) throw new Error("Share the sidebar first.");
-      const code = await this.#client.createRecoveryKey(async state => {
-        const keys = await recoveryKeys(this.#client, state);
-        for (const name of Object.keys(keys)) {
-          await this.#open(name, state[name]);
-          state[name].recovery = state.recovery;
-        }
-        return keys;
-      });
-      this.recovery = true;
-      this.changed();
-      return code;
+      const owner = await this.#setupClient();
+      await owner.createFleetVault(passphrase, hosts);
+      this.#client = owner;
+      await this.#save();
+      return this.#unlockFleet(passphrase);
     });
   }
 
-  recover(code) {
+  async #unlockFleet(passphrase) {
+    this.#fleet = await this.#client.unlockFleet(passphrase);
+    await this.#save();
+    if (this.connected) await this.#members(await this.#client.status());
+    if (this.connected && this.#failures) {
+      this.#failures = 0;
+      this.#schedule(0);
+      this.#status("ready");
+    } else this.#status(this.status);
+    return this.fleet;
+  }
+
+  unlockFleet(passphrase) {
+    return this.#run(() => this.#unlockFleet(passphrase));
+  }
+
+  allowFleet(selection) {
     return this.#run(async () => {
-      if (!this.signIn) throw new Error("Sign in first.");
-      const result = await this.#client.recover(code, async (state, device, extra) => {
-        this.#local.recoveryMissing = await restoreKeys(this.#client, state, device, extra);
-      });
+      if (selection.sidebar) checkSidebar();
+      if (this.connected && selection.sidebar && !this.canJoinSidebar) {
+        throw new Error("Check host assignments and sidebar access first.");
+      }
+      const result = await this.#client.allowFleet(selection);
       await this.#activate(result);
+    });
+  }
+
+  lockFleet() {
+    this.#client?.lock();
+    this.#fleet = null;
+    this.#editors = [];
+    for (const d of this.#roster) d.name = d.id.slice(0, 12);
+    this.#attached = false;
+    this.#verified = null;
+    this.#watch?.abort();
+    const detach = !managed && connectRoutes({ routes: [] }).catch(() => {});
+    return this.#run(async () => {
+      await detach;
+      this.#client?.lock();
+      this.#fleet = null;
+      if (!managed) await connectRoutes(await this.initialRoutes());
+      this.#status(this.status);
+    });
+  }
+
+  async hostLoad(routeId) {
+    const fleet = this.fleet;
+    const valid = () => fleet && fleet === this.fleet && this.#attached && !this.routeError &&
+      this.#routes.some(r => !r.pending && r.id === routeId && r.service === "host" && r.device === this.#client.id);
+    if (!valid()) return null;
+    const sample = await broker("hostLoad", { routeId }).catch(() => null);
+    return valid() ? sample : null;
+  }
+
+  shareGuidance(selection) {
+    return this.#run(async () => {
+      if (selection.fleet !== this.fleet) throw new Error("Access changed.");
+      const id = await this.#client.shareGuidance(selection);
+      await this.#members(await this.#client.status());
+      return id;
+    });
+  }
+
+  revokeGuidance(fleet, { id, host, device }) {
+    return this.#run(async () => {
+      if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
+      if (device === fleet.recipient && this.#editors.some(r => r.id === id && r.host === host))
+        await this.#client.revoke(id);
+      else await this.#client.revokeSharedGuidance({ id, host, device });
+      await this.#members(await this.#client.status());
+      this.#status(this.status);
     });
   }
 
   grant(id, selection) {
     return this.#run(async () => {
-      if (this.#roster.some(d => d.id === id && d.web)) await this.#members(await this.#client.status());
-      const device = this.#roster.find(d => !d.pending && d.id === id);
-      if (!this.canApprove || !device || (id !== this.#client.id && device.approvedBy !== this.#client.id) ||
-          (selection.service === "tools" && (!device.operator || selection.device !== id))) {
-        throw new Error("Choose a device you approved.");
+      if (!this.canApprove || selection.service !== "tools" || id !== selection.device) {
+        throw new Error("Grant host access on the receiving device.");
       }
-      const operator = this.#roster.find(d => d.id === selection.host && d.operator && !d.pending &&
-        d.approvedBy === this.#client.id);
-      if (!operator?.services?.includes(selection.service) || !this.canGrantServices([selection])) {
-        throw new Error("Choose an operator that offers the requested access.");
-      }
-      if (device.web) {
-        const active = this.#routes.filter(r => r.device === id && !r.pending);
-        if (!validWebAccess([...active, selection])) throw new Error("Check existing web access.");
-      }
-      try {
-        await this.#client.grant(device, selection);
-      } finally {
-        await this.#members(await this.#client.status());
-      }
+      await this.#client.allowTools({ host: selection.host, recipient: id });
+      await this.#members(await this.#client.status());
     });
   }
 
@@ -640,61 +731,27 @@ class SidebarSync {
     });
   }
 
-  approve(id, options) {
+  approve(id, { trustOperator, phrase }) {
     return this.#run(async () => {
-      const { sidebar, address, phrase, manager = false, services = [], trustOperator = false } = options;
       const device = this.pending.find(d => d.id === id);
-      const extras = collections.filter(name => options[name]);
-      const local = this.localPair?.id === id && this.localPair;
-      if (!device || !phrase || phrase !== device.phrase || !!device.operator !== trustOperator ||
-          (local && (!trustOperator || phrase !== local.phrase)) ||
-          (!sidebar && extras.length) || (sidebar && !this.sharing) ||
-          ((trustOperator || device.web) && (sidebar || address || manager)) ||
-          (!trustOperator && !manager && !sidebar && !address && !services.length) ||
-          (trustOperator && services.some(s => s.host !== id)) ||
-          (!trustOperator && services.some(s => s.service === "tools")) ||
-          !this.canGrantServices(services) || (device.web && !validWebAccess(services))) {
-        throw new Error("Choose a pending computer and what to share.");
+      if (!this.canSetupFleet || !device || !trustOperator || phrase !== device.phrase) {
+        throw new Error("Verify the host and prepare its owner key first.");
       }
-      if (trustOperator) {
-        this.#local.operators ??= {};
-        this.#local.operators[id] = device.publicKey;
-        await this.#save();
-      }
-      const offer = address && await offerHost(address, this.name);
-      if (offer) {
-        // Persist the revocation handle before sending a one-time invitation.
-        this.#local.issued[id] = { tag: offer.tag };
-        await this.#save();
-      }
-      try {
-        await this.#client.approve(device, { sidebar, trustOperator, manager, services,
-          offer: offer ? { hosts: [offer] } : undefined,
-          transform: async state => {
-            for (const name of extras) {
-              await this.#open(name, state[name]);
-              await grantCollection(this.#client, name, state, device);
-            }
-          },
-        });
-      } catch (error) {
-        if (offer) {
-          this.#local.issued[id].pending = true;
-          await this.#save();
-          await this.#revoke();
-        }
-        throw error;
-      }
-      this.changed();
+      const owner = await this.#setupClient();
+      await owner.trustOperator(id);
+      this.#client = owner;
+      this.#local.operators ??= {};
+      this.#local.operators[id] = device.publicKey;
+      await this.#save();
       await this.#members(await this.#client.status());
     });
   }
 
   #remove(id) {
-    return this.#client.remove(id, async (state, remaining) => {
+    return this.#client.remove(id, async (state, remaining, removed) => {
       for (const name of collections) {
         if (id !== this.#client.id && state[name]?.keys[this.#client.id]) await this.#open(name, state[name]);
-        await revokeCollection(this.#client, name, state, id, remaining);
+        await revokeCollection(this.#client, name, state, removed, remaining);
       }
     });
   }
@@ -704,7 +761,6 @@ class SidebarSync {
       if (!this.devices.some(d => !d.here && d.id === id && d.canRemove)) throw new Error("Choose another device.");
       await this.#remove(id);
       if (this.#local.operators?.[id]) {
-        await dropGrants(this.#client.id, id);
         delete this.#local.operators[id];
         await this.#save();
       }
@@ -725,7 +781,8 @@ class SidebarSync {
     this.#failures = 0;
     this.#verified = null;
     this.#routes = [];
-    this.recovery = false;
+    this.#client.lock();
+    this.#fleet = null;
     this.#latest = null;
     this.#roster = [];
     for (const entry of Object.values(this.#local.issued)) entry.pending = true;
@@ -736,11 +793,6 @@ class SidebarSync {
 
   async #cleanup() {
     if (!managed) await connectRoutes(await this.initialRoutes()).catch(() => {});
-    if (!this.#local.cleared) {
-      await dropGrants(this.#client.id);
-      this.#local.cleared = true;
-      await this.#save();
-    }
     await this.#revoke();
   }
 
@@ -807,7 +859,10 @@ class SidebarSync {
       else if (this.pendingRevocations || this.routeError) delay = 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
-      if (this.#watch?.signal.aborted) {
+      if (this.protectedSidebar && error.status === 423) {
+        this.#status("ready");
+        delay = 15000;
+      } else if (this.#watch?.signal.aborted) {
         delay = 350;
       } else if (error.status === 409) {
         this.#dirty = true;
@@ -817,7 +872,8 @@ class SidebarSync {
         return;
       } else {
         if (!this.#local.denied) {
-          this.#status(({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
+          const unlock = error.status === 403 && this.#local.sidebar && !this.#client.credentials().owner;
+          this.#status(unlock ? "unlock" : ({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
         }
         this.#dirty = true;
         const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
@@ -855,6 +911,7 @@ class SidebarSync {
           same(local.readers, Object.keys(field.keys).sort()))) continue;
       this.#changes.delete(name);
       const opened = await this.#open(name, field, local);
+      checkSidebar();
       const current = await collectPlaces(name, excluded);
       const merged = mergePlaces(name, local.base, current, opened.data, excluded);
       if (opened.rotate || !same(merged, opened.data)) {
@@ -874,6 +931,7 @@ class SidebarSync {
             this.#dirty = true;
             return;
           }
+          checkSidebar();
           this.#applyingPlaces = name;
           try {
             base = await applyPlaces(name, current, merged) ?? merged;
@@ -893,7 +951,7 @@ class SidebarSync {
     if (wait) this.#watch = new AbortController();
     const update = await this.#client.read(this.#latest?.revision ?? 0, this.#watch?.signal);
     this.#watch = null;
-    if (this.#stopping || (wait && !update)) return;
+    if (this.#stopping || !this.sharing || (wait && !update)) return;
     if (update) this.#latest = this.#checkUpdate(update);
     const { state, revision } = this.#latest;
     this.#collecting = true;

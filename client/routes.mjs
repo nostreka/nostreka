@@ -2,9 +2,10 @@
 import { createHash } from "node:crypto";
 import { createSeszatClient } from "@seszat/sdk";
 import { routes } from "../shared/routes.mjs";
+import { guidanceSession } from "../shared/channel.mjs";
 import { attachControl } from "../shared/control.mjs";
 import { connectRoute } from "../shared/transport.mjs";
-import { endpoint, fail, requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { remote } from "../shared/remote.mjs";
 import { draftAccount } from "./hosts.mjs";
 import { connectHome } from "./home.mjs";
@@ -37,7 +38,8 @@ async function verify({ host, tet }, signal) {
 // Probe on temporary channels, without registering hosts, emitting a snapshot,
 // reading drafts or changing the running profile. Preserve its draft namespace.
 export async function checkRoutes(config, list, directory) {
-  match(list.length === config.hosts.length + Number(!!config.tet) && new Set(list.map(r => r.id)).size === list.length);
+  const assignments = list.filter(route => route.service !== "guidance");
+  match(assignments.length === config.hosts.length + Number(!!config.tet) && new Set(list.map(r => r.id)).size === list.length);
   const expected = new Map(config.hosts.map(host => [host.environmentId, host]));
   const result = { hosts: [] };
   const channels = [];
@@ -46,7 +48,7 @@ export async function checkRoutes(config, list, directory) {
   const close = () => { control?.close(); channels.forEach(c => c.close()); };
   timeout.addEventListener("abort", close);
   try {
-    await Promise.all(list.map(async route => {
+    await Promise.all(assignments.map(async route => {
       match(route.side === "device" && ["host", "tet"].includes(route.service));
       const ready = Promise.withResolvers();
       const channel = connectRoute(route, { control, Peer: null, onopen: ready.resolve,
@@ -75,6 +77,7 @@ export async function checkRoutes(config, list, directory) {
 
 export function connectedServices(pool, app, assignedHome, notify) {
   const owners = new Map(), services = new Map(), views = new Map();
+  const fleet = new Set();
   let home, verified, selected, control, identityKey, generation = 0;
 
   // Keep the summary when no view needs the SDK. Permission loss still
@@ -123,6 +126,11 @@ export function connectedServices(pool, app, assignedHome, notify) {
     };
   }
   const update = routes(async (route, channel, current) => {
+    if (route.service === "guidance") {
+      if (!current() || route.guidance?.access !== "edit") return channel.close();
+      app.setGuidance(route.id, guidanceSession(channel, route, current));
+      return;
+    }
     const service = await remote(channel);
     const { host, tet } = service;
     if (!current()) return;
@@ -154,8 +162,11 @@ export function connectedServices(pool, app, assignedHome, notify) {
       if (existing && existing.routeId !== route.id) { update.park(route.id); return; }
       owners.set(route.id, environmentId);
       entry.environmentId = environmentId;
+      entry.hostLoad = host.hostLoad;
       const first = Promise.withResolvers();
       pool.register({ ...host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
+        readAllowed: () => current() && control?.active && fleet.has(route.id),
+        browserAllowed: () => current() && control?.active && route.expires === undefined && fleet.has(route.id),
         onSnapshot: first.resolve });
       if (entry.lazy) {
         const previous = channel.onclose;
@@ -166,6 +177,7 @@ export function connectedServices(pool, app, assignedHome, notify) {
       }
     } else channel.close();
   }, (route, removed) => {
+    if (route.service === "guidance") return app.setGuidance(route.id, null);
     const entry = services.get(route.id);
     if (entry) clearTimeout(entry.idle);
     if (removed) services.delete(route.id);
@@ -189,7 +201,24 @@ export function connectedServices(pool, app, assignedHome, notify) {
     selected = verified?.tet?.routeId ?? tetRouteId;
     const homes = list.filter(r => r.service === "tet");
     const wanted = selected ?? (!assignedHome() && homes.length === 1 ? homes[0].id : null);
-    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.id === wanted));
+    const contact = homes.find(r => r.id === wanted && r.side === "device" && r.fleetUnlocked &&
+      r.device === directory?.device);
+    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.id === wanted ||
+      (r.service === "guidance" && r.fleetUnlocked === true && contact &&
+        r.host === contact.host && r.device === contact.device && r.guidance?.access === "edit")));
+    // The privileged client marks verified routes while locally unlocked.
+    // Route refreshes can remove that access without reopening the channel.
+    fleet.clear();
+    for (const route of targets) {
+      if (route.fleetUnlocked === true && route.service === "host" && route.mode === "control" &&
+          route.device === directory?.device) fleet.add(route.id);
+    }
+    for (const host of pool.hosts.values()) {
+      host.tabs?.refresh();
+      const previous = host.threadReadSignal;
+      host.refreshThreadReads?.();
+      if (host.threadReadSignal !== previous) app.changed(host, []);
+    }
     const key = directory && JSON.stringify([directory.origin, directory.instance, directory.device]);
     if (identityKey !== key) {
       control?.close();
@@ -220,11 +249,24 @@ export function connectedServices(pool, app, assignedHome, notify) {
     }
     update(targets, control);
     if (control) {
-      control.subscribe(targets.map(r => r.id));
+      control.subscribe(targets.filter(r => r.service !== "guidance").map(r => r.id));
       if (directory.version !== control.version) notify(false);
     }
     return !!control?.active;
   }
+
+  apply.hostLoad = async routeId => {
+    const service = services.get(routeId);
+    const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;
+    if (!service?.hostLoad || !allowed()) return null;
+    return use(service, async () => {
+      const host = pool.hosts.get(service.environmentId);
+      if (!allowed() || !host?.ready || host.routeId !== routeId || !granted(host)) return null;
+      const signal = AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)]);
+      const sample = await service.hostLoad(signal);
+      return allowed() && !signal.aborted && granted(host) ? sample : null;
+    }).catch(() => null);
+  };
 
   function release(id) {
     const env = views.get(id);

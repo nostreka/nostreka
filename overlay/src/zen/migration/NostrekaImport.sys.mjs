@@ -2,6 +2,9 @@
 
 import { PlacesUtils } from "resource://gre/modules/PlacesUtils.sys.mjs";
 import { Sqlite } from "resource://gre/modules/Sqlite.sys.mjs";
+import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
+import { ZenSpacesSyncModel } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
+import { ZenWindowSync } from "resource:///modules/zen/ZenWindowSync.sys.mjs";
 import { apply, collect, isEmpty, project } from "resource:///modules/NostrekaSidebar.sys.mjs";
 
 const { bookmarks, history } = PlacesUtils;
@@ -73,13 +76,23 @@ function readSidebar(session) {
     if (!ids.has(id)) ids.set(id, newId());
     return ids.get(id);
   }
+  const containers = new Map();
+  function rememberContainer(id, context = 0) {
+    const key = Number(context);
+    if (!Number.isSafeInteger(key) || key < 0) throw new Error("Invalid container");
+    if (key) containers.set(id, key);
+  }
   const spaces = session.spaces
     .filter((space) => space.uuid)
-    .map(({ uuid, name, icon, theme }) => {
+    .map(({ uuid, name, icon, theme, containerTabId }) => {
       ids.set(uuid, Services.uuid.generateUUID().toString());
+      rememberContainer(ids.get(uuid), containerTabId);
       return { uuid: ids.get(uuid), name: name || "Space", icon, theme };
     });
   const workspaceIds = new Set(spaces.map((s) => s.uuid));
+  const separateEssentials =
+    ZenWindowSync.firstSyncedWindow?.gZenWorkspaces.containerSpecificEssentials;
+  const workspaceContainers = new Set(spaces.map(({ uuid }) => containers.get(uuid) ?? 0));
   const folders = (session.folders || [])
     .filter((folder) => !folder.isLiveFolder && folder.id)
     .map((folder) => ({
@@ -95,21 +108,43 @@ function readSidebar(session) {
     gridType: group.gridType,
     tabs: group.tabs.map(fresh),
   }));
+  // The shared layout already represents folders and splits. Rebuild ordinary
+  // Firefox groups locally after their tabs have been placed in strip order.
+  const groups = new Map();
+  for (const { id, name, color, collapsed } of session.groups || []) {
+    if (id && !ids.has(id)) groups.set(id, { name, color, collapsed, tabs: [] });
+  }
   const tabs = [];
   for (const tab of session.tabs) {
-    if (tab.zenIsEmpty || tab.zenIsGlance || tab.isPrivate || tab.zenLiveFolderItemId) continue;
+    if (tab.zenIsGlance || tab.isPrivate || tab.zenLiveFolderItemId) continue;
+    if (tab.zenIsEmpty) {
+      // Empty folders use a placeholder tab to record their position.
+      if (tab.groupId) tabs.push({ zenIsEmpty: true, groupId: fresh(tab.groupId) });
+      continue;
+    }
+    const pin = tab.pinned && tab._zenPinnedInitialState?.entry;
     const entry =
-      (tab.pinned && tab._zenPinnedInitialState?.entry) || tab.entries?.[(tab.index || 1) - 1];
+      pin?.url && pin.url !== "about:blank"
+        ? pin
+        : tab.entries?.[(tab.index || tab.entries.length) - 1];
     const url = webAddress(entry?.url);
     if (!url) continue;
     const workspace = ids.get(tab.zenWorkspace);
+    const zenSyncId = fresh(tab.zenSyncId || tab.zenPinnedId) || newId();
+    rememberContainer(zenSyncId, tab.userContextId);
+    // Keep an Essential as a regular pin if no imported set can show its container.
+    const zenEssential =
+      !!tab.zenEssential &&
+      (!separateEssentials || workspaceContainers.has(containers.get(zenSyncId) ?? 0));
+    const group = groups.get(tab.groupId);
+    if (group && !tab.zenEssential) group.tabs.push(zenSyncId);
     tabs.push({
-      zenSyncId: fresh(tab.zenSyncId || tab.zenPinnedId) || newId(),
+      zenSyncId,
       zenWorkspace: workspaceIds.has(workspace) ? workspace : spaces[0]?.uuid,
-      zenEssential: !!tab.zenEssential,
-      pinned: !!tab.pinned,
+      zenEssential,
+      pinned: !!(tab.pinned || tab.zenEssential),
       zenStaticLabel: tab.zenStaticLabel,
-      groupId: fresh(tab.groupId),
+      groupId: group ? null : fresh(tab.groupId),
       entries: [{ url, title: entry.title || url }],
     });
   }
@@ -122,6 +157,8 @@ function readSidebar(session) {
   ).length;
   return {
     items,
+    containers,
+    groups,
     spaces: spaces.length,
     favorites,
     pinned,
@@ -249,7 +286,16 @@ export async function inspectProfile(dir) {
   const path = PathUtils.join(dir, "zen-sessions.jsonlz4");
   if (await IOUtils.exists(path)) {
     try {
-      result.sidebar = readSidebar(await IOUtils.readJSON(path, { decompress: true }));
+      const session = await IOUtils.readJSON(path, { decompress: true });
+      // The import format cannot carry Zen's local OS authentication requirement.
+      if (session.spaces.some((space) => space.locked)) {
+        result.warnings.push("This sidebar contains locked Zen Spaces and cannot be imported.");
+      } else {
+        result.sidebar = readSidebar(session);
+        if (result.sidebar.containers.size) {
+          result.warnings.push("Container tabs will use new, separate containers in this profile.");
+        }
+      }
     } catch {
       result.warnings.push("The saved Zen sidebar could not be read.");
     }
@@ -267,13 +313,46 @@ export async function inspectProfile(dir) {
 export async function importProfile(data, selected) {
   if (selected.sidebar && data.sidebar) {
     const local = await collect();
-    const items = data.sidebar.items;
+    const { items, containers, groups } = data.sidebar;
     if (!isEmpty(local)) {
       const layout = items.layout.data;
       layout.spaces = [...local.layout.data.spaces, ...layout.spaces];
       layout.essentialTabs = [...local.layout.data.essentialTabs, ...layout.essentialTabs];
     }
+    // Container IDs belong to the source profile. Allocate only on confirmation,
+    // and share a new identity only between items from the same source container.
+    const guids = new Map();
+    for (const [id, key] of containers) {
+      if (!items[id]) continue;
+      if (!guids.has(key)) {
+        const { userContextId } = ContextualIdentityService.create(
+          `Zen · ${key}`,
+          "fingerprint",
+          "blue"
+        );
+        const guid = ZenSpacesSyncModel.guidForContextId(userContextId, { create: true });
+        if (!guid) throw new Error("Could not create an import container");
+        guids.set(key, guid);
+      }
+      items[id].data.containerGuid = guids.get(key);
+    }
     await apply(items, local, true);
+    const win = ZenWindowSync.firstSyncedWindow;
+    for (const { name, color, collapsed, tabs } of groups.values()) {
+      const members = tabs
+        .map((id) => win.document.getElementById(id))
+        .filter((tab) => win.gBrowser.isTab(tab));
+      if (!members.length || members.some((tab) => tab.parentNode !== members[0].parentNode)) {
+        continue;
+      }
+      const group = win.gBrowser.addTabGroup(members, {
+        label: typeof name === "string" ? name : "",
+        color: typeof color === "string" && /^[a-z]+$/.test(color) ? color : undefined,
+        insertBefore: members[0],
+        showCreateUI: false,
+      });
+      group.collapsed = !!collapsed;
+    }
   }
   if (selected.bookmarks && data.bookmarks) {
     for (const tree of data.bookmarks.trees) {

@@ -1,8 +1,17 @@
 # SPDX-License-Identifier: MPL-2.0
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates git libatomic1 python3 && rm -rf /var/lib/apt/lists/*
+# Keep both versions when the install replaces a package from a distributed base layer.
+RUN docs=/usr/share/doc/nostreka-ai && mkdir -p "$docs" && \
+    packages() { dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n'; } && \
+    packages > /tmp/packages && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git libatomic1 python3 && rm -rf /var/lib/apt/lists/* && \
+    packages >> /tmp/packages && LC_ALL=C sort -u /tmp/packages > "$docs/system-packages.tsv" && \
+    rm /tmp/packages && printf '%s\n' \
+        'For Ubuntu sources use system-sources.tar beside the matching OCI archive.' \
+        'Published images and sources are at https://github.com/nostreka/nostreka/releases.' \
+        'For package licenses see /usr/share/doc/*/copyright.' > "$docs/SOURCES"
 
 # The release archive already contains Node, the SDK and the engine.
 ARG AI_SHA256

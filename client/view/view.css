@@ -3,6 +3,7 @@
 @import "@fontsource-variable/schibsted-grotesk";
 @import "./conversation.css";
 @import "./composer.css";
+@import "./guidance.css";
 @import "./requests.css";
 @import "./models.css";
 @import "./artifacts.css";
@@ -225,17 +226,6 @@ dialog[open] { display: grid; gap: 14px; }
 dialog::backdrop { background: #07132755; }
 dialog h2 { font-size: 18px; }
 dialog blockquote { max-height: 28dvh; overflow: auto; }
-dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
-.guidance label { gap: 5px; font-size: 13px; font-weight: 550; }
-.guidance :is(input, textarea) { font-size: 15px; font-weight: 400; }
-.guidance input:read-only { background: var(--fog); }
-.guidance textarea { min-height: 100px; }
-.guidance-recipient { flex-wrap: wrap; }
-.guidance-preview { padding-block: 10px; border-block: 1px solid var(--line); }
-.guidance-preview summary { cursor: pointer; color: var(--blue); font-weight: 550; }
-.guidance-preview > :not(summary) { margin-top: 10px; }
-.guidance-preview pre { white-space: pre-wrap; }
-.guidance .choice small { font-size: 12px; }
 .choices { display: grid; gap: 3px; }
 .choice { gap: 10px; padding: 10px 12px; font-size: 14px; }
 .emoji { font-size: 19px; }

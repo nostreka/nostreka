@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Publish a locally built & signed two-platform browser release to GitHub Releases
-# and, as a separate step after Gecko redirect checks, promote both update.xml files
-# to the browser-updates branch.
+# and, after Gecko redirect checks, promote the Arch package and both update feeds.
 set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 unset CDPATH
@@ -10,11 +9,11 @@ unset CDPATH
 die() { echo "$*" >&2; exit 1; }
 
 cmd=${1-}
-tag=${2:-v0.1.0-alpha.4}
+tag=${2:-v0.1.0-alpha.7}
 dir=${3:-build/archives}
 case "$cmd" in
   release|promote) ;;
-  *) echo "Usage: $0 <release|promote> [tag=v0.1.0-alpha.4] [archives-dir=build/archives]" >&2; exit 2 ;;
+  *) echo "Usage: $0 <release|promote> [tag=v0.1.0-alpha.7] [archives-dir=build/archives]" >&2; exit 2 ;;
 esac
 [[ $tag != *$'\n'* && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#tag} -le 128 ]] || {
   echo "Invalid browser tag: $tag" >&2
@@ -193,6 +192,10 @@ else
 fi
 check_prev_feed "$work/repo/updates/browser/Linux_x86_64-gcc3/nostreka/update.xml" "$l_xml" linux-x64
 check_prev_feed "$work/repo/updates/browser/Darwin_aarch64-gcc3/nostreka/update.xml" "$m_xml" darwin-arm64
+if [[ $repo == nostreka/nostreka ]]; then
+  checksum=$(awk -v file="$l_inst" '$2 == file { print $1 }' "$dir/SHA256SUMS")
+  "$(dirname "$0")/../../arch/publish.sh" "$dir/$l_inst" "$sha" "$checksum" "$work/arch"
+fi
 for pair in "Linux_x86_64-gcc3:$l_xml" "Darwin_aarch64-gcc3:$m_xml"; do
   rel="updates/browser/${pair%%:*}/nostreka/update.xml"
   mkdir -p "$work/repo/$(dirname "$rel")"

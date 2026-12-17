@@ -34,7 +34,7 @@ export function Counts({ item }) {
   </span>;
 }
 
-function Diff({ text, comment }) {
+export function Diff({ text, comment }) {
   return text.split("\n").map((line, i) => {
     const style = /^(diff --git |Index: |--- |\+\+\+ )/.test(line) ? "file-header" :
       line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : line.startsWith("@@") ? "hunk" : "";

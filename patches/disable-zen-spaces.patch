@@ -1,0 +1,2042 @@
+diff --git a/locales/en-US/browser/browser/zen-welcome.ftl b/locales/en-US/browser/browser/zen-welcome.ftl
+index 0f1bbe9..386ef0c 100644
+--- a/locales/en-US/browser/browser/zen-welcome.ftl
++++ b/locales/en-US/browser/browser/zen-welcome.ftl
+@@ -29,6 +29,6 @@ zen-welcome-block-ads-yes = <strong>YES</strong>, block ads for me.
+ zen-welcome-block-ads-no = <strong>NO</strong>, show me everything.
+ 
+-zen-welcome-workspace-colors-title = Your space, your colors.
+-zen-welcome-workspace-colors-description = Personalize your browser by giving each space its own unique color identity.
++zen-welcome-workspace-colors-title = Your browser, your colors.
++zen-welcome-workspace-colors-description = Choose a color for your browser.
+ 
+ zen-welcome-start-browsing-title = All set? Let’s get rolling!
+diff --git a/locales/en-US/browser/browser/zen-workspaces.ftl b/locales/en-US/browser/browser/zen-workspaces.ftl
+index 299fb19..19cb31e 100644
+--- a/locales/en-US/browser/browser/zen-workspaces.ftl
++++ b/locales/en-US/browser/browser/zen-workspaces.ftl
+@@ -3,4 +3,12 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
++nostreka-pinned-tabs = Pinned Tabs
++nostreka-saved-tabs =
++    .label = Tab set { $number } · { $name }
++nostreka-locked-tabs =
++    .label = Tab set { $number } (locked)
++nostreka-unlock-tabs =
++    .label = Unlock Tabs…
++
+ zen-panel-ui-workspaces-text = Spaces
+ 
+@@ -123,3 +131,3 @@ zen-space-lock-os-auth-message-win = To unlock your locked spaces, enter your Wi
+ # On macOS, only provide the reason that account verification is needed. Do not put a complete sentence here
+ # (the system adds “Zen is trying to…” before it).
+-zen-space-lock-os-auth-message-macosx = unlock your locked spaces
++zen-space-lock-os-auth-message-macosx = unlock your tabs
+diff --git a/src/browser/base/content/zen-commands.inc.xhtml b/src/browser/base/content/zen-commands.inc.xhtml
+index fa752f1..c8aa29f 100644
+--- a/src/browser/base/content/zen-commands.inc.xhtml
++++ b/src/browser/base/content/zen-commands.inc.xhtml
+@@ -8,7 +8,4 @@
+   <command id="cmd_toggleCompactModeIgnoreHover" />
+ 
+-  <command id="cmd_zenWorkspaceForward" />
+-  <command id="cmd_zenWorkspaceBackward" />
+-
+   <command id="cmd_zenSplitViewGrid" />
+   <command id="cmd_zenSplitViewVertical" />
+@@ -25,21 +22,7 @@
+   <command id="cmd_zenSplitViewLinkInNewTab" />
+   <command id="cmd_zenSplitViewContextMenu" />
+-  <command id="cmd_zenCtxShareSplitView" />
+   <command id="cmd_zenNewEmptySplit" />
+ 
+-  <!-- Workspace commands -->
+-  <command id="cmd_zenWorkspaceSwitch1" />
+-  <command id="cmd_zenWorkspaceSwitch2" />
+-  <command id="cmd_zenWorkspaceSwitch3" />
+-  <command id="cmd_zenWorkspaceSwitch4" />
+-  <command id="cmd_zenWorkspaceSwitch5" />
+-  <command id="cmd_zenWorkspaceSwitch6" />
+-  <command id="cmd_zenWorkspaceSwitch7" />
+-  <command id="cmd_zenWorkspaceSwitch8" />
+-  <command id="cmd_zenWorkspaceSwitch9" />
+-  <command id="cmd_zenWorkspaceSwitch10" />
+-
+   <command id="cmd_zenOpenZenThemePicker" />
+-  <command id="cmd_zenChangeWorkspaceTab" />
+   <command id="cmd_zenToggleTabsOnRight" />
+ 
+@@ -48,15 +31,4 @@
+   <command id="cmd_contextZenRemoveFromEssentials" />
+ 
+-  <command id="cmd_zenCtxDeleteWorkspace" />
+-  <command id="cmd_zenCtxShareWorkspace" />
+-  <command id="cmd_zenUnloadWorkspace" />
+-  <command id="cmd_zenUnloadAllOtherWorkspace" />
+-  <command id="cmd_zenToggleSpaceLock" />
+-  <command id="cmd_zenLockSpacesNow" />
+-  <command id="cmd_zenOpenSpaceRoutingSettings" />
+-  <command id="cmd_zenChangeWorkspaceName" />
+-  <command id="cmd_zenChangeWorkspaceIcon" />
+-  <command id="cmd_zenManageWorkspaces" />
+-  <command id="cmd_zenOpenWorkspaceCreation" />
+ 
+   <command id="cmd_zenPinnedTabReset" />
+diff --git a/src/browser/base/content/zen-keysets.inc.xhtml b/src/browser/base/content/zen-keysets.inc.xhtml
+index 0b581b8..4f910e3 100644
+--- a/src/browser/base/content/zen-keysets.inc.xhtml
++++ b/src/browser/base/content/zen-keysets.inc.xhtml
+@@ -9,22 +9,4 @@
+   <key id="zen-compact-mode-show-sidebar" key="S" modifiers="accel,alt" command="cmd_zenCompactModeShowSidebar"/>
+ 
+-#ifdef XP_MACOSX
+-#define ZEN_WORKSPACE_SWITCH_MODIFIER control
+-#else
+-#define ZEN_WORKSPACE_SWITCH_MODIFIER alt
+-#endif
+-#expand  <key id="zen-workspace-switch-1" key="1" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch1"/>
+-#expand  <key id="zen-workspace-switch-2" key="2" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch2"/>
+-#expand  <key id="zen-workspace-switch-3" key="3" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch3"/>
+-#expand  <key id="zen-workspace-switch-4" key="4" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch4"/>
+-#expand  <key id="zen-workspace-switch-5" key="5" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch5"/>
+-#expand  <key id="zen-workspace-switch-6" key="6" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch6"/>
+-#expand  <key id="zen-workspace-switch-7" key="7" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch7"/>
+-#expand  <key id="zen-workspace-switch-8" key="8" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch8"/>
+-#expand  <key id="zen-workspace-switch-9" key="9" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch9"/>
+-#expand  <key id="zen-workspace-switch-10" key="0" modifiers="__ZEN_WORKSPACE_SWITCH_MODIFIER__" command="cmd_zenWorkspaceSwitch10"/>
+-  <key id="zen-workspace-forward" keycode="VK_RIGHT" modifiers="accel,alt" command="cmd_zenWorkspaceForward"/>
+-  <key id="zen-workspace-backward" keycode="VK_LEFT" modifiers="accel,alt" command="cmd_zenWorkspaceBackward"/>
+-  <key id="zen-workspace-create" command="cmd_zenOpenWorkspaceCreation"/>
+   <key id="zen-close-all-unpinned-tabs" key="K" modifiers="accel,shift" command="cmd_zenCloseUnpinnedTabs"/>
+ 
+diff --git a/src/browser/base/content/zen-panels/popups.inc b/src/browser/base/content/zen-panels/popups.inc
+index deef156..8a3607f 100644
+--- a/src/browser/base/content/zen-panels/popups.inc
++++ b/src/browser/base/content/zen-panels/popups.inc
+@@ -4,5 +4,4 @@
+ 
+ <menupopup id="zenCreateNewPopup">
+-  <menuitem data-l10n-id="zen-panel-ui-workspaces-create" command="cmd_zenOpenWorkspaceCreation" key="zen-workspace-create" image="chrome://browser/skin/zen-icons/duplicate-tab.svg" />
+   <menuitem data-l10n-id="zen-panel-ui-folder-create" command="cmd_zenOpenFolderCreation" image="chrome://browser/skin/zen-icons/folder.svg" />
+   <menuseparator/>
+@@ -11,40 +10,4 @@
+ </menupopup>
+ 
+-<menupopup id="zenWorkspaceMoreActions">
+-  <menuitem id="context_zenEditWorkspace" data-l10n-id="zen-workspaces-panel-change-name" command="cmd_zenChangeWorkspaceName"/>
+-  <menuitem id="context_zenEditWorkspaceIcon" data-l10n-id="zen-workspaces-panel-change-icon" command="cmd_zenChangeWorkspaceIcon"/>
+-  <menuitem class="zenToolbarThemePicker"
+-          id="context_zenChangeWorkspaceTheme"
+-          data-l10n-id="zen-workspaces-change-theme"
+-          command="cmd_zenOpenZenThemePicker"/>
+-  <menu id="context_zenWorkspacesOpenInContainerTab"
+-    data-l10n-id="zen-workspaces-panel-context-default-profile"
+-    selection-type="single"
+-    node-type="link"
+-    hide-if-private-browsing="true"
+-    hide-if-usercontext-disabled="true">
+-    <menupopup />
+-  </menu>
+-  <menuseparator id="context_zenWorkspacesSeparator"/>
+-  <menuseparator/>
+-  <menuitem id="context_zenManageWorkspaces" data-l10n-id="zen-workspaces-panel-context-manage" command="cmd_zenManageWorkspaces"/>
+-  <menuitem id="context_zenUnloadWorkspace" data-l10n-id="zen-workspaces-panel-unload" command="cmd_zenUnloadWorkspace"/>
+-  <menuitem id="context_zenUnloadAllOtherWorkspace" data-l10n-id="zen-workspaces-panel-unload-others" command="cmd_zenUnloadAllOtherWorkspace"/>
+-  <menu id="context_zenSpaceLock" data-l10n-id="zen-space-lock-menu">
+-    <menupopup id="context_zenSpaceLockPopup">
+-      <menuitem id="context_zenSpaceLockDescription" class="zen-space-lock-description" data-l10n-id="zen-space-lock-description" disabled="true"/>
+-      <menuseparator/>
+-      <menuitem id="context_zenToggleSpaceLock" type="checkbox" data-l10n-id="zen-space-lock-toggle" command="cmd_zenToggleSpaceLock"/>
+-      <menuitem id="context_zenLockSpacesNow" data-l10n-id="zen-space-lock-now" command="cmd_zenLockSpacesNow"/>
+-    </menupopup>
+-  </menu>
+-  <menuseparator/>
+-  <menuitem data-l10n-id="zen-panel-ui-workspaces-create" command="cmd_zenOpenWorkspaceCreation"/>
+-  <menuitem id="context_zenShareWorkspace" data-l10n-id="zen-share-space" command="cmd_zenCtxShareWorkspace"/>
+-  <menuitem id="context_zenDeleteWorkspace" data-l10n-id="zen-workspaces-panel-context-delete" command="cmd_zenCtxDeleteWorkspace"/>
+-  <menuseparator/>
+-  <menuitem id="context_zenSpaceRoutingSettings" data-l10n-id="zen-space-routing-settings" command="cmd_zenOpenSpaceRoutingSettings"/>
+-</menupopup>
+-
+ <menupopup id="zenFolderActions">
+   <menu id="context_zenLiveFolderOptions"
+@@ -60,11 +23,4 @@
+   <menuitem id="context_zenFolderNewSubfolder" data-l10n-id="zen-folders-new-subfolder"/>
+   <menuseparator />
+-  <menu id="context_zenChangeFolderSpace"
+-    data-l10n-id="zen-folders-panel-change-folder-space">
+-    <menupopup />
+-  </menu>
+-  <menuitem id="context_zenFolderToSpace" data-l10n-id="zen-folders-panel-convert-folder-to-space" />
+-  <menuitem id="context_zenShareFolder" data-l10n-id="zen-share-folder"/>
+-  <menuseparator />
+   <menuitem id="context_zenFolderUnpack" data-l10n-id="zen-folders-panel-unpack-folder"/>
+   <menuitem id="context_zenFolderDelete" data-l10n-id="zen-folders-panel-delete-folder"/>
+@@ -79,7 +35,2 @@
+   <menuitem id="context_zenOpenSiteSettings" data-l10n-id="zen-site-data-site-settings"/>
+ </menupopup>
+-
+-<menupopup id="zenMoveTabsToSyncedWorkspacePopup">
+-# Popup to move tabs to a synced workspace.
+-# This would be automatically populated with the list of available synced workspaces.
+-</menupopup>
+diff --git a/src/browser/base/content/zen-sidebar-icons.inc.xhtml b/src/browser/base/content/zen-sidebar-icons.inc.xhtml
+index b2de2d9..5cb5e11 100644
+--- a/src/browser/base/content/zen-sidebar-icons.inc.xhtml
++++ b/src/browser/base/content/zen-sidebar-icons.inc.xhtml
+@@ -13,5 +13,4 @@
+   mode="icons">
+   <toolbarbutton removable="true" class="chromeclass-toolbar-additional toolbarbutton-1 zen-sidebar-action-button" id="zen-expand-sidebar-button" command="cmd_zenToggleSidebar" data-l10n-id="sidebar-zen-expand"></toolbarbutton>
+-  <zen-workspace-icons id="zen-workspaces-button" overflows="false" removable="false"></zen-workspace-icons>
+   <toolbarbutton removable="true" class="chromeclass-toolbar-additional toolbarbutton-1 zen-sidebar-action-button" id="zen-create-new-button" context="zenCreateNewPopup" data-l10n-id="sidebar-zen-create-new"></toolbarbutton>
+ </toolbar>
+diff --git a/src/browser/components/BrowserContentHandler-sys-mjs.patch b/src/browser/components/BrowserContentHandler-sys-mjs.patch
+index 5fe68f8..4394232 100644
+--- a/src/browser/components/BrowserContentHandler-sys-mjs.patch
++++ b/src/browser/components/BrowserContentHandler-sys-mjs.patch
+@@ -12,5 +12,5 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+  
+  /**
+-@@ -672,6 +674,61 @@ nsBrowserContentHandler.prototype = {
++@@ -672,6 +674,36 @@ nsBrowserContentHandler.prototype = {
+        }
+      }
+@@ -37,32 +37,7 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+ +    }
+ +
+++    // Discard the old flag and its argument, which must not become a URL.
+ +    try {
+-+      let zenWorkspaceParam = cmdLine.handleFlagWithParam("space", false);
+-+      if (zenWorkspaceParam) {
+-+        let targetWin = lazy.BrowserWindowTracker.getTopWindow({
+-+          private: false,
+-+          allowPopups: false,
+-+        });
+-+        if (
+-+          targetWin?.gZenWorkspaces &&
+-+          !targetWin.gZenWorkspaces.privateWindowOrDisabled &&
+-+          cmdLine.findFlag("new-window", false) == -1
+-+        ) {
+-+          targetWin.gZenWorkspaces
+-+            .changeWorkspaceFromCommandLine(zenWorkspaceParam)
+-+            .catch(console.error);
+-+          targetWin.focus();
+-+          if (!cmdLine.length) {
+-+            cmdLine.preventDefault = true;
+-+          }
+-+        } else {
+-+          // Cold start: stash the space so the first window that
+-+          // restores picks it up, and let normal startup open that window.
+-+          Services.prefs.setStringPref(
+-+            "zen.workspaces.cmdline-initial-workspace",
+-+            zenWorkspaceParam
+-+          );
+-+        }
+-+      }
+++      cmdLine.handleFlagWithParam("space", false);
+ +    } catch (e) {
+ +      if (e.result != Cr.NS_ERROR_INVALID_ARG) {
+@@ -74,14 +49,13 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+      if (searchParam) {
+        doSearch(searchParam, cmdLine);
+-@@ -743,6 +800,8 @@ nsBrowserContentHandler.prototype = {
++@@ -743,6 +775,7 @@ nsBrowserContentHandler.prototype = {
+        "  --url-background <url> Open <url> in a background tab.\n" +
+        "  --data <data-URL>  Open a data: URL.\n" +
+        "  --private-window [<url>] Open <url> in a new private window.\n";
+ +    info += "  --blank-window [<url>]  Open the new blank window.\n";
+-+    info += "  --space <space> [<url>]  Switch to the space with the given name or UUID, and open <url> in it if given.\n";
+      if (AppConstants.platform == "win") {
+        info += "  --preferences      Open Options dialog.\n";
+      } else {
+-@@ -1329,15 +1388,43 @@ function handURIToExistingBrowser(
++@@ -1329,15 +1362,41 @@ function handURIToExistingBrowser(
+    let navWin = lazy.BrowserWindowTracker.getTopWindow({
+      private: allowPrivate,
+@@ -92,5 +66,4 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+  
+    if (navWin) {
+--    openInWindow(navWin);
+ +    if (
+ +      !forceAllowDataURI &&
+@@ -103,7 +76,5 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+ +      return;
+ +    }
+-+    openInWindow(
+-+      lazy.gZenSpaceRoutingManager.getWindowForExternalUri(uri, navWin)
+-+    );
++     openInWindow(navWin);
+      return;
+    }
+@@ -128,5 +99,5 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+      // Note that we cannot make this function async as some callers rely on
+      // catching exceptions it can throw in some cases and some of those callers
+-@@ -1828,6 +1915,7 @@ nsDefaultCommandLineHandler.prototype = {
++@@ -1828,6 +1887,7 @@ nsDefaultCommandLineHandler.prototype = {
+            ({ where }) => where == Ci.nsIBrowserDOMWindow.OPEN_DEFAULTWINDOW
+          ).length <= 1;
+@@ -136,5 +107,5 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+          if (
+            shouldOpenInExistingWindow ||
+-@@ -1843,6 +1931,10 @@ nsDefaultCommandLineHandler.prototype = {
++@@ -1843,6 +1903,10 @@ nsDefaultCommandLineHandler.prototype = {
+              }
+            }
+@@ -147,5 +118,5 @@ index 17f9d8e8905bc2c71150af26c19da4f118c6d8b5..a0299e823362c553990df2be3577b192
+        }
+  
+-@@ -1850,6 +1942,17 @@ nsDefaultCommandLineHandler.prototype = {
++@@ -1850,6 +1914,17 @@ nsDefaultCommandLineHandler.prototype = {
+        if (windowURLs.length) {
+          openBrowserWindow(cmdLine, lazy.gSystemPrincipal, windowURLs);
+diff --git a/src/browser/components/places/content/editBookmarkPanel-inc-xhtml.patch b/src/browser/components/places/content/editBookmarkPanel-inc-xhtml.patch
+index 1d4aa71..a5ed279 100644
+--- a/src/browser/components/places/content/editBookmarkPanel-inc-xhtml.patch
++++ b/src/browser/components/places/content/editBookmarkPanel-inc-xhtml.patch
+@@ -26,5 +26,5 @@ index eb23018327ff6eef7c28683d695bcf610fcc87d2..6627c4b5594d440527208236f784365b
+    </hbox>
+ +  </hbox>
+-+    <hbox flex="1" class="zenEditBMPanel_fieldContainer">
+++    <hbox flex="1" class="zenEditBMPanel_fieldContainer" hidden="true">
+ +      <label data-l10n-id="zen-bookmark-edit-panel-workspace-selector"
+ +             class="hideable"
+diff --git a/src/browser/components/urlbar/UrlbarPrefs-sys-mjs.patch b/src/browser/components/urlbar/UrlbarPrefs-sys-mjs.patch
+index c99cdbb..b3793be 100644
+--- a/src/browser/components/urlbar/UrlbarPrefs-sys-mjs.patch
++++ b/src/browser/components/urlbar/UrlbarPrefs-sys-mjs.patch
+@@ -13,18 +13,9 @@ index e48f0295d803ba9eac5ab9d01ebb3b3dacbc9d4b..cb78b74230f63a47479404767b5ab588
+    // trigger the suggestion. 0 means the min length should be taken from Nimbus
+    // or remote settings.
+-@@ -486,6 +489,7 @@ const PREF_URLBAR_DEFAULTS = /** @type {PreferenceDefinition[]} */ ([
+-   ["shortcuts.tabs", true],
+-   ["shortcuts.history", true],
+-   ["shortcuts.actions", true],
+-+  ["shortcuts.workspaces", true],
+- 
+-   // Boolean to determine if the providers defined in `exposureResults`
+-   // should be displayed in search results. This can be set by a
+-@@ -854,6 +858,8 @@ function makeDefaultResultGroups({
++@@ -854,6 +857,7 @@ function makeDefaultResultGroups({
+     */
+    let rootGroup = {
+      children: [
+ +      { children: [{ group: lazy.UrlbarShared.RESULT_GROUP.ZEN_ACTION }] },
+-+      { children: [{ group: lazy.UrlbarShared.RESULT_GROUP.ZEN_WORKSPACE }] },
+        // heuristic
+        {
+diff --git a/src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch b/src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch
+index edf953e..6ffe030 100644
+--- a/src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch
++++ b/src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch
+@@ -11,25 +11,2 @@ index 27f6fea9f9fffc317c4878e4b225190bf0122a00..1cf172ecb5cd8463b005a2bdccbfbf8a
+          (!this.context.searchMode.engineName && !result.autofill))
+      ) {
+-@@ -1090,6 +1091,7 @@ function updateSourcesIfEmpty(context) {
+-             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_OPENPAGE,
+-             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_SEARCH,
+-             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_ACTION,
+-+            lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_WORKSPACE,
+-           ]).includes(t.type)
+-         );
+- 
+-@@ -1143,6 +1145,14 @@ function updateSourcesIfEmpty(context) {
+-           acceptedSources.push(source);
+-         }
+-         break;
+-+      case lazy.UrlbarShared.RESULT_SOURCE.WORKSPACES:
+-+        if (
+-+          restrictTokenType === lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_WORKSPACE ||
+-+          !restrictTokenType
+-+        ) {
+-+          acceptedSources.push(source);
+-+        }
+-+        break;
+-       case lazy.UrlbarShared.RESULT_SOURCE.OTHER_LOCAL:
+-       case lazy.UrlbarShared.RESULT_SOURCE.ADDON:
+-       default:
+diff --git a/src/browser/components/urlbar/content/UrlbarShared-mjs.patch b/src/browser/components/urlbar/content/UrlbarShared-mjs.patch
+index d7c1448..0ac228d 100644
+--- a/src/browser/components/urlbar/content/UrlbarShared-mjs.patch
++++ b/src/browser/components/urlbar/content/UrlbarShared-mjs.patch
+@@ -3,74 +3,30 @@ index b07c68da2d2c22f1755c2b50f7fedd3f12bf4bb0..b39b963b562a3670a626834b60c046b6
+ --- a/browser/components/urlbar/content/UrlbarShared.mjs
+ +++ b/browser/components/urlbar/content/UrlbarShared.mjs
+-@@ -188,6 +188,7 @@ export const UrlbarShared = {
+-     // `looksLikeOrigin()` returned `LOOKS_LIKE_ORIGIN.OTHER` for this token.
+-     // It may or may not be an origin.
+-     POSSIBLE_ORIGIN_BUT_SEARCH_ALLOWED: 10,
+-+    RESTRICT_WORKSPACE: 11,
+-   }),
+- 
+-   /**
+-@@ -206,6 +207,7 @@ export const UrlbarShared = {
+-     OPENPAGE: "%",
+-     SEARCH: "?",
+-     ACTION: ">",
+-+    WORKSPACE: "`",
+-   }),
+- 
+-   // Defines UrlbarResult types.
+-@@ -251,6 +253,8 @@ export const UrlbarShared = {
++@@ -251,6 +251,7 @@ export const UrlbarShared = {
+      OTHER_NETWORK: 6,
+      ADDON: 7,
+      ACTIONS: 8,
+ +    ZEN_ACTIONS: 9,
+-+    WORKSPACES: 10,
+    }),
+  
+    // Results are categorized into groups to help the muxer compose them.  See
+-@@ -287,6 +291,8 @@ export const UrlbarShared = {
++@@ -287,6 +288,7 @@ export const UrlbarShared = {
+      SUGGESTED_INDEX: "suggestedIndex",
+      TAIL_SUGGESTION: "tailSuggestion",
+      TEMPORAL_SUGGESTION: "temporalSuggestion",
+ +    ZEN_ACTION: "zenAction",
+-+    ZEN_WORKSPACE: "zenWorkspace",
+    }),
+  
+    // Defines provider types.
+-@@ -485,6 +491,14 @@ export const UrlbarShared = {
+-         telemetryLabel: "actions",
+-         uiLabel: "urlbar-searchmode-actions4",
+-       },
+-+      {
+-+        source: this.RESULT_SOURCE.WORKSPACES,
+-+        restrict: this.RESTRICT_TOKENS.WORKSPACE,
+-+        icon: "chrome://browser/skin/zen-icons/selectable/layers.svg",
+-+        pref: "shortcuts.workspaces",
+-+        telemetryLabel: "workspaces",
+-+        uiLabel: "urlbar-search-mode-workspaces",
+-+      },
+-     ]);
+-   },
+- 
+-@@ -502,6 +516,7 @@ export const UrlbarShared = {
+-     if (UrlbarPrefs.get("scotchBonnet.enableOverride")) {
+-       keys.push(this.RESTRICT_TOKENS.ACTION);
+-     }
+-+    keys.push(this.RESTRICT_TOKENS.WORKSPACE);
+-     return new Set(keys);
+-   },
+- 
+-@@ -1109,6 +1124,11 @@ export const UrlbarShared = {
++@@ -1109,6 +1111,8 @@ export const UrlbarShared = {
+            return UrlbarShared.RESULT_GROUP.HEURISTIC_FALLBACK;
+          case "UrlbarProviderHistoryUrlHeuristic":
+            return UrlbarShared.RESULT_GROUP.HEURISTIC_HISTORY_URL;
+ +        case "ZenUrlbarProviderGlobalActions":
+-+          if (result.source == UrlbarShared.RESULT_SOURCE.WORKSPACES) {
+-+            return UrlbarShared.RESULT_GROUP.ZEN_WORKSPACE;
+-+          }
+ +          return UrlbarShared.RESULT_GROUP.ZEN_ACTION;
+          case "UrlbarProviderOmnibox":
+            return UrlbarShared.RESULT_GROUP.HEURISTIC_OMNIBOX;
+          case "UrlbarProviderRestrictKeywordsAutofill":
+-@@ -1137,6 +1157,7 @@ export const UrlbarShared = {
++@@ -1137,6 +1141,7 @@ export const UrlbarShared = {
+        case "UrlbarProviderAboutPages":
+          return UrlbarShared.RESULT_GROUP.ABOUT_PAGES;
+diff --git a/src/zen/ZenComponents.manifest b/src/zen/ZenComponents.manifest
+index a4b65a5..3311dd2 100644
+--- a/src/zen/ZenComponents.manifest
++++ b/src/zen/ZenComponents.manifest
+@@ -19,5 +19,4 @@ category app-startup nsBrowserGlue @mozilla.org/browser/browserglue;1 applicatio
+ #include live-folders/LiveFoldersComponents.manifest
+ #include integrations/IntegrationsComponents.manifest
+-#include space-routing/SpaceRoutingComponents.manifest
+ #include media/MediaComponents.manifest
+ #include kbs/KbsComponents.manifest
+diff --git a/src/zen/common/ZenPreloadedScripts.js b/src/zen/common/ZenPreloadedScripts.js
+index 5636997..5da5a50 100644
+--- a/src/zen/common/ZenPreloadedScripts.js
++++ b/src/zen/common/ZenPreloadedScripts.js
+@@ -65,5 +65,4 @@
+     ["zen-workspace-creation", "resource:///modules/zen/ZenSpaceCreation.mjs"],
+     ["zen-workspace", "resource:///modules/zen/ZenSpace.mjs"],
+-    ["zen-workspace-icons", "resource:///modules/zen/ZenSpaceIcons.mjs"],
+     ["zen-zap-bar", "chrome://browser/content/zen-components/ZenZapBar.mjs"]
+   ];
+diff --git a/src/zen/common/modules/ZenMenubar.mjs b/src/zen/common/modules/ZenMenubar.mjs
+index adb1dae..9b70c7b 100644
+--- a/src/zen/common/modules/ZenMenubar.mjs
++++ b/src/zen/common/modules/ZenMenubar.mjs
+@@ -17,5 +17,5 @@ export class nsZenMenuBar {
+   #init() {
+     this.#initViewMenu();
+-    this.#initSpacesMenu();
++    this.#initSavedTabs();
+     this.#initAppMenu();
+     this.#hideWindowRestoreMenus();
+@@ -73,35 +73,54 @@ export class nsZenMenuBar {
+   }
+ 
+-  #initSpacesMenu() {
+-    let spacesMenubar = window.MozXULElement.parseXULToFragment(`
+-      <menu id="zen-spaces-menubar" data-l10n-id="zen-panel-ui-spaces-label">
+-        <menupopup>
+-          <menuitem data-l10n-id="zen-panel-ui-workspaces-create" command="cmd_zenOpenWorkspaceCreation"/>
+-          <menuitem data-l10n-id="zen-workspaces-change-theme" command="cmd_zenOpenZenThemePicker"/>
+-          <menuitem data-l10n-id="zen-workspaces-panel-change-name" command="cmd_zenChangeWorkspaceName"/>
+-          <menuitem data-l10n-id="zen-workspaces-panel-change-icon" command="cmd_zenChangeWorkspaceIcon"/>
+-          <menuseparator/>
+-          <menuitem 
+-            data-l10n-id="zen-panel-ui-workspaces-change-forward"
+-            command="cmd_zenWorkspaceForward"
+-            key="zen-workspace-forward"/>
+-          <menuitem
+-            data-l10n-id="zen-panel-ui-workspaces-change-back"
+-            command="cmd_zenWorkspaceBackward"
+-            key="zen-workspace-backward"/>
+-        </menupopup>
+-      </menu>`);
+-    document.getElementById("view-menu").after(spacesMenubar);
+-    document
+-      .getElementById("zen-spaces-menubar")
+-      .addEventListener("popupshowing", () => {
+-        if (AppConstants.platform === "linux") {
+-          // On linux, there seems to be a bug where the menu freezes up and makes the browser
+-          // suppiciously unresponsive if we try to update the menu while it's opening.
+-          // See https://github.com/zen-browser/desktop/issues/12024
+-          return;
++  #initSavedTabs() {
++    if (gZenWorkspaces.privateWindowOrDisabled) {
++      return;
++    }
++    const { ZenSpaceLock } = ChromeUtils.importESModule(
++      "resource:///modules/zen/ZenSpaceLock.sys.mjs"
++    );
++    const history = PanelMultiView.getViewNode(document, "PanelUI-history");
++    const anchor = history.querySelector("#appMenuRecentlyClosedTabs");
++    const buttons = [];
++    const addButton = (label, command, args) => {
++      const button = document.createXULElement("toolbarbutton");
++      button.setAttribute("class", "subviewbutton");
++      document.l10n.setAttributes(button, label, args);
++      button.addEventListener("command", command);
++      anchor.before(button);
++      buttons.push(button);
++      return button;
++    };
++    // Each saved set can have its own container and lock. Open it in place
++    // so session restore and sync keep every original tab ID.
++    const refresh = () => {
++      for (const button of buttons.splice(0)) {
++        button.remove();
++      }
++      const sets = gZenWorkspaces.getWorkspaces();
++      if (sets.length > 1) {
++        for (const [index, set] of sets.entries()) {
++          const locked = ZenSpaceLock.isLocked(set);
++          const active = set.uuid === gZenWorkspaces.activeWorkspace;
++          const button = addButton(
++            locked ? "nostreka-locked-tabs" : "nostreka-saved-tabs",
++            () =>
++              locked && active
++                ? ZenSpaceLock.unlock(window)
++                : gZenWorkspaces.changeWorkspaceWithID(set.uuid),
++            { number: index + 1, name: locked ? "" : set.name }
++          );
++          button.disabled = locked ? !ZenSpaceLock.supported : active;
+         }
+-        gZenWorkspaces.updateWorkspacesChangeContextMenu();
+-      });
++      } else if (ZenSpaceLock.supported && ZenSpaceLock.isLocked(sets[0])) {
++        addButton("nostreka-unlock-tabs", () => ZenSpaceLock.unlock(window));
++      }
++      if (ZenSpaceLock.hasUnlockedSpaces()) {
++        addButton("zen-space-lock-now", () => ZenSpaceLock.lockAll());
++      }
++    };
++    history.addEventListener("ViewShowing", refresh);
++    window.addEventListener("ZenWorkspacesUIUpdate", refresh);
++    window.addEventListener("ZenSpaceLockChanged", refresh);
+   }
+ 
+diff --git a/src/zen/common/sys/ZenCustomizableUI.sys.mjs b/src/zen/common/sys/ZenCustomizableUI.sys.mjs
+index 09954b4..1ef7c08 100644
+--- a/src/zen/common/sys/ZenCustomizableUI.sys.mjs
++++ b/src/zen/common/sys/ZenCustomizableUI.sys.mjs
+@@ -24,5 +24,4 @@ export const ZenCustomizableUI = new (class {
+       ? "zen-library-button"
+       : "downloads-button",
+-    "zen-workspaces-button",
+     "zen-create-new-button",
+   ];
+@@ -124,5 +123,5 @@ export const ZenCustomizableUI = new (class {
+     for (let id of this.defaultSidebarIcons) {
+       const elem = window.document.getElementById(id);
+-      if (!elem || elem.id === "zen-workspaces-button") {
++      if (!elem) {
+         continue;
+       }
+diff --git a/src/zen/common/zen-sets.js b/src/zen/common/zen-sets.js
+index 64a0787..6114eee 100644
+--- a/src/zen/common/zen-sets.js
++++ b/src/zen/common/zen-sets.js
+@@ -27,6 +27,4 @@
+   };
+ 
+-  const WORKSPACE_SWITCH_COMMAND_PREFIX = "cmd_zenWorkspaceSwitch";
+-
+   const IS_BROWSER_WINDOW =
+     document.documentElement.getAttribute("windowtype") == "navigator:browser";
+@@ -42,31 +40,6 @@
+     cmd_zenCompactModeShowSidebar: () => gZenCompactModeManager.toggleSidebar(),
+ 
+-    // Spaces
+-    cmd_zenWorkspaceForward: () => gZenWorkspaces.changeWorkspaceShortcut(),
+-    cmd_zenWorkspaceBackward: () => gZenWorkspaces.changeWorkspaceShortcut(-1),
+-    cmd_zenChangeWorkspaceTab: event =>
+-      gZenWorkspaces.changeTabWorkspace(
+-        event.sourceEvent.target.getAttribute("zen-workspace-id")
+-      ),
+-    cmd_zenCtxDeleteWorkspace: event =>
+-      gZenWorkspaces.contextDeleteWorkspace(event),
+-    cmd_zenCtxShareWorkspace: () => gZenWorkspaces.contextShareWorkspace(),
+-    cmd_zenChangeWorkspaceName: () =>
+-      gZenTabRenamer.start({
+-        target: gZenWorkspaces.activeWorkspaceIndicator.querySelector(
+-          ".zen-current-workspace-indicator-name"
+-        ),
+-      }),
+-    cmd_zenChangeWorkspaceIcon: () => gZenWorkspaces.changeWorkspaceIcon(),
+-    cmd_zenManageWorkspaces: () => lazy.ZenLibrary.toggle("spaces"),
+-    cmd_zenOpenWorkspaceCreation: () => gZenWorkspaces.openWorkspaceCreation(),
++    // Tabs
+     cmd_zenCloseUnpinnedTabs: () => gZenWorkspaces.closeAllUnpinnedTabs(),
+-    cmd_zenUnloadWorkspace: () => gZenWorkspaces.unloadWorkspace(),
+-    cmd_zenUnloadAllOtherWorkspace: () =>
+-      gZenWorkspaces.unloadAllOtherWorkspaces(),
+-    cmd_zenToggleSpaceLock: () => gZenWorkspaces.toggleSpaceLock(),
+-    cmd_zenLockSpacesNow: () => gZenWorkspaces.lockSpacesNow(),
+-    cmd_zenOpenSpaceRoutingSettings: () =>
+-      gZenSpaceRoutingManager.openSpaceRoutingSettings(window),
+ 
+     // Split view
+@@ -116,5 +89,4 @@
+       ),
+     cmd_zenSplitViewContextMenu: () => gZenViewSplitter.contextSplitTabs(),
+-    cmd_zenCtxShareSplitView: () => gZenViewSplitter.contextShareSplitView(),
+     cmd_zenSplitViewLinkInNewTab: () => gZenViewSplitter.splitLinkInNewTab(),
+     cmd_zenNewEmptySplit: () => {
+@@ -190,10 +162,4 @@
+       return;
+     }
+-    if (id.startsWith(WORKSPACE_SWITCH_COMMAND_PREFIX)) {
+-      const index =
+-        parseInt(id.replace(WORKSPACE_SWITCH_COMMAND_PREFIX, ""), 10) - 1;
+-      gZenWorkspaces.shortcutSwitchTo(index);
+-      return;
+-    }
+     gZenGlanceManager.handleMainCommandSet(event);
+   }
+diff --git a/src/zen/drag-and-drop/ZenDragAndDrop.js b/src/zen/drag-and-drop/ZenDragAndDrop.js
+index db6668b..dbd867f 100644
+--- a/src/zen/drag-and-drop/ZenDragAndDrop.js
++++ b/src/zen/drag-and-drop/ZenDragAndDrop.js
+@@ -132,10 +132,4 @@
+       super.init();
+       this.handle_windowDragEnter = this.handle_windowDragEnter.bind(this);
+-      if (gZenWorkspaces.workspaceEnabled) {
+-        gZenWorkspaces.workspaceIcons.addEventListener(
+-          "dragover",
+-          this.handle_spaceIconDragOver.bind(this)
+-        );
+-      }
+       window.addEventListener(
+         "dragleave",
+@@ -711,5 +705,4 @@
+         return;
+       }
+-      this.#handle_sidebarDragOver(event);
+       this._handle_tabDragOverToSplit(event);
+     }
+diff --git a/src/zen/folders/ZenFolders.mjs b/src/zen/folders/ZenFolders.mjs
+index 95d033f..b786288 100644
+--- a/src/zen/folders/ZenFolders.mjs
++++ b/src/zen/folders/ZenFolders.mjs
+@@ -132,22 +132,4 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
+         folder.level >= this.#ZEN_MAX_SUBFOLDERS - 1
+       );
+-
+-      const changeFolderSpace = document
+-        .getElementById("context_zenChangeFolderSpace")
+-        .querySelector("menupopup");
+-      changeFolderSpace.innerHTML = "";
+-      for (const workspace of [...gZenWorkspaces.getWorkspaces()].reverse()) {
+-        const item = gZenWorkspaces.generateMenuItemForWorkspace(workspace);
+-        item.addEventListener("command", event => {
+-          if (!this.#lastFolderContextMenu) {
+-            return;
+-          }
+-          this.changeFolderToSpace(
+-            this.#lastFolderContextMenu,
+-            event.target.closest("menuitem").getAttribute("zen-workspace-id")
+-          );
+-        });
+-        changeFolderSpace.appendChild(item);
+-      }
+     });
+ 
+@@ -182,13 +164,7 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
+           this.#lastFolderContextMenu.delete();
+           break;
+-        case "context_zenFolderToSpace":
+-          this.#convertFolderToSpace(this.#lastFolderContextMenu);
+-          break;
+         case "context_zenFolderChangeIcon":
+           this.changeFolderUserIcon(this.#lastFolderContextMenu);
+           break;
+-        case "context_zenShareFolder":
+-          gZenShareManager.shareFolder(this.#lastFolderContextMenu);
+-          break;
+       }
+     });
+diff --git a/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs b/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
+index 68a2317..75a923f 100644
+--- a/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
++++ b/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
+@@ -98,6 +98,4 @@ const CONFLICT_DEFAULT_BY_ID = new Map(
+       "key_preferences",
+       "key_hideOtherAppsCmdMac",
+-      "zen-workspace-forward",
+-      "zen-workspace-backward",
+       "zen-close-all-unpinned-tabs",
+       "zen-library-toggle",
+@@ -110,15 +108,4 @@ const CONFLICT_DEFAULT_BY_ID = new Map(
+  */
+ const ZEN_KEY_CATEGORIES = [
+-  {
+-    l10nId: "zenCKSOption-group-zen-workspace",
+-    menuId: "zen-spaces-menubar",
+-    keys: [
+-      ...Array.from({ length: 10 }, (_, i) => [
+-        `zen-workspace-switch-${i + 1}`,
+-        `zen-workspace-shortcut-switch-${i + 1}`,
+-      ]),
+-      ["zen-workspace-create", "zen-workspace-shortcut-create"],
+-    ],
+-  },
+   {
+     l10nId: "zenCKSOption-group-zen-tabs",
+diff --git a/src/zen/little-window/ZenLittleWindowChrome.mjs b/src/zen/little-window/ZenLittleWindowChrome.mjs
+index 0755226..415c0ef 100644
+--- a/src/zen/little-window/ZenLittleWindowChrome.mjs
++++ b/src/zen/little-window/ZenLittleWindowChrome.mjs
+@@ -25,6 +25,4 @@ ChromeUtils.defineLazyGetter(
+ );
+ 
+-ChromeUtils.defineLazyGetter(lazy, "graphemes", () => new Intl.Segmenter());
+-
+ const DEFAULT_CONTAINER_L10N_ID = "zen-workspace-default-profile";
+ const INTRO_DISMISSED_PREF = "zen.little-window.intro-dismissed";
+@@ -46,5 +44,4 @@ const UNSUPPORTED_COMMANDS = [
+ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+   #userContextId = 0;
+-  #openLabel = null;
+   #containerPill = null;
+   #urlbarOnly = false;
+@@ -113,8 +110,4 @@ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+     this.#nameWindow();
+ 
+-    // The space the page would go to can change while this window is in the
+-    // background.
+-    window.addEventListener("activate", () => this.#updateOpenLabel());
+-
+     gZenWorkspaces.promiseInitialized.then(() => {
+       gBrowser.tabContainer.addEventListener("TabSelect", () =>
+@@ -122,5 +115,4 @@ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+       );
+       this.#applyContainerToSpace();
+-      this.#updateOpenLabel();
+       this.#updateContainerPill();
+       if (!this.#urlbarOnly) {
+@@ -789,16 +781,9 @@ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+       <hbox id="zen-little-window-open-in-space" align="center">
+         <hbox id="zen-little-window-open-button" role="button" align="center">
+-          <html:span id="zen-little-window-open-label"><html:b data-l10n-name="space"></html:b></html:span>
++          <html:span id="zen-little-window-open-label" data-l10n-id="zen-little-window-open-in-new-window"/>
+           <label id="zen-little-window-open-shortcut" />
+         </hbox>
+-        <toolbarbutton id="zen-little-window-spaces-button"
+-                       type="menu"
+-                       data-l10n-id="zen-little-window-choose-space">
+-          <menupopup id="zen-little-window-spaces-popup"
+-                     position="bottomright topright" />
+-        </toolbarbutton>
+       </hbox>
+     `);
+-    this.#openLabel = fragment.querySelector("#zen-little-window-open-label");
+ 
+     const shortcut = fragment.querySelector("#zen-little-window-open-shortcut");
+@@ -810,17 +795,8 @@ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+     this.#onActivate(button, () => this.openInSpace());
+ 
+-    const popup = fragment.querySelector("#zen-little-window-spaces-popup");
+-    popup.addEventListener("popupshowing", () => this.#fillSpacesPopup(popup));
+-    popup.addEventListener("command", event => {
+-      this.openInSpace(event.target.getAttribute("zen-workspace-id"));
+-    });
+-
+     // Away from the window buttons, which are on the right unless the
+     // platform puts them on the left.
+     const target = document.getElementById("nav-bar-customization-target");
+     if (gZenVerticalTabsManager.isWindowsStyledButtons) {
+-      const spaces = fragment.querySelector("#zen-little-window-spaces-button");
+-      popup.setAttribute("position", "bottomleft topleft");
+-      spaces.parentElement.prepend(spaces);
+       target.before(fragment);
+     } else {
+@@ -829,70 +805,4 @@ class nsZenLittleWindow extends nsZenDOMOperatedFeature {
+   }
+ 
+-  #fillSpacesPopup(aPopup) {
+-    const { active, spaces } = lazy.ZenLittleWindow.getSpaces();
+-    aPopup.replaceChildren();
+-    for (const space of spaces) {
+-      const item = document.createXULElement("menuitem");
+-      item.setAttribute("zen-workspace-id", space.uuid);
+-      const isSvg = space.icon?.endsWith(".svg");
+-      item.setAttribute(
+-        "label",
+-        space.icon && !isSvg ? `${space.icon}  ${space.name}` : space.name
+-      );
+-      if (isSvg) {
+-        item.classList.add("menuitem-iconic");
+-        item.setAttribute("image", space.icon);
+-      }
+-      if (space.uuid === active?.uuid) {
+-        item.setAttribute("type", "radio");
+-        item.setAttribute("checked", "true");
+-      }
+-      aPopup.appendChild(item);
+-    }
+-  }
+-
+-  /**
+-   * Shortens a space's name to fit the button, dropping its middle so both
+-   * ends stay readable. Segmented by grapheme so an emoji is never cut apart.
+-   *
+-   * @param {string} aName The space's full name.
+-   * @returns {string} The name, at most 12 long.
+-   */
+-  #shortenSpaceName(aName) {
+-    let units;
+-    try {
+-      units = [...lazy.graphemes.segment(aName)].map(part => part.segment);
+-    } catch {
+-      units = Array.from(aName);
+-    }
+-    if (units.length <= 12) {
+-      return aName;
+-    }
+-    const kept = 12 - 1;
+-    const head = Math.ceil(kept / 2);
+-    return (
+-      units.slice(0, head).join("") +
+-      "\u2026" +
+-      units.slice(units.length - (kept - head)).join("")
+-    );
+-  }
+-
+-  #updateOpenLabel() {
+-    const { active } = lazy.ZenLittleWindow.getSpaces();
+-    this.#openLabel.title = active?.name ?? "";
+-    if (active) {
+-      document.l10n.setAttributes(
+-        this.#openLabel,
+-        "zen-little-window-open-in-space",
+-        { space: this.#shortenSpaceName(active.name) }
+-      );
+-    } else {
+-      document.l10n.setAttributes(
+-        this.#openLabel,
+-        "zen-little-window-open-in-new-window"
+-      );
+-    }
+-  }
+-
+   // Mark: container
+ 
+diff --git a/src/zen/settings/panes/links.inc.xhtml b/src/zen/settings/panes/links.inc.xhtml
+index 023fac5..0d9554c 100644
+--- a/src/zen/settings/panes/links.inc.xhtml
++++ b/src/zen/settings/panes/links.inc.xhtml
+@@ -38,12 +38,3 @@
+             </html:div>
+           </html:div>
+-
+-          <html:div class="zen-settings-group">
+-            <html:div class="zen-settings-card">
+-              <html:div class="zen-settings-row">
+-                <html:span class="zen-settings-row-text" data-l10n-id="zen-settings-window-space-routing"/>
+-                <html:button class="zen-settings-button" data-action="open-space-routing" data-l10n-id="zen-settings-window-space-routing-button"/>
+-              </html:div>
+-            </html:div>
+-          </html:div>
+         </html:section>
+diff --git a/src/zen/settings/panes/tabs.inc.xhtml b/src/zen/settings/panes/tabs.inc.xhtml
+index b359bcf..f5fe102 100644
+--- a/src/zen/settings/panes/tabs.inc.xhtml
++++ b/src/zen/settings/panes/tabs.inc.xhtml
+@@ -48,4 +48,11 @@
+                 <html:moz-toggle class="zen-settings-toggle" data-pref="zen.workspaces.separate-essentials"/>
+               </html:div>
++              <html:div class="zen-settings-row zen-settings-toggle-row">
++                <html:span class="zen-settings-row-text">
++                  <html:span data-l10n-id="zen-settings-window-spaces-sync-pinned-only"/>
++                  <html:span class="zen-settings-row-description" data-l10n-id="zen-settings-window-restart-note"/>
++                </html:span>
++                <html:moz-toggle class="zen-settings-toggle" data-pref="zen.window-sync.sync-only-pinned-tabs"/>
++              </html:div>
+             </html:div>
+           </html:div>
+@@ -71,25 +78,4 @@
+           </html:div>
+ 
+-          <html:div class="zen-settings-group">
+-            <html:h2 data-l10n-id="zen-settings-window-spaces-header"/>
+-            <html:div class="zen-settings-card">
+-              <html:div class="zen-settings-row zen-settings-toggle-row">
+-                <html:span class="zen-settings-row-text">
+-                  <html:span data-l10n-id="zen-settings-window-spaces-sync-pinned-only"/>
+-                  <html:span class="zen-settings-row-description" data-l10n-id="zen-settings-window-restart-note"/>
+-                </html:span>
+-                <html:moz-toggle class="zen-settings-toggle" data-pref="zen.window-sync.sync-only-pinned-tabs"/>
+-              </html:div>
+-              <html:div class="zen-settings-row zen-settings-toggle-row">
+-                <html:span class="zen-settings-row-text" data-l10n-id="zen-settings-window-spaces-force-container"/>
+-                <html:moz-toggle class="zen-settings-toggle" data-pref="zen.workspaces.force-container-workspace"/>
+-              </html:div>
+-              <html:div class="zen-settings-row zen-settings-toggle-row">
+-                <html:span class="zen-settings-row-text" data-l10n-id="zen-settings-window-spaces-hide-default-container"/>
+-                <html:moz-toggle class="zen-settings-toggle" data-pref="zen.workspaces.hide-default-container-indicator"/>
+-              </html:div>
+-            </html:div>
+-          </html:div>
+-
+           <html:div class="zen-settings-group">
+             <html:h2 data-l10n-id="zen-settings-window-ctrl-tab-header"/>
+diff --git a/src/zen/settings/sections/ZenSettingsLinks.mjs b/src/zen/settings/sections/ZenSettingsLinks.mjs
+index dd0dc85..af92eba 100644
+--- a/src/zen/settings/sections/ZenSettingsLinks.mjs
++++ b/src/zen/settings/sections/ZenSettingsLinks.mjs
+@@ -37,10 +37,4 @@ export class ZenSettingsLinks {
+   }
+ 
+-  get actions() {
+-    return {
+-      "open-space-routing": () => this.#openSpaceRouting(),
+-    };
+-  }
+-
+   onPaneShown(pane) {
+     if (pane == "links") {
+@@ -132,12 +126,3 @@ export class ZenSettingsLinks {
+     }
+   }
+-
+-  #openSpaceRouting() {
+-    const win = lazy.BrowserWindowTracker.getTopWindow();
+-    if (!win) {
+-      return;
+-    }
+-    win.focus();
+-    lazy.gZenSpaceRoutingManager.openSpaceRoutingSettings(win);
+-  }
+ }
+diff --git a/src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs b/src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs
+index f6840d7..3b878a8 100644
+--- a/src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs
++++ b/src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs
+@@ -120,9 +120,11 @@ class nsZenSpaceRoutingManager {
+           win.gZenWorkspaces.getWorkspaceFromId(targetRoute);
+ 
+-        if (targetWorkspace) {
++        // Saved rules still choose the container for new tabs. Do not select
++        // another strip or reuse the container of a protected one.
++        if (targetWorkspace && !targetWorkspace.locked) {
+           userContextId = targetWorkspace.containerTabId;
+           isRouteFound = true;
+-          targetWorkspaceName = targetWorkspace.name;
+         }
++        targetRoute = win.gZenWorkspaces.activeWorkspace;
+       }
+     }
+@@ -156,5 +158,5 @@ class nsZenSpaceRoutingManager {
+           .getWorkspaces(true)
+           .find(space => space.uuid === targetRoute);
+-      return workspace?.containerTabId ?? null;
++      return workspace?.locked ? null : workspace?.containerTabId ?? null;
+     } catch (err) {
+       console.error("[ZenSpaceRouting]: Error routing the startup URI:", err);
+@@ -221,5 +223,5 @@ class nsZenSpaceRoutingManager {
+   onAfterAddTab(uriString, newTab, options, win, beforeResult) {
+     const targetRoute = beforeResult?.targetRoute;
+-    if (!targetRoute) {
++    if (!targetRoute || targetRoute === win.gZenWorkspaces.activeWorkspace) {
+       return;
+     }
+@@ -290,47 +292,4 @@ class nsZenSpaceRoutingManager {
+   }
+ 
+-  /**
+-   * Picks the browser window an externally opened URI should be handed to.
+-   *
+-   * @param {nsIURI} uri - The URI about to be opened
+-   * @param {Window} defaultWindow - The window Firefox picked
+-   * @returns {Window} The window the URI should be opened in
+-   */
+-  getWindowForExternalUri(uri, defaultWindow) {
+-    try {
+-      const targetRoute = this.routeUri(uri?.spec, { fromExternal: true });
+-      if (
+-        !this.#isSpaceRoute(targetRoute) ||
+-        this.#isDisplayingWorkspace(defaultWindow, targetRoute)
+-      ) {
+-        return defaultWindow;
+-      }
+-
+-      const isPrivate =
+-        lazy.PrivateBrowsingUtils.isWindowPrivate(defaultWindow);
+-      if (isPrivate) {
+-        return defaultWindow;
+-      }
+-      const candidates = lazy.BrowserWindowTracker.getOrderedWindows({
+-        private: isPrivate,
+-      });
+-      for (const win of candidates) {
+-        if (
+-          win !== defaultWindow &&
+-          this.#isDisplayingWorkspace(win, targetRoute)
+-        ) {
+-          return win;
+-        }
+-      }
+-    } catch (err) {
+-      console.error(
+-        "[ZenSpaceRouting]: Error picking a window for an external URI:",
+-        err
+-      );
+-    }
+-
+-    return defaultWindow;
+-  }
+-
+   /**
+    * @param {nsIURI} uri - A URI another application asked to have opened
+@@ -438,5 +397,5 @@ class nsZenSpaceRoutingManager {
+           continue;
+         }
+-        this.getWindowForExternalUri(uri, win).browserDOMWindow.openURI(
++        win.browserDOMWindow.openURI(
+           uri,
+           null,
+@@ -478,24 +437,4 @@ class nsZenSpaceRoutingManager {
+   }
+ 
+-  /**
+-   * Checks whether a window is a usable routing destination that already
+-   * displays the given space.
+-   *
+-   * @param {Window} win - The candidate window
+-   * @param {string} workspaceId - The space the URI routes to
+-   * @returns {boolean} True when the window currently displays that space
+-   * @private
+-   */
+-  #isDisplayingWorkspace(win, workspaceId) {
+-    return (
+-      !!win &&
+-      !win.closed &&
+-      !!win.toolbar?.visible &&
+-      !!win.gZenStartup?.isReady &&
+-      !!win.gZenWorkspaces?.workspaceEnabled &&
+-      win.gZenWorkspaces.activeWorkspace === workspaceId
+-    );
+-  }
+-
+   /**
+    * Whether a matched route's destination container should replace the one the
+diff --git a/src/zen/sessionstore/ZenSessionManager.sys.mjs b/src/zen/sessionstore/ZenSessionManager.sys.mjs
+index 4a61ffa..89f62cb 100644
+--- a/src/zen/sessionstore/ZenSessionManager.sys.mjs
++++ b/src/zen/sessionstore/ZenSessionManager.sys.mjs
+@@ -362,9 +362,4 @@ export class nsZenSessionManager {
+       initialState = this.#runStateMigration(initialState);
+     }
+-    // Clear the memory of the groups saved in the session file,
+-    // as we don't really need them anyways.
+-    if (initialState?.savedGroups) {
+-      initialState.savedGroups = [];
+-    }
+     if (!lazy.gWindowSyncEnabled) {
+       if (initialState?.windows?.length && this.#shouldRestoreOnlyPinned) {
+diff --git a/src/zen/spaces/ZenSpace.mjs b/src/zen/spaces/ZenSpace.mjs
+index f1a6da4..b56ccee 100644
+--- a/src/zen/spaces/ZenSpace.mjs
++++ b/src/zen/spaces/ZenSpace.mjs
+@@ -65,5 +65,5 @@ export class nsZenWorkspace extends MozXULElement {
+   static get markup() {
+     return `
+-        <vbox class="zen-workspace-tabs-section zen-current-workspace-indicator zen-squircle-before zen-drop-target" flex="1" context="zenWorkspaceMoreActions">
++        <vbox class="zen-workspace-tabs-section zen-current-workspace-indicator zen-squircle-before zen-drop-target" flex="1">
+           <stack class="zen-current-workspace-indicator-stack">
+             <image class="zen-current-workspace-indicator-chevron" />
+@@ -71,5 +71,4 @@ export class nsZenWorkspace extends MozXULElement {
+           </stack>
+           <label class="zen-current-workspace-indicator-name no-squircles" />
+-          <toolbarbutton class="toolbarbutton-1 chromeclass-toolbar-additional zen-workspaces-actions" context="zenWorkspaceMoreActions" />
+         </vbox>
+         <arrowscrollbox orient="vertical" class="workspace-arrowscrollbox">
+@@ -110,12 +109,4 @@ export class nsZenWorkspace extends MozXULElement {
+   }
+ 
+-  static get moveTabToButtonMarkup() {
+-    return `
+-      <toolbarbutton class="toolbarbutton-1 chromeclass-toolbar-additional zen-workspaces-actions"
+-                     tooltip="dynamic-shortcut-tooltip"
+-                     data-l10n-id="zen-move-tab-to-workspace-button" />
+-    `;
+-  }
+-
+   static get inheritedAttributes() {
+     return {
+@@ -182,37 +173,8 @@ export class nsZenWorkspace extends MozXULElement {
+     );
+ 
+-    const indicatorName = this.indicator.querySelector(
+-      ".zen-current-workspace-indicator-name"
+-    );
+-    indicatorName.onRenameFinished = this.onIndicatorRenameFinished.bind(this);
+-    indicatorName.addEventListener("dblclick", event => {
+-      if (this.hasPinnedTabs) {
+-        // Prevent renaming when there are pinned tabs
+-        event.stopPropagation();
+-      }
+-    });
+-
+     this.pinnedTabsContainer.scrollbox = this.scrollbox;
+     this.#initialPinnedElementChildrenCount =
+       this.pinnedTabsContainer.children.length;
+ 
+-    if (document.documentElement.hasAttribute("zen-unsynced-window")) {
+-      this.indicator.removeAttribute("context");
+-    }
+-
+-    this.indicator
+-      .querySelector(".zen-workspaces-actions")
+-      .addEventListener("click", this.onActionsCommand.bind(this));
+-
+-    this.indicator
+-      .querySelector(".zen-current-workspace-indicator-icon")
+-      .addEventListener("dblclick", event => {
+-        if (this.hasPinnedTabs) {
+-          return;
+-        }
+-        event.stopPropagation();
+-        gZenWorkspaces.changeWorkspaceIcon();
+-      });
+-
+     this.indicator.addEventListener("click", event => {
+       if (this.hasPinnedTabs && event.button === 0) {
+@@ -222,20 +184,4 @@ export class nsZenWorkspace extends MozXULElement {
+     });
+ 
+-    if (!gZenWorkspaces.currentWindowIsSyncing) {
+-      let actionsButton = this.indicator.querySelector(
+-        ".zen-workspaces-actions"
+-      );
+-      const moveTabToFragment = window.MozXULElement.parseXULToFragment(
+-        nsZenWorkspace.moveTabToButtonMarkup
+-      );
+-      actionsButton.after(moveTabToFragment);
+-      actionsButton.setAttribute("hidden", "true");
+-      actionsButton = actionsButton.nextElementSibling;
+-      actionsButton.addEventListener("command", event => {
+-        event.stopPropagation();
+-        this.#openMoveTabsToWorkspacePanel(event.target);
+-      });
+-    }
+-
+     this.scrollbox._getScrollableElements = () => {
+       const children = [
+@@ -407,38 +353,4 @@ export class nsZenWorkspace extends MozXULElement {
+   }
+ 
+-  async onIndicatorRenameFinished(newName) {
+-    if (newName === "") {
+-      return;
+-    }
+-    let workspaces = gZenWorkspaces.getWorkspaces();
+-    let workspaceData = workspaces.find(
+-      workspace => workspace.uuid === this.workspaceUuid
+-    );
+-    workspaceData.name = newName;
+-    await gZenWorkspaces.saveWorkspace(workspaceData);
+-    this.indicator.querySelector(
+-      ".zen-current-workspace-indicator-name"
+-    ).textContent = newName;
+-    gZenUIManager.showToast("zen-workspace-renamed-toast");
+-  }
+-
+-  onActionsCommand(event) {
+-    event.stopPropagation();
+-    const popup = document.getElementById("zenWorkspaceMoreActions");
+-    const target = event.target;
+-    target.setAttribute("open", "true");
+-    this.indicator.setAttribute("open", "true");
+-    const handlePopupHidden = event => {
+-      if (event.target !== popup) {
+-        return;
+-      }
+-      target.removeAttribute("open");
+-      this.indicator.removeAttribute("open");
+-      popup.removeEventListener("popuphidden", handlePopupHidden);
+-    };
+-    popup.addEventListener("popuphidden", handlePopupHidden);
+-    popup.openPopup(event.target, "after_start");
+-  }
+-
+   get newTabButton() {
+     return this.querySelector("#tabs-newtab-button");
+@@ -758,36 +670,4 @@ export class nsZenWorkspace extends MozXULElement {
+     this.style.removeProperty("--zen-primary-color");
+   }
+-
+-  #openMoveTabsToWorkspacePanel(button) {
+-    button = button.closest("toolbarbutton");
+-    if (!button) {
+-      return;
+-    }
+-
+-    const popup = document.getElementById("zenMoveTabsToSyncedWorkspacePopup");
+-    popup.innerHTML = "";
+-
+-    const workspaces = gZenWorkspaces.getWorkspaces(true);
+-    for (const workspace of workspaces) {
+-      const item = gZenWorkspaces.generateMenuItemForWorkspace(workspace);
+-      item.addEventListener("command", async () => {
+-        const { ZenWindowSync } = ChromeUtils.importESModule(
+-          "resource:///modules/zen/ZenWindowSync.sys.mjs"
+-        );
+-        ZenWindowSync.moveTabsToSyncedWorkspace(window, workspace.uuid);
+-      });
+-      popup.appendChild(item);
+-    }
+-
+-    button.setAttribute("open", "true");
+-    popup.addEventListener(
+-      "popuphidden",
+-      () => {
+-        button.removeAttribute("open");
+-      },
+-      { once: true }
+-    );
+-    popup.openPopup(button, "after_start", 0, 0, true /* isContextMenu */);
+-  }
+ }
+ 
+diff --git a/src/zen/spaces/ZenSpaceLock.sys.mjs b/src/zen/spaces/ZenSpaceLock.sys.mjs
+index b204faa..5c97ee6 100644
+--- a/src/zen/spaces/ZenSpaceLock.sys.mjs
++++ b/src/zen/spaces/ZenSpaceLock.sys.mjs
+@@ -114,9 +114,5 @@ class nsZenSpaceLock {
+    */
+   isLocked(aSpace) {
+-    return (
+-      this.supported &&
+-      !!aSpace?.locked &&
+-      !this.#unlockedSpaces.has(aSpace.uuid)
+-    );
++    return !!aSpace?.locked && !this.#unlockedSpaces.has(aSpace.uuid);
+   }
+ 
+@@ -156,4 +152,8 @@ class nsZenSpaceLock {
+    */
+   async unlock(aWindow) {
++    // A profile copied to a platform without OS reauthentication stays locked.
++    if (!this.supported) {
++      return false;
++    }
+     if (!this.#pendingAuth) {
+       this.#setAuthError(false);
+diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
+index d6b9147..d3b57bd 100644
+--- a/src/zen/spaces/ZenSpaceManager.mjs
++++ b/src/zen/spaces/ZenSpaceManager.mjs
+@@ -6,5 +6,4 @@
+ 
+ import { nsZenThemePicker } from "resource:///modules/zen/ZenGradientGenerator.mjs";
+-import { ZenSpacesSwipe } from "resource:///modules/zen/ZenSpacesSwipe.mjs";
+ 
+ const lazy = {};
+@@ -130,10 +129,4 @@ class nsZenWorkspaces {
+       true
+     );
+-    XPCOMUtils.defineLazyPreferenceGetter(
+-      this,
+-      "shouldForceContainerTabsToWorkspace",
+-      "zen.workspaces.force-container-workspace",
+-      true
+-    );
+     XPCOMUtils.defineLazyPreferenceGetter(
+       this,
+@@ -149,7 +142,4 @@ class nsZenWorkspaces {
+       document.getElementById("tabbrowser-tabs")
+     );
+-    ChromeUtils.defineLazyGetter(this, "workspaceIcons", () =>
+-      document.getElementById("zen-workspaces-button")
+-    );
+     this.#activeWorkspace ||= Services.prefs.getStringPref(
+       "zen.workspaces.active",
+@@ -173,5 +163,4 @@ class nsZenWorkspaces {
+       { once: true }
+     );
+-    this.addPopupListeners();
+ 
+     if (this.privateWindowOrDisabled) {
+@@ -225,13 +214,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  #afterLoadInit() {
+-    this.#initializeWorkspaceTabContextMenus();
+-
+-    // Non UI related initializations
+-    if (this._swipeManager) {
+-      this.initializeWorkspaceNavigation();
+-    }
+-  }
+-
+   selectEmptyTab(newTabTarget = null) {
+     if (gZenUIManager.testingEnabled) {
+@@ -432,10 +412,5 @@ class nsZenWorkspaces {
+ 
+   /**
+-   * The container the initial tab of a window should be created with, when
+-   * either the command line asked for a space or Space Routing has a
+-   * destination for the startup URI.
+-   *
+-   * `isSpaceDefault` says the container is a space's default rather than one
+-   * the tab asked for, which is what zenDefaultUserContextId marks.
++   * The container for an initial tab opened by another application.
+    *
+    * @returns {{userContextId: number|null, isSpaceDefault: boolean}} The
+@@ -444,20 +419,4 @@ class nsZenWorkspaces {
+   getStartupUserContextId() {
+     try {
+-      // Stashed by the `--space` flag. Consumed later, during init.
+-      const cmdLineSpace = Services.prefs.getStringPref(
+-        "zen.workspaces.cmdline-initial-workspace",
+-        ""
+-      );
+-      // The cache is filled for every window but the first one of a session,
+-      // where the session store is all there is.
+-      const workspace =
+-        this.resolveWorkspaceFromCLIString(cmdLineSpace) ??
+-        this.resolveWorkspaceFromCLIString(cmdLineSpace, true);
+-      if (workspace) {
+-        return {
+-          userContextId: this.#spaceContainerId(workspace),
+-          isSpaceDefault: true,
+-        };
+-      }
+       return {
+         userContextId: gZenSpaceRoutingManager.getStartupUserContextId(window),
+@@ -800,22 +759,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  resolveWorkspaceFromCLIString(value, lieToMe = false) {
+-    if (!value) {
+-      return null;
+-    }
+-    try {
+-      const workspaces = this.getWorkspaces(lieToMe);
+-      return (
+-        workspaces.find(
+-          workspace =>
+-            workspace.uuid === value ||
+-            workspace.name?.toLowerCase() === value.toLowerCase()
+-        ) || null
+-      );
+-    } catch {
+-      return null;
+-    }
+-  }
+-
+   getWorkspaces(lieToMe = false) {
+     if (lieToMe) {
+@@ -880,6 +821,6 @@ class nsZenWorkspaces {
+       : [this.#createWorkspaceData("Space", undefined)];
+     for (const workspace of this._workspaceCache) {
+-      // Spaces created while containers were disabled were saved without one
+-      workspace.containerTabId ??= 0;
++      // Older sessions can store container IDs as strings or omit them.
++      workspace.containerTabId = Number(workspace.containerTabId) || 0;
+     }
+     this.activeWorkspace =
+@@ -888,19 +829,4 @@ class nsZenWorkspaces {
+       this._sessionSelected = aWinData.selected;
+     }
+-    const cmdLineWorkspace = this.privateWindowOrDisabled
+-      ? ""
+-      : Services.prefs.getStringPref(
+-          "zen.workspaces.cmdline-initial-workspace",
+-          ""
+-        );
+-    if (cmdLineWorkspace) {
+-      // Set by the `--space` command line flag on a cold start
+-      Services.prefs.clearUserPref("zen.workspaces.cmdline-initial-workspace");
+-      const initialWorkspace =
+-        this.resolveWorkspaceFromCLIString(cmdLineWorkspace);
+-      if (initialWorkspace) {
+-        this.activeWorkspace = initialWorkspace.uuid;
+-      }
+-    }
+     let promise = this.#initializeWorkspaces();
+     for (const workspace of spacesFromStore) {
+@@ -938,11 +864,4 @@ class nsZenWorkspaces {
+       console.error("gZenWorkspaces: Error initializing theme picker", e);
+     }
+-    if (
+-      Services.prefs.getBoolPref("zen.workspaces.swipe-actions", false) &&
+-      this.workspaceEnabled &&
+-      !this.isPrivateWindow
+-    ) {
+-      this._swipeManager = new ZenSpacesSwipe();
+-    }
+     this.#initializeTabsStripSections();
+     return this.promiseInitialized;
+@@ -961,5 +880,5 @@ class nsZenWorkspaces {
+     }
+     this.#initializeEmptyTab();
+-    this.#afterLoadInit();
++    this.#initializeWorkspaceTabContextMenus();
+     await this.#initializeWorkspaceBookmarks();
+     await this.changeWorkspace(activeWorkspace, { onInit: true });
+@@ -992,6 +911,4 @@ class nsZenWorkspaces {
+     this.#clearAnyZombieTabs(); // Dont call with await
+     delete this._resolveInitialized;
+-
+-    this.updateWorkspacesChangeContextMenu();
+   }
+ 
+@@ -1052,9 +969,4 @@ class nsZenWorkspaces {
+         tabIndex: 0,
+       });
+-      // A link handed to us by another application can be configured to open
+-      // in a particular space. The container gBrowser gave this tab was
+-      // resolved before the session file was necessarily readable, so this is
+-      // the point where the destination is actually known.
+-      await gZenSpaceRoutingManager.routeStartupTab(initialTab, window);
+       removedEmptyTab = true;
+       delete this._initialTab;
+@@ -1189,36 +1101,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  changeWorkspaceIcon() {
+-    let anchor = this.activeWorkspaceIndicator?.querySelector(
+-      ".zen-current-workspace-indicator-icon"
+-    );
+-    if (this.#contextMenuData?.workspaceId) {
+-      anchor = this.#contextMenuData.originalTarget;
+-    }
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
+-    if (!anchor) {
+-      return;
+-    }
+-    const hasNoIcon = anchor.hasAttribute("no-icon");
+-    anchor.removeAttribute("no-icon");
+-    if (hasNoIcon) {
+-      anchor.textContent = "";
+-    }
+-    gZenEmojiPicker.open(anchor, {
+-      closeOnSelect: false,
+-      allowNone: !hasNoIcon,
+-      onSelect: async icon => {
+-        const workspace = this.getWorkspaceFromId(workspaceId);
+-        if (!workspace) {
+-          console.warn("No active workspace found to change icon");
+-          return;
+-        }
+-        workspace.icon = icon;
+-        await this.saveWorkspace(workspace);
+-      },
+-    });
+-  }
+-
+   shouldCloseWindow() {
+     return (
+@@ -1323,176 +1203,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  addPopupListeners() {
+-    const workspaceActions = document.getElementById("zenWorkspaceMoreActions");
+-    workspaceActions.addEventListener(
+-      "popupshowing",
+-      this.updateWorkspaceActionsMenu.bind(this)
+-    );
+-    workspaceActions.addEventListener("popuphidden", event => {
+-      if (event.target !== workspaceActions) {
+-        return;
+-      }
+-      setTimeout(() => {
+-        setTimeout(() => {
+-          this.#contextMenuData = null;
+-        }, 0);
+-      }, 0); // Delay to ensure the context menu data is cleared after the popup is hidden
+-    });
+-
+-    const contextChangeContainerTabMenu = document.getElementById(
+-      "context_zenWorkspacesOpenInContainerTab"
+-    );
+-    contextChangeContainerTabMenu.addEventListener(
+-      "popupshowing",
+-      this.updateWorkspaceActionsMenuContainer.bind(this)
+-    );
+-    contextChangeContainerTabMenu.addEventListener(
+-      "command",
+-      this.contextChangeContainerTab.bind(this)
+-    );
+-  }
+-
+-  generateMenuItemForWorkspace(workspace, disableCurrent = false) {
+-    const item = document.createXULElement("menuitem");
+-    item.className = "zen-workspace-context-menu-item";
+-    item.setAttribute("zen-workspace-id", workspace.uuid);
+-    if (AppConstants.platform === "linux") {
+-      disableCurrent = true;
+-    }
+-    if (!disableCurrent) {
+-      item.setAttribute("type", "radio");
+-    }
+-    if (workspace.uuid === this.activeWorkspace) {
+-      item.setAttribute(disableCurrent ? "disabled" : "checked", true);
+-    }
+-    let name = workspace.name;
+-    const iconIsSvg = workspace.icon && workspace.icon.endsWith(".svg");
+-    if (workspace.icon && workspace.icon !== "" && !iconIsSvg) {
+-      name = `${workspace.icon}  ${name}`;
+-    }
+-    item.setAttribute("label", name);
+-    if (iconIsSvg) {
+-      item.setAttribute("image", workspace.icon);
+-      item.classList.add("zen-workspace-context-icon");
+-    }
+-    return item;
+-  }
+-
+-  #contextMenuData = null;
+-  updateWorkspaceActionsMenu(event) {
+-    if (event.target.id !== "zenWorkspaceMoreActions") {
+-      return;
+-    }
+-    const openInContainerMenuItem = document.getElementById(
+-      "context_zenWorkspacesOpenInContainerTab"
+-    );
+-    if (this.shouldShowContainers) {
+-      openInContainerMenuItem.removeAttribute("hidden");
+-    } else {
+-      openInContainerMenuItem.setAttribute("hidden", "true");
+-    }
+-    // Spaces are managed from the library, so the entry needs it enabled.
+-    document.getElementById("context_zenManageWorkspaces").hidden =
+-      !Services.prefs.getBoolPref("zen.library.enabled");
+-    // Call parent node as on windows, the text can be double clicked
+-    let target;
+-    try {
+-      target = (
+-        event.target.anchorNode || event.explicitOriginalTarget
+-      )?.closest("toolbarbutton");
+-    } catch (e) {
+-      console.error("Error getting explicitOriginalTarget in context menu:", e);
+-    }
+-    this.#contextMenuData = {
+-      workspaceId: target?.getAttribute("zen-workspace-id"),
+-      originalTarget: target,
+-    };
+-    const workspaceName = document.getElementById("context_zenEditWorkspace");
+-    const themePicker = document.getElementById(
+-      "context_zenChangeWorkspaceTheme"
+-    );
+-    /* We can't show the rename input properly in collapsed state,
+-    so hide the workspace edit input */
+-    const isCollapsed = !Services.prefs.getBoolPref(
+-      "zen.view.sidebar-expanded"
+-    );
+-    workspaceName.hidden =
+-      isCollapsed ||
+-      (this.#contextMenuData.workspaceId &&
+-        this.#contextMenuData.workspaceId !== this.activeWorkspace);
+-    themePicker.hidden =
+-      this.#contextMenuData.workspaceId &&
+-      this.#contextMenuData.workspaceId !== this.activeWorkspace;
+-    const separator = document.getElementById("context_zenWorkspacesSeparator");
+-    for (const item of event.target.querySelectorAll(
+-      ".zen-workspace-context-menu-item"
+-    )) {
+-      item.remove();
+-    }
+-    if (!this.#contextMenuData.workspaceId) {
+-      separator.hidden = false;
+-      for (const workspace of this.getWorkspaces().reverse()) {
+-        const item = this.generateMenuItemForWorkspace(workspace);
+-        item.addEventListener("command", e => {
+-          this.changeWorkspaceWithID(
+-            e.target.closest("menuitem").getAttribute("zen-workspace-id")
+-          );
+-        });
+-        separator.after(item);
+-      }
+-    } else {
+-      separator.hidden = true;
+-    }
+-    this.#updateSpaceLockMenu();
+-  }
+-
+-  #updateSpaceLockMenu() {
+-    const lockMenu = document.getElementById("context_zenSpaceLock");
+-    lockMenu.hidden =
+-      !lazy.ZenSpaceLock.supported || this.privateWindowOrDisabled;
+-    const space = this.getWorkspaceFromId(
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace
+-    );
+-    document
+-      .getElementById("context_zenToggleSpaceLock")
+-      .toggleAttribute("checked", !!space?.locked);
+-    document.getElementById("context_zenLockSpacesNow").hidden =
+-      !lazy.ZenSpaceLock.hasUnlockedSpaces();
+-    document
+-      .getElementById("context_zenShareWorkspace")
+-      .toggleAttribute("disabled", lazy.ZenSpaceLock.isLocked(space));
+-  }
+-
+-  /**
+-   * Turns the lock of the space the context menu is for on or off. Turning
+-   * off the lock of a space that is locked right now asks for the OS
+-   * credentials first.
+-   */
+-  async toggleSpaceLock() {
+-    const space = this.getWorkspaceFromId(
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace
+-    );
+-    if (!space) {
+-      return;
+-    }
+-    if (space.locked) {
+-      if (
+-        lazy.ZenSpaceLock.isLocked(space) &&
+-        !(await lazy.ZenSpaceLock.unlock(window))
+-      ) {
+-        return;
+-      }
+-      delete space.locked;
+-    } else {
+-      lazy.ZenSpaceLock.markUnlocked(space.uuid);
+-      space.locked = true;
+-    }
+-    this.saveWorkspace(space);
+-  }
+-
+-  lockSpacesNow() {
+-    lazy.ZenSpaceLock.lockAll();
+-  }
+-
+   /**
+    * @param {string} aSpaceId
+@@ -1504,10 +1212,5 @@ class nsZenWorkspaces {
+ 
+   updateWorkspaceActionsMenuContainer(event) {
+-    let workspace;
+-    if (this.#contextMenuData?.workspaceId) {
+-      workspace = this.getWorkspaceFromId(this.#contextMenuData.workspaceId);
+-    } else {
+-      workspace = this.getActiveWorkspaceFromCache();
+-    }
++    const workspace = this.getActiveWorkspaceFromCache();
+     let containerTabId = workspace.containerTabId;
+     window.createUserContextMenu(event, {
+@@ -1604,8 +1307,7 @@ class nsZenWorkspaces {
+ 
+   get shouldShowContainers() {
+-    return (
+-      this.currentWindowIsSyncing &&
+-      Services.prefs.getBoolPref("privacy.userContext.ui.enabled")
+-    );
++    // This menu edits the saved set’s default container. Per-tab container
++    // choices are handled separately by the browser.
++    return false;
+   }
+ 
+@@ -1683,5 +1385,4 @@ class nsZenWorkspaces {
+       this._organizeWorkspaceStripLocations(this.getActiveWorkspaceFromCache());
+       this.updateTabsContainers();
+-      this.updateWorkspacesChangeContextMenu();
+       lazy.ZenSpaceLock.updateWindow(window);
+     });
+@@ -1833,6 +1534,5 @@ class nsZenWorkspaces {
+ 
+   async unloadWorkspace() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
++    const workspaceId = this.activeWorkspace;
+ 
+     const tabsToUnload = this.allStoredTabs.filter(
+@@ -1854,6 +1554,5 @@ class nsZenWorkspaces {
+ 
+   async unloadAllOtherWorkspaces() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
++    const workspaceId = this.activeWorkspace;
+ 
+     const tabsToUnload = this.allStoredTabs.filter(
+@@ -2013,30 +1712,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  async changeWorkspaceFromCommandLine(workspaceMatch) {
+-    // A URL in the same command line is opened in the same tick as this call
+-    // and takes its container from the active space, so the destination has to
+-    // become active before the first await rather than once the switch has
+-    // animated its way there.
+-    const early = this.resolveWorkspaceFromCLIString(workspaceMatch);
+-    const movedEarly = !!early && early.uuid !== this.activeWorkspace;
+-    if (movedEarly) {
+-      this.activeWorkspace = early.uuid;
+-    }
+-
+-    await this.promiseInitialized;
+-    const workspace =
+-      early ?? this.resolveWorkspaceFromCLIString(workspaceMatch);
+-    if (!workspace) {
+-      return;
+-    }
+-    if (movedEarly) {
+-      // activeWorkspace is already the destination, so the switch has to be
+-      // told this is not a no-op.
+-      await this.changeWorkspace(workspace, { alwaysChange: true });
+-    } else if (workspace.uuid !== this.activeWorkspace) {
+-      await this.changeWorkspaceWithID(workspace.uuid);
+-    }
+-  }
+-
+   async changeWorkspace(workspace, ...args) {
+     if (!this.workspaceEnabled) {
+@@ -2054,5 +1727,4 @@ class nsZenWorkspaces {
+       this.log("Changing workspace to", workspace?.uuid);
+       await this.#performWorkspaceChange(workspace, ...args);
+-      this.updateWorkspacesChangeContextMenu();
+       lazy.ZenSpaceLock.updateWindow(window, {
+         askToUnlock: true,
+@@ -2392,5 +2064,7 @@ class nsZenWorkspaces {
+       indicatorIcon.textContent = icon;
+     }
+-    indicatorName.textContent = currentWorkspace.name;
++    indicatorName.textContent = this.privateWindowOrDisabled
++      ? currentWorkspace.name
++      : lazy.l10n.formatValueSync("nostreka-pinned-tabs");
+   }
+ 
+@@ -2847,5 +2521,4 @@ class nsZenWorkspaces {
+     });
+ 
+-    this.workspaceIcons.activeIndex = workspace.uuid;
+     await this.#animateTabs(
+       workspace,
+@@ -2937,68 +2610,4 @@ class nsZenWorkspaces {
+   }
+ 
+-  updateWorkspacesChangeContextMenu() {
+-    if (gZenWorkspaces.privateWindowOrDisabled) {
+-      return;
+-    }
+-    const workspaces = this.getWorkspaces().filter(
+-      w => w.uuid !== this.activeWorkspace
+-    );
+-    const ctxCommand = document.getElementById("cmd_zenCtxDeleteWorkspace");
+-    const hasMultipleWorkspaces = !!workspaces.length;
+-    if (!hasMultipleWorkspaces) {
+-      ctxCommand.setAttribute("disabled", "true");
+-    } else {
+-      ctxCommand.removeAttribute("disabled");
+-    }
+-
+-    let menuPopupID = "moveTabOptionsMenu";
+-    let menuPopup = document.getElementById(menuPopupID);
+-    let menubar = document.getElementById("zen-spaces-menubar");
+-    if (!menuPopup || !menubar) {
+-      return;
+-    }
+-    let itemsToFill = [menubar.querySelector("menupopup"), menuPopup];
+-    for (const popup of itemsToFill) {
+-      let isMoveTabPopup = popup.id === menuPopupID;
+-      for (const item of popup.querySelectorAll(
+-        ".zen-workspace-context-menu-item"
+-      )) {
+-        item.remove();
+-      }
+-      if (!hasMultipleWorkspaces) {
+-        continue;
+-      }
+-      const separator = document.createXULElement("menuseparator");
+-      separator.classList.add("zen-workspace-context-menu-item");
+-      if (isMoveTabPopup) {
+-        popup.prepend(separator);
+-      } else {
+-        popup.appendChild(separator);
+-      }
+-      let i = 0;
+-      for (let workspace of isMoveTabPopup
+-        ? workspaces.reverse()
+-        : workspaces) {
+-        const menuItem = this.generateMenuItemForWorkspace(
+-          workspace,
+-          /* disableCurrent = */ isMoveTabPopup
+-        );
+-        if (isMoveTabPopup) {
+-          popup.prepend(menuItem);
+-          menuItem.setAttribute("command", "cmd_zenChangeWorkspaceTab");
+-        } else {
+-          if (i < 10) {
+-            menuItem.setAttribute("key", `zen-workspace-switch-${i + 1}`);
+-          }
+-          menuItem.addEventListener("command", () => {
+-            this.changeWorkspace(workspace);
+-          });
+-          popup.appendChild(menuItem);
+-        }
+-        i++;
+-      }
+-    }
+-  }
+-
+   #createWorkspaceData(name, icon, containerTabId = 0) {
+     if (!this.currentWindowIsSyncing) {
+@@ -3358,9 +2967,5 @@ class nsZenWorkspaces {
+   async contextChangeContainerTab(event) {
+     this._organizingWorkspaceStrip = true;
+-    let workspaces = this.getWorkspaces();
+-    let workspace = workspaces.find(
+-      w =>
+-        w.uuid === (this.#contextMenuData?.workspaceId || this.activeWorkspace)
+-    );
++    const workspace = this.getActiveWorkspaceFromCache();
+     let userContextId = parseInt(
+       event.target.getAttribute("data-usercontextid")
+@@ -3371,6 +2976,5 @@ class nsZenWorkspaces {
+ 
+   async closeAllUnpinnedTabs() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
++    const workspaceId = this.activeWorkspace;
+     const unpinnedTabs = this.#unpinnedTabsInWorkspace(workspaceId);
+     const closableTabs = this.#getClosableTabs(unpinnedTabs);
+@@ -3396,16 +3000,6 @@ class nsZenWorkspaces {
+   }
+ 
+-  contextShareWorkspace() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
+-    if (this.isSpaceLocked(workspaceId)) {
+-      return;
+-    }
+-    gZenShareManager.shareSpace(workspaceId);
+-  }
+-
+   async contextDeleteWorkspace() {
+-    const workspaceId =
+-      this.#contextMenuData?.workspaceId || this.activeWorkspace;
++    const workspaceId = this.activeWorkspace;
+     const [title, body] = await document.l10n.formatValues([
+       { id: "zen-workspaces-delete-workspace-title" },
+@@ -3458,5 +3052,4 @@ class nsZenWorkspaces {
+       const commandsToDisable = [
+         "cmd_zenOpenFolderCreation",
+-        "cmd_zenOpenWorkspaceCreation",
+         "zen-context-menu-new-folder-toolbar",
+       ];
+@@ -3500,24 +3093,4 @@ class nsZenWorkspaces {
+     }
+ 
+-    if (
+-      this.shouldForceContainerTabsToWorkspace &&
+-      typeof userContextId !== "undefined" &&
+-      this._workspaceCache &&
+-      !fromExternal
+-    ) {
+-      // Find all workspaces that match the given userContextId
+-      const matchingWorkspaces = this._workspaceCache.filter(
+-        workspace => workspace.containerTabId === userContextId
+-      );
+-
+-      // Check if exactly one workspace matches
+-      if (matchingWorkspaces.length === 1) {
+-        const workspace = matchingWorkspaces[0];
+-        if (workspace.uuid !== this.getActiveWorkspaceFromCache().uuid) {
+-          return [userContextId, true, workspace.uuid];
+-        }
+-      }
+-    }
+-
+     const activeWorkspace = this.getActiveWorkspaceFromCache();
+     const activeWorkspaceUserContextId = activeWorkspace?.containerTabId;
+@@ -3808,50 +3381,4 @@ class nsZenWorkspaces {
+     }
+     gZenUIManager.updateTabsToolbar(!!event);
+-    // Check if workspace icons overflow the parent container
+-    let parent = this.workspaceIcons;
+-    if (!parent || this._processingResize) {
+-      return;
+-    }
+-    if (!gZenPinnedTabManager.expandedSidebarMode) {
+-      for (const icon of parent.children) {
+-        if (icon.tagName === "toolbarbutton") {
+-          icon.style.width = ""; // Reset to default size when in expanded mode
+-        }
+-      }
+-      parent.removeAttribute("icons-overflow");
+-      return;
+-    }
+-    const maxButtonSize = AppConstants.platform == "macosx" ? 34 : 32; // IMPORTANT: This should match the CSS size of the icons
+-    const minButtonSize = maxButtonSize / 2; // Minimum size for icons when space is limited
+-    const separation = 3; // Space between icons
+-
+-    // Calculate the total width needed for all icons
+-    const totalWidth = Array.from(parent.children).reduce((width, icon) => {
+-      if (icon.tagName === "toolbarbutton") {
+-        return width + minButtonSize + separation;
+-      }
+-      return width;
+-    }, 0);
+-
+-    // Check if the total width exceeds the parent's width.
+-    const parentWidth =
+-      window.windowUtils.getBoundsWithoutFlushing(parent).width;
+-    if (totalWidth > parentWidth) {
+-      parent.setAttribute("icons-overflow", "true");
+-    } else {
+-      parent.removeAttribute("icons-overflow");
+-    }
+-
+-    // Set the width of each icon to the maximum size they can fit on
+-    const widthPerButton = Math.max(
+-      (parentWidth - separation * (parent.children.length - 1)) /
+-        parent.children.length,
+-      minButtonSize
+-    );
+-    for (const icon of parent.children) {
+-      if (icon.tagName === "toolbarbutton") {
+-        icon.style.width = `${Math.min(widthPerButton, maxButtonSize)}px`;
+-      }
+-    }
+   }
+ 
+diff --git a/src/zen/spaces/zen-workspaces.css b/src/zen/spaces/zen-workspaces.css
+index bf81439..5fe25af 100644
+--- a/src/zen/spaces/zen-workspaces.css
++++ b/src/zen/spaces/zen-workspaces.css
+@@ -175,4 +175,11 @@
+ }
+ 
++/* The Threads row uses the indicator as its anchor. Keep the existing
++   expand control reachable when restoring collapsed pins. */
++:root:not([zen-private-window], [zen-unsynced-window])
++  zen-workspace:not([collapsedpinnedtabs]) .zen-current-workspace-indicator {
++  display: none !important;
++}
++
+ /* Mark workspaces indicator */
+ .zen-current-workspace-indicator {
+diff --git a/src/zen/tabs/ZenTabRenamer.mjs b/src/zen/tabs/ZenTabRenamer.mjs
+index e477164..4bc45c7 100644
+--- a/src/zen/tabs/ZenTabRenamer.mjs
++++ b/src/zen/tabs/ZenTabRenamer.mjs
+@@ -54,5 +54,4 @@ class nsZenTabRenamer extends nsZenDOMOperatedFeature {
+     this.#edited =
+       target.closest(".tabbrowser-tab") ||
+-      target.closest(".zen-current-workspace-indicator-name") ||
+       (event.explicit && target.closest(".tab-group-label"));
+     if (
+diff --git a/src/zen/urlbar/ZenUBGlobalActions.sys.mjs b/src/zen/urlbar/ZenUBGlobalActions.sys.mjs
+index b2cae82..72c89da 100644
+--- a/src/zen/urlbar/ZenUBGlobalActions.sys.mjs
++++ b/src/zen/urlbar/ZenUBGlobalActions.sys.mjs
+@@ -66,9 +66,4 @@ const globalActionsTemplate = [
+     },
+   },
+-  {
+-    l10nId: "zen-action-new-space",
+-    command: "cmd_zenOpenWorkspaceCreation",
+-    icon: "chrome://browser/skin/zen-icons/plus.svg",
+-  },
+   {
+     l10nId: "zen-action-new-folder",
+@@ -144,9 +139,4 @@ const globalActionsTemplate = [
+     },
+   },
+-  {
+-    l10nId: "zen-action-open-space-routing",
+-    command: "cmd_zenOpenSpaceRoutingSettings",
+-    icon: "chrome://browser/skin/zen-icons/selectable/airplane.svg",
+-  },
+   {
+     l10nId: "zen-action-new-boost",
+@@ -192,21 +182,4 @@ const globalActionsTemplate = [
+     },
+   },
+-  {
+-    l10nId: "zen-action-next-space",
+-    command: "cmd_zenWorkspaceForward",
+-    icon: "chrome://browser/skin/zen-icons/forward.svg",
+-    isAvailable: window => {
+-      return window.gZenWorkspaces._workspaceCache.length > 1;
+-    },
+-  },
+-  {
+-    l10nId: "zen-action-previous-space",
+-    command: "cmd_zenWorkspaceBackward",
+-    icon: "chrome://browser/skin/zen-icons/back.svg",
+-    isAvailable: window => {
+-      // This also covers the case of being in private mode
+-      return window.gZenWorkspaces._workspaceCache.length > 1;
+-    },
+-  },
+   {
+     l10nId: "zen-action-close-tab",
+diff --git a/src/zen/urlbar/ZenUBSidebarProvider.sys.mjs b/src/zen/urlbar/ZenUBSidebarProvider.sys.mjs
+index 5acb3fc..bfed154 100644
+--- a/src/zen/urlbar/ZenUBSidebarProvider.sys.mjs
++++ b/src/zen/urlbar/ZenUBSidebarProvider.sys.mjs
+@@ -49,4 +49,8 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
+       return;
+     }
++    const spaces = lazy.BrowserWindowTracker.getTopWindow().gZenWorkspaces;
++    if (spaces.isSpaceLocked(spaces.activeWorkspace)) {
++      return;
++    }
+     const tokens = queryContext.tokens.map(t => t.lowerCaseValue);
+     const score = text => {
+@@ -119,4 +123,5 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
+ 
+   #addFolders(sidebar, score, queryContext, addCallback) {
++    const spaces = lazy.BrowserWindowTracker.getTopWindow().gZenWorkspaces;
+     const folders = new Map(
+       (sidebar.folders || []).map(folder => [folder.id, folder])
+@@ -129,5 +134,7 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
+     for (const match of matched) {
+       const { folder } = match;
+-      const space = sidebar.spaces?.find(s => s.uuid == folder.workspaceId);
++      if (folder.workspaceId !== spaces.activeWorkspace) {
++        continue;
++      }
+       const path = [folder.name];
+       for (
+@@ -138,7 +145,4 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
+         path.unshift(parent.name);
+       }
+-      if (space?.name) {
+-        path.unshift(space.name);
+-      }
+       addCallback(
+         this,

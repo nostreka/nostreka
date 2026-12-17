@@ -5,7 +5,7 @@ import { connectRoute } from "./transport.mjs";
 // and creates a per-grant channel only when a peer actually calls.
 export function routes(open, down) {
   const active = new Map();
-  let endpoint;
+  let endpoint, authorized, revoked;
   const waiting = new Set();
   let connecting = 0;
   function detach(entry, removed, error = new Error("Service disconnected.")) {
@@ -28,9 +28,7 @@ export function routes(open, down) {
   function outgoing(entry) {
     const { route } = entry;
     if (entry.parked || entry.retry || entry.channel || entry.opening) return;
-    if (endpoint && (route.side === "host" || route.mode === "offline")) return;
-    if (!endpoint && route.mode && route.mode !== "legacy") return;
-    if (!endpoint || route.side === "host") { void dial(entry).catch(() => {}); return; }
+    if (!endpoint?.active || route.side === "host" || route.mode !== "control") return;
     if (connecting >= 3) { waiting.add(entry); return; }
     connecting++;
     void dial(entry).catch(() => {}).finally(() => {
@@ -40,17 +38,17 @@ export function routes(open, down) {
     });
   }
 
-  async function dial(entry, offer, legacy = false) {
+  async function dial(entry, offer) {
     const { route } = entry;
     if (entry.opening || entry.channel) return entry.opening?.promise;
-    if (route.expires <= Date.now() || route.mode === "offline" && route.side !== "host") {
+    if (!endpoint?.active || route.mode !== "control" || route.expires <= Date.now() || !authorized()) {
       throw new Error("Service offline.");
     }
     const generation = ++entry.generation;
     const current = () => generation === entry.generation && active.get(route.id) === entry;
     const ready = entry.opening = Promise.withResolvers();
     ready.promise.catch(() => {});
-    const passive = endpoint && route.side === "host";
+    const passive = route.side === "host";
     function lost(code, reason, retryAt) {
       if (!current()) return;
       const errors = {
@@ -62,7 +60,8 @@ export function routes(open, down) {
       };
       const [status, message] = Object.hasOwn(errors, reason) ? errors[reason] : [503, "Service disconnected."];
       detach(entry, code === 4003, Object.assign(new Error(message), { status, reason, retryAt }));
-      if (passive || code === 4003 || entry.parked || reason === "upgrade_required" || (endpoint && !endpoint.active)) return;
+      if (code === 4003) return revoked?.(route.id);
+      if (passive || entry.parked || reason === "upgrade_required" || (endpoint && !endpoint.active)) return;
       entry.retry = setTimeout(() => {
         entry.retry = null;
         outgoing(entry);
@@ -71,9 +70,12 @@ export function routes(open, down) {
     }
     try {
       const { RTCPeerConnection } = await import("werift");
-      if (!current()) throw new Error("Service disconnected.");
-      const channel = entry.channel = connectRoute(legacy ? { ...route, mode: "legacy" } : route, {
-        control: legacy ? null : endpoint, offer, Peer: RTCPeerConnection, brief: route.brief,
+      if (!current() || !authorized()) throw new Error("Service disconnected.");
+      // Both relay and direct paths check the deadline before processing
+      // or sending a frame, including on the device side of a tools grant.
+      const guarded = { ...route, get expires() { return authorized() ? route.expires : 0; } };
+      const channel = entry.channel = connectRoute(guarded, {
+        control: endpoint, offer, Peer: RTCPeerConnection, brief: route.brief,
         async onopen(channel) {
           if (!current() || route.expires <= Date.now()) return channel.close();
           await open(route, channel, () => current() && channel.active !== false);
@@ -93,14 +95,18 @@ export function routes(open, down) {
     if (!passive) return ready.promise;
   }
 
-  function update(list, control) {
+  function update(list, control, policy = {}) {
+    authorized = policy.authorized ?? (() => true);
+    revoked = policy.revoked;
     const wanted = new Map(list.map(r => [r.id, r]));
     const replaced = endpoint !== control;
     endpoint = control;
     for (const [id, entry] of active) {
       const route = wanted.get(id);
       if (!route) detach(entry, true);
-      else if (replaced || route.token !== entry.route.token || route.mode !== entry.route.mode && route.side === "device") {
+      else if (replaced || route.token !== entry.route.token || route.secret !== entry.route.secret ||
+          route.expires !== entry.route.expires || route.mode !== entry.route.mode ||
+          route.service !== entry.route.service || route.device !== entry.route.device || route.host !== entry.route.host) {
         entry.parked = false;
         detach(entry, false);
         entry.route = route;
@@ -112,19 +118,23 @@ export function routes(open, down) {
         entry = { route, delay: 500, generation: 0 };
         active.set(route.id, entry);
       }
-      if (route.expires) {
-        entry.route.expires = route.expires;
-        clearTimeout(entry.expiry);
-        entry.expiry = setTimeout(() => detach(entry, true), Math.max(0, route.expires - Date.now()));
+      clearTimeout(entry.expiry);
+      if (route.expires !== undefined) {
+        function expire() {
+          const left = route.expires - Date.now();
+          if (left > 0) entry.expiry = setTimeout(expire, Math.min(2147483647, left));
+          else detach(entry, true);
+        }
+        expire();
       }
       outgoing(entry);
     }
   }
   update.incoming = async (id, offer, control) => {
     const entry = active.get(id);
-    if (!entry || control !== endpoint || !control.active || entry.route.side !== "host") return;
-    if (entry.channel && offer) detach(entry, false);
-    return dial(entry, offer, !offer);
+    if (!entry || !offer || control !== endpoint || !control.active || entry.route.side !== "host") return;
+    if (entry.channel) detach(entry, false);
+    return dial(entry, offer);
   };
   update.pause = () => {
     for (const entry of active.values()) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useLayoutEffect, useState } from "react";
-import { ArrowUpRight, Bell, Bookmark, ChevronDown, MapPin, MessagesSquare, Smile } from "lucide-react";
+import { ArrowUpRight, Bell, Bookmark, ChevronDown, Layers, MapPin, MessagesSquare, Smile } from "lucide-react";
 import { date, el, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
@@ -8,6 +8,7 @@ import { CopyText, openReference, Record, Tool } from "./controls.jsx";
 import { Markdown } from "./markdown.jsx";
 import { ReplyQuote } from "./replies.jsx";
 import { Attachment, fileKey, InlinePage } from "./artifacts.jsx";
+import { Counts } from "./work.jsx";
 
 const clock = new Intl.DateTimeFormat(navigator.language, { hour: "2-digit", minute: "2-digit" });
 const calendar = new Intl.DateTimeFormat(navigator.language,
@@ -60,6 +61,17 @@ function Historical({ message, save, links }) {
   return root;
 }
 
+const plural = new Intl.PluralRules("pl");
+
+function TurnChanges({ changes, time, links }) {
+  const { count, runId } = changes;
+  const files = t(count === 1 ? "file" : "files", { one: "plik", few: "pliki", many: "plików" }[plural.select(count)]);
+  return <button className="result-row" onClick={() => links.openChanges(runId)}>
+    <Layers /><span className="grow">{t("Changes this turn", "Zmiany w tej turze")}
+      <small>{count} {files} · <Timestamp time={time} /></small></span><Counts item={changes} />
+  </button>;
+}
+
 function MessageBody({ message, flags, links, group }) {
   const { files, historical, quote, text, memory, citations, streaming, point } = message;
   const save = flags.libraryAvailable && !flags.offline && !streaming;
@@ -80,11 +92,14 @@ function MessageBody({ message, flags, links, group }) {
       {point && active && <button className="feedback" onClick={e => run(e.currentTarget, () => links.openPoint(point))}>
         <MapPin /><span className="truncate">{point.label}</span> ({point.x}, {point.y})
       </button>}
-      {text?.trim() && <Markdown text={text} streaming={streaming} links={active ? links : null} />}
+      {text?.trim() && <Markdown text={text} streaming={streaming} links={active ? links : null} source={message.ref} />}
       {historical ? <Record identity={JSON.stringify([message, save])} render={() => Historical({ message, save, links })} /> :
         files?.length > 0 && <div className="media row wrap">
-          {files.map(file => <Attachment key={fileKey(file.ref)} file={file} links={links} save={save} />)}
+          {files.map(file => <Attachment key={fileKey(file.ref)} file={file} links={links} save={save}
+            reply={active && message.role === "assistant" && message.ref?.source === "seszat" &&
+              <Timestamp time={message.createdAt} />} />)}
         </div>}
+      {message.turnChanges && <TurnChanges changes={message.turnChanges} time={message.createdAt} links={links} />}
       {memory && !historical && <>
         {memory.answer && <details className="memory"><summary>Memory answer</summary>
           <Markdown text={memory.answer} /></details>}

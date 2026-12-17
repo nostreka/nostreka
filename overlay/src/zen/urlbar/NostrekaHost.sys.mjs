@@ -88,7 +88,6 @@ export let viewOrigin = "";
 export let catalog;
 export let unread = 0;
 const credentials = new WeakMap();
-let connectedHome;
 let selectedHome;
 let verified;
 let reserved = [];
@@ -131,21 +130,8 @@ export function selectHost(owner, projectId) {
   notify();
 }
 
-function spaceProjectKey(owner, space = "") {
-  return "nostreka.spaceProject." + encodeURIComponent(owner.environmentId) + ":" + space;
-}
-
-export function rememberProject(owner, space, projectId) {
-  if (space) Services.prefs.setStringPref(spaceProjectKey(owner, space), projectId);
-}
-
-export function projectFor(owner, space) {
+export function projectFor(owner) {
   const projects = Array.from(owner.projects.values()).filter((p) => !p.archivedAt);
-  if (space) {
-    const id = Services.prefs.getStringPref(spaceProjectKey(owner, space), "");
-    const last = projects.find((p) => p.id === id);
-    if (last) return last;
-  }
   if (owner === host) return useDefaultProject ? undefined : projects.find((p) => p.workspaceRoot === project);
   const preferred = Services.prefs.getStringPref("nostreka.project." + owner.environmentId, "");
   if (preferred) return projects.find((p) => p.id === preferred);
@@ -179,13 +165,8 @@ async function saveRemotes(list) {
     access: credentials.get(owner),
     person: owner.person,
     account: owner.account,
-    deviceId: owner.deviceId,
-    grant: owner.grant,
-    issuedBy: owner.issuedBy,
   }));
-  await IOUtils.writeJSON(registry, { hosts: protectLocal([...reserved, ...rows]),
-    ...(connectedHome ? { tet: protectLocal(connectedHome) } : {}),
-  }, { tmpPath: registry + ".tmp" });
+  await IOUtils.writeJSON(registry, { hosts: protectLocal([...reserved, ...rows]), }, { tmpPath: registry + ".tmp" });
   await IOUtils.setPermissions(registry, 0o600);
 }
 
@@ -258,10 +239,11 @@ async function verifyRemote(owner, access) {
   }
 }
 
-// An invitation carries a one-time host code in its own encrypted envelope.
-// A separate direct TLS exchange creates the receiving computer's session.
-async function pairingCommand(environmentId, revoke) {
-  if (!host.ready || host.environmentId !== environmentId)
+// Retire sessions issued by the previous Connect client.
+export async function withdrawHost(revoke) {
+  if (!/^[a-f0-9]{32}$/.test(revoke)) throw new Error("Unknown host session");
+  const { environmentId } = host;
+  if (!host.ready || !environmentId)
     throw new Error("Local host unavailable");
   const child = await Subprocess.call({
     command: "/usr/bin/python3",
@@ -272,28 +254,14 @@ async function pairingCommand(environmentId, revoke) {
   const response = await child.stdout.readString();
   const { exitCode } = await child.wait();
   if (exitCode !== 0 || !response) throw new Error("Local host declined pairing");
-  return JSON.parse(response);
 }
 
-export async function offerHost(address, name) {
-  const origin = httpsOrigin(address);
-  if (!host.ready) throw new Error("Local host unavailable");
-  const environmentId = await identify(origin, host.environmentId);
-  const { credential, tag } = await pairingCommand(environmentId);
-  return { origin, name, environmentId, credential, tag };
-}
-
-export async function withdrawHost(tag) {
-  if (!/^[a-f0-9]{32}$/.test(tag)) throw new Error("Unknown host session");
-  await pairingCommand(host.environmentId, tag);
-}
-
-function remote({ name, origin, environmentId, access, deviceId, grant, issuedBy, person, account }) {
+function remote({ name, origin, environmentId, access, person, account }) {
   const owner = {
     name,
     ...documents(),
     origin: httpsOrigin(origin),
-    environmentId, deviceId, grant, issuedBy, person, account,
+    environmentId, person, account,
     ready: false, denied: !access,
     threads: new Map(),
     projects: new Map(),
@@ -320,42 +288,23 @@ async function exchange(origin, credential) {
   return result.access_token;
 }
 
-export function addHost(origin, name, credential) {
-  return installHost({ origin, name, credential });
-}
-
-async function installHost(entry, deviceId, issuedBy) {
+export async function addHost(address, name, credential) {
   if (managed) throw new Error("Hosts are configured externally.");
   if (!(await ensureClient())) throw new Error("Host client unavailable");
-  const { name, session, credential, tag: grant } = entry;
-  const origin = httpsOrigin(entry.origin);
-  const environmentId = await identify(origin, entry.environmentId);
+  const origin = httpsOrigin(address);
+  const environmentId = await identify(origin);
   const existing = remotes.get(environmentId);
-  if (pinned(environmentId) || host.environmentId === environmentId || existing?.routeId || (existing && existing.origin !== origin) ||
-      (existing?.person && !session) ||
-      (deviceId && existing && (existing.deviceId !== deviceId || existing.issuedBy !== issuedBy)) ||
-      allHosts().some(owner => owner.origin === origin && owner !== existing)) {
+  if (pinned(environmentId) || host.environmentId === environmentId || existing?.routeId || existing?.person ||
+      (existing && existing.origin !== origin) || allHosts().some(owner => owner.origin === origin && owner !== existing)) {
     throw new Error("Host already in use");
   }
-  if (grant && existing?.grant === grant) {
-    if (existing.person?.subject !== session?.subject || existing.person?.expiresAt !== session?.expiresAt ||
-        (session && credentials.get(existing) !== session.token)) throw new Error("Grant changed");
-    return existing;
-  }
-  const access = session ? session.token : await exchange(origin, credential);
-  const owner = remote({
-    name: name.trim().slice(0, 60) || new URL(origin).host,
-    origin, environmentId, access, deviceId, grant, issuedBy,
-    person: session && { subject: session.subject, expiresAt: session.expiresAt },
-    // SessionStore and draft keys need an opaque local identity, never the subject.
-    account: session && (!existing?.denied && existing?.person?.subject === session.subject
-      ? existing.account : Services.uuid.generateUUID().toString()),
-  });
+  const access = await exchange(origin, credential);
+  const owner = remote({ name: name.trim().slice(0, 60) || new URL(origin).host, origin, environmentId, access });
   await verifyRemote(owner, access);
   if (host.environmentId === environmentId || remotes.get(environmentId) !== existing) throw new Error("Host changed");
   const others = Array.from(remotes.values()).filter((h) => h !== existing);
   await saveRemotes([...others, owner]);
-  if (existing && (!owner.person || existing.account !== owner.account)) await forget(existing);
+  if (existing) await forget(existing);
   remotes.set(environmentId, owner);
   connect(owner);
   notify();
@@ -364,7 +313,8 @@ async function installHost(entry, deviceId, issuedBy) {
 
 async function forget(owner) {
   Services.prefs.clearUserPref("nostreka.project." + owner.environmentId);
-  Services.prefs.deleteBranch(spaceProjectKey(owner));
+  // Forget saved choices from profiles that used Zen Spaces, too.
+  Services.prefs.deleteBranch("nostreka.spaceProject." + encodeURIComponent(owner.environmentId) + ":");
   disconnected(owner, true);
   remotes.delete(owner.environmentId);
   credentials.delete(owner);
@@ -379,67 +329,6 @@ export async function removeHost(owner) {
   notify();
 }
 
-function validGrant(entry) {
-  if (!entry || Object.keys(entry).length !== 5 || typeof entry.origin !== "string" ||
-      typeof entry.name !== "string" || !entry.name.trim() || typeof entry.environmentId !== "string" ||
-      !entry.environmentId || typeof entry.tag !== "string" || !/^[a-f0-9]{32}$/.test(entry.tag)) return false;
-  if (!Object.hasOwn(entry, "session")) return typeof entry.credential === "string" && !!entry.credential.trim();
-  const session = entry.session;
-  return session && Object.keys(session).length === 3 && typeof session.token === "string" &&
-    !!session.token && !/\s/.test(session.token) && typeof session.subject === "string" &&
-    !!session.subject && session.subject.trim() === session.subject && !/[\0\r\n\u2028\u2029]/.test(session.subject) &&
-    typeof session.expiresAt === "string" && Date.parse(session.expiresAt) > Date.now();
-}
-
-// A Connect delivery is decrypted in chrome. An invitation is redeemed only
-// at its named origin and never changes an unrelated, manually paired host.
-export async function receiveGrants(deviceId, offer, issuedBy) {
-  if (!viewOrigin || !loaded) throw new Error("Host client unavailable");
-  await loaded;
-  const { hosts = [], tet } = offer;
-  if (managed || typeof deviceId !== "string" || !deviceId || typeof issuedBy !== "string" || !issuedBy ||
-      !Array.isArray(hosts) || hosts.length > 32 || (!hosts.length && !tet) || !hosts.every(validGrant)) {
-    throw new Error("Invalid device grants");
-  }
-  for (const entry of hosts) await installHost(entry, deviceId, issuedBy);
-  if (!tet) return;
-  if (selectedHome) throw new Error("Tet already has a home.");
-  const url = httpsOrigin(tet.url);
-  if (!tet.owner || !tet.homeEnvironmentId || !/^[\w-]{32,128}$/.test(tet.token) ||
-      !/^[a-f0-9]{32}$/.test(tet.tag) || (connectedHome &&
-      (connectedHome.deviceId !== deviceId || connectedHome.issuedBy !== issuedBy || connectedHome.url !== url ||
-        connectedHome.owner !== tet.owner || connectedHome.homeEnvironmentId !== tet.homeEnvironmentId))) {
-    throw new Error("Unexpected Tet home");
-  }
-  const previous = connectedHome;
-  connectedHome = { url, token: tet.token, owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId,
-    grant: tet.tag, deviceId, issuedBy };
-  try {
-    await saveRemotes([...remotes.values()]);
-  } catch (error) {
-    connectedHome = previous;
-    throw error;
-  }
-  await broker("connectHome", { tet: connectedHome });
-  notify();
-}
-
-export async function dropGrants(deviceId, issuedBy) {
-  if (managed) return;
-  if (!loaded && !await IOUtils.exists(registry)) return;
-  if (!loaded) throw new Error("Host registry is still loading");
-  await loaded;
-  const matches = entry => entry?.deviceId === deviceId && (!issuedBy || entry.issuedBy === issuedBy);
-  if (matches(connectedHome)) {
-    connectedHome = undefined;
-    if (viewOrigin && !selectedHome) await broker("connectHome", {});
-  }
-  for (const owner of [...remotes.values()]) {
-    if (matches(owner)) await removeHost(owner);
-  }
-  await saveRemotes([...remotes.values()]);
-}
-
 async function loadRemotes() {
   const initial = await callbacks.initialRoutes();
   verified = initial.verified;
@@ -450,10 +339,16 @@ async function loadRemotes() {
   if (verified || selectedHome) await broker("routes", initial);
   if (!(await IOUtils.exists(registry))) return;
   const saved = await IOUtils.readJSON(registry);
-  connectedHome = saved.tet ? readLocal(saved.tet) : null;
-  if (connectedHome && !selectedHome) await broker("connectHome", { tet: connectedHome });
+  // Drop legacy Connect invitations before any network access. Keep
+  // independently paired hosts, including the ones reserved by managed mode.
+  const rows = readLocal(saved.hosts);
+  const manual = rows.filter(row => !row.deviceId && !row.issuedBy && !row.grant);
+  if (saved.tet || manual.length !== rows.length) {
+    await IOUtils.writeJSON(registry, { hosts: protectLocal(manual) }, { tmpPath: registry + ".tmp" });
+    await IOUtils.setPermissions(registry, 0o600);
+  }
   reserved = [];
-  for (const row of readLocal(saved.hosts)) {
+  for (const row of manual) {
     if (pinned(row.environmentId)) {
       reserved.push(row);
       continue;
@@ -520,9 +415,10 @@ export async function connectRoutes(args) {
 }
 
 async function native(frame) {
+  if (frame.action === "browserStarted") return callbacks.browserStarted(frame);
   if (frame.action === "browserRequest") {
     try {
-      return { ok: true, result: await callbacks.browserRequest(frame.request) };
+      return { ok: true, result: await callbacks.browserRequest(frame.browserRequest, frame) };
     } catch (error) {
       return { ok: false, error: {
         _tag: error.tag || "PreviewAutomationExecutionError",
@@ -658,7 +554,7 @@ function receive(frame) {
       unread = frame.unread;
       callbacks.catalog();
       break;
-    case "browserStopped": callbacks.browserStopped(); break;
+    case "browserStopped": callbacks.browserStopped(frame); break;
     default: callbacks.event(frame);
   }
 }
@@ -822,7 +718,7 @@ export async function connect(owner) {
     if (host.setup || stopped) return;
     if (useDefaultProject) await IOUtils.makeDirectory(project, { permissions: 0o700 });
     monitor = await Subprocess.call({
-      command: "/usr/bin/python3", arguments: ["-I", helper, ...(connectedHome || selectedHome ? ["--host-only"] : []), home, binary, project],
+      command: "/usr/bin/python3", arguments: ["-I", helper, ...(selectedHome ? ["--host-only"] : []), home, binary, project],
     });
     const length = await monitor.stdout.readUint32();
     if (!length || length > 65536) throw new Error("Unexpected host");

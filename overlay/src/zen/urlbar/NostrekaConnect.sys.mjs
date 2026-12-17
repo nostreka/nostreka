@@ -37,6 +37,7 @@ function decode(bytes) {
 }
 
 async function fingerprint(key) {
+  requireValid(typeof key === "string");
   return digest(utf8.encode(key));
 }
 
@@ -178,28 +179,37 @@ function* units(state) {
   }
 }
 
-// A recovery key is 16 random bytes shown once as hexadecimal groups. It
-// derives the proof Connect checks and the key sealing the recovery private key.
-function recoveryCode(text) {
-  const hex = typeof text === "string" ? text.toLowerCase().replace(/[\s-]/g, "") : "";
-  if (!/^[0-9a-f]{32}$/.test(hex)) throw new Error("Enter the complete recovery key.");
-  return Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16));
+const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
+
+function guidanceScope(value, access) {
+  requireValid(value?.access === access, 403);
+  const { homeEnvironmentId, spaceId, environmentId, driver, instanceId, entryIds } = value;
+  const valid = id => typeof id === "string" && id.length > 0 && id.length <= 256 && id.trim() === id;
+  requireValid(valid(homeEnvironmentId) && valid(spaceId), 403);
+  if (access === "edit") return { access, homeEnvironmentId, spaceId };
+  requireValid(access === "use" && valid(environmentId) && valid(instanceId) &&
+    ["codex", "claudeAgent"].includes(driver) && Array.isArray(entryIds) &&
+    entryIds.length > 0 && entryIds.length <= 80 && new Set(entryIds).size === entryIds.length &&
+    entryIds.every(id => typeof id === "string" && /^[a-f0-9]{32}$/.test(id)), 403);
+  return { access, homeEnvironmentId, spaceId, environmentId, driver, instanceId, entryIds: [...entryIds] };
 }
 
-async function recoverySecrets(origin, code) {
-  const material = await crypto.subtle.importKey("raw", code, "HKDF", false, ["deriveBits", "deriveKey"]);
-  const params = use => ({
-    name: "HKDF", hash: "SHA-256", salt: utf8.encode(origin), info: utf8.encode("nostreka/connect/1/recovery/" + use),
-  });
-  return {
-    proof: encode(await crypto.subtle.deriveBits(params("proof"), material, 256)),
-    key: await crypto.subtle.deriveKey(params("key"), material, { name: "AES-GCM", length: 256 }, false,
-      ["encrypt", "decrypt"]),
-  };
+// Only the trusted client runs this KDF. Neither a server-provided work
+// factor nor a Clerk session can lower the cost of guessing a stolen vault.
+async function vaultKey(passphrase, salt) {
+  requireValid(typeof passphrase === "string" && passphrase.trim().length >= 15, 403);
+  const bytes = utf8.encode(passphrase.normalize("NFC"));
+  const material = await crypto.subtle.importKey("raw", bytes, "PBKDF2", false, ["deriveKey"]);
+  bytes.fill(0);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 1_000_000, hash: "SHA-256" },
+    material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
+
+export const fleetWarning = "Use a long, unique passphrase. We cannot retrieve or reset it or recover your encrypted data if you lose it.";
 
 export class Connect {
   #credentials;
+  #checkSidebar;
   #privateKey;
   #secret;
   #key;
@@ -207,27 +217,30 @@ export class Connect {
   #directory;
   #pages = new Map();
 
-  static async restore(credentials) {
+  static async restore(credentials, { originalOwner = false, checkSidebar } = {}) {
     const { origin, publicKey, privateKey, name, access } = credentials;
     const client = new Connect();
+    client.#checkSidebar = checkSidebar;
     client.origin = serverOrigin(origin);
     if (credentials.instance) requireValid(credentials.pinnedOrigin === client.origin, 409);
     client.id = await fingerprint(publicKey);
     client.name = name;
     requireValid(/^[\w-]{43}$/.test(access));
     client.#credentials = { ...credentials };
+    // Only the pre-cutover local manager profile or encrypted terminal file
+    // can supply this hint. The directory cannot promote an existing profile.
+    if (originalOwner && !credentials.owner) client.#credentials.owner = client.id;
     client.#privateKey = await crypto.subtle.importKey("pkcs8", decode(privateKey), curve, false, ["deriveBits"]);
     return client;
   }
 
-  static async begin(server, name, signal, { operator = false, webOrigin, services, web } = {}) {
+  static async begin(server, name, signal, { operator = false, services, checkSidebar } = {}) {
     const origin = serverOrigin(server);
     const pair = await crypto.subtle.generateKey(curve, true, ["deriveBits"]);
     const publicKey = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
     const privateKey = encode(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
-    const client = await Connect.restore({ origin, name, publicKey, privateKey, access: random() });
-    if (webOrigin !== undefined) requireValid(operator && serverOrigin(webOrigin) === webOrigin);
-    const result = await client.#request("link", { name, publicKey, operator, webOrigin, services, web }, signal);
+    const client = await Connect.restore({ origin, name, publicKey, privateKey, access: random() }, { checkSidebar });
+    const result = await client.#request("link", { publicKey, operator, services }, signal);
     requireValid(result.id === client.id && Number.isSafeInteger(result.expires));
     client.#credentials.expires = result.expires;
     // Pin installation data before the caller persists the new credential,
@@ -247,6 +260,12 @@ export class Connect {
 
   async #request(action, body, signal, revision) {
     signal?.throwIfAborted();
+    // Protection can change between blocks or during encryption. Check each
+    // data transfer, including approvals made with the unlocked manager key.
+    if (action.startsWith("/v2/sync/") || action === "read" || action === "write" ||
+        ((action === "start" || action === "approve") && body.key) || (action === "remove" && body.keys)) {
+      this.#checkSidebar?.();
+    }
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const deadline = setTimeout(cancel, 30000);
@@ -260,6 +279,7 @@ export class Connect {
       const path = action.startsWith("/") ? action : "/v1/" + action;
       const response = await fetch(this.origin + path, {
         method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        keepalive: action === "remove" && !body.keys || action === "cancel",
         headers, body: binary ? body : JSON.stringify(body), signal: controller.signal,
       });
       requireValid(response.ok, response.status);
@@ -309,6 +329,10 @@ export class Connect {
     requireValid(Number.isSafeInteger(epoch) && epoch > 0 && epoch >= this.#epoch && key);
     requireValid(Number.isSafeInteger(revision) && revision >= (this.#credentials.revision ?? 0) &&
       epoch >= (this.#credentials.epoch ?? 0), 409);
+    const issuer = await fingerprint(key.sender);
+    // Only the original local writer or the owner pinned during local unlock
+    // can supply a sync key. Never send local data under a directory-chosen key.
+    requireValid(issuer === this.id || issuer === this.#credentials.syncOwner, 403);
     const secret = await this.#unwrap(key, "key/" + epoch);
     requireValid(typeof secret === "string" && decode(secret).length === 32);
     if (epoch === this.#epoch) {
@@ -327,6 +351,7 @@ export class Connect {
   async status(signal, { version, wait } = {}) {
     const result = await this.#request("status", { sync: 2, version, wait }, signal);
     if (!result) return null;
+    requireValid(result.fleet === 1 && result.wire === 2 && result.instance && !result.webSessions, 426);
     const { instance, salt, sync } = result;
     if (instance !== undefined || this.#credentials.instance) {
       requireValid(typeof instance === "string" && !!instance && typeof salt === "string" && serverOrigin(salt) === salt);
@@ -342,28 +367,254 @@ export class Connect {
       this.#directory = result;
       return result;
     }
+    requireValid(new Set(result.devices.map(d => d.id)).size === result.devices.length);
     for (const device of result.devices) {
-      requireValid(device.id === await fingerprint(device.publicKey) &&
-        typeof device.name === "string" && device.name.length <= 60);
-      if (device.webOrigin != null) requireValid(device.operator && serverOrigin(device.webOrigin) === device.webOrigin);
+      requireValid(device.id === await fingerprint(device.publicKey) && !device.web && !device.webOrigin);
+      device.name = this.#fleet?.hosts.find(h => h.id === device.id)?.name ?? device.id.slice(0, 12);
       device.phrase = phrase(device.id);
     }
     const here = result.devices.find(d => d.id === this.id && !d.pending);
-    requireValid(here && here.sidebar === !!result.key && here.manager === result.manager);
+    requireValid(!here?.blocked, 401);
+    requireValid(here && !here.blocked && here.publicKey === this.#credentials.publicKey && here.sidebar === !!result.key && here.manager === result.manager);
     if (result.key) await this.#unlock(result);
     this.#directory = result;
     return { ...result, sidebar: here.sidebar };
   }
 
-  redeem(ticket, webOrigin) {
-    return this.#request("redeem", { ticket, webOrigin });
+  // Pairing IDs come from the operator terminal or previously verified local
+  // pins. Directory labels and the Clerk account are never trust anchors.
+  #vaultContext() {
+    const { instance, salt } = this.#credentials;
+    requireValid(instance && salt, 409);
+    return JSON.stringify(["nostreka/fleet/1", this.origin, instance, salt]);
+  }
+
+  async createFleetVault(passphrase, hosts) {
+    const status = await this.status();
+    requireValid(status.manager && !this.#credentials.sealed && this.#credentials.owner === this.id && hosts.length, 403);
+    const pins = hosts.map(({ id, name, services }) => {
+      const row = status.devices.find(d => d.id === id && d.operator && !d.pending &&
+        !d.blocked && d.approvedBy === this.id);
+      requireValid(row && typeof name === "string" && name.trim() && name.length <= 60 &&
+        services.length && services.every(s => ["host", "tet", "tools"].includes(s) && row.services.includes(s)), 403);
+      return { id, name, services };
+    });
+    requireValid(new Set(pins.map(h => h.id)).size === pins.length);
+    const salt = crypto.getRandomValues(new Uint8Array(32));
+    const key = await vaultKey(passphrase, salt);
+    await this.#writeVault(key, salt, pins);
+    this.#credentials.owner = this.id;
+    this.#credentials.sealed = true;
+  }
+
+  async #writeVault(key, salt, hosts, previous, check) {
+    const body = await encrypt(key, this.#vaultContext(), utf8.encode(JSON.stringify({
+      credentials: { ...this.#credentials, owner: this.id }, hosts,
+    })));
+    const bytes = new Uint8Array(salt.length + body.length);
+    bytes.set(salt);
+    bytes.set(body, salt.length);
+    const box = encode(bytes);
+    requireValid(box.length <= 65536, 413);
+    check?.();
+    await this.#request("vault", { box, previous });
+    requireValid((await this.#request("vault", {})).box === box, 409);
+    return fingerprint(box);
+  }
+
+  #fleet;
+  #generation = 0;
+  get unlocked() { return !!this.#fleet; }
+
+  lock() {
+    this.#generation++;
+    this.#fleet = null;
+  }
+
+  async #openVault(passphrase, signal) {
+    const { box } = await this.#request("vault", {}, signal);
+    requireValid(typeof box === "string" && box.length <= 65536, 403);
+    const bytes = decode(box);
+    requireValid(bytes.length > 60 && encode(bytes) === box, 403);
+    const key = await vaultKey(passphrase, bytes.subarray(0, 32));
+    const value = await open(key, this.#vaultContext(), bytes.subarray(32)).catch(() => requireValid(false, 403));
+    const manager = await Connect.restore(value.credentials, { checkSidebar: this.#checkSidebar });
+    requireValid(manager.#vaultContext() === this.#vaultContext() && manager.#credentials.owner === manager.id &&
+      (!this.#credentials.owner || this.#credentials.owner === manager.id), 403);
+    const status = await manager.status(signal);
+    const previous = await fingerprint(box);
+    signal?.throwIfAborted();
+    requireValid(status.manager, 403);
+    return { manager, status, hosts: value.hosts, key, salt: bytes.slice(0, 32), previous };
+  }
+
+  async unlockFleet(passphrase, signal) {
+    this.lock();
+    const generation = this.#generation;
+    const { manager, status, hosts, key, salt, previous } = await this.#openVault(passphrase, signal);
+    requireValid(generation === this.#generation, 403);
+    this.#credentials.owner = manager.id;
+    this.#credentials.sealed = true;
+    // A pre-Fleet sidebar reader has no saved issuer pin. Trust the issuer
+    // recovered from the vault, never the one named by the status response.
+    if (status.devices.some(d => d.id === this.id && d.sidebar && !d.pending && !d.blocked)) {
+      this.#credentials.syncOwner = manager.id;
+    }
+    this.#fleet = { manager, owner: manager.id, hosts, key, salt, previous };
+    return { owner: manager.id, recipient: this.id, hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+      syncAvailable: status.sidebar && !!status.devices.find(d => d.id === this.id && d.pending) };
+  }
+
+  // Reopen the vault for one Space only. Never install the manager in the active tab.
+  async allowTabGuidance(passphrase, { tetRouteId, homeEnvironmentId, spaceId }, signal) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.expires > Date.now() && validId(tetRouteId), 403);
+    const guidance = guidanceScope({ access: "edit", homeEnvironmentId, spaceId }, "edit");
+    const routes = await this.routes(await this.status(signal));
+    const tet = routes.find(r => r.id === tetRouteId && r.service === "tet");
+    requireValid(tet?.mode === "control" && tet.expires === fleet.expires && this.#fleet === fleet, 403);
+    const { manager, status, hosts } = await this.#openVault(passphrase, signal);
+    const target = status.devices.find(d => d.id === this.id);
+    requireValid(manager.id === fleet.owner && hosts.some(h => h.id === tet.host && h.services.includes("tet")) &&
+      target && !target.operator && !target.pending && !target.blocked && target.approvedBy === manager.id &&
+      target.publicKey === this.#credentials.publicKey, 403);
+    const route = await manager.#route(status.devices, target, {
+      host: tet.host, service: "guidance", expires: tet.expires, guidance, tetRouteId,
+    });
+    requireValid(this.#fleet === fleet && tet.expires > Date.now(), 403);
+    await manager.#request("grant", { ...route, tetRouteId }, signal);
+    requireValid(this.#fleet === fleet && tet.expires > Date.now(), 403);
+    return route.id;
+  }
+
+  async inspectFleetHost(id) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && validId(id), 403);
+    const status = await fleet.manager.status();
+    requireValid(fleet === this.#fleet && status.manager, 403);
+    const device = status.devices.find(d => d.id === id);
+    if (!device) return null;
+    requireValid(device.operator && !device.blocked && (device.pending || device.approvedBy === fleet.owner) &&
+      Array.isArray(device.services) && device.services.length && device.services.every(s => ["host", "tet", "tools"].includes(s)), 403);
+    return { id, services: [...device.services], pending: device.pending };
+  }
+
+  // The caller supplies the ID from the private local broker or the entire
+  // fingerprint from the other terminal. A directory label never selects it.
+  async addFleetHost({ id, name, services }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && typeof name === "string" && name.trim() && name.length <= 60 &&
+      !fleet.hosts.some(h => h.id === id) && Array.isArray(services), 403);
+    const pin = { id, name: name.trim(), services: [...services] };
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    const device = await this.inspectFleetHost(id);
+    requireValid(device, 410);
+    requireValid(JSON.stringify(device.services) === JSON.stringify(pin.services), 409);
+    const { manager, previous, key, salt } = fleet;
+    const hosts = [...fleet.hosts, pin];
+    check();
+    if (device.pending) {
+      // Only an operator binding is created here. No route or sync key is issued.
+      await manager.#request("approve", { id, trustOperator: true });
+    }
+    const next = await manager.#writeVault(key, salt, hosts, previous, check);
+    check();
+    this.#fleet = { ...fleet, hosts, previous: next };
+    return hosts.map(h => ({ ...h, services: [...h.services] }));
+  }
+
+  // This method can only enroll this client's locally generated public key.
+  // A directory entry, callback URL or substituted pending key is insufficient.
+  async allowFleet({ recipient, services = [], sidebar = false, temporary = false }) {
+    const fleet = this.#fleet;
+    requireValid(fleet && recipient === this.id && (services.length || sidebar) &&
+      typeof sidebar === "boolean" && typeof temporary === "boolean" && !(temporary && sidebar), 403);
+    const { manager, hosts } = fleet;
+    requireValid(manager, 403);
+    const status = await manager.status();
+    const target = status.devices.find(d => d.id === this.id);
+    requireValid(status.manager && target && !target.operator && !target.blocked &&
+      target.publicKey === this.#credentials.publicKey && (!temporary || target.pending), 403);
+    if (sidebar) {
+      requireValid(status.sidebar && !target.sidebar &&
+        (target.pending || (target.approvedBy === manager.id && !services.length)), 403);
+    }
+    const expires = temporary ? Date.now() + 30 * 60_000 : undefined;
+    const selected = services.map(({ host, service, allowTools, guidance }) => {
+      if (service === "guidance") {
+        requireValid(!temporary && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
+        return { host, service, expires, guidance: guidanceScope(guidance, "edit") };
+      }
+      requireValid(["host", "tet"].includes(service) && hosts.some(h => h.id === host && h.services.includes(service)) &&
+        (service !== "tet" || allowTools === true), 403);
+      return { host, service, expires };
+    });
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    check();
+    if (target.pending || sidebar) {
+      await manager.#approve({ ...target, name: this.name }, { services: selected, sidebar, temporary }, check);
+    } else {
+      for (const service of selected) {
+        const route = await manager.#route(status.devices, target, service);
+        check();
+        await manager.#request("grant", route);
+      }
+    }
+    check();
+    if (sidebar) this.#credentials.syncOwner = manager.id;
+    // The tab only needs its own grant from now on. Drop the owner's key.
+    if (temporary) this.#fleet = { owner: manager.id, hosts, expires };
+    return this.status();
+  }
+
+  // The host and the Tet home are independent, previously verified endpoints.
+  async allowTools({ host, recipient }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tools")) &&
+      fleet.hosts.some(h => h.id === recipient && h.services.includes("tet")), 403);
+    const { manager } = fleet;
+    const { devices } = await manager.status();
+    const route = await manager.#route(devices, null, { host, service: "tools", device: recipient });
+    requireValid(fleet === this.#fleet, 403);
+    await manager.#request("grant", route);
+  }
+
+  async shareGuidance({ host, recipient, guidance }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tet")) &&
+      fleet.hosts.some(h => h.id === recipient && h.services.includes("tools")), 403);
+    const scope = guidanceScope(guidance, "use");
+    const { manager } = fleet;
+    const { devices, routes } = await manager.status();
+    requireValid(routes.some(r => !r.pending && r.service === "tools" && r.host === recipient && r.device === host), 403);
+    const route = await manager.#route(devices, null, { host, service: "guidance", device: recipient, guidance: scope });
+    requireValid(fleet === this.#fleet, 403);
+    await manager.#request("grant", route);
+    return route.id;
+  }
+
+  async revokeSharedGuidance({ id, host, device }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tet")) &&
+      fleet.hosts.some(h => h.id === device && h.services.includes("tools")), 403);
+    const { routes } = await fleet.manager.status();
+    requireValid(fleet === this.#fleet && routes.some(r => !r.pending && r.id === id &&
+      r.host === host && r.device === device && r.service === "guidance"), 403);
+    await fleet.manager.revoke(id);
   }
 
   cancel() {
     return this.#request("cancel", {});
   }
 
+  // Page teardown cannot depend on another status round trip.
+  leaveTab() {
+    this.lock();
+    return this.#request("remove", { id: this.id });
+  }
+
   async start(items) {
+    requireValid(!this.#credentials.owner || this.#credentials.owner === this.id, 403);
     const init = {};
     if (items) {
       const secret = random();
@@ -372,6 +623,7 @@ export class Connect {
       init.box = await seal(await aes(secret), "sidebar/1/1", { devices: { [this.id]: this.name }, items });
     }
     await this.#request("start", init);
+    this.#credentials.owner = this.id;
     const status = await this.status();
     if (items && status.sync?.convert) {
       await this.read(0);
@@ -388,84 +640,91 @@ export class Connect {
     return this.#unwrap(envelope, "extension/" + purpose);
   }
 
-  async #route(devices, recipient, { host, service, device }) {
-    const operator = devices.find(d => d.id === host && d.operator && d.approvedBy === this.id);
-    requireValid(operator?.services.includes(service), 403);
-    const homes = devices.filter(d => (!device || d.id === device) && d.operator && d.id !== host &&
-      d.approvedBy === this.id && d.services.includes("tet"));
-    const target = service === "tools" ? homes.length === 1 && homes[0] : recipient;
-    requireValid(target && (service === "tools" || !target.operator), 403);
+  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId }) {
+    const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
+    requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
+    const peerService = service === "tools" ? "tet" : guidance?.access === "use" ? "tools" : null;
+    const target = peerService ? devices.find(d => d.id === device && !d.blocked && !d.pending &&
+      d.operator && d.id !== host && d.approvedBy === this.id && d.services.includes(peerService)) : recipient;
+    requireValid(target && (peerService || !target.operator), 403);
     const id = random(), secret = random(), hostToken = random(), deviceToken = random();
-    const purpose = `route/${id}/${host}/${target.id}/${service}`;
+    const purpose = `fleet/1/route/${id}/${host}/${target.id}/${service}`;
     return { id, host, device: target.id, service,
       hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
-      hostBox: await this.#wrap(operator, purpose + "/host", { secret, token: hostToken, web: !!target.web }),
-      deviceBox: await this.#wrap(target, purpose + "/device", { secret, token: deviceToken }),
+      hostBox: await this.#wrap(operator, purpose + "/host", { secret, token: hostToken, expires, guidance, tetRouteId }),
+      deviceBox: await this.#wrap(target, purpose + "/device", { secret, token: deviceToken, expires, guidance, tetRouteId }),
     };
   }
 
   // Only service-scoped capabilities cross the private pipe to the broker.
-  async routes(status) {
+  async routes(status, operatorPin) {
+    requireValid(status.fleet === 1 && status.wire === 2 && !status.webSessions, 426);
     const self = status.devices.find(d => d.id === this.id);
+    requireValid(self && !self.pending && !self.blocked, 403);
+    const fleet = this.#fleet;
+    if (!operatorPin && !fleet) return [];
+    const pin = operatorPin ?? fleet.owner;
+    requireValid(validId(pin) && (operatorPin ? self.operator && self.approvedBy === pin :
+      !self.operator && (this.id === pin || self.approvedBy === pin)), 403);
     const result = [];
     for (const route of status.routes ?? []) {
       const { id, host, device, service, issuer, sender, pending } = route;
       if (pending || (host !== this.id && device !== this.id)) continue;
       const side = host === this.id ? "host" : "device";
-      requireValid(issuer === await fingerprint(sender) &&
-        (issuer === this.id || issuer === self.approvedBy), 403);
-      const { secret, token, web } = await this.#unwrap(route, `route/${id}/${host}/${device}/${service}/${side}`);
-      requireValid([id, secret, token].every(v => typeof v === "string" && /^[\w-]{43}$/.test(v)), 403);
-      result.push({ id, host, device, service, side, mode: route.mode, origin: this.origin,
-        stun: status.stun, secret, token, web: !!web });
+      requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
+        issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
+        ["tet", "tools", "host", "guidance"].includes(service) &&
+        (operatorPin ? side === "host" || service === "tools" || service === "guidance" :
+          side === "device" && service !== "tools" &&
+          fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
+      const { secret, token, expires, guidance, tetRouteId } = await this.#unwrap(route,
+        `fleet/1/route/${id}/${host}/${device}/${service}/${side}`);
+      requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
+      if (expires <= Date.now()) continue;
+      let scope;
+      if (service === "guidance") {
+        const access = side === "device" ? (operatorPin ? "use" : "edit") : guidance?.access;
+        scope = guidanceScope(guidance, access);
+        if (expires !== undefined) requireValid(access === "edit" && validId(tetRouteId), 403);
+      }
+      result.push({ id, host, device, service, side, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
+        stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin });
     }
-    return result;
-  }
-
-  async grant(device, selection) {
-    const { devices } = await this.status();
-    await this.#request("grant", await this.#route(devices, device, selection));
+    requireValid(operatorPin || fleet === this.#fleet, 403);
+    // Both endpoints must also see the matching authenticated contact, in either order.
+    return result.filter(r => !r.tetRouteId || result.some(t => t.id === r.tetRouteId && t.service === "tet" &&
+      t.host === r.host && t.device === r.device && t.expires === r.expires));
   }
 
   revoke(id) { return this.#request("revoke", { id }); }
   retire(id) { return this.#request("retire", { id }); }
 
-  async approve(device, { sidebar, offer, trustOperator = false, manager = false, services = [], transform }) {
-    const body = { id: device.id, trustOperator, manager };
+  async trustOperator(id) {
+    requireValid(!this.#credentials.sealed && this.#credentials.owner === this.id, 403);
+    const { devices, manager } = await this.status();
+    const device = devices.find(d => d.id === id && d.pending && d.operator && !d.blocked);
+    requireValid(manager && device && validId(id), 403);
+    await this.#request("approve", { id, trustOperator: true });
+  }
+
+  async #approve(device, { sidebar, services, temporary }, check) {
+    const body = { id: device.id, temporary: temporary || undefined };
     let update;
     if (services.length) {
-      const { devices } = await this.status();
-      const pending = devices.find(d => d.id === device.id && d.pending);
-      requireValid(pending && pending.publicKey === device.publicKey && pending.web === device.web, 409);
-      pending.approvedBy = this.id;
-      const target = trustOperator ? devices.find(d => d.id === this.id) : pending;
-      body.routes = await Promise.all(services.map(service => this.#route(devices, target, service)));
+      body.routes = await Promise.all(services.map(service => this.#route(this.#directory.devices, device, service)));
     }
     if (sidebar) {
       update = await this.read(0);
       const { state, revision } = update;
       requireValid(!Object.hasOwn(state.devices, device.id), 409);
       state.devices[device.id] = device.name;
-      await transform?.(state, device);
       body.revision = revision;
       body.epoch = this.#epoch;
       body.key = await this.#wrap(device, "key/" + body.epoch, this.#secret);
     }
-    if (offer) {
-      const id = random();
-      body.grant = { id, box: await this.#wrap(device, "grant/" + id, offer) };
-    }
-    if (update) await this.#save("approve", body, update.state);
+    check();
+    if (update) await this.#save("approve", body, update.state, this.#key, check);
     else await this.#request("approve", body);
-  }
-
-  async offer(grant, issuedBy) {
-    if (issuedBy !== undefined) requireValid(issuedBy === await fingerprint(grant.sender), 403);
-    return this.#unwrap(grant, "grant/" + grant.id);
-  }
-
-  accept(id) {
-    return this.#request("accept", { id });
   }
 
   get #incremental() { return this.#directory?.sync?.format === 2; }
@@ -603,14 +862,15 @@ export class Connect {
       const readers = this.#directory.devices.filter(d => d.sidebar && !d.pending);
       requireValid(this.#directory.manager && readers.length === Object.keys(state.devices).length &&
         readers.every(d => Object.hasOwn(state.devices, d.id)), 409);
-      if (this.#directory.recoveryKey) requireValid(state.recovery === await fingerprint(this.#directory.recoveryKey), 409);
       await this.#save("convert", { revision: result.revision, epoch: result.epoch, convert }, state);
       return { revision: result.revision + 1, state };
     }
     return { revision: result.revision, state };
   }
 
-  async #save(op, body, state, key = this.#key) {
+  async #save(op, body, state, key = this.#key, check) {
+    delete state.recovery;
+    for (const name of places) if (state[name]) delete state[name].recovery;
     const revision = body.revision + 1;
     const epoch = body.epoch + Number(op === "remove");
     requireValid(state.version === undefined || state.version === 1, 426);
@@ -618,6 +878,7 @@ export class Connect {
       // v1 readers may not know compression, even if the server accepts binary.
       const raw = await encrypt(key, `sidebar/${epoch}/${revision}`, utf8.encode(JSON.stringify(state)));
       requireValid(raw.length <= 12 * MiB, 413);
+      check?.();
       if (op === "write") {
         try {
           await this.#request(op, raw, undefined, body.revision);
@@ -669,6 +930,7 @@ export class Connect {
     const box = await seal(key, `manifest/2/${epoch}/${revision}`, { schema: 2, state: metadata, parts });
     requireValid(box.length <= MiB, 413);
     try {
+      check?.();
       await this.#request("/v2/sync/commit", { op, ...body, box, live });
     } catch (error) {
       // A committed response may have been lost. Only this exact sealed head
@@ -687,32 +949,26 @@ export class Connect {
   }
 
   async remove(id, transform) {
-    const { devices, recoveryKey, sync } = await this.status();
+    const { devices } = await this.status();
     const victim = devices.find(d => d.id === id);
     requireValid(victim, 404);
     if (!victim.sidebar) return this.#request("remove", { id });
     const { revision, state } = await this.read(0);
     requireValid(Object.hasOwn(state.devices, id), 409);
-    delete state.devices[id];
-    const remaining = devices.filter(d => d.sidebar && d.id !== id);
+    const removed = devices.filter(d => d.sidebar && (d.id === id || d.blocked));
+    for (const d of removed) delete state.devices[d.id];
+    const remaining = devices.filter(d => d.sidebar && !d.blocked && d.id !== id);
     // Never wrap a new key for a device introduced by the directory alone.
     requireValid(remaining.length === Object.keys(state.devices).length &&
       remaining.every(d => Object.hasOwn(state.devices, d.id)), 409);
-    await transform?.(state, remaining);
+    await transform?.(state, remaining, removed.map(d => d.id));
     const epoch = this.#epoch + 1;
     const secret = random();
     const keys = await Promise.all(remaining.map(async device => ({
       id: device.id, box: await this.#wrap(device, "key/" + epoch, secret),
     })));
-    // Likewise, wrap it for a recovery key only if the sidebar names that key.
-    if (sync?.creator === id) delete state.recovery;
-    const recovery = sync?.creator !== id && recoveryKey &&
-      { id: await fingerprint(recoveryKey), publicKey: recoveryKey };
-    requireValid(!recovery || state.recovery === recovery.id, 409);
     const key = await aes(secret);
-    await this.#save("remove", { id, revision, epoch: this.#epoch, keys,
-      recovery: recovery ? { id: recovery.id, box: await this.#wrap(recovery, "key/" + epoch, secret) } : undefined },
-      state, key);
+    await this.#save("remove", { id, revision, epoch: this.#epoch, keys }, state, key);
     if (id !== this.id) {
       this.#key = key;
       this.#secret = secret;
@@ -720,55 +976,4 @@ export class Connect {
     }
   }
 
-  // A manager that reads the sidebar replaces the account's recovery key. The
-  // result is shown once and never stored. Connect cannot use it on its own.
-  async createRecoveryKey(collect) {
-    const current = await this.status();
-    requireValid(current.status === "connected" && current.manager && current.sidebar, 403);
-    const previous = current.recoveryKey ? await fingerprint(current.recoveryKey) : null;
-    const code = crypto.getRandomValues(new Uint8Array(16));
-    const { proof, key } = await recoverySecrets(this.#credentials.salt ?? this.origin, code);
-    const pair = await crypto.subtle.generateKey(curve, true, ["deriveBits"]);
-    const publicKey = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
-    const reader = { id: await fingerprint(publicKey), publicKey };
-    const privateKey = encode(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
-    const { state, revision } = await this.read(0);
-    state.recovery = reader.id;
-    const epoch = this.#epoch;
-    await this.#save("recovery", {
-      previous, proof, publicKey, epoch, revision,
-      privateKey: await seal(key, "recovery/" + reader.id, { privateKey, extra: await collect?.(state) }),
-      key: await this.#wrap(reader, "key/" + epoch, this.#secret),
-    }, state);
-    return Array.from(code, b => b.toString(16).padStart(2, "0")).join("").match(/.{4}/g).join("-");
-  }
-
-  // On a pending device signed in to the same account, the key restores the
-  // sidebar and device management once, but no host session or invitation.
-  // Errors: 403 wrong key, 404 none, 429 locked, 409 changed meanwhile.
-  async recover(text, transform) {
-    await this.status();
-    const { proof, key } = await recoverySecrets(this.#credentials.salt ?? this.origin, recoveryCode(text));
-    const found = await this.#request(this.#incremental ? "/v2/sync/head" : "recover", { proof });
-    const { epoch, revision } = found;
-    requireValid(Number.isSafeInteger(epoch) && epoch > 0 && Number.isSafeInteger(revision) && revision > 0);
-    const id = await fingerprint(found.recovery.publicKey);
-    const saved = await open(key, "recovery/" + id, found.recovery.box);
-    const privateKey = await crypto.subtle.importKey("pkcs8", decode(saved.privateKey), curve, false, ["deriveBits"]);
-    const { sender } = found.key;
-    const secret = await open(await this.#wrappingKey(sender, await fingerprint(sender), id, privateKey),
-      "key/" + epoch, found.key.box);
-    requireValid(typeof secret === "string" && decode(secret).length === 32);
-    const sidebar = await aes(secret);
-    const state = await this.#snapshot(sidebar, found);
-    requireValid(state.recovery === id && state.devices && !Object.hasOwn(state.devices, this.id));
-    state.devices[this.id] = this.name;
-    delete state.recovery;
-    const self = { id: this.id, publicKey: this.#credentials.publicKey };
-    await transform?.(state, { ...self, name: this.name }, saved.extra);
-    await this.#save("recover", {
-      proof, epoch, revision, key: await this.#wrap(self, "key/" + epoch, secret),
-    }, state, sidebar);
-    return this.status();
-  }
 }

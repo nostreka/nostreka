@@ -7,7 +7,7 @@ on:
       tag:
         description: Release tag pinned to current green main
         required: true
-        default: ai-v0.1.0-alpha.4
+        default: ai-v0.1.0-alpha.6
         type: string
 
 permissions: {}
@@ -65,6 +65,7 @@ jobs:
           gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-release --dir build/archives
           (cd build/archives && sha256sum -c \
             nostreka-ai-linux-x64.tar.gz.sha256 nostreka-ai-darwin-arm64.tar.gz.sha256 \
+            system-packages.tsv.sha256 system-sources.tar.sha256 \
             nostreka-ai-linux-amd64.oci.tar.gz.sha256 "nostreka-ai-$GITHUB_SHA-source.tar.sha256")
           test -n "$NOSTREKA_AI_UPDATE_KEY_B64"
           printf '%s' "$NOSTREKA_AI_UPDATE_KEY_B64" | base64 -d > "$RUNNER_TEMP/ai-update.pub.pem"
@@ -97,6 +98,8 @@ jobs:
             nostreka-ai-darwin-arm64.tar.gz
             nostreka-ai-linux-x64.tar.gz
             nostreka-ai-linux-amd64.oci.tar.gz
+            system-packages.tsv
+            system-sources.tar
             "$source_tar"
             nostreka-ai.json
           )
@@ -110,7 +113,7 @@ jobs:
           for f in "${files[@]}"; do assets+=("build/archives/$f" "build/archives/$f.sha256"); done
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Nostreka AI $TAG" \
-            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD)." \
+            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
             "${assets[@]}"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')" = "$GITHUB_SHA"
           local_sums="$PWD/build/archives/SHA256SUMS"

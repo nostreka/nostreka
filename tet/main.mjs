@@ -53,7 +53,7 @@ async function main(path) {
     }
     if (method === "changes") return changes(params.after, signal);
     const before = revision;
-    const value = await home.call(method, spaceId, params, signal);
+    const value = await home.call(method, spaceId, params, signal, localOwner);
     if (method !== "contact" || value.ref !== null || params.after !== value.version) return value;
     await changes(before, signal, 20000);
     if (revision === before) return { version: value.version };
@@ -69,16 +69,18 @@ async function main(path) {
   // needs to export a local API token or copy a managed browser session.
   if (!config.connectFile) {
     config.connectFile = join(dirname(path), "connect.json");
+    async function request({ method, spaceId, params = {} }, signal, editor) {
+      try {
+        const value = await call(method, spaceId, params, signal, editor);
+        return { status: 200, data: { value, revision } };
+      } catch (error) {
+        const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+        return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
+      }
+    }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-      async request({ method, spaceId, params = {} }, signal) {
-        try {
-          const value = await call(method, spaceId, params, signal);
-          return { status: 200, data: { value, revision } };
-        } catch (error) {
-          const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
-          return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
-        }
-      },
+      request: (input, signal) => request(input, signal, false),
+      guidance: (input, signal) => request(input, signal, true),
     };
   }
   const home = createHome(database, config, changed);

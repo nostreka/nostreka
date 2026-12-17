@@ -1,51 +1,57 @@
 # Pair browser profiles with Connect
 
-Each Nostreka profile has its own device key. Use the same Connect server and account on every device. Signing in identifies the account. A trusted device decides which services and encrypted data another device can use. Choose recognizable names without sensitive details. Connect sees device names, approvals and service connections.
+Use the same HTTPS origin and account on each device. Signing in at `/` lets you list opaque device IDs, check connection state and request a block. Unlocking in a trusted client lets you see private names and approve a specific recipient and scope. The first computer can be offline.
 
 ## Connect the first profile
 
-1. Open **Tools → Connected computers… → Devices**. Enter the HTTPS address of your [Connect server](https://github.com/nostreka/connect) if needed and choose **Sign in to Nostreka**. Keep the existing server address on a paired profile.
-2. Check the address and account in the sign-in tab. Confirm only a request you started.
-3. Return to **Devices** and choose **Trust this computer**. If you expected an existing account and see a first-device prompt, stop and check the server and account.
+1. Choose **Sign in to Nostreka** at the bottom of the sidebar or **Tools → Fleet… → Devices**. Check your [Connect server](https://github.com/nostreka/connect), sign in in the separate tab and confirm only a request you started.
+2. Return and choose **Trust this computer** only for a new account. If you expected an existing account, stop. A fresh account cannot take over an existing host.
+3. [Link your hosts](#use-a-host-or-tet-from-another-machine). Use an independently verified terminal on each host to check its full ID and the original owner's ID. Check the offered services and give each host a private name.
+4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep a trusted owner profile and private backups. You can add hosts later without changing the passphrase.
 
-The first trusted profile can manage devices. Use **Sync** to choose what it shares. If a server manages enrollment, see [Start with a server instead](OWNER.md#start-with-a-server-instead).
+A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 
 ## Add another profile
 
-Sign in on the new profile and leave **Waiting for approval** open. On a manager, open **Devices → Incoming request**. Compare all four words and five digits on both computers. If they match, select **I see the same words and digits**, choose access and select **Approve**. Requests expire after ten minutes.
+Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. Check the recipient, host and services before confirming. The profile generates its own key. It never accepts a recipient key from a sign-in link.
 
-- **Manage devices** allows approvals and removals. Grant it only to computers you trust to give others access.
-- **Share sidebar** shares Spaces, Essentials, folders, pinned and ordinary tabs, and Split View. Closing a shared tab closes it elsewhere too.
-- **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Existing sidebar readers do not automatically receive either.
-- **Conversations and agents** lets this device read conversations and run agents on a particular host. **Tet** connects it to one Tet home. Neither requires sidebar sync.
+- **Conversations and agents** grants access to the selected host's threads and agents.
+- **Tet** grants access to the selected home, including work through its permitted tools. Opening an original conversation on another host needs a separate grant there.
+- **Allow sync on this browser** grants access to the shared sidebar. Choose **Merge tabs** in **Sync** to combine Essentials, folders, pinned and ordinary tabs, and Split View. Existing workspace IDs and tab assignments stay intact.
+- **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Web tabs cannot receive sync keys.
+
+## Sync two paired browsers
+
+1. Open **Fleet** at the bottom of the sidebar and unlock it. In the original manager profile, choose **Sync → Start syncing tabs**. If the browser uses assigned hosts, [verify the assignments](#switch-an-assigned-profile) and restart first.
+2. On the other computer, unlock Fleet and choose **Sync → Allow sync on this browser**. The unlocked manager encrypts the key for this profile. Existing pairings, host access and Tet grants stay intact.
+3. Choose **Merge tabs** when ready. Until then, local tabs stay separate. Closing a shared tab or deleting a shared folder affects both computers.
+4. Choose bookmarks and browsing history separately. Enable each collection in the manager profile, then choose the other browser under **Devices → Manage access** and select **Allow** for that collection. Enable it under **Sync** on the other browser. Deleting a shared bookmark or clearing shared history also affects the other computer.
+
+If this profile contains a space protected by the operating system, Sync pauses in both directions for the entire sidebar, including bookmarks and history. Viewing the space after authenticating does not lift that protection. Local data and sharing settings stay intact. Host and Tet access continue. The lock applies only on this computer. Earlier copies on other devices may still be accessible.
+
+## Add a computer to an existing Fleet
+
+Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
+
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, lock and unlock again before retrying. Keep the existing bindings. Adding a host does not grant conversation, Tet or sync access.
 
 ## Use a host or Tet from another machine
 
-On the computer offering a service, open **Hosts → This computer**. If necessary, choose **Install Nostreka AI**, then **Use this computer as a host** and **Link this host**. If you already have a Tet home, choose **Offer tools to Tet instead of hosting Tet here**. For a computer without a browser, a running Seszat installation or a separate Tet home, use [the operator commands](OWNER.md#grant-access-to-an-existing-browser).
+On the computer offering a service, use **Hosts → This computer → Link this host** or [the operator commands](OWNER.md#grant-access-to-an-existing-browser) for a headless machine, existing Seszat installation or separate Tet home. Choose **Offer tools to Tet instead of hosting Tet here** if you already have a home. Granting a Tet home permission to run work on a host does not give a browser access to its threads.
 
-Check the pairing words and digits. In **Devices → [device name] → Manage access**, grant each receiving device access to the hosts and Tet home it needs. **Allow Tet to run tasks here** lets the selected Tet home start and manage its own work on that computer. It does not grant another browser access to the host.
-
-Keep the operators running. A grant makes the service available. Current operators open encrypted channels on demand, try a direct WebRTC connection and use an encrypted relay when needed. Neither computer needs an inbound port or a VPN. The host stops accepting requests when it loses contact with Connect, including after at most 15 seconds of silent control loss on the new transport.
-
-If a send was interrupted, reconnect to the original host. The client can check the original message ID without sending the command again. If the result is still unknown, check the conversation before sending again. A relay limit leaves direct connections available.
-
-**Add a host manually** creates an independent connection. Removing a Connect grant does not revoke a separate pairing.
+Keep the operators running. They open encrypted channels on demand, try WebRTC and use an encrypted relay when needed. Neither computer needs an inbound port or VPN. If a send is interrupted, check its outcome on the original host before trying again. **Add a host manually** creates an independent pairing.
 
 ### Switch an assigned profile
 
-Link the original hosts and Tet home first. On a shared host, select the [same Seszat person](OWNER.md#add-a-shared-seszat-host). Keep the previous assignments in place. In **Hosts**, choose **Check Connect access**. The browser checks the full set of environments, the person on each host and the owner and environment of the Tet home. A missing or mismatched connection blocks the switch.
+Link the original hosts and Tet home first. On a shared host, select the [same Seszat person](OWNER.md#add-a-shared-seszat-host). Keep the previous assignments in place. Unlock Fleet and choose **Devices → Check Connect access**. The browser checks the full set of environments, the person on each host and the owner and environment of the Tet home. A missing or mismatched connection blocks the switch.
 
 Choose **Use Connect after restart**, then restart Nostreka yourself. The profile keeps its draft identities and verifies the approved connections again. Check your existing conversations and Tet before retiring any independent sessions. **Use previous assignments after restart** requires the original assignments and valid credentials.
 
 ## Open a personal host on the web
 
-During setup, open `/web-access` on your Connect portal and choose **Request web access**. Compare the four words and five digits with your trusted manager or [private terminal](OWNER.md#start-without-the-desktop-app). Approve only the intended services for **Web access**. Existing web approvals already count. Check them before upgrading because they apply to all browsers signed in to that account.
+Open the trusted Connect address and choose **Open Nostreka AI**. In `/app/`, sign in in a separate tab and return to the original tab. Unlock there, verify the host and grant **this tab** only the services you need. Every tab uses a fresh key. Access lasts at most 30 minutes. Lock the tab when done. Reloading or closing it discards unsent drafts. A suspended tab checks access again before showing content.
 
-Open the portal and sign in to the same account on any browser. The manager can be offline. Each tab gets temporary encrypted channels, without sidebar sync, device management or native access. Sign out on shared computers.
-
-Grant **Tet** to open the contact, its messages and attachments. A separate **Conversations and agents** grant on each work host opens that host’s threads. Following a task link from Tet requires web access on the original work host. A tools grant to Tet does not give the browser this access. Remove the last web grant for a service to disconnect all tabs from it.
-
-Some installations use [a private web address](OWNER.md#open-the-web-app-from-connect) instead. They require separate approval on the host for 24 hours.
+Only use a computer and site you trust. The browser runs the client delivered by this origin. Code that replaces the client could capture the passphrase or content. The service carrying encrypted data and someone controlling sign-in cannot use those alone to decrypt content or authorize a new recipient. A weak passphrase can be guessed offline. A compromised service can interrupt access or withhold a block. Hosts and models see the work they process.
 
 ## What stays and what changes
 
@@ -55,14 +61,8 @@ The browser keeps local changes offline and merges them when it reconnects. Acce
 
 Once every enrolled sidebar reader and manager has reported support for incremental sync, a manager with sidebar access can convert the encrypted snapshot automatically. This includes offline devices, which must connect with an updated client at least once. After conversion, the browser uploads only changed encrypted blocks and a new manifest. Older versions can no longer edit that account’s synced data. Upgrade the client if it reports an incompatible sync version. Keep the same Connect origin and data directory throughout the upgrade.
 
-## Recover a profile
-
-On a manager sharing the sidebar, choose **Sync → Create recovery key**. Store the key privately outside the profile. A new key replaces the previous one. Removing the device that created it also invalidates it.
-
-Sign in to the same account on a new profile and choose **Waiting for approval → Use a recovery key**. The single-use key restores sidebar access and device management. Additional data needs its current encryption keys. Host sessions and service grants must be authorized separately. Remove lost devices and create a fresh recovery key.
-
 ## Remove access
 
-In **Devices → [device name] → Manage access**, choose **Revoke** for a service or **Remove device** to remove the device and the operators it approved. Keep a working manager and a sidebar reader. Removing a reader rotates the key for future updates. Already downloaded data remains on the device.
+Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. Operators remember withdrawn routes locally. A disconnected operator checks grants again before resuming service.
 
-Connect closes revoked channels and refuses reconnection. An offline operator cleans up its sessions when it reconnects. Check independently paired sessions and [direct invitations](OWNER.md#revoke-access) separately. Keep the issuing installation intact until revocation finishes.
+Remove blocked sidebar readers with an authorized manager to rotate keys before sharing new data. Keep a working manager and a reader. A block cannot erase downloads, old keys or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.

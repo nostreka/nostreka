@@ -57,6 +57,7 @@
 .conversation:not(.detailed) .assistant + .user { margin-top: 6px; }
 .conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) { margin-top: 0; }
 @media (hover: hover) and (pointer: fine) {
+  .conversation:not(.detailed) article:is(.assistant, .user) + .assistant { margin-top: 8px; }
   .conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) {
     position: absolute; z-index: 1; bottom: -22px; border-radius: 8px; background: var(--raised); box-shadow: var(--shadow);
     width: max-content; max-width: calc(100cqw - 2 * var(--pad));

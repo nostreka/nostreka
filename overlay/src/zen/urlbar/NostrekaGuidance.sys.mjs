@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+import { catalog, managed, host } from "./NostrekaHost.sys.mjs";
+import { sync } from "./NostrekaSync.sys.mjs";
+
+const t = (en, pl) => /^pl\b/i.test(Services.locale.requestedLocale) ? pl : en;
+const denied = () => { throw Object.assign(new Error(t("Editing access ended.", "Dostęp do edycji wygasł.")),
+  { status: 403, userSafe: true }); };
+const label = text => String(text).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+const computer = device => label(device.name) + " · " + device.id.slice(0, 12);
+
+function scope(view) {
+  const { environmentId, spaceId = "personal" } = view;
+  const fleet = sync.fleet;
+  if (!fleet || managed || view.mode !== "tet" || view.originRef || !catalog?.available ||
+      catalog.homeEnvironmentId !== environmentId) return;
+  const space = catalog.spaces.find(s => s.id === spaceId && !s.archived);
+  if (!space) return;
+  if (catalog.contactOnly) {
+    const editor = sync.tetEditor(environmentId, spaceId);
+    if (editor) return { fleet, space, ...editor };
+  } else if (host.ready && host.environmentId === environmentId) return { fleet, space };
+}
+
+export function guidanceAccess(view) {
+  const current = scope(view);
+  if (current) return { host: current.home?.name ?? host.name, grant: current.grant,
+    sharing: !!current.grant || !current.home };
+}
+
+// The page can request a change, but cannot supply the scope, recipients or
+// labels used for confirmation. Resolve these again from the unlocked devices.
+export async function manageGuidance({ view, win }, method, params, call, valid) {
+  const current = scope(view);
+  if (!current || current.space.id !== params.spaceId) denied();
+  const { space, home, fleet, grant } = current;
+  const homeEnvironmentId = view.environmentId;
+  const spaceId = space.id;
+  function check() {
+    const next = scope(view);
+    if (!valid() || win.document.hidden || !next || next.fleet !== fleet || next.grant !== grant ||
+        next.home?.id !== home?.id || next.space.id !== spaceId || next.space.name !== space.name ||
+        view.environmentId !== homeEnvironmentId) denied();
+  }
+  function confirm(title, details) {
+    check();
+    const accepted = Services.prompt.confirm(win, title, details);
+    check();
+    return accepted;
+  }
+  check();
+  if (method === "allowGuidance" || method === "revokeGuidance") {
+    if (!home || grant !== params.grant || !!grant !== (method === "revokeGuidance")) denied();
+    const question = grant ? t("End editing on this browser? You can still talk to Tet.",
+      "Cofnąć edycję w tej przeglądarce? Nadal możesz rozmawiać z Tetem.") :
+      t("Allow this browser to read and change Tet’s instructions and skills in this Space until you revoke access?",
+        "Zezwolić tej przeglądarce na czytanie i zmianę instrukcji i skilli Teta w tej przestrzeni do czasu cofnięcia dostępu?");
+    if (!confirm(t("Tet · Editing", "Tet · Edycja"), [computer(home), label(space.name), "", question].join("\n"))) return false;
+    if (grant) await sync.revokeGuidance(fleet, { id: grant, host: home.id, device: fleet.recipient });
+    else await sync.allowFleet({ recipient: fleet.recipient, services: [{ host: home.id,
+      service: "guidance", guidance: { access: "edit", homeEnvironmentId, spaceId } }] });
+    return true;
+  }
+  if (home && !grant) denied();
+  const { sharing, entries, revision } = await call("getGuidance", { environmentId: homeEnvironmentId, spaceId, sharing: true });
+  check();
+  const source = fleet.hosts.find(h => h.id === sharing?.host && h.services.includes("tet"));
+  if (!source || (home && source.id !== home.id)) denied();
+  if (params.revision !== revision) throw Object.assign(new Error(t("Entries changed. Reopen this list.",
+    "Lista wpisów się zmieniła. Otwórz ją ponownie.")), { userSafe: true, status: 409 });
+  const target = row => {
+    const device = fleet.hosts.find(h => h.id === row.device && h.services.includes("tools"));
+    if (!device || !["codex", "claudeAgent"].includes(row.driver)) return;
+    const name = row.driver === "codex" ? "Codex" : "Claude Code";
+    return { ...row, label: [computer(device), name, label(row.instanceId)].join(" · ") };
+  };
+  const recipients = sharing.recipients.map(target).filter(Boolean);
+  const grants = sharing.grants.map(target).filter(Boolean);
+  if (method === "guidanceOptions") return { recipients, grants };
+  const removing = method === "unshareGuidance";
+  const row = removing ? grants.find(g => g.id === params.id) :
+    recipients.find(r => ["device", "environmentId", "driver", "instanceId"].every(key => params.target?.[key] === r[key]));
+  if (!row || (!removing && grants.some(g => g.device === row.device && g.environmentId === row.environmentId &&
+      g.driver === row.driver && g.instanceId === row.instanceId))) denied();
+  const entryIds = removing ? row.entryIds : params.entryIds;
+  if (!Array.isArray(entryIds) || !entryIds.length || entryIds.length > 80 || new Set(entryIds).size !== entryIds.length) denied();
+  const names = entryIds.map(id => {
+    const entry = entries.find(e => e.id === id);
+    if (!entry && !removing) denied();
+    return entry ? (entry.kind === "skill" ? "Skill · " : t("Instruction · ", "Instrukcja · ")) + label(entry.name) :
+      t("Removed entry", "Usunięty wpis");
+  });
+  const message = removing ? t("Stop sharing for future tasks? Content already delivered may remain with the provider.",
+    "Zakończyć udostępnianie dla kolejnych zadań? Dostawca może zachować wcześniej przekazaną treść.") :
+    t("Share the current and future versions of these entries when Tet sends this agent a task from this Space?",
+      "Udostępnić obecne i przyszłe wersje tych wpisów, gdy Tet przekaże temu agentowi zadanie z tej przestrzeni?");
+  if (!confirm(t("Shared instructions and skills", "Wspólne instrukcje i skille"),
+    [message, "", computer(source) + " · " + label(space.name), "→ " + row.label, "", ...names].join("\n"))) return false;
+  if (removing) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
+  else await sync.shareGuidance({ fleet, host: source.id, recipient: row.device, guidance: {
+    access: "use", homeEnvironmentId, spaceId, environmentId: row.environmentId,
+    driver: row.driver, instanceId: row.instanceId, entryIds } });
+  return true;
+}

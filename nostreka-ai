@@ -43,13 +43,13 @@ Usage: nostreka-ai install
        nostreka-ai update TAG
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
-       nostreka-ai web [--host-only] [--port PORT] [--connect DIR]
+       nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
        nostreka-ai connect manage --origin ORIGIN
        nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG]
        nostreka-ai connect unpair [--seszat | --tet CONFIG]
        nostreka-ai connect listen --seszat
-       nostreka-ai connect DIR enroll|list|start|approve|revoke|remove|reconcile
+       nostreka-ai connect DIR reconcile
 
 Use the same NOSTREKA_HOME for all commands. See HOST.md for setup.
 HELP

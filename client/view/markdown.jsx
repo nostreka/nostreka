@@ -3,22 +3,44 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import highlight from "rehype-highlight";
-import { ArrowUpRight, FileText, WrapText } from "lucide-react";
-import { formatFilePathPosition, splitFilePathPosition } from "../t3/fileLinks";
+import { ArrowUpRight, FileText, WrapText, X } from "lucide-react";
+import { splitFilePathPosition } from "../t3/fileLinks";
 import { githubHeadingSlug, splitMarkdownBlocks } from "../t3/markdownStreamBlocks";
-import { button, dialog, el, request, run, t } from "./ui.js";
+import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
 
 const Links = createContext(null);
 
-function pathDialog(host, position) {
-  const full = formatFilePathPosition(position) + (position.endLine ? "-" + position.endLine : "");
-  const copy = button(t("Copy path", "Kopiuj ścieżkę"), async () => {
-    await navigator.clipboard.writeText(position.path);
-    box.close();
-  }, "primary");
-  const box = dialog(t("File on ", "Plik na ") + host, el("code", "path", full),
-    el("small", "", t("This connection doesn’t include file access.", "To połączenie nie daje dostępu do plików.")), el("div", "row end", copy));
+function MissingFile({ position, links, close }) {
+  const { path } = position;
+  const current = !path.startsWith("attachment:") && links.canRead(links.source);
+  const row = useRef(null);
+  useEffect(() => {
+    row.current.querySelector("button")?.focus({ preventScroll: true });
+    row.current.scrollIntoView({ block: "nearest" });
+  }, [path]);
+  return <div ref={row} className="missing-file row wrap" onKeyDown={e => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  }}>
+    <span className="grow" role="status">
+      <strong className="truncate" title={path}>{path.split(/[\\/]/).at(-1)}</strong>
+      <small>{links.offline ? t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.") :
+        t("No copy in this reply.", "Brak kopii w odpowiedzi.")}</small>
+    </span>
+    {(current || links.askFile) && <div className="row file-actions">
+      {links.askFile && <button className="accent" type="button" onClick={() => {
+        if (links.askFile(path)) close(false);
+      }}>{t("Ask for file", "Poproś o plik")}</button>}
+      {current && <button className="secondary" type="button" title={path} onClick={() => {
+        close();
+        links.openCurrent(position);
+      }}><span className="truncate">{t("Open on ", "Otwórz · ") + links.host}</span></button>}
+    </div>}
+    <div className="row file-tools">
+      <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
+      <Tool icon={X} label={t("Dismiss", "Zamknij")} action={() => close()} />
+    </div>
+  </div>;
 }
 
 function target(href, links) {
@@ -30,29 +52,59 @@ function target(href, links) {
   const thread = /^t3-thread:\/\/(?:v1\/|v2\/([^/?#]+)\/)([^/?#]+)(?:#([^/?#]+))?$/.exec(href);
   if (thread && (thread[1] || !thread[3])) return { action: () => openReference({ source: "seszat",
     environmentId: thread[1] || links.environmentId, threadId: thread[2], messageId: thread[3] }) };
-  if (href.startsWith("#")) return { action: event => {
-    const heading = [...event.target.closest("article").querySelectorAll("[data-slug]")]
-      .find(node => node.dataset.slug === decodeURIComponent(href.slice(1)));
-    heading?.scrollIntoView({ block: "start" });
-  } };
-  if (/^(?:\/(?!\/)|\.{1,2}\/|~\/|file:\/\/\/|attachment:|[^\s/:?#]+(?:\/|\.))/.test(href)) {
-    const [path, hash] = href.replace(/^file:\/\//, "").split("#");
-    let decoded;
-    try { decoded = decodeURIComponent(path); } catch { return; }
-    const position = splitFilePathPosition(decoded, "#" + hash);
-    return { file: true, action: () => {
-      const file = links.findFile(position.path);
-      if (file) return links.openFile(file);
-      pathDialog(links.host, position);
+  if (href.startsWith("#")) {
+    let slug;
+    try { slug = decodeURIComponent(href.slice(1)); } catch { return; }
+    return { action: event => {
+      const heading = [...event.currentTarget.closest("article").querySelectorAll("[data-slug]")]
+        .find(node => node.dataset.slug === slug);
+      heading?.scrollIntoView({ block: "start" });
     } };
   }
+  const [path, hash] = href.replace(/^file:\/\/(?=\/)/, "").split("#");
+  if (path.includes("?")) return;
+  let decoded;
+  try { decoded = decodeURIComponent(path); } catch { return; }
+  if (!decoded || /[\p{Cc}\p{Bidi_Control}]/u.test(decoded)) return;
+  const position = splitFilePathPosition(decoded, "#" + hash);
+  // A relative filename can be just LICENSE. Check for schemes after removing :line.
+  if (!position.path || /^\.{1,2}$|^\/\//.test(position.path) ||
+      (!position.path.startsWith("attachment:") && /^[^/]*:/.test(position.path))) return;
+  if (hash && !position.line) {
+    try { position.anchor = decodeURIComponent(hash); } catch { return; }
+  }
+  return { position, action: event => {
+    if (links.source?.currentPath && !decoded.startsWith("attachment:") && links.canRead(links.source)) {
+      const base = links.source.currentPath;
+      const path = /^(?:\/|~\/)/.test(decoded) ? position.path : base.slice(0, base.lastIndexOf("/") + 1) + position.path;
+      return links.openCurrent({ ...position, path, fromDisk: true });
+    }
+    const file = links.findFile(links.source, position.path);
+    if (file && !file.missing && !links.offline) {
+      const named = !decoded.startsWith("attachment:") && position.path !== file.id;
+      return links.openFile(file, false, named ? position : undefined);
+    }
+    links.missing({ position, origin: event.currentTarget });
+  } };
+}
+
+// Attachments have names, not paths. Use a unique, named link in this reply
+// so its result row and the inline link can both offer the same host version.
+export function attachmentPosition(button, file, links) {
+  const paths = new Set();
+  for (const link of button.closest(".body").querySelectorAll("[data-file-path]")) {
+    const path = link.dataset.filePath;
+    if (path && !path.startsWith("attachment:") && path !== file.id && links.findFile(file.ref, path)?.id === file.id)
+      paths.add(path);
+  }
+  if (paths.size === 1) return { path: [...paths][0] };
 }
 
 function Link({ children, href }) {
   const link = target(href, useContext(Links));
   if (!link) return children;
-  const Icon = link.file ? FileText : ArrowUpRight;
-  return <button type="button" className="md-link" title={href} onClick={event => {
+  const Icon = link.position ? FileText : ArrowUpRight;
+  return <button type="button" className="md-link" title={href} data-file-path={link.position?.path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));
   }}>{children}<Icon aria-hidden="true" /></button>;
@@ -98,8 +150,10 @@ function hasCode(source) {
   return source.length <= 64 * 1024 && (source.includes("```") || source.includes("~~~"));
 }
 
-export const Markdown = memo(function Markdown({ text, streaming, links }) {
+export const Markdown = memo(function Markdown({ text, streaming, links, source }) {
   const root = useRef(null);
+  const [unavailable, missing] = useState(null);
+  const context = useMemo(() => links && { ...links, source, missing }, [links, source]);
   const [visible, setVisible] = useState(false);
   const blocks = useMemo(() => {
     if (streaming) return splitMarkdownBlocks(text) ?? [text];
@@ -118,8 +172,12 @@ export const Markdown = memo(function Markdown({ text, streaming, links }) {
     observer.observe(root.current);
     return () => observer.disconnect();
   }, [fenced, visible]);
-  return <Links.Provider value={links}>
+  return <Links.Provider value={context}>
     <div ref={root} className="markdown">{blocks.map((source, i) =>
       <Block key={i} source={source} colorize={visible && hasCode(source) && (!streaming || i < blocks.length - 1)} />)}</div>
+    {links && unavailable && <MissingFile position={unavailable.position} links={context} close={(restore = true) => {
+      missing(null);
+      if (restore) unavailable.origin.focus();
+    }} />}
   </Links.Provider>;
 });

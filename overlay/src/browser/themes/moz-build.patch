@@ -1,0 +1,24 @@
+diff --git a/browser/themes/moz.build b/browser/themes/moz.build
+--- a/browser/themes/moz.build
++++ b/browser/themes/moz.build
+@@ -45,2 +45,20 @@
+ with Files("windows/**"):
+     SCHEDULES.exclusive = ["windows"]
++
++LICENSES += ["ionicons", "junicode", "lucide-icons"]
++
++LICENSES["ionicons"].title = "Ionicons"
++LICENSES["ionicons"].text = "shared/zen-icons/common/selectable/LICENSE.txt"
++LICENSES["ionicons"].spdx = "MIT"
++LICENSES["ionicons"].paths = ["browser/themes/shared/zen-icons/common/selectable"]
++
++LICENSES["junicode"].title = "Junicode VF"
++LICENSES["junicode"].text = "/zen/fonts/OFL.txt"
++LICENSES["junicode"].notice = "Copyright (c) 1998-2024 by Peter S. Baker"
++LICENSES["junicode"].spdx = "OFL-1.1"
++LICENSES["junicode"].paths = ["zen/fonts"]
++
++LICENSES["lucide-icons"].title = "Lucide and Feather Icons"
++LICENSES["lucide-icons"].text = "shared/zen-icons/lucide/LICENSE.txt"
++LICENSES["lucide-icons"].spdx = "ISC AND MIT"
++LICENSES["lucide-icons"].paths = ["browser/themes/shared/zen-icons/lucide"]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError } from "./composer.jsx";
 import { Tool } from "./controls.jsx";
@@ -167,8 +167,8 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
         <div className="question-head row">
           <span className="grow truncate" title={heading}>{heading}</span>
           {questions.length > 1 && <span>{index + 1} / {questions.length}</span>}
-          <button onClick={hide}>{t("Hide", "Ukryj")} <ChevronDown /></button>
-          {!approval && item.dismissible && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
+          {state.mode !== "quick" && <button onClick={hide}>{t("Hide", "Ukryj")} <ChevronDown /></button>}
+          {state.mode !== "quick" && !approval && item.dismissible && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>
         {confirm ? <div className="discard-question" role="alert">
@@ -231,6 +231,29 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
       {error && <p role="alert" className="warning">{error}</p>}
     </section>
   </>;
+}
+
+export function QuickAnswer({ state }) {
+  const [answers] = useState(() => new Map());
+  const item = state.requests[0];
+  const hide = () => request("dismiss").catch(report);
+  return <section className="quick-answer" onKeyDown={e => {
+    if (!e.defaultPrevented && !e.nativeEvent.isComposing && e.key === "Escape") hide();
+  }}>
+    <div className="row">
+      <button className="grow" onClick={() => request("openThread").catch(report)}
+        title={t("Open thread", "Otwórz wątek")}>
+        <span className="truncate">{state.title} · {state.host}</span><ArrowUpRight />
+      </button>
+      <Tool icon={X} label={t("Close", "Zamknij")} action={hide} />
+    </div>
+    {state.previous && <details>
+      <summary>{t("Previous message", "Wcześniejsza wiadomość")}</summary>
+      <p dir="auto">{state.previous}</p>
+    </details>}
+    {item ? <Pending key={item.id} item={item} state={state} answers={answers} expanded hide={hide} /> :
+      <p role="status">{t("Opening question…", "Otwieram pytanie…")}</p>}
+  </section>;
 }
 
 export function Requests({ state, composer, child = false, preview = false, leavePreview }) {

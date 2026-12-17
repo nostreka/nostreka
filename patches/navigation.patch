@@ -1,0 +1,23 @@
+diff --git a/prefs/zen/view.yaml b/prefs/zen/view.yaml
+--- a/prefs/zen/view.yaml
++++ b/prefs/zen/view.yaml
+@@ -6,7 +6,7 @@
+   value: 500
+ 
+ - name: zen.view.mac.show-three-dot-menu
+-  value: false
++  value: true
+   condition: "defined(XP_MACOSX)"
+ 
+ - name: zen.widget.mac.mono-window-controls
+diff --git a/src/zen/common/modules/ZenVerticalTabsManager.mjs b/src/zen/common/modules/ZenVerticalTabsManager.mjs
+--- a/src/zen/common/modules/ZenVerticalTabsManager.mjs
++++ b/src/zen/common/modules/ZenVerticalTabsManager.mjs
+@@ -518,7 +518,6 @@
+           document.getElementById("unified-extensions-button")
+         );
+         const panelUIButton = document.getElementById("PanelUI-button");
+-        buttonsTarget.prepend(panelUIButton);
+         panelUIButton.setAttribute("overflows", "false");
+         buttonsTarget.parentElement.append(
+           document.getElementById("nav-bar-overflow-button")

@@ -1,0 +1,46 @@
+diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
+index 66cc2cf..5e9d945 100644
+--- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
++++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
+@@ -1010,5 +1010,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+        aTab.closing ||
+        // Tabs that are sharing the screen, microphone or camera cannot be hidden.
+-@@ -7868,7 +8148,7 @@ export class Tabbrowser {
++@@ -7868,7 +8148,8 @@ export class Tabbrowser {
+     *   The context for the operation for telemetry purposes.
+     */
+@@ -1016,4 +1016,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+ -    let tabs = this.visibleTabs;
+ +    let tabs = this.visibleTabs.filter(tab => !tab.hasAttribute("zen-glance-tab"));
+++    this.documentGlobal.Nostreka?.sortSidebarRows(tabs);
+  
+      // count backwards for aIndex < 0
+diff --git a/src/zen/spaces/ZenSpace.mjs b/src/zen/spaces/ZenSpace.mjs
+index b56ccee..f986e69 100644
+--- a/src/zen/spaces/ZenSpace.mjs
++++ b/src/zen/spaces/ZenSpace.mjs
+@@ -208,4 +208,7 @@ export class nsZenWorkspace extends MozXULElement {
+         }
+       }
++      if (this.tabsContainer.hasAttribute("nostreka-tabs-label")) {
++        window.Nostreka.sortSidebarRows(children);
++      }
+       return Array.prototype.filter.call(
+         children,
+diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
+index d3b57bd..f823ac5 100644
+--- a/src/zen/spaces/ZenSpaceManager.mjs
++++ b/src/zen/spaces/ZenSpaceManager.mjs
+@@ -299,7 +299,11 @@ class nsZenWorkspaces {
+ 
+   get tabboxChildrenWithoutEmpty() {
+-    return this.tabboxChildren.filter(
++    const rows = this.tabboxChildren.filter(
+       child => !child.hasAttribute("zen-empty-tab")
+     );
++    if (this.activeWorkspaceStrip?.hasAttribute("nostreka-tabs-label")) {
++      window.Nostreka.sortSidebarRows(rows);
++    }
++    return rows;
+   }
+ 

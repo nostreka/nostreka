@@ -3,9 +3,10 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { connections } from "../client/hosts.mjs";
+import { readHostLoad } from "../client/inspection.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
-import { busy, fail } from "../shared/seszat.mjs";
+import { busy, fail, granted } from "../shared/seszat.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -67,8 +68,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
   const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload });
   try {
-    for (const { environmentId, name, url, auth, person, local } of hosts) {
-      pool.register({ environmentId, name, url, auth, person, personal: !person, local });
+    for (const { environmentId, name, url, auth, person, local, readThreadResource } of hosts) {
+      pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource });
     }
     if (tet) app.setHome(contactOnly ? { ...tet, contactOnly: true } : tet);
   } catch {
@@ -224,6 +225,17 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       signal.addEventListener("abort", finish, { once: true });
     });
   }
+  // Only the encrypted, single-host channel calls this. Keep it out of request()
+  // so the HTTP listener and conversation actions cannot select a host.
+  async function hostLoad(client, signal) {
+    if (tet || hosts.length !== 1 || !authorized(client)) fail(403, "Host access unavailable.");
+    const host = pool.hosts.get(primary);
+    if (!host?.ready || !granted(host)) return null;
+    const access = AbortSignal.any([signal, host.controller.signal]);
+    const sample = await readHostLoad(host.client, access);
+    if (!authorized(client) || !granted(host)) fail(403, "Host access ended.");
+    return sample;
+  }
   async function request(client, action, data, signal, transfer) {
     const { id, after, seen, method, params = {} } = data;
     const v = views.get(id);
@@ -316,6 +328,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
+      case "readThreadResource":
+        if (!host?.readThreadResource) fail(403, "File access unavailable.");
+        return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
@@ -342,7 +357,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const id of [...pool.hosts.keys()]) pool.detach(id);
   }
   return {
-    open, request, resolve: app.resolve,
+    open, request, hostLoad, resolve: app.resolve,
     firstShell: firstShell.promise, navigation,
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {

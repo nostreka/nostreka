@@ -137,12 +137,11 @@ export async function run(control, action) {
 
 export function dialog(title, ...children) {
   removeDialog();
-  const box = el("dialog");
   const header = el("header", "row", el("h2", "grow", title), tool("Close", "close", () => box.close()));
   const error = el("p", "warning");
   error.role = "alert";
+  const box = el("dialog", "", header, ...children, error);
   box.setAttribute("aria-label", title);
-  box.append(header, ...children, error);
   box.addEventListener("close", () => box.remove());
   document.body.append(box);
   box.showModal();

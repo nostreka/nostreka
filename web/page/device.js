@@ -24,8 +24,8 @@ export async function device(gate, signal) {
       ready.resolve();
     }, "primary");
     gate(t("Connect this tab", "Połącz tę kartę"),
-      t("For adults only. This tab will create a temporary key and send its public identifier to Connect. You’ll sign in with Clerk in a separate tab.",
-        "Tylko dla pełnoletnich. Ta karta utworzy tymczasowy klucz i wyśle do Connect jego publiczny identyfikator. Zalogujesz się przez Clerk w osobnej karcie."), start);
+      t("This tab will create a temporary key and send its public identifier to Connect. You’ll sign in with Clerk in a separate tab.",
+        "Ta karta utworzy tymczasowy klucz i wyśle do Connect jego publiczny identyfikator. Zalogujesz się przez Clerk w osobnej karcie."), start);
     await ready.promise;
     signal.throwIfAborted();
   }

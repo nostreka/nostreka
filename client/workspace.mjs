@@ -47,8 +47,9 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, pickedFile = picked, localOwner = () => false }) {
+export function workspace({ hosts, emit, native, pickedFile = picked, localOwner = () => false, followThread = follow }) {
   const views = new Map();
+  const warmed = new Map();
   const editors = new Map();
   const placement = new Map();
   let home;
@@ -382,6 +383,52 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       if (v.ref) v.environmentId = v.ref.environmentId;
     }
   }
+  function dropWarm(key) {
+    const entry = warmed.get(key);
+    if (!entry) return;
+    warmed.delete(key);
+    clearTimeout(entry.timer);
+    entry.stream.stop();
+  }
+  function dropWarmForHost(environmentId, removed) {
+    for (const [key, entry] of warmed) {
+      if (entry.host.environmentId === environmentId &&
+          (!removed || removed.includes(entry.threadId))) dropWarm(key);
+    }
+  }
+  function warm({ environmentId, threadId, focusId } = {}) {
+    if (!environmentId || !threadId) return false;
+    const host = hosts.get(environmentId);
+    if (!host?.ready || !granted(host)) return false;
+    const key = threadKey({ environmentId, threadId });
+    const existing = warmed.get(key);
+    if (existing && existing.host === host && existing.generation === host.generation) {
+      clearTimeout(existing.timer);
+      existing.timer = setTimeout(() => dropWarm(key), 10_000).unref();
+      if (focusId) existing.stream.focus(focusId);
+      return true;
+    }
+    dropWarm(key);
+    while (warmed.size >= 4) dropWarm(warmed.keys().next().value);
+    const entry = {
+      host, generation: host.generation, threadId, live: empty(),
+      files: null, removed: false, listener: null,
+      timer: setTimeout(() => dropWarm(key), 10_000).unref(),
+    };
+    entry.stream = followThread(host, threadId, focusId, data => {
+      if (entry.listener) return entry.listener(data);
+      if (data.removed) {
+        entry.removed = true;
+        dropWarm(key);
+        return;
+      }
+      const { files, ...rest } = data;
+      if (files) entry.files = files;
+      Object.assign(entry.live, rest);
+    });
+    warmed.set(key, entry);
+    return true;
+  }
   function subscribe(v) {
     const host = hosts.get(v.environmentId);
     if (!active(v) || v.mode === "spaces") return;
@@ -408,7 +455,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     v.stream?.stop();
     const id = v.ref.threadId;
     const focus = v.originRef?.messageId ? undefined : v.focusId;
-    v.stream = follow(host, id, focus, data => {
+    const handle = data => {
       if (!active(v) || v.ref?.threadId !== id) return;
       if (data.removed) return close(v.id, true);
       const { files, ...rest } = data;
@@ -423,7 +470,25 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       }
       Object.assign(v.live, rest);
       push(v);
-    });
+    };
+    const key = threadKey(v.ref);
+    const pre = warmed.get(key);
+    if (pre && pre.host === host && pre.generation === host.generation && !pre.removed) {
+      warmed.delete(key);
+      clearTimeout(pre.timer);
+      v.stream = pre.stream;
+      pre.listener = handle;
+      if (pre.files) {
+        const refs = (pre.live.messages ?? []).flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
+        const documents = { environmentId: v.environmentId, threadId: id, files: pre.files, refs };
+        v.documents = JSON.stringify(documents);
+        emit("documents", documents);
+      }
+      Object.assign(v.live, pre.live);
+      if (focus && !v.live.messages.some(message => message.id === focus)) v.stream.focus(focus);
+      return;
+    }
+    v.stream = followThread(host, id, focus, handle);
   }
 
   async function refresh() {
@@ -524,6 +589,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
 
   function changed(host, updates, removed = []) {
     const gone = !hosts.has(host.environmentId) || host.denied;
+    if (gone || !host.ready) dropWarmForHost(host.environmentId);
+    else if (removed.length) dropWarmForHost(host.environmentId, removed);
     if (gone || removed.length) {
       access.abort();
       access = new AbortController();
@@ -580,7 +647,10 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     }
     views.set(id, v);
     if (v.mode === "thread") loadLimits(hosts.get(environmentId));
-    if (home && !catalog) await refresh().catch(() => {});
+    if (home && !catalog) {
+      if (v.mode === "thread" && !originRef) scheduleRefresh();
+      else await refresh().catch(() => {});
+    }
     ensure(v);
     if (catalog?.contactOnly && v.mode === "spaces") fail(403, "Contact only.");
     if (catalog) {
@@ -1259,9 +1329,10 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   }
   function dispose() {
     clearTimeout(metadataTimer);
+    for (const key of [...warmed.keys()]) dropWarm(key);
     for (const id of views.keys()) close(id);
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, suspendHome, setGuidance, changed, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
+  return { setHome, suspendHome, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
 }

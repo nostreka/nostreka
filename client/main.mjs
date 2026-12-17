@@ -190,6 +190,7 @@ async function command(method, args) {
     case "dispatch": return pool.dispatch(args);
     case "searchConversations": return app.searchConversations(args);
     case "resolve": return app.resolveConversation(args);
+    case "warm": return app.warm(args);
     case "open": return app.open(args);
     case "close": return app.close(args.id);
     case "call": return app.call(args.id, args.method, args.params);

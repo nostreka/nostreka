@@ -2,11 +2,17 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { attachSeszat, revoke, runtimeOrigin } from "../shared/host-grant.mjs";
+import { attachSeszat, revoke, revokeSession, runtimeOrigin } from "../shared/host-grant.mjs";
+
+const renewMargin = 60_000;
 
 // Keep the credential in this process only. The random labels let the next
 // operator retire its own sessions after a crash without touching other users.
-export function existingSessions(db, saved) {
+export function existingSessions(db, saved, {
+  attach = attachSeszat,
+  revokeTag = revoke,
+  revokeById = revokeSession,
+} = {}) {
   db.exec("CREATE TABLE IF NOT EXISTS sessions (tag TEXT PRIMARY KEY, route TEXT UNIQUE)");
   const sessions = new Map(), retiring = new Map();
   const runtime = () => JSON.parse(readFileSync(join(saved.home, "userdata/server-runtime.json"), "utf8"));
@@ -26,8 +32,10 @@ export function existingSessions(db, saved) {
     const row = db.prepare("SELECT tag FROM sessions WHERE route=?").get(id);
     if (!row) return;
     const task = (async () => {
-      await current?.host.catch(() => {});
-      await revoke({ home: saved.home, tag: row.tag });
+      const settled = await current?.host.catch(() => null);
+      const sessionId = current?.sessionId ?? settled?.sessionId;
+      if (sessionId) await revokeById({ home: saved.home, sessionId });
+      else await revokeTag({ home: saved.home, tag: row.tag });
       db.prepare("DELETE FROM sessions WHERE tag=?").run(row.tag);
     })().finally(() => retiring.delete(id));
     retiring.set(id, task);
@@ -57,25 +65,27 @@ export function existingSessions(db, saved) {
       }
     },
     async acquire(route, currentGrant) {
-      if (sessions.get(route.id)?.expires <= Date.now() || (!sessions.has(route.id) &&
+      if (sessions.get(route.id)?.expires <= Date.now() + renewMargin || (!sessions.has(route.id) &&
           db.prepare("SELECT 1 FROM sessions WHERE route=?").get(route.id))) await release(route.id);
       if (!currentGrant() || !allowed(route)) throw new Error("Grant unavailable.");
       let current = sessions.get(route.id);
       if (!current) {
         const tag = randomBytes(16).toString("hex");
         db.prepare("INSERT INTO sessions VALUES (?,?)").run(tag, route.id);
-        current = { host: attachSeszat(saved, tag), tag };
+        current = { host: attach(saved, tag), tag };
         sessions.set(route.id, current);
       }
       const host = await current.host.catch(error => {
         if (sessions.get(route.id) === current) sessions.delete(route.id);
         throw error;
       });
+      current.sessionId = host.sessionId;
       current.expires = Date.parse(host.person?.expiresAt ?? host.expiresAt);
       if (!currentGrant() || !allowed(route) || current !== sessions.get(route.id) || !(current.expires > Date.now())) {
         throw new Error("Session ended.");
       }
-      return host;
+      const { sessionId: _, ...grant } = host;
+      return grant;
     },
   };
 }

@@ -5,6 +5,7 @@
 // signed attachment URLs, the RPC socket and Tet's /call are relayed.
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { constants, gunzipSync, gzipSync } from "node:zlib";
 import { ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
@@ -15,7 +16,12 @@ const limit = 190_000;
 // File bytes cross in pieces, so RPC frames and pings are never queued behind a whole file.
 const piece = 192 * 1024;
 const binaryPiece = 48 * 1024;
+const gzipThreshold = 2048;
 const headers = ["accept", ORCHESTRATION_PROTOCOL_HEADER];
+
+function decompressText(encoded) {
+  return gunzipSync(Buffer.from(encoded, "base64"), { maxOutputLength: maxFile }).toString("utf8");
+}
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
 // [method, path, access]: the grant's bearer, or the claim kind a signed URL must carry.
 const routes = [
@@ -207,6 +213,12 @@ export function serveRemote(channel, { host, tet, client, current }) {
   }
 
   const binary = channel.binary === true;
+  let gzip = false;
+  function compressText(text) {
+    if (!gzip || text.length < gzipThreshold) return null;
+    const packed = gzipSync(text, { level: constants.Z_BEST_SPEED }).toString("base64");
+    return packed.length < text.length ? packed : null;
+  }
   function receive(id, files, signal) {
     if (uploads.size >= 4) throw new Error();
     const transfer = receiveFiles(files, signal);
@@ -268,7 +280,8 @@ export function serveRemote(channel, { host, tet, client, current }) {
       if (tickets.size > 8) tickets.delete(tickets.keys().next().value);
       text = JSON.stringify({ ...issued, ticket: handle });
     }
-    reply({ ...head, body: text });
+    const packed = url.pathname.startsWith("/api/orchestration/") ? compressText(text) : null;
+    reply(packed ? { ...head, bodyGzip: packed } : { ...head, body: text });
   }
 
   function open(id, reply, search, browser) {
@@ -288,7 +301,11 @@ export function serveRemote(channel, { host, tet, client, current }) {
       else if (message.send === undefined) ws.close();
     });
     ws.onopen = () => reply({ open: true, browserOpening: channel.browser?.id });
-    ws.onmessage = ({ data }) => typeof data === "string" ? reply({ message: data }) : ws.close();
+    ws.onmessage = ({ data }) => {
+      if (typeof data !== "string") return ws.close();
+      const packed = compressText(data);
+      reply(packed ? { messageGzip: packed } : { message: data });
+    };
     ws.onclose = ({ code, reason }) => {
       active.delete(id);
       reply({ close: { code, reason } });
@@ -340,7 +357,10 @@ export function serveRemote(channel, { host, tet, client, current }) {
         if (channel.active && current()) reply({ sample });
         else reply({ error: true });
       });
-    } else if (message.hello) reply(hello);
+    } else if (message.hello) {
+      if (message.gzip === true) gzip = true;
+      reply(hello);
+    }
     else if (host && message.fetch) void request(id, reply, signal => relay(id, reply, message.fetch, signal));
     else if (host && typeof message.open === "string") open(id, reply, message.open, message.browser);
     else if (tet && message.call) {
@@ -462,7 +482,7 @@ export async function remote(channel) {
     });
   }
 
-  const { host, tet } = await exchange({ hello: true });
+  const { host, tet } = await exchange({ hello: true, gzip: true });
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
     function request(call, signal) {
@@ -487,7 +507,11 @@ export async function remote(channel) {
       method: request.method, path: url.pathname + url.search, headers: pick(Object.fromEntries(request.headers)),
     } }, request.signal, body);
     const bodyless = [101, 204, 205, 304].includes(reply.status);
-    return new Response(bodyless ? null : reply.body, { status: reply.status, headers: reply.headers });
+    let content = bodyless ? null : reply.body;
+    if (!bodyless && typeof reply.bodyGzip === "string") {
+      try { content = decompressText(reply.bodyGzip); } catch { throw new TypeError("fetch failed"); }
+    }
+    return new Response(content, { status: reply.status, headers: reply.headers });
   }
 
   // The SDK's socket service: a WebSocket-like object whose frames cross the channel.
@@ -524,8 +548,14 @@ export async function remote(channel) {
         opening = message.browserOpening;
         socket.readyState = 1;
         socket.dispatchEvent(new Event("open"));
-      } else if (typeof message.message === "string" && socket.readyState === 1) {
-        socket.dispatchEvent(new MessageEvent("message", { data: message.message }));
+      } else if ((typeof message.message === "string" || typeof message.messageGzip === "string") && socket.readyState === 1) {
+        let data;
+        try {
+          data = typeof message.messageGzip === "string" ? decompressText(message.messageGzip) : message.message;
+        } catch {
+          return end(1006, "");
+        }
+        socket.dispatchEvent(new MessageEvent("message", { data }));
       } else if (message.close) end(message.close.code, message.close.reason);
     });
     send({ id, open: url.search, browser }).catch(() => handlers.get(id)?.(null));

@@ -33,6 +33,9 @@
 .subtitle .offline { background: var(--warning); }
 .conversation .subtitle button { color: inherit; font: inherit; padding: 0 3px; gap: 4px; min-height: 0; }
 .subtitle svg { width: 13px; height: 13px; }
+.subtitle .draft-host { position: relative; gap: 3px; min-width: 0; color: var(--blue); cursor: pointer; }
+.draft-host select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; min-height: 0; opacity: 0; cursor: pointer; }
+.draft-host:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
 .views { display: flex; padding: 3px; border-radius: 11px; background: var(--fog); gap: 1px; }
 .views button, .conversation .return { color: var(--muted); min-height: 29px; font-size: 12px; padding: 5px 10px; white-space: nowrap; border-radius: 8px; }
 .views button:hover:enabled { color: var(--ink); }
@@ -60,10 +63,14 @@
   .conversation:not(.detailed) article:is(.assistant, .user) + .assistant { margin-top: 8px; }
   .conversation:not(.detailed) article:is(.assistant, .user) .meta:not(.marked) {
     position: absolute; z-index: 1; bottom: -22px; border-radius: 8px; background: var(--raised); box-shadow: var(--shadow);
+    width: max-content; max-width: calc(100cqw - 2 * var(--pad));
   }
   .conversation:not(.detailed) article.user .meta { right: 0; }
-  @container chat (min-width: 760px) {
-    .conversation:not(.detailed) article.user .meta:not(.marked) { bottom: 50%; right: 100%; transform: translateY(50%); flex-wrap: nowrap; }
+  @container chat (min-width: 830px) {
+    .conversation:not(.detailed) article.user .meta:not(.marked) {
+      bottom: 50%; right: 100%; transform: translateY(50%);
+      max-width: calc(50cqw + var(--column) / 2 - 100% - 12px);
+    }
   }
   .conversation:not(.detailed) article:not(:hover):not(:focus-within) .meta:not(.marked) { opacity: 0; pointer-events: none; }
 }
@@ -82,6 +89,7 @@
 .conversation .meta { gap: 2px; color: var(--muted); min-height: 24px; margin-top: 4px; flex-wrap: wrap; }
 .conversation .meta small, .conversation time { color: var(--muted); font-size: 12px; font-weight: 430; font-variant-numeric: tabular-nums; }
 .meta small { margin-inline: 5px; }
+.meta time { white-space: nowrap; }
 .meta .tool, .code-block .tool { width: 26px; min-height: 25px; padding: 0; border-radius: 7px; }
 .meta .tool svg, .code-block .tool svg { width: 14px; height: 14px; }
 .user .meta { justify-content: end; }

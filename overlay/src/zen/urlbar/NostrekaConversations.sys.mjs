@@ -101,67 +101,6 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-// A plain click on a waiting thread opens the answer over the current page.
-// Keep modified clicks, the tab's own controls and native drag handling intact.
-export function installQuickAnswers(win, open) {
-  const strip = win.gBrowser.tabContainer;
-  const area = win.document.getElementById("zen-tabbox-wrapper");
-  if (!area) return;
-  function waiting(e) {
-    if (!e.isTrusted || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-        e.target.closest("button, toolbarbutton, .tab-close-button, .tab-audio-button, zen-workspace[locked]")) return;
-    return e.target.closest('.tabbrowser-tab[nostreka-thread][nostreka-status="waiting"]:not([selected],[pinned])');
-  }
-  // Gecko selects on mousedown. Wait for click so a drag never opens a panel.
-  strip.addEventListener("mousedown", e => {
-    if (waiting(e)) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }
-  }, true);
-  strip.addEventListener("click", e => {
-    const tab = waiting(e);
-    if (!tab) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const doc = win.document;
-    const panel = doc.createXULElement("browser");
-    panel.id = "nostreka-answer";
-    panel.setAttribute("aria-label", tab.label);
-    panel.setAttribute("type", "content");
-    for (const attr of ["remote", "maychangeremoteness", "nodefaultsrc", "disableglobalhistory", "disablefullscreen"])
-      panel.setAttribute(attr, "true");
-    area.append(panel);
-    const life = new win.AbortController();
-    const { signal } = life;
-    const workspace = tab.closest("zen-workspace");
-    function dismiss() {
-      if (signal.aborted) return;
-      life.abort();
-      if (doc.activeElement === panel) win.gBrowser.selectedBrowser.focus();
-      panel.remove();
-    }
-    const check = () => {
-      if (!tab.isConnected || tab.closing || tab.hidden || workspace?.locked ||
-          tab.getAttribute("nostreka-status") !== "waiting")
-        dismiss();
-    };
-    const observer = new win.MutationObserver(check);
-    observer.observe(tab, { attributeFilter: ["nostreka-status", "hidden", "closing"] });
-    if (workspace) observer.observe(workspace, { attributeFilter: ["locked"] });
-    signal.addEventListener("abort", () => observer.disconnect());
-    win.addEventListener("mousedown", event => {
-      if (event.target !== panel) dismiss();
-    }, { capture: true, signal });
-    win.addEventListener("TabClose", event => { if (event.target === tab) dismiss(); }, { signal });
-    for (const name of ["TabSelect", "unload", "fullscreen", "beforecustomization"])
-      win.addEventListener(name, dismiss, { signal });
-    panel.docShellIsActive = true;
-    panel.focus();
-    open(tab, panel, dismiss, signal);
-  }, true);
-}
-
 export function installConversations(win, { locale, browserParent, space, shortcutSpace, spaces, entries, search, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;

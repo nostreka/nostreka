@@ -269,30 +269,31 @@ function activity(item, checkpoints) {
   if (label) return { label, status };
 }
 
-// Like MessagesTimeline in T3 Code, keep the answer and every steer in place.
-// Only completed, local turns with an identifiable answer can hide interim work.
+// Use the same fold from the first tool through the final answer. Only hide
+// interim messages once we know which answer ended the turn.
 function turnFolds({ thread, runs, visibleTurnItems }, byId) {
-  const finished = new Map(runs.filter(r => r.threadId === thread.id && r.status === "completed" &&
-    r.startedAt && r.completedAt).map(r => [r.id, r]));
-  const items = visibleTurnItems.filter(row => row.sourceThreadId === thread.id && finished.has(row.item.runId));
+  const local = new Map(runs.filter(r => r.threadId === thread.id).map(r => [r.id, r]));
+  const items = visibleTurnItems.filter(row => row.sourceThreadId === thread.id && local.has(row.item.runId));
   const folds = new Map();
   for (const [id, rows] of Map.groupBy(items, row => row.item.runId)) {
-    const run = finished.get(id);
-    const end = rows.findLastIndex(({ item }) => item.type === "assistant_message" &&
-      item.delivery !== "async" && item.phase !== "commentary" && item.status === "completed" &&
-      !item.streaming && (byId.get(item.messageId)?.text ?? item.text)?.trim());
-    if (end < 0 || rows.some(({ item }) => item.streaming)) continue;
-    const finish = Date.parse(iso(run.completedAt));
-    const segment = (key, start, continued) => ({ id: "turn-" + key,
-      seconds: Math.max(0, Math.round((finish - Date.parse(iso(start))) / 1000)), continued });
+    const run = local.get(id);
+    const finish = run.status === "completed" && run.startedAt && run.completedAt
+      ? Date.parse(iso(run.completedAt)) : null;
+    const end = finish == null || rows.some(({ item }) => item.streaming) ? -1 :
+      rows.findLastIndex(({ item }) => item.type === "assistant_message" &&
+        item.delivery !== "async" && item.phase !== "commentary" && item.status === "completed" &&
+        (byId.get(item.messageId)?.text ?? item.text)?.trim());
+    const segment = (key, start, continued) => ({ id: "turn-" + key, continued,
+      seconds: finish == null ? undefined : Math.max(0, Math.round((finish - Date.parse(iso(start))) / 1000)) });
     let fold = segment(id, run.startedAt, false);
-    for (const { item } of rows.slice(0, end)) {
+    for (const [index, { item }] of rows.entries()) {
       if (item.type === "user_message") {
         if (item.messageId !== run.userMessageId) fold = segment(item.id, item.startedAt ?? item.updatedAt, true);
         continue;
       }
-      if (item.status !== "completed" || item.exitCode || item.type === "notification" ||
-          item.type === "compaction" || item.type === "subagent" || item.delivery === "async" ||
+      if (item.type === "assistant_message" && (index >= end || item.status !== "completed")) continue;
+      if (!["completed", "running", "pending"].includes(item.status) || item.exitCode ||
+          item.type === "notification" || item.type === "subagent" || item.delivery === "async" ||
           item.phase === "final_answer" || item.phase === "partial_answer" || item.reaction) continue;
       folds.set(item, fold);
     }

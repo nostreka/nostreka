@@ -42,7 +42,7 @@ function render(state) {
     const draft = sameThread ? view.currentDraft() : null;
     replace();
     main.className = state.mode;
-    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main, state);
+    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
   document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ? t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
@@ -71,6 +71,8 @@ subscribe(event => {
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
   } else if (event.type === "state") render(event.state);
+  else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
+    render({ ...previous, draftHosts: event.hosts });
   else if (event.type === "guidanceAccess" && previous?.mode === "tet" &&
       JSON.stringify(event.access) !== JSON.stringify(previous.guidanceAccess))
     render({ ...previous, guidanceAccess: event.access });

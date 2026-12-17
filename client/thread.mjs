@@ -22,7 +22,9 @@ function reading({ thread, runs }, messages, cursor, page) {
   const first = messages.find(m => m.ref.threadId === thread.id);
   if (!first) return cursor ? { earlier: page + 1 } : undefined;
   const earlier = cursor && time(first.createdAt) > visited;
-  const unread = messages.find(m => m.ref.threadId === thread.id && m.role === "assistant" && time(m.createdAt) > visited);
+  // Resuming at hidden commentary would open the entire work log.
+  const unread = messages.find(m => m.ref.threadId === thread.id && m.role === "assistant" &&
+    !m.fold && time(m.createdAt) > visited);
   return { at: new Date(through).toISOString(), earlier: earlier ? page + 1 : undefined, first: unread?.id };
 }
 

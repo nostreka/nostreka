@@ -14,6 +14,7 @@ import {
   unread,
   host,
   hostFor,
+  hostsTopic,
   managed,
   moveThread,
   projectFor,
@@ -24,7 +25,7 @@ import {
 } from "./NostrekaHost.sys.mjs";
 
 import { installTet } from "./NostrekaTet.sys.mjs";
-import { installConversations, installQuickAnswers, keepSectionOrder } from "./NostrekaConversations.sys.mjs";
+import { installConversations, keepSectionOrder } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
@@ -462,12 +463,29 @@ function valid(entry) {
 
 function push(entry, event) {
   if (!valid(entry)) return;
-  if (event.state) {
-    event.state.localProviders = !managed && ownerOf(entry.view) === host;
-    event.state.guidanceAccess = guidanceAccess(entry.view);
-  }
+  if (event.state) decorateState(entry, event.state);
   bridge.send({ event }, entry.context);
 }
+
+function draftHosts({ view, tab }) {
+  if (!tab || view.mode || view.threadId || view.originRef || view.attachmentId || view.sealedPending) return;
+  return allHosts().filter(h => !h.denied && h.environmentId)
+    .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
+}
+
+function decorateState(entry, state) {
+  const { view } = entry;
+  state.localProviders = !managed && ownerOf(view) === host;
+  state.guidanceAccess = guidanceAccess(view);
+  state.draftHosts = draftHosts(entry);
+}
+
+Services.obs.addObserver(() => {
+  for (const entry of sessions.values()) {
+    const hosts = entry.ready && draftHosts(entry);
+    if (hosts) push(entry, { type: "draftHosts", hosts });
+  }
+}, hostsTopic);
 
 Services.obs.addObserver(() => {
   for (const entry of sessions.values()) {
@@ -624,10 +642,6 @@ function event(frame) {
   if (!entry) return;
   if (frame.event === "view") {
     if (frame.update.type === "clear") clearView(entry.view, entry.tab);
-    else if (entry.view.quick && frame.update.state) {
-      const state = questionState(entry.view, frame.update.state);
-      if (state) push(entry, { type: "state", state });
-    }
     else push(entry, frame.update);
   }
   if (frame.event === "finished") {
@@ -651,55 +665,6 @@ function modelPref(view, name) {
     encodeURIComponent(view.environmentId);
 }
 
-function openQuestion(tab, browser, dismiss, signal) {
-  const source = viewFor(tab);
-  const win = tab.ownerDocument.defaultView;
-  const owner = ownerOf(source);
-  if (!viewOrigin || !owner?.ready || !threadFor(source)?.pendingRuntimeRequest) {
-    dismiss();
-    return;
-  }
-  const view = {
-    environmentId: owner.environmentId, account: owner.account, threadId: source.threadId,
-    spaceId: spaceOf(source),
-    quick: {
-      dismiss,
-      open() {
-        dismiss();
-        if (tab.isConnected && !tab.closing && viewFor(tab) === source) win.gBrowser.selectedTab = tab;
-      },
-    },
-  };
-  panelViews.set(browser, view);
-  signal.addEventListener("abort", () => {
-    panelViews.delete(browser);
-    release(view);
-  });
-  load(browser, view);
-}
-
-// The shell's waiting flag also covers approvals. Only expose one live
-// question here and never turn a stale answer into a reply to the next one.
-function questionState(view, state) {
-  const { quick } = view;
-  if (state.offline || state.threadId !== view.threadId || state.environmentId !== view.environmentId ||
-      state.spaceId !== view.spaceId || (quick.id && quick.revision !== state.accessRevision)) {
-    quick.dismiss();
-    return;
-  }
-  const item = state.requests[0];
-  if (!state.loading) {
-    if (!item || (quick.id && quick.id !== item.id)) return quick.dismiss();
-    if (state.readOnly || item.kind !== "question" || !item.questions?.length) return quick.open();
-    quick.id = item.id;
-    quick.revision = state.accessRevision;
-  }
-  return { mode: "quick", title: state.title, host: state.host, loading: state.loading,
-    threadId: view.threadId, environmentId: view.environmentId, spaceId: view.spaceId,
-    requests: state.loading ? [] : [item],
-    previous: state.messages.findLast(message => message.role === "user" && message.text)?.text };
-}
-
 function ready(entry) {
   const { view, win } = entry;
   const owner = ownerOf(view);
@@ -707,11 +672,6 @@ function ready(entry) {
   const { id, threadId, mode, projectId, originRef, focusId, section, query, item } = view;
   const environmentId = view.environmentId = owner.environmentId;
   const spaceId = spaceOf(view);
-  if (view.quick) {
-    return broker("open", { id, environmentId, threadId, spaceId }).then(state => {
-      if (valid(entry)) return questionState(view, state);
-    });
-  }
   if (view.attachmentId) {
     const ref = view.fileRef || owner.byVersion.get(view.attachmentId)?.refs.find(row => row.fileId === view.attachmentId);
     if (!ref && !item) throw new Error("File not found");
@@ -731,7 +691,8 @@ function ready(entry) {
     pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
     if (!valid(entry)) throw new Error("This view changed");
     delete view.focusId;
-    return { ...state, localProviders: !managed && owner === host, guidanceAccess: guidanceAccess(view), draft: publicDraft(view) };
+    decorateState(entry, state);
+    return { ...state, draft: publicDraft(view) };
   });
 }
 
@@ -809,14 +770,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
-  if (view.quick) {
-    if (method === "dismiss") return view.quick.dismiss();
-    if (method === "openThread") return view.quick.open();
-    if (method !== "respond" || !view.quick.id || view.quick.id !== params.requestId ||
-        params.threadId !== view.threadId || params.parentThreadId !== undefined ||
-        params.decision !== undefined || !threadFor(view)?.pendingRuntimeRequest)
-      throw new Error("Question changed");
-  }
   if (view.attachmentId) throw new Error("Inactive file view");
   switch (method) {
     case "visit":
@@ -872,7 +825,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       message.queue = params.queue;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
-      return call(method, message);
+      entry.submitting = true;
+      try { return await call(method, message); }
+      finally { entry.submitting = false; }
     }
     case "respond": {
       // Answer attachments come from the page's File objects, never native paths or the message draft.
@@ -889,6 +844,21 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call("previewDraft", { file: selected });
     }
     case "attachTab": if (!tab) return attachPage(entry); break;
+    case "switchComputer": {
+      const target = hostFor(params.environmentId);
+      if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.originRef ||
+          view.sending || entry.submitting || view.sealedPending || closing.has(view) ||
+          !canDraft(target) || !allHosts().includes(target)) break;
+      if (target === owner) return;
+      // Bind a fresh view so late events from the original host cannot affect the draft.
+      const { choice, ...content } = draft(view);
+      const next = { environmentId: target.environmentId, account: target.account, spaceId: spaceOf(view),
+        projectId: projectFor(target)?.id ?? null, sourceId: view.sourceId, sealedDraft: protectLocal(content) };
+      release(view);
+      remember(tab, next);
+      load(tab.linkedBrowser, next);
+      return;
+    }
     case "chooseProject": if (tab && !view.originRef) return chooseProject(owner, context, tab, view); break;
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
     case "dismiss": if (!tab) tet.dismiss(); return;
@@ -1069,7 +1039,6 @@ function connected(owner) {
 }
 
 function clearView(view, tab) {
-  if (view.quick) return view.quick.dismiss();
   const entry = sessions.get(view.id);
   if (entry) bridge?.send({ event: { type: "clear" } }, entry.context);
   release(view);
@@ -1090,7 +1059,6 @@ function clearView(view, tab) {
 }
 
 function clearViews(matches) {
-  for (const { view } of sessions.values()) if (view.quick && matches(view)) view.quick.dismiss();
   for (const win of windows) {
     for (const tab of tabs(win)) {
       const view = viewFor(tab);
@@ -1506,9 +1474,20 @@ async function chooseProject(owner, context, tab, view) {
 
 async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   if (!windows.has(win)) return;
-  const owner = defaultHost();
-  if (!owner || owner.denied) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
+  let owner = defaultHost();
+  if (!canDraft(owner)) {
+    const available = allHosts().filter(canDraft);
+    if (available.length) {
+      const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+      const index = {};
+      if (!Services.prompt.select(win, pl ? "Nowy wątek" : "New thread", pl ? "Wybierz komputer" : "Choose computer",
+          available.map(h => h.name), index)) return;
+      owner = available[index.value];
+      if (!windows.has(win) || win.gBrowser.selectedTab !== source || !canDraft(owner) || !allHosts().includes(owner)) return;
+    }
+  }
+  if (!owner || owner.denied) return openConnect(win, true);
   const projectId = projectFor(owner)?.id ?? null;
   return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
@@ -2272,7 +2251,6 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    installQuickAnswers(win, openQuestion);
     const pick = installConversations(win, {
       locale,
       browserParent,

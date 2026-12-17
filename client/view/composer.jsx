@@ -414,6 +414,11 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
 
   useImperativeHandle(ref, () => ({
     currentDraft: () => draft, replace, add, restore, focus, flushDraft,
+    switchComputer(environmentId) {
+      if (submitting.current || choosing || adding) throw new Error(t("Wait for the draft to finish updating.", "Poczekaj na zapisanie szkicu."));
+      flushDraft();
+      return request("switchComputer", { environmentId });
+    },
     askFile(path, fromDisk) {
       const file = JSON.stringify(path);
       const message = fromDisk ? t("Please attach the current version of " + file + ".",

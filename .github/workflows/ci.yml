@@ -125,8 +125,8 @@ jobs:
               cd /opt/nostreka-ai
               ./node --input-type=module -e "import \"@seszat/contracts\"; import { createSeszatClient } from \"@seszat/sdk\""
             '
-          bash .github/system-sources.sh "$image" build/archives
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            bash .github/system-sources.sh "$image" build/archives
             (cd build/archives && for f in system-packages.tsv system-sources.tar; do sha256sum "$f" > "$f.sha256"; done)
             oci=build/archives/nostreka-ai-linux-amd64.oci.tar.gz
             docker save "$image" | gzip -n > "$oci"

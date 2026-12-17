@@ -7,7 +7,7 @@ import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { preserveReadingPosition } from "../t3/preserveReadingPosition";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
-import { QuickAnswer, Requests } from "./requests.jsx";
+import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
@@ -459,7 +459,11 @@ function Conversation({ ref, state }) {
         <footer className="column">
           <Status state={state} focus={focusComposer} isDocument={isDocument} />
           <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
-          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview} leavePreview={hidePreview} />
+          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview}
+            visible={visible} showThread={() => {
+              if (preview) hidePreview();
+              if (overlay) { setPanel(false); setFull(false); }
+            }} />
           {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>
@@ -480,12 +484,8 @@ function Conversation({ ref, state }) {
   </div>;
 }
 
-export function conversation(main, initial) {
+export function conversation(main) {
   const root = createRoot(main);
-  if (initial.mode === "quick") return {
-    update(state) { root.render(<QuickAnswer state={state} />); },
-    dispose() { root.unmount(); },
-  };
   const ref = createRef();
   let previous, pending, frame;
   function render() {

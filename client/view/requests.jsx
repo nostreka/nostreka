@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError } from "./composer.jsx";
 import { Tool } from "./controls.jsx";
@@ -167,8 +167,8 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
         <div className="question-head row">
           <span className="grow truncate" title={heading}>{heading}</span>
           {questions.length > 1 && <span>{index + 1} / {questions.length}</span>}
-          {state.mode !== "quick" && <button onClick={hide}>{t("Hide", "Ukryj")} <ChevronDown /></button>}
-          {state.mode !== "quick" && !approval && item.dismissible && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
+          <button onClick={hide}>{t("Hide", "Ukryj")} <ChevronDown /></button>
+          {!approval && item.dismissible && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>
         {confirm ? <div className="discard-question" role="alert">
@@ -233,46 +233,25 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
   </>;
 }
 
-export function QuickAnswer({ state }) {
-  const [answers] = useState(() => new Map());
-  const item = state.requests[0];
-  const hide = () => request("dismiss").catch(report);
-  return <section className="quick-answer" onKeyDown={e => {
-    if (!e.defaultPrevented && !e.nativeEvent.isComposing && e.key === "Escape") hide();
-  }}>
-    <div className="row">
-      <button className="grow" onClick={() => request("openThread").catch(report)}
-        title={t("Open thread", "Otwórz wątek")}>
-        <span className="truncate">{state.title} · {state.host}</span><ArrowUpRight />
-      </button>
-      <Tool icon={X} label={t("Close", "Zamknij")} action={hide} />
-    </div>
-    {state.previous && <details>
-      <summary>{t("Previous message", "Wcześniejsza wiadomość")}</summary>
-      <p dir="auto">{state.previous}</p>
-    </details>}
-    {item ? <Pending key={item.id} item={item} state={state} answers={answers} expanded hide={hide} /> :
-      <p role="status">{t("Opening question…", "Otwieram pytanie…")}</p>}
-  </section>;
-}
-
-export function Requests({ state, composer, child = false, preview = false, leavePreview }) {
+export function Requests({ state, composer, child = false, preview = false, visible, showThread }) {
   const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
-  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, leavePreview }} />;
+  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, visible, showThread }} />;
 }
 
-function RequestList({ requests, scope, drafts, state, child, composer, preview, leavePreview }) {
+function RequestList({ requests, scope, drafts, state, child, composer, preview, visible, showThread }) {
   // A reconnect can start with an empty loading snapshot. Only the next live
   // snapshot can tell us whether the same request is still waiting.
   const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
   const [active, setActive] = useState(saved.active);
   const expanded = !preview && requests.some(r => r.id === active);
+  const entering = useRef(true);
   function select(id) {
     saved.active = id;
     setActive(id);
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!visible) entering.current = true;
     if (state.loading || state.offline) return;
     const ids = new Set(requests.map(r => r.id));
     const { answers } = saved;
@@ -282,11 +261,22 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     if (ids.size) drafts.set(scope, saved);
     else drafts.delete(scope);
     if (active && !ids.has(active)) select(null);
-    if (!next || expanded || preview) return;
+    // Reveal a waiting question once on entry, including after a lazy tab restore.
+    // Ordinary updates must respect Hide and leave the message draft alone.
+    if (visible && entering.current) {
+      entering.current = false;
+      const question = requests.find(r => r.kind === "question" && r.questions?.length);
+      if (question && state.mode === "thread" && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
+        showThread();
+        if (!ids.has(active)) select(question.id);
+        return;
+      }
+    }
+    if (!next || expanded || preview || visible === false) return;
     const d = composer?.current?.currentDraft() ?? state.draft;
     if (child || (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
         document.activeElement === document.body && !document.querySelector("dialog[open]"))) select(next.id);
-  }, [requests, state.loading, state.offline]);
+  }, [requests, state.loading, state.offline, visible]);
   function hide() {
     select(null);
     if (!child) requestAnimationFrame(() => composer.current?.focus());
@@ -294,6 +284,6 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
     {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} child={child}
-      expanded={expanded && active === item.id} show={() => { if (preview) leavePreview(); select(item.id); }} hide={hide} />)}
+      expanded={expanded && active === item.id} show={() => { if (preview) showThread(); select(item.id); }} hide={hide} />)}
   </div>;
 }

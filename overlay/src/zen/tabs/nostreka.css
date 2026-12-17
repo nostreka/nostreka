@@ -554,7 +554,7 @@ nostreka-files {
   background: #ffdf80;
   color: #412d0f;
 }
-#nostreka-answer, #nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned]) {
+#nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned]) {
   position: absolute;
   z-index: 4;
   top: 8px;
@@ -563,15 +563,9 @@ nostreka-files {
   box-shadow: 0 8px 36px #09152833, 0 0 0 1px #151c2d20;
   background: light-dark(white, #12151b);
 }
-:root[zen-right-side="true"] :is(#nostreka-answer, #nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned])) {
+:root[zen-right-side="true"] :is(#nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned])) {
   left: auto;
   right: 8px;
-}
-#nostreka-answer {
-  width: min(390px, 100% - 16px);
-  height: min(376px, 100% - 16px);
-  z-index: 7;
-  overflow: clip;
 }
 #nostreka-tet-prompt {
   display: flex;

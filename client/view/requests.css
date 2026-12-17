@@ -1,29 +1,4 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-.quick-answer {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 8px 12px 12px;
-  gap: 7px;
-  font-size: 13px;
-}
-.quick-answer > .row { flex: none; }
-.quick-answer .grow { text-align: start; justify-content: start; }
-.quick-answer details { padding-inline: 8px; color: var(--muted); }
-.quick-answer summary { cursor: pointer; }
-.quick-answer details p {
-  margin-block: 5px;
-  max-height: 23dvh;
-  white-space: pre-wrap;
-  overflow: auto;
-  color: var(--ink);
-}
-.quick-answer .answer-dock { flex: 1 0 auto; outline: none; }
-.quick-answer .question-card { flex: 1 0 auto; margin-inline: 3px; padding-inline: 4px; }
-.quick-answer .question-scroll { max-height: none; }
-.quick-answer .question-scroll .question-option { min-height: 38px; }
 .request-stack {
   display: flex;
   flex-direction: column;

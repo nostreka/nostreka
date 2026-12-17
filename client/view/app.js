@@ -42,7 +42,7 @@ function render(state) {
     const draft = sameThread ? view.currentDraft() : null;
     replace();
     main.className = state.mode;
-    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main, state);
+    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
   document.title = state.mode === "tet" ? "Tet" : state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ? t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");

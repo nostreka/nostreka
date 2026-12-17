@@ -330,13 +330,21 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const targetThreadId = v.ref.threadId;
     const eventIds = v.live.messages.filter(m => m.eventId && same(m.ref, v.ref)).map(m => m.eventId);
     const key = JSON.stringify([libraryRevision, targetThreadId, eventIds]);
-    if (v.workKey === key) return;
-    v.workKey = key;
+    if (v.workSync?.key === key) return;
+    clearTimeout(v.workSync?.retry);
+    const sync = v.workSync = { key };
     library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
-      if (!active(v) || v.workKey !== key || v.ref?.threadId !== targetThreadId) return;
+      if (!active(v) || v.workSync !== sync || v.ref?.threadId !== targetThreadId) return;
       v.work = { targetThreadId, requests: result.requests, files: Object.groupBy(result.files, f => f.eventId) };
       push(v);
-    }).catch(() => { if (v.workKey === key) v.workKey = null; });
+    }).catch(() => {
+      // An unchanged contact long-poll never pushes another snapshot.
+      if (!active(v) || v.workSync !== sync) return;
+      sync.retry = setTimeout(() => {
+        v.workSync = null;
+        syncWork(v);
+      }, 3000);
+    });
   }
   function contactWork(v) {
     if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId &&
@@ -416,6 +424,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
+    clearTimeout(v.workSync?.retry);
     stopViewer(v);
     v.stream?.stop();
     v.pendingRun?.abort();
@@ -1035,7 +1044,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       if (files.length || questionIds.length) fail(400, "Answer this request without attachments.");
       const result = await library("respondWork", space, { targetThreadId: threadId, requestId, decision,
         feedback, answers, dismiss }, signal);
-      v.workKey = null;
+      clearTimeout(v.workSync?.retry);
+      v.workSync = null;
       push(v);
       return result;
     }

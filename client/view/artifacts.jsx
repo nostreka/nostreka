@@ -31,9 +31,25 @@ function decode(file) {
       const source = new TextDecoder().decode(xml);
       if (/<!DOCTYPE/i.test(source)) return { separate: true };
       const doc = new DOMParser().parseFromString(source, "application/xml");
-      const lines = [...doc.getElementsByTagNameNS("*", "p")].map(p =>
-        [...p.getElementsByTagNameNS("*", "t")].map(t => t.textContent).join(""));
-      return lines.length ? { text: lines.join("\n") } : { separate: true };
+      const lines = [];
+      let remaining = 1024 * 1024;
+      // A text box can contain paragraphs inside another paragraph. Each run
+      // belongs only to its nearest paragraph, even when the outer one resumes.
+      function visit(node, line) {
+        if (node.localName === "p") {
+          if (lines.length && --remaining < 0) return false;
+          line = lines.push("") - 1;
+        }
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+          if (child instanceof Text && node.localName === "t" && line !== undefined) {
+            remaining -= child.length;
+            if (remaining < 0) return false;
+            lines[line] += child.data;
+          } else if (child.nodeType === Node.ELEMENT_NODE && !visit(child, line)) return false;
+        }
+        return true;
+      }
+      return visit(doc.documentElement) && lines.length ? { text: lines.join("\n") } : { separate: true };
     } catch { return { separate: true }; }
   }
   if (htmlType(file.mime)) return { html: new TextDecoder().decode(bytes) };

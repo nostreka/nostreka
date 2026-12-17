@@ -179,16 +179,16 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         channel.onclose = () => { ready.resolve(false); synced.resolve(false); previousClose?.(); };
         const timeout = setTimeout(() => channel.close(), 30000);
         const ok = await ready.promise;
+        clearTimeout(timeout);
         if (!ok || !current()) {
-          clearTimeout(timeout);
           if (current()) channel.close();
           return;
         }
-        // Hold the channel open until the initial shell snapshot finishes,
-        // without delaying open/call/dispatch/file/warm/hostLoad on threads.list.
+        // A slow catalog may release its idle hold, never a working route.
         entry.users++;
+        const catalogTimeout = setTimeout(() => synced.resolve(false), 30000);
         void synced.promise.finally(() => {
-          clearTimeout(timeout);
+          clearTimeout(catalogTimeout);
           entry.users--;
           if (current()) idle(entry);
         });

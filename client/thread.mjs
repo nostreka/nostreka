@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { applyThreadHistoryPage } from "@seszat/sdk";
+import { setTimeout as delay } from "node:timers/promises";
+import { ORCHESTRATION_V2_WS_METHODS } from "@seszat/contracts";
+import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { expandTranscript, transcript } from "./transcript.mjs";
 import { expandable, stepId, workSections } from "./work-detail.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
@@ -28,11 +30,15 @@ function reading({ thread, runs }, messages, cursor, page) {
   return { at: new Date(through).toISOString(), earlier: earlier ? page + 1 : undefined, first: unread?.id };
 }
 
-export function follow(host, threadId, focusId, update) {
+export function follow(host, threadId, focusId, update, resume) {
   const controller = new AbortController();
   const { signal } = controller;
   const { client, environmentId, generation } = host;
-  const pages = new Map();
+  // Only an open view carries a checkpoint across a verified connection change.
+  const scope = JSON.stringify([environmentId, host.url, host.routeId, host.person?.subject, threadId]);
+  if (resume?.scope !== scope) resume = undefined;
+  const pages = resume?.pages ?? new Map();
+  let base = resume?.base ?? initialThreadStreamState;
   let details = new Map();
   let timer;
   let current;
@@ -41,15 +47,15 @@ export function follow(host, threadId, focusId, update) {
   let focus = focusId;
   let suggestion;
 
-  function invalidate() {
+  function invalidate(keepHistory = false) {
     clearTimeout(timer);
     timer = undefined;
-    pages.clear();
+    if (!keepHistory) pages.clear();
     // Retire the map too, so reads already in flight cannot repopulate it.
     details = new Map();
     latest = null;
   }
-  signal.addEventListener("abort", invalidate, { once: true });
+  signal.addEventListener("abort", () => invalidate(), { once: true });
 
   async function suggestions() {
     for await (const next of client.subscribe("orchestration.subscribePromptSuggestion", { threadId }, { signal })) {
@@ -120,7 +126,6 @@ export function follow(host, threadId, focusId, update) {
     if (cache !== details) return false;
     if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this conversation.");
     pages.set(cursor, page);
-    current = withHistory(current);
     render();
     return true;
   }
@@ -140,7 +145,7 @@ export function follow(host, threadId, focusId, update) {
         message.id === focus && message.ref.threadId === threadId);
       const read = host.config?.environment.capabilities.threadVisitedTracking &&
         reading(projection, mapped.messages, state.historyCursor, pages.size);
-      update({ ...mapped, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
+      update({ ...mapped, error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();
       else if (focus && !state.historyCursor) {
@@ -153,8 +158,13 @@ export function follow(host, threadId, focusId, update) {
   function render() {
     clearTimeout(timer);
     timer = undefined;
-    if (!current?.projection || signal.aborted) return;
-    latest = current;
+    if (!base.projection || signal.aborted || !base.synchronized) return;
+    try { latest = current = withHistory(base); }
+    catch {
+      invalidate();
+      update({ error: "Couldn’t load the whole conversation." });
+      return;
+    }
     if (!rendering) {
       rendering = paint().catch(() => {
         if (!signal.aborted) update({ error: "Couldn’t load the whole conversation." });
@@ -166,33 +176,64 @@ export function follow(host, threadId, focusId, update) {
   }
 
   async function stream() {
-    const options = { signal, acceptBoundedSnapshot: true, acceptCompactTurnItems: true, acceptDedupedBodies: true };
-    for await (const { item, state } of client.threads.subscribe(threadId, options)) {
-      if (signal.aborted) return;
-      // The completion marker repeats the last projection, including its entire transcript.
-      if (!state.projection || item.kind === "synchronized") continue;
-      if (state.projection.thread.id !== threadId || state.projection.thread.deletedAt) {
-        controller.abort();
-        update({ removed: true });
-        return;
+    let mismatches = 0, backoff = 500;
+    reconnect: while (!signal.aborted) {
+      // The SDK's cursor-only subscription starts with no projection. Apply the
+      // replay to the exact unpaged state that committed this cursor instead.
+      base = { ...base, synchronized: false };
+      const input = { threadId, requestCompletionMarker: true, acceptBoundedSnapshot: true,
+        acceptCompactTurnItems: true, acceptDedupedBodies: true, acceptTextDeltas: mismatches < 2,
+        ...(base.projection && { afterSequence: base.sequence }) };
+      try {
+        for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeThread, input, { signal })) {
+          if (signal.aborted) return;
+          const next = applyThreadStreamItem(base, item);
+          if (item.kind === "text-delta" && item.sequence > base.sequence && next === base) {
+            // A bad offset invalidates this entire tail, including its completion marker.
+            mismatches++;
+            invalidate();
+            current = undefined;
+            base = initialThreadStreamState;
+            if (mismatches <= 2) continue reconnect;
+            break;
+          }
+          if (next === base) continue;
+          const { event } = item;
+          if (item.kind === "snapshot" || event?.type === "checkpoint.rollback-requested") invalidate();
+          base = next;
+          if (!base.projection) continue;
+          if (base.projection.thread.id !== threadId || base.projection.thread.deletedAt) {
+            controller.abort();
+            update({ removed: true });
+            return;
+          }
+          if (!base.synchronized) continue;
+          backoff = 500;
+          const streaming = (item.kind === "text-delta" && !item.done) ||
+            (["message.updated", "turn-item.updated"].includes(event?.type) && event.payload.streaming);
+          if (current && !focus && streaming) timer ??= setTimeout(render, 40);
+          else render();
+        }
+        if (signal.aborted) return;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isEnvironmentAuthorizationError(error) || [401, 403, 404].includes(error?.status)) {
+          controller.abort();
+          update({ removed: true });
+          return;
+        }
       }
-      const { event } = item;
-      if (item.kind === "snapshot" || event?.type === "checkpoint.rollback-requested" ||
-          state.sequence < current?.sequence) invalidate();
-      const streaming = (item.kind === "text-delta" && !item.done) ||
-        (["message.updated", "turn-item.updated"].includes(event?.type) && event.payload.streaming);
-      const defer = current && !focus && streaming;
-      current = withHistory(state);
-      if (defer) timer ??= setTimeout(render, 40);
-      else render();
+      invalidate(true);
+      base = { ...base, synchronized: false };
+      update({ error: "Reconnecting to the conversation…", readOnly: true });
+      await delay(backoff, undefined, { signal }).catch(() => {});
+      backoff = Math.min(10000, backoff * 2);
     }
   }
-  stream().catch(() => {
-    if (!signal.aborted) update({ error: "Conversation unavailable. Reopen it to try again.", readOnly: true });
-    controller.abort();
-  });
+  void stream();
   const enabled = host.config?.settings.promptSuggestionsEnabled === true;
   if (enabled) suggestions().catch(() => {});
   return { threadId, older, workDetail, promptSuggestion, projection: () => current?.projection,
+    checkpoint: () => !signal.aborted && base.projection ? { scope, base, pages: new Map(pages) } : undefined,
     stop: () => controller.abort(), focus(id) { focus = id; render(); } };
 }

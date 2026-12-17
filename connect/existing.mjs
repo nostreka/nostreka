@@ -72,7 +72,7 @@ export function existingSessions(db, saved, {
       if (!current) {
         const tag = randomBytes(16).toString("hex");
         db.prepare("INSERT INTO sessions VALUES (?,?)").run(tag, route.id);
-        current = { host: attach(saved, tag), tag };
+        current = { host: attach(saved, tag, route.service === "host"), tag };
         sessions.set(route.id, current);
       }
       const host = await current.host.catch(error => {

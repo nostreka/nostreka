@@ -191,9 +191,11 @@ try {
   const hello = await call(channel, { id: 1, hello: true });
   assert.equal(hello.host.environmentId, environmentId);
   assert.equal(hello.host.name, "Test host");
+  assert.equal(hello.host.media, true);
   const session = await call(channel, { id: 2, fetch: { method: "GET", path: "/api/auth/session", headers: {} } });
   assert.equal(session.status, 200);
   assert.equal(JSON.parse(session.body).authenticated, true);
+  assert.ok(JSON.parse(session.body).scopes.includes("preview:operate"));
   assert.equal((await sessions()).length, 1);
   if (Peer) {
     step("WebRTC path");

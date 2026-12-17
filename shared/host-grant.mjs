@@ -111,20 +111,21 @@ export async function inspectSeszat(home) {
   } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
-export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag) {
+export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag, browser) {
   const { local, environmentId: actual } = await host(home, tag);
   if (actual !== environmentId) throw new Error("Seszat installation changed.");
   const name = credentials.name;
   if (person) {
     // issuePerson checks admission via people.get and revokes the issued session on any mismatch.
-    const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId);
+    const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId, browser);
     return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token },
       sessionId: session.sessionId, person: { subject: session.subject, expiresAt: session.expiresAt } };
   }
   // A namespaced subject denotes a person even on a single-user server.
+  const expected = browser ? viewScopes : scopes;
   const session = await auth(home, "session", "issue",
-    "--label", "Connect person " + tag, ...viewScopes.flatMap(s => ["--scope", s]), "--ttl", "30d");
-  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes, viewScopes) ||
+    "--label", "Connect person " + tag, ...expected.flatMap(s => ["--scope", s]), "--ttl", "30d");
+  if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes, expected) ||
       !(Date.parse(session.expiresAt) > Date.now())) {
     await auth(home, "session", "revoke", session.sessionId);
     throw new Error("Unexpected Seszat session.");
@@ -173,7 +174,7 @@ function personSession({ client, method, subject }, tag) {
 }
 
 // The operator supplies the mapping. Only the authenticated Connect account can use it.
-export async function issuePerson({ home, origin, name, tag, person }, verifiedAccountId) {
+export async function issuePerson({ home, origin, name, tag, person }, verifiedAccountId, browser) {
   const { accountId, subject, prefix } = person ?? {};
   if (typeof accountId !== "string" || accountId !== verifiedAccountId || accountId.length !== 43 ||
       Buffer.from(accountId, "base64url").toString("base64url") !== accountId ||
@@ -189,7 +190,7 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
 
   const label = "Connect person " + tag;
   // A grant to another household member never inherits the owner's browser.
-  const owner = (await inspectSeszat(home)).environmentOwnerSubject === subject;
+  const owner = browser && (await inspectSeszat(home)).environmentOwnerSubject === subject;
   const expected = owner ? viewScopes : scopes;
   const start = Date.now();
   const grant = await auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,

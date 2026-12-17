@@ -19,6 +19,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 use crate::connect::{Stop, existing::endpoint, now_ms, truthy};
+use crate::session::{SCOPES, VIEW_SCOPES, scopes_match};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 
@@ -345,11 +346,10 @@ pub async fn require_person(client: &SeszatClient, url: &str, token: &str, perso
         return Err(error("Unexpected session redirect."));
     }
     let session: Value = if status.is_success() { response.json().await? } else { Value::Null };
-    let exact = |value: &Value| {
-        value.as_array().is_some_and(|scopes| {
-            scopes.len() == 2 && scopes.iter().any(|s| s == "orchestration:read") && scopes.iter().any(|s| s == "orchestration:operate")
-        })
-    };
+    let people = people?;
+    let preview = people["selfSubject"] == people["environmentOwnerSubject"]
+        && scopes_match(session.get("scopes"), &VIEW_SCOPES);
+    let expected: &[&str] = if preview { &VIEW_SCOPES } else { &SCOPES };
     if session["authenticated"] != true
         || session["sessionMethod"] != "bearer-access-token"
         || session["expiresAt"] != person["expiresAt"]
@@ -357,12 +357,11 @@ pub async fn require_person(client: &SeszatClient, url: &str, token: &str, perso
             .as_str()
             .and_then(|s| crate::sys::parse_iso8601_epoch(s).ok())
             .is_none_or(|expiry| expiry * 1000.0 <= now_ms() as f64)
-        || !exact(&session["scopes"])
-        || !exact(&session["permissions"])
+        || !scopes_match(session.get("scopes"), expected)
+        || !scopes_match(session.get("permissions"), expected)
     {
         return Err(denied("Invalid person session."));
     }
-    let people = people?;
     if !truthy(people.get("environmentOwnerSubject"))
         || !truthy(person.get("subject"))
         || people["selfSubject"] != person["subject"]

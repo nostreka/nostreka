@@ -423,7 +423,7 @@ The separate web app requires approval on the host for each browser. A browser t
 ./nostreka-ai web revoke ID
 ```
 
-To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app never receives host credentials or control of browser tabs.
+To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app can control server previews when authorized. It receives neither host credentials nor control of your personal browser tabs.
 
 ## Storage and updates
 

@@ -21,7 +21,7 @@ use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
 
 pub const HOST: &str = "127.0.0.1";
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
-const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
+pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedConfig {
@@ -76,7 +76,7 @@ fn expires_from_value(value: &Value) -> AppResult<f64> {
     sys::parse_iso8601_epoch(s)
 }
 
-fn scopes_match(value: Option<&Value>, scopes: &[&str]) -> bool {
+pub(crate) fn scopes_match(value: Option<&Value>, scopes: &[&str]) -> bool {
     let Some(arr) = value.and_then(Value::as_array) else {
         return false;
     };

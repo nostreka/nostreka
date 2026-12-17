@@ -68,7 +68,16 @@ export async function sendFile(channel, id, { base64, ...file }, signal) {
 function fileStream() {
   let sink;
   const { readable, writable } = new TransformStream({ start(controller) { sink = controller; } });
-  return { readable, writer: writable.getWriter(), abort: reason => sink.error(reason) };
+  const writer = writable.getWriter();
+  return {
+    readable, writer, abort: reason => sink.error(reason),
+    async write(bytes) {
+      // Release binary credit before the sender's 15s link deadline.
+      const timer = setTimeout(() => sink.error(new Error("File reader stalled.")), 8000);
+      try { await writer.write(bytes); }
+      finally { clearTimeout(timer); }
+    },
+  };
 }
 
 // Files on one request arrive in declaration order. A write completes only
@@ -96,7 +105,7 @@ export function receiveFiles(metadata, signal) {
       if (!files[index] || !bytes.length || bytes.length > binaryPiece || (received += bytes.length) > files[index].size) {
         throw new Error("Invalid file size.");
       }
-      await streams[index].writer.write(bytes);
+      await streams[index].write(bytes);
     },
     end() {
       if (files[index]?.size !== received) throw new Error("Incomplete upload.");
@@ -297,8 +306,10 @@ export function serveRemote(channel, { host, tet, client, current }) {
     } catch { /* Do not expose local paths or ticket details. */ }
     if (!ws) return reply({ close: { code: 1008, reason: "" } });
     active.set(id, message => {
-      if (typeof message.send === "string" && ws.readyState === WebSocket.OPEN) ws.send(message.send);
-      else if (message.send === undefined) ws.close();
+      if (typeof message.send === "string" && ws.readyState === WebSocket.OPEN) {
+        try { ws.send(message.send); return; } catch { reply({ close: { code: 1006, reason: "" } }); }
+      }
+      ws.close();
     });
     ws.onopen = () => reply({ open: true, browserOpening: channel.browser?.id });
     ws.onmessage = ({ data }) => {
@@ -339,7 +350,12 @@ export function serveRemote(channel, { host, tet, client, current }) {
     }
     if (!binary && (typeof message.chunk === "string" || message.end)) return uploads.get(id)?.(message);
     if (active.has(id)) return active.get(id)(message);
-    const reply = data => void channel.send({ id, ...data }).catch(() => {});
+    const reply = data => void channel.send({ id, ...data }).catch(() => {
+      // A rejected payload (e.g. too large) must not leave the peer waiting.
+      const failure = message.open !== undefined ? { close: { code: 1006, reason: "" } } : { error: true };
+      void channel.send({ id, ...failure }).catch(() => channel.close());
+      active.get(id)?.({ abort: true });
+    });
     if (active.size >= 32) return reply({ error: true });
     if (message.readThreadResource !== undefined) {
       if (!host?.readThreadResource || !current?.() || !channel.active) return reply({ error: true });
@@ -452,7 +468,7 @@ export async function remote(channel) {
       }
       handle.write = async bytes => {
         if ((!stream && !download) || !bytes.length || bytes.length > binaryPiece || (size += bytes.length) > maxFile) return stop();
-        if (stream) await stream.writer.write(bytes).catch(stop);
+        if (stream) await stream.write(bytes).catch(stop);
         else parts.push(bytes);
       };
       handlers.set(id, handle);
@@ -523,7 +539,11 @@ export async function remote(channel) {
       send(data) {
         if (socket.readyState !== 1) throw new DOMException("The socket is not open.", "InvalidStateError");
         if (typeof data !== "string") throw new TypeError("Only text frames are relayed.");
-        void send({ id, send: data }).catch(() => {});
+        void send({ id, send: data }).catch(() => {
+          if (socket.readyState !== 1) return;
+          end(1006, "");
+          void send({ id, close: true }).catch(() => {});
+        });
       },
       close() {
         if (socket.readyState >= 2) return;
@@ -543,7 +563,7 @@ export async function remote(channel) {
       return socket;
     }
     handlers.set(id, message => {
-      if (!message) end(1006, "");
+      if (!message || message.error) end(1006, "");
       else if (message.open && socket.readyState === 0) {
         opening = message.browserOpening;
         socket.readyState = 1;

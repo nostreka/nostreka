@@ -1,16 +1,16 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.9](https://github.com/nostreka/seszat/releases/tag/v1.2.9) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.10](https://github.com/nostreka/seszat/releases/tag/v1.2.10) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
 ## Install Nostreka AI
 
-The installer in browser 0.1a6 accepts [AI 0.1a5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). The instructions below cover AI 0.1a6 and the upcoming browser 0.1a7. For Fleet, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
+Browser 0.1a8 installs AI 0.1a7. If you have an older host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.6). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
+Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.7](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 For a background service, extract it, enter `nostreka-ai/` and run:
 
@@ -31,9 +31,16 @@ To install the application files only:
 
 Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
 
-On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation before installing the service. Linux requires system Python with `os.pidfd_open`, SQLite and `libatomic.so.1`.
+Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
 ### Keep an existing installation
+
+**Moving from AI 0.1a5 or 0.1a6 to the Rust launcher** requires one manual upgrade. The old updater requires Python files that are no longer in the archive. Verify the release before extraction, including the archive checksum and the signed manifest as described in [RELEASING.md](RELEASING.md). Use the same account and data directories. Let running work finish before switching.
+
+- For a service registered by `setup`, stop it with `systemctl --user stop nostreka-ai.service` on Linux or `launchctl bootout gui/$(id -u)/org.nostreka.ai` in Bash or Zsh on macOS. Run `./nostreka-ai setup` from the extracted directory. It replaces the standard service entry and keeps the existing configuration. For a customized service, update its start command to point to `ai/nostreka-ai service-run` under your installation directory.
+- For a browser-managed or manually started host, close the local host, run `./nostreka-ai install` from the extracted directory and start the host again. For external deployments, update the package through the existing controller.
+
+Check the host identity, conversations and Fleet access after startup. Existing hosts on AI 0.1a6 keep their grants.
 
 Use the original operating system account and provider environment. Setup looks for your existing host, Desktop data in `~/.t3` and `~/.local/share/seszat`, and the installation named by a saved operator or `SESZAT_HOME`. Keep `NOSTREKA_HOME` pointing to the existing operator directory when it differs from the engine directory. Select the original installation if asked. Use `--home DIR` for another data location. For a stopped Desktop host whose runtime record is gone, supply the original loopback port with `--port PORT`. Wildcard and custom network bindings require separate operator review.
 
@@ -43,7 +50,7 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 ### Use a local Claude Code installation
 
-The 0.1a6 host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
+The host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
 
 ```sh
 npm install --prefix ./claude --ignore-scripts --omit=optional \
@@ -206,7 +213,7 @@ Keep the file and its sessions valid for as long as you need that option. Renew 
 
 ## Run the service without the browser
 
-Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`.
+Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs system `libatomic.so.1`.
 
 Choose a private data directory with `NOSTREKA_HOME` and use the same value for every command below. It defaults to the browser’s host directory.
 
@@ -268,7 +275,7 @@ The bundled host hides the private context attached to older Tet messages from c
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-**Seszat 1.2.9 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
+**Seszat 1.2.10 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
 
 Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
 
@@ -405,9 +412,9 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The browser updates its own conversation client. For a signed 0.1a5 host on Connect, follow the [coordinated Fleet upgrade](connect/OWNER.md#upgrade-from-01a5). To stage 0.1a6, run `nostreka-ai update ai-v0.1.0-alpha.6` using the installed command. For later releases, use the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+The browser updates its own conversation client. After the [one-time upgrade](#keep-an-existing-installation) to AI 0.1a7, use the installed `nostreka-ai update TAG` command with the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
 
-For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Keep the data directory and earlier release in place.
+For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
 
 Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. For the first signed release, start from a trusted archive. A development or browser installer cannot replace a signed installation with a different build.
 
@@ -421,10 +428,10 @@ Follow [Building Nostreka](BUILDING.md) to stage `build/nostreka-client/` for th
 ./run.sh --headless [--host-only] /path/to/project  # Service only, like serve
 ```
 
-Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a directory containing `node` and `client/main.mjs`. To use another staged host, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `local-session.py`.
+Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a directory containing `node` and `client/main.mjs`. To use another staged host, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `nostreka-ai` executable.
 
 ## Local session boundary
 
-The Python helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
+The `nostreka-ai` helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
 
 The helper revokes the browser session on disconnect. If cleanup is interrupted, it retries on the next verified start or attachment. Without another attachment, the session can remain valid until expiry.

@@ -31,7 +31,7 @@ if ! $headless; then
   fi
 fi
 host=${NOSTREKA_SESZAT:-$root/build/seszat/seszat}
-session=${NOSTREKA_SESSION:-$root/build/seszat/local-session.py}
+session=${NOSTREKA_SESSION:-$root/build/seszat/nostreka-ai}
 project=${NOSTREKA_PROJECT:-}
 unset NOSTREKA_SESSION NOSTREKA_PROJECT NOSTREKA_SESZAT
 if ! $headless && [[ $# == 0 && -z $project ]]; then
@@ -43,7 +43,7 @@ project=$(cd -- "$project" && pwd -P)
 
 # Inherited engine settings must not select a different local host.
 unset VITE_DEV_SERVER_URL "${!SESZAT_@}" "${!T3CODE_@}"
-if [[ ! -x $host || ! -f $host || ! -f $session ]]; then
+if [[ ! -x $host || ! -f $host || ! -x $session || ! -f $session ]]; then
   if $headless; then
     echo "Run ./build-seszat.sh first or set NOSTREKA_SESZAT and NOSTREKA_SESSION." >&2
     exit 1
@@ -57,6 +57,6 @@ export NOSTREKA_PROJECT="$project" NOSTREKA_SESZAT="$host" NOSTREKA_SESSION="$se
 export NOSTREKA_HOME="${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}"
 [[ $NOSTREKA_HOME == /* ]] || NOSTREKA_HOME="$PWD/$NOSTREKA_HOME"
 if $headless; then
-  exec /usr/bin/python3 -I "$session" "${flags[@]}" "$NOSTREKA_HOME" "$host" "$project"
+  exec "$session" session "${flags[@]}" "$NOSTREKA_HOME" "$host" "$project"
 fi
 exec "$browser"

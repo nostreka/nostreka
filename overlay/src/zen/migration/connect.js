@@ -1063,7 +1063,9 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
       get("localName").value = sync.name;
     }
-    message("localHint", !Hosts.localAvailable ? (Hosts.canInstallLocalHost
+    message("localHint", Hosts.localUpgradeRequired
+      ? t("Update the local Nostreka AI host once from the terminal. Open the instructions to continue.", "Zaktualizuj lokalny host Nostreka AI z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
+      : !Hosts.localAvailable ? (Hosts.canInstallLocalHost
       ? t("Choose the Nostreka AI archive that came with this browser release.", "Wybierz archiwum Nostreka AI dołączone do tej wersji przeglądarki.")
       : t("Open the installation instructions, then return here.", "Otwórz instrukcję instalacji i wróć tutaj."))
       : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
@@ -1078,13 +1080,13 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!controller.signal.aborted) renderLocalHost();
   }
   get("install").addEventListener("click", () => {
-    if (!Hosts.canInstallLocalHost) return openTab("install");
+    if (Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost) return openTab("install");
     run(async () => {
       try {
         await Hosts.installLocalHost(window);
       } catch (e) {
         // Only the installer’s local, user-facing diagnostics belong here.
-        error = /^(Choose the Nostreka AI archive|To install Apple’s Command Line Tools|To run conversations on this computer, install Python)/.test(e.message)
+        error = e.message.startsWith("Choose the Nostreka AI archive")
           ? e.message : "Couldn’t install Nostreka AI on this computer.";
       }
     }, "Installing Nostreka AI…");

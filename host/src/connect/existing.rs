@@ -19,9 +19,9 @@ use tokio::process::Command;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{Route, now_ms};
+use crate::session::{SCOPES, VIEW_SCOPES, scopes_match};
 use crate::seszat::SeszatClient;
 
-const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 const RENEW_MARGIN: i64 = 60_000;
 
 #[derive(Debug, Clone)]
@@ -224,12 +224,6 @@ async fn installation(home: &Path, tag: &str, revoking: bool) -> Result<Installa
     drop(lock);
     verify(&local, &environment_id).await?;
     Ok(Installation { environment_id, local, owner_id, label: format!("Connect {tag}") })
-}
-
-fn exact_scopes(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_array).is_some_and(|list| {
-        list.len() == SCOPES.len() && SCOPES.iter().all(|s| list.iter().any(|v| v.as_str() == Some(s)))
-    })
 }
 
 /// `personSession(session, tag)`: OIDC clients can present the same label;
@@ -438,7 +432,7 @@ impl Existing {
         };
         let host = match issuing {
             Some((tag, mut slot)) => {
-                let host = self.attach(&tag).await;
+                let host = self.attach(&tag, service == Some("host")).await;
                 *slot = Some(host.clone());
                 host
             }
@@ -480,15 +474,67 @@ impl Existing {
         Ok(grant)
     }
 
+    async fn issue(
+        &self,
+        tag: &str,
+        subject: Option<&str>,
+        scopes: &[&str],
+    ) -> Result<Value, SessionError> {
+        let label = format!("Connect person {tag}");
+        let mut args = vec!["--label", &label, "--ttl", "30d"];
+        if let Some(person) = subject {
+            args.extend(["--subject", person]);
+        }
+        for scope in scopes {
+            args.extend(["--scope", *scope]);
+        }
+        self.cli.auth(&self.home, "session", "issue", &args).await
+    }
+
+    // Check the running server's roster before issuing a person any preview authority.
+    async fn is_owner(
+        &self,
+        installation: &Installation,
+        subject: &str,
+    ) -> Result<bool, SessionError> {
+        let probe = self
+            .cli
+            .auth(
+                &self.home,
+                "session",
+                "issue",
+                &["--scope", SCOPES[0], "--ttl", "30s"],
+            )
+            .await?;
+        let people = async {
+            let client = SeszatClient::connect(
+                &installation.local,
+                str_of(&probe, "token"),
+                &installation.environment_id,
+            )
+            .await?;
+            let result = client.rpc("people.get", json!({})).await;
+            client.close().await;
+            result
+        }
+        .await;
+        self.revoke_session(str_of(&probe, "sessionId")).await?;
+        let people =
+            people.map_err(|_| SessionError("Could not verify the Seszat owner.".into()))?;
+        Ok(str_of(&people, "environmentOwnerSubject") == subject)
+    }
+
     /// `attachSeszat(saved, tag)`.
-    async fn attach(&self, tag: &str) -> Result<Value, SessionError> {
+    async fn attach(&self, tag: &str, browser: bool) -> Result<Value, SessionError> {
         let installation = installation(&self.home, tag, false).await?;
         if installation.environment_id != str_of(&self.saved, "environmentId") {
             return fail("Seszat installation changed.");
         }
         let name = self.saved.pointer("/credentials/name").and_then(Value::as_str).unwrap_or("").to_owned();
         if let Some(person) = self.saved.get("person").filter(|p| super::truthy(Some(p))) {
-            let session = self.issue_person(&installation, tag, person).await?;
+            let session = self
+                .issue_person(&installation, tag, person, browser)
+                .await?;
             return Ok(json!({
                 "name": name, "environmentId": installation.environment_id, "url": installation.local, "local": true,
                 "auth": { "type": "bearer", "token": session["token"] }, "sessionId": session["sessionId"],
@@ -496,15 +542,12 @@ impl Existing {
             }));
         }
         // A namespaced subject denotes a person even on a single-user server.
-        let label = format!("Connect person {tag}");
-        let session = self
-            .cli
-            .auth(&self.home, "session", "issue", &["--label", &label, "--scope", SCOPES[0], "--scope", SCOPES[1], "--ttl", "30d"])
-            .await?;
+        let scopes: &[&str] = if browser { &VIEW_SCOPES } else { &SCOPES };
+        let session = self.issue(tag, None, scopes).await?;
         let expires = parse_time(str_of(&session, "expiresAt"));
         if str_of(&session, "subject") != "cli-issued-session"
             || !person_session(&session, tag)
-            || !exact_scopes(session.get("scopes"))
+            || !scopes_match(session.get("scopes"), scopes)
             || !expires.is_some_and(|e| e > now_ms())
         {
             let _ = self.cli.auth(&self.home, "session", "revoke", &[str_of(&session, "sessionId")]).await;
@@ -519,7 +562,13 @@ impl Existing {
 
     /// `issuePerson`: the operator supplies the mapping; only the authenticated
     /// Connect account can use it.
-    async fn issue_person(&self, installation: &Installation, tag: &str, person: &Value) -> Result<Value, SessionError> {
+    async fn issue_person(
+        &self,
+        installation: &Installation,
+        tag: &str,
+        person: &Value,
+        browser: bool,
+    ) -> Result<Value, SessionError> {
         let verified = str_of(&self.saved, "accountId");
         let (account, subject, prefix) = (str_of(person, "accountId"), str_of(person, "subject"), str_of(person, "prefix"));
         let prefix_ok = prefix.ends_with(':')
@@ -541,14 +590,17 @@ impl Existing {
         if self.saved.pointer("/credentials/name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
             return fail("Missing host name.");
         }
-        let label = format!("Connect person {tag}");
+        let scopes: &[&str] = if browser && self.is_owner(installation, subject).await? {
+            &VIEW_SCOPES
+        } else {
+            &SCOPES
+        };
         let start = now_ms();
         let full = format!("{prefix}{subject}");
-        let grant = self
-            .cli
-            .auth(&self.home, "session", "issue", &["--subject", &full, "--label", &label, "--scope", SCOPES[0], "--scope", SCOPES[1], "--ttl", "30d"])
-            .await?;
-        let checked = self.check_person(installation, tag, &grant, &full, subject, start).await;
+        let grant = self.issue(tag, Some(&full), scopes).await?;
+        let checked = self
+            .check_person(installation, tag, &grant, &full, subject, start, scopes)
+            .await;
         if checked.is_err() {
             let _ = self.cli.auth(&self.home, "session", "revoke", &[str_of(&grant, "sessionId")]).await;
             return fail("Could not verify the Seszat person and session.");
@@ -556,14 +608,27 @@ impl Existing {
         Ok(json!({ "token": grant["token"], "subject": subject, "expiresAt": grant["expiresAt"], "sessionId": grant["sessionId"] }))
     }
 
-    async fn check_person(&self, installation: &Installation, tag: &str, grant: &Value, full: &str, subject: &str, start: i64) -> Result<(), ()> {
-        let (token, expires_at, session_id) = (str_of(grant, "token"), str_of(grant, "expiresAt"), str_of(grant, "sessionId"));
+    async fn check_person(
+        &self,
+        installation: &Installation,
+        tag: &str,
+        grant: &Value,
+        full: &str,
+        subject: &str,
+        start: i64,
+        scopes: &[&str],
+    ) -> Result<(), ()> {
+        let (token, expires_at, session_id) = (
+            str_of(grant, "token"),
+            str_of(grant, "expiresAt"),
+            str_of(grant, "sessionId"),
+        );
         let issued_at = parse_time(expires_at).map(|e| e - 30 * 86_400_000);
         if token.is_empty()
             || session_id.is_empty()
             || str_of(grant, "subject") != full
             || !person_session(grant, tag)
-            || !exact_scopes(grant.get("scopes"))
+            || !scopes_match(grant.get("scopes"), scopes)
             || !issued_at.is_some_and(|i| i >= start && i <= now_ms())
         {
             return Err(());
@@ -583,8 +648,8 @@ impl Existing {
             || str_of(&state, "sessionId") != session_id
             || state.get("sessionMethod") != grant.get("method")
             || str_of(&state, "expiresAt") != expires_at
-            || !exact_scopes(state.get("scopes"))
-            || !exact_scopes(state.get("permissions"))
+            || !scopes_match(state.get("scopes"), scopes)
+            || !scopes_match(state.get("permissions"), scopes)
         {
             return Err(());
         }
@@ -594,6 +659,7 @@ impl Existing {
         seszat.close().await;
         let people = people.map_err(|_| ())?;
         let admitted = super::truthy(people.get("environmentOwnerSubject"))
+            && (scopes == SCOPES || str_of(&people, "environmentOwnerSubject") == subject)
             && str_of(&people, "selfSubject") == subject
             && people.get("people").and_then(Value::as_array).is_some_and(|l| l.iter().any(|p| str_of(p, "subject") == subject));
         let owner = installation_owner(&self.home, tag).await;

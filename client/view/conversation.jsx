@@ -12,14 +12,15 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
-import { Record, Tool } from "./controls.jsx";
+import { openReference, Record, Tool } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
 import { buildTimelineRows } from "../t3/timelineRows.js";
 import { ReplySelection } from "./replies.jsx";
 import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
-import { canPreview, fileKey, HostPreview, Preview } from "./artifacts.jsx";
+import { canPreview, fileKey, Preview } from "./artifacts.jsx";
+import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
 import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
@@ -86,8 +87,10 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
           <SquareTerminal /><span>Pro</span></button>
       </div>}
-      {togglePanel && <Tool className="toggle-panel" label={t("Subagents and workspace", "Subagenci i obszar roboczy")}
-        icon={PanelRight} aria-pressed={panel} action={togglePanel} />}
+      {togglePanel && <Tool className="toggle-panel" label={tabsLabel} icon={PanelRight} aria-pressed={panel} action={togglePanel}>
+        {state.threadTabs?.some(tab => tab.attention) &&
+          <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
+      </Tool>}
     </>}
     {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
       label={pinned ? t("Return to small panel", "Wróć do małego panelu") : t("Pin beside page", "Przypnij obok strony")} action={() => request("pin", { pinned: !pinned })} />}
@@ -118,6 +121,63 @@ function Status({ state, isDocument, focus, live }) {
   </div>;
 }
 
+function useVisible() {
+  const [visible, setVisible] = useState(!document.hidden);
+  useLayoutEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
+
+function openNative(tab, { pinned, beside } = {}) {
+  return request("openThreadTab", { tab, pinned, beside }).catch(report);
+}
+
+function tabLinks(state, open, current) {
+  return {
+    environmentId: state.environmentId, host: state.host, readRevision: state.readRevision,
+    offline: state.offline, findFile: (ref, path) => linkedFile(current.current.messages, ref, path),
+    canRead: source => !!state.readRevision && !state.offline && !state.readOnly && source?.source === "seszat" &&
+      source.environmentId === state.environmentId && source.threadId === state.threadId,
+    openCurrent: (position, original) => open(original && !state.nativeTabs ?
+      { ...fileTab(position), original } : fileTab(position), { beside: true }),
+    openChanges: runId => open({ kind: "changes", title: changesLabel, runId }, { beside: true }),
+    openThread: ref => {
+      if (ref.environmentId === state.environmentId && !ref.messageId) {
+        if (state.threadTab && ref.threadId === state.threadId) return open(null);
+        const tab = current.current.threadTabs?.find(t => t.kind === "agent" && t.childId === ref.threadId);
+        if (tab) return open(tab, { beside: true });
+      }
+      if (!state.threadTab) return openReference(ref);
+      throw new Error(t("Open this link from the conversation.", "Otwórz ten link z rozmowy."));
+    },
+    openPreview: state.threadTabs && (tabId => {
+      const tab = current.current.threadTabs?.find(t => t.kind === "preview" && t.tabId === tabId);
+      if (!tab) throw new Error(t("This preview is no longer available.", "Ten podgląd nie jest już dostępny."));
+      return open(tab, { beside: true });
+    }),
+  };
+}
+
+function NativeThreadTab({ state }) {
+  const tab = state.threadTab;
+  const visible = useVisible();
+  const current = useRef();
+  current.current = state;
+  const close = () => request("closeThreadTab").catch(report);
+  const links = { ...tabLinks(state, openNative, current), openFile: file => request("openFile", { ref: file.ref }) };
+  const comment = !state.readOnly && !state.offline && !state.archived ?
+    (path, line) => request("threadTabComment", { path, line }).catch(report) : null;
+  return <div className="conversation native-tab">
+    {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
+      close={close} comment={comment} pin={() => openNative(tab, { pinned: true })} /> :
+      <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
+        t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
+  </div>;
+}
+
 function Conversation({ ref, state }) {
   const container = useRef(null);
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
@@ -128,7 +188,7 @@ function Conversation({ ref, state }) {
   const position = useRef();
   const focused = useRef();
   const entering = useRef(true);
-  const [visible, setVisible] = useState(!document.hidden);
+  const visible = useVisible();
   const [selection, setSelection] = useState({});
   const [point, setPoint] = useState(null);
   const [drag, setDrag] = useState(false);
@@ -140,17 +200,30 @@ function Conversation({ ref, state }) {
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
   const [wide, setWide] = useState(false);
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState(null);
+  const [files, setFiles] = useFileTabs(state);
   const [full, setFull] = useState(false);
-  const canInspect = showWork && state.inspectable;
-  const panelOpen = state.inspectable && (panel === "changes" || showWork && panel);
-  const panelRef = useRef(null);
-  const changesOrigin = useRef(null);
-  const openTeam = useCallback(() => {
-    changesOrigin.current = null;
-    setPanel(true);
-    requestAnimationFrame(() => panelRef.current?.roster());
-  }, []);
+  const canInspect = state.inspectable && (showWork || !!state.threadTabs);
+  const panelOpen = state.inspectable && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
+  const tab = panel?.tab;
+  const panelOrigin = useRef(null);
+  const native = state.nativeTabs === true && !!state.threadTabs;
+  const openTab = useCallback((tab, options) => {
+    // The parent owns answers. A pending question opens here unless the
+    // user explicitly chooses the separate, read-only view beside it.
+    const localAgent = tab?.kind === "agent" && (!tab.childId || (tab.request && !options?.beside));
+    if (tab && native && !localAgent) return openNative(tab, options);
+    panelOrigin.current ??= document.activeElement;
+    if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));
+    setSelection(s => s.shown ? { key: s.key } : s);
+    setPanel({ tab, access: state.accessRevision });
+  }, [native, state.accessRevision]);
+  const openTeam = useCallback(() => openTab(null), [openTab]);
+  useLayoutEffect(() => {
+    setPanel(null);
+    setFull(false);
+    panelOrigin.current = null;
+  }, [state.threadId, state.accessRevision]);
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 830));
     observer.observe(container.current);
@@ -190,27 +263,27 @@ function Conversation({ ref, state }) {
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
-  const live = !!selection.live && !!state.readRevision && selection.live === state.readRevision;
-  const preview = (selection.live ? live : !!selected) && !!selection.shown && selection.access === state.accessRevision && !offline;
+  const original = tab?.original && visuals.find(f => fileKey(f.ref) === tab.original);
+  const preview = !!selected && !!selection.shown && selection.access === state.accessRevision && !offline;
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     if (overlay) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
-  }, [overlay]);
-  function closePanel() {
-    const origin = changesOrigin.current;
-    changesOrigin.current = null;
-    setPanel(false);
+  }, [overlay, panel]);
+  function closePanel(restore = true) {
+    const origin = panelOrigin.current;
+    panelOrigin.current = null;
+    setPanel(null);
     setFull(false);
-    requestAnimationFrame(() => {
+    if (restore) requestAnimationFrame(() => {
       const target = origin?.isConnected ? origin : container.current?.querySelector(".toggle-panel");
       target?.focus({ preventScroll: true });
     });
   }
   const previewOrigin = useRef(null);
-  function showPreview(key, marker, marking = false, position, live) {
+  function showPreview(key, marker, marking = false, position) {
     if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
     previewOrigin.current ??= document.activeElement;
-    setSelection({ key, marker, marking, position, live, shown: true, access: state.accessRevision });
+    setSelection({ key, marker, marking, position, shown: true, access: state.accessRevision });
   }
   useLayoutEffect(() => {
     if (preview) container.current.querySelector(".return").focus({ preventScroll: true });
@@ -222,27 +295,23 @@ function Conversation({ ref, state }) {
     }
   }, [preview]);
   const hidePreview = () => setSelection({ key: selection.key });
+  const comment = readOnly || offline || state.archived ? null : (path, line) => {
+    if (preview) { previewOrigin.current = null; hidePreview(); }
+    if (overlay) closePanel(false);
+    composer.current?.comment(path, line);
+  };
   useLayoutEffect(() => {
     if (selection.shown && !preview) setSelection({});
   }, [selection.shown, preview]);
   const current = useRef();
-  current.current = { messages, artifacts };
+  current.current = { messages, artifacts, threadTabs: state.threadTabs };
   const links = useMemo(() => ({
-    environmentId: state.environmentId, host: state.host, readRevision: state.readRevision,
+    ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
     reply: !readOnly && (reply => composer.current?.reply(reply)),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
-    offline, findFile: (ref, path) => linkedFile(current.current.messages, ref, path),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
-    canRead: source => !!state.readRevision && !offline && !readOnly && source?.source === "seszat" &&
-      source.environmentId === state.environmentId && source.threadId === state.threadId,
-    openCurrent: (position, key) => showPreview(key, undefined, false, position, state.readRevision),
-    openChanges(runId) {
-      changesOrigin.current = document.activeElement;
-      setPanel("changes");
-      panelRef.current?.changes(runId);
-    },
     openFile(file, marking = false, position) {
       if (!canPreview(file)) return request("openFile", { ref: file.ref });
       showPreview(fileKey(file.ref), undefined, marking, position);
@@ -254,10 +323,9 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, readOnly, offline]);
+  }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
   function select(show) {
     if (show === details) return;
-    if (panel === "changes") closePanel();
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
     scrolled();
   }
@@ -295,13 +363,8 @@ function Conversation({ ref, state }) {
 
 
   useLayoutEffect(() => {
-    function visibility() {
-      if (document.hidden) entering.current = following.current;
-      setVisible(!document.hidden);
-    }
-    document.addEventListener("visibilitychange", visibility);
-    return () => document.removeEventListener("visibilitychange", visibility);
-  }, []);
+    if (!visible) entering.current = following.current;
+  }, [visible]);
 
   // Only the foreground conversation may page back to the unread boundary.
   useLayoutEffect(() => {
@@ -351,6 +414,7 @@ function Conversation({ ref, state }) {
       else if (!container.current.querySelector("footer .answering")) composer.current?.focus();
     },
     draft(next) { composer.current?.replace(next); },
+    comment,
     flushDraft() { composer.current?.flushDraft(); },
     draftStatus() { return composer.current?.draftStatus(); },
     currentDraft() { return composer.current?.currentDraft(); },
@@ -405,7 +469,7 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
-      panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : setPanel(true) : null}
+      panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : openTeam() : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
@@ -432,10 +496,7 @@ function Conversation({ ref, state }) {
             {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
             {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
-          {preview && live && <HostPreview key={JSON.stringify([selection.live, selection.position])}
-            position={selection.position} revision={selection.live} threadId={state.threadId} links={links}
-            original={selected && (() => links.openFile(selected, false, selection.position))} close={hidePreview} />}
-          {preview && !live && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
+          {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
             marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
             close={hidePreview} point={selection.marker || point} mark={p => {
               showPreview(selection.key);
@@ -448,23 +509,19 @@ function Conversation({ ref, state }) {
           <Requests key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
             visible={visible} showThread={() => {
               if (preview) hidePreview();
-              if (overlay) { setPanel(false); setFull(false); }
+              if (overlay) closePanel(false);
             }} />
           {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>
       </div>
-      {state.inspectable && <Panel ref={panelRef} key={state.accessRevision} state={state} shown={panelOpen && !preview}
-        active={panelOpen && !preview && visible} direct={panel === "changes"}
+      {panelOpen && !preview && <Panel key={state.accessRevision} state={state} active={visible}
+        tab={tab} open={openTab} files={state.readRevision ? files : []} links={links}
+        original={original && (() => { closePanel(false); links.openFile(original, false, tab.position); })}
+        remove={tab => setFiles(items => items.filter(item => item !== tab))}
+        pin={() => setFiles(items => openFileTab(items, tab, true))}
         full={full} maximize={() => setFull(!full)} close={closePanel}
-        openFile={position => {
-          if (overlay) { setPanel(false); setFull(false); }
-          links.openCurrent(position);
-        }}
-        comment={!readOnly && !offline ? (path, line) => {
-          if (overlay) closePanel();
-          composer.current?.comment(path, line);
-        } : null} />}
+        comment={comment} />}
     </div>
     {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;
@@ -478,7 +535,8 @@ export function conversation(main) {
     const state = pending;
     pending = frame = undefined;
     previous = state;
-    root.render(<Conversation state={state} ref={ref} />);
+    root.render(state.nativeTabs === true && state.threadTab ?
+      <NativeThreadTab state={state} /> : <Conversation state={state} ref={ref} />);
   }
   function flush() {
     if (!pending) return;
@@ -498,11 +556,12 @@ export function conversation(main) {
             .some(key => previous[key] !== state[key])) return flush();
       frame ??= requestAnimationFrame(render);
     },
-    draft(next) { flush(); flushSync(() => ref.current.draft(next)); },
+    draft(next) { flush(); flushSync(() => ref.current?.draft(next)); },
+    comment({ path, line }) { flush(); flushSync(() => ref.current?.comment?.(path, line)); },
     flushDraft() { ref.current?.flushDraft(); },
     draftStatus() { flush(); return ref.current?.draftStatus(); },
-    focus() { flush(); ref.current.focus(); },
-    currentDraft() { return ref.current.currentDraft(); },
+    focus() { flush(); ref.current?.focus(); },
+    currentDraft() { return ref.current?.currentDraft(); },
     dispose() { cancelAnimationFrame(frame); root.unmount(); },
   };
 }

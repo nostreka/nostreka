@@ -15,7 +15,9 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed 
   const { signal } = host.controller;
   const current = ({ threadId, runId }) => {
     const thread = host.threads.get(threadId);
-    return !signal.aborted && host.ready && browserAllowed() && runId && thread?.activeRunId === runId &&
+    return !signal.aborted && host.ready && browserAllowed() &&
+      host.environmentId === environmentId && host.routeId === routeId && (host.person?.subject ?? null) === person &&
+      runId && thread?.activeRunId === runId &&
       !thread.archivedAt && !thread.settledAt;
   };
   function stop({ threadId, browserId }) {
@@ -29,16 +31,19 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed 
     for (const grant of grants.values()) stop(grant);
   }, { once: true });
 
-  function prepare({ threadId, runId, access, routeId: target, watchUrl }) {
+  function prepare({ threadId, runId, access, routeId: target, watchUrl, personalTab = false }) {
     if (!current({ threadId, runId }) || !["watch", "control"].includes(access) ||
-        (access === "watch" && (typeof watchUrl !== "string" || !watchUrl)) ||
+        typeof personalTab !== "boolean" ||
+        (access === "watch" && !personalTab ? typeof watchUrl !== "string" || !watchUrl : watchUrl !== undefined) ||
         !routeId || routeId !== target || !(host.personal || person) ||
         grants.get(threadId)?.started) fail(409, "Browser approval unavailable for this run.");
     const proof = randomBytes(32).toString("hex");
     const browserId = createHash("sha256").update(proof).digest("hex");
     const targetBrowser = { environmentId, routeId, person, threadId, runId, access, browserId };
     const webSocketConstructor = browserSocket(targetBrowser);
-    grants.set(threadId, { ...targetBrowser, proof, watchUrl, webSocketConstructor,
+    // The local tab binding stays in chrome. No tab identifier, URL or profile
+    // information belongs in the remote socket proof or subscription.
+    grants.set(threadId, { ...targetBrowser, proof, watchUrl, personalTab, webSocketConstructor,
       controller: new AbortController(), expires: Date.now() + 60_000 });
     return targetBrowser;
   }
@@ -49,7 +54,7 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed 
       fail(409, "Request a new browser approval.");
     }
     grant.started = true;
-    const { proof, runId, access, controller } = grant;
+    const { proof, runId, access, controller, expires } = grant;
     const scope = { threadId, runId, access };
     const ready = Promise.withResolvers();
     // Use the ordinary SDK relay. Only this socket has a signed browser upgrade,
@@ -58,7 +63,10 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed 
       url: host.url, auth: host.auth, fetch: host.fetch, expectedEnvironmentId: environmentId,
       reconnect: { enabled: false },
       webSocketConstructor(address) {
+        if (controller.signal.aborted || !current(grant) || Date.now() >= expires || !grant.webSocketConstructor)
+          fail(409, "Request a new browser approval.");
         const socket = grant.webSocketConstructor(address);
+        delete grant.webSocketConstructor;
         // A refused upgrade can close before the SDK has a stream to interrupt.
         socket.addEventListener("close", () => stop(grant), { once: true });
         return socket;
@@ -69,7 +77,8 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed 
       void client.close().catch(() => {});
     }, { once: true });
     client.connect().then(() => serveTabs(host, { proof, scope }, native, emit, controller.signal, {
-      client, browserId, ready, watchUrl: grant.watchUrl, current: () => current(grant), stop: () => stop(grant),
+      client, browserId, ready, expires, watchUrl: grant.watchUrl, personalTab: grant.personalTab,
+      current: () => current(grant), stop: () => stop(grant),
     })).catch(() => {}).finally(() => stop(grant));
     return ready.promise;
   }
@@ -114,7 +123,7 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
     try {
       if (!stale(request)) {
         if (dev) {
-          if (!["open", "navigate"].includes(request.operation) || request.input.profileId === "shared" ||
+          if (grant?.personalTab || !["open", "navigate"].includes(request.operation) || request.input.profileId === "shared" ||
               request.input.url) throw new Error("Invalid development server target.");
           server = await openDevServer(client, request, AbortSignal.any([signal, generation]));
           request = { ...request, input: { ...request.input, target: { ...request.input.target, server } } };
@@ -150,11 +159,11 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
       for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs, credentials, signal)) {
         if (signal.aborted) break;
         if (event.type === "connected") {
-          if (active || (scope && !grant.current())) break;
+          if (active || (scope && (!grant.current() || Date.now() >= grant.expires))) break;
           active = event.connectionId;
           if (scope) {
             const binding = { environmentId, scope, browserId: grant.browserId };
-            if (!await native("browserStarted", { ...binding, watchUrl: grant.watchUrl }) ||
+            if (!await native("browserStarted", { ...binding, watchUrl: grant.watchUrl, personalTab: grant.personalTab }) ||
                 signal.aborted || !grant.current()) break;
             grant.ready.resolve(binding);
           } else {

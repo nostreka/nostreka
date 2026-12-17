@@ -112,8 +112,8 @@ export class NostrekaPageChild extends JSWindowActorChild {
     if (!grant || data.id !== grant.id || !this.manager.isCurrentGlobal) return null;
     // A queued action may reach the content process after chrome revoked it.
     // Stop can also run while the permission check is in flight.
-    if (grant.isolated && (!await this.sendQuery("Check", { id: grant.id }) ||
-        this.#grant !== grant || !this.manager.isCurrentGlobal)) return null;
+    if (!await this.sendQuery("Check", { id: grant.id }) ||
+        this.#grant !== grant || !this.manager.isCurrentGlobal) return null;
     if (name === "snapshot") return this.#snapshot();
     if (supportsDiagnostic(name)) {
       const result = await pageDiagnostic(this, grant, this.#refs, visible, name, data);

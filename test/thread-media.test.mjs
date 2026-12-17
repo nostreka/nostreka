@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import { bindInput } from "../client/view/thread-media-input.js";
+import { mediaSession } from "../client/thread-media.mjs";
+
+function channel() {
+  const socket = new EventTarget();
+  socket.readyState = 1;
+  socket.sent = [];
+  socket.send = data => {
+    if (socket.readyState !== 1) throw new DOMException("The socket is not open.", "InvalidStateError");
+    socket.sent.push(typeof data === "string" ? JSON.parse(data) : data);
+  };
+  socket.close = () => { socket.readyState = 3; socket.closed = true; };
+  socket.receive = data => socket.dispatchEvent(new MessageEvent("message", {
+    data: data instanceof ArrayBuffer ? data : JSON.stringify(data),
+  }));
+  return socket;
+}
+
+// Watching must neither interrupt the agent nor stall on an empty probe, superseded frame or stale socket.
+test("preview watches first, acknowledges every frame and only accepts confirmed control", async t => {
+  const watch = channel(), input = channel();
+  const opens = [];
+  const host = { openMedia(options) { opens.push(options); return options.interactive ? input : watch; } };
+  const session = await mediaSession(host, "thread", { kind: "preview", tabId: "tab" });
+  t.after(() => session.close());
+  assert.deepEqual(opens, [{ threadId: "thread", tabId: "tab", interactive: false }]);
+  const control = { type: "control", controller: "agent", canOperate: false, private: false };
+  watch.receive(control);
+  watch.receive(new ArrayBuffer(0));
+  watch.receive({ type: "origin", origin: "https://previous.example" });
+  watch.receive(Uint8Array.of(1).buffer);
+  watch.receive({ type: "origin", origin: "https://current.example" });
+  watch.receive(Uint8Array.of(2).buffer);
+  assert.equal((await session.read()).controller, "agent");
+  const image = await session.read();
+  assert.equal(image.base64, "Ag==");
+  assert.equal(image.origin, "https://current.example");
+  assert.deepEqual(watch.sent, Array(3).fill({ type: "ack" }));
+  await assert.rejects(session.send({ type: "mouse", action: "down" }));
+  await session.send({ type: "takeControl", private: true });
+  assert.equal(watch.closed, true);
+  assert.equal(opens[1].interactive, true);
+  assert.deepEqual(input.sent, [{ type: "takeControl", private: true }]);
+  input.receive({ ...control, canOperate: true, controller: "you", dialog: { type: "auth" } });
+  assert.equal((await session.read()).private, false);
+  assert.equal(session.privateControl, false);
+  await session.send({ type: "describeElement", x: 45, y: 76 });
+  assert.deepEqual(input.sent.at(-1), { type: "describeElement", x: 45, y: 76 });
+  input.receive({ type: "element", selector: ":root", x: 45, y: 76, generation: 1 });
+  assert.equal((await session.read()).selector, ":root");
+  input.receive({ type: "clipboard", text: "Sample" });
+  assert.equal((await session.read()).text, "Sample");
+  await assert.rejects(session.send({ type: "dialog", accept: true }));
+  input.receive({ ...control, canOperate: true, controller: "you", private: true });
+  watch.receive(control);
+  assert.equal((await session.read()).private, true);
+  assert.equal(session.privateControl, true);
+  await assert.rejects(session.send({ type: "describeElement", x: 45, y: 76 }));
+  input.receive({ type: "clipboard", text: "Sample" });
+  input.receive({ type: "origin", origin: "https://sign-in.example" });
+  input.receive(new ArrayBuffer(610_000));
+  assert.ok((await session.read()).more);
+  input.receive({ type: "origin", origin: null });
+  input.receive(Uint8Array.of(3).buffer);
+  assert.equal((await session.read()).origin, "https://sign-in.example");
+  assert.equal((await session.read()).origin, null);
+  await session.send({ type: "key", action: "down", key: "Enter" });
+  assert.equal(input.sent.at(-1).type, "key");
+  const pending = session.read();
+  session.close();
+  assert.equal((await pending).type, "closed");
+  assert.equal(input.closed, true);
+  assert.equal(session.privateControl, false);
+  assert.ok(!input.sent.some(m => m.type === "releaseControl"));
+});
+
+// Device PNGs must survive bridge limits and hub input must stay bound to the selected device and protocol.
+test("device chunks, input admission, touch encoding and cancellation", async t => {
+  const png = Buffer.alloc(1536 * 1024, 17);
+  for (const platform of ["ios", "android"]) {
+    const target = { hostId: "local", deviceId: "phone", platform };
+    const ws = channel();
+    const host = {
+      openMedia(input) { assert.deepEqual(input, target); return ws; },
+      deviceScreenshot(input) { assert.deepEqual(input, target); return png; },
+    };
+    const session = await mediaSession(host, "thread", { kind: "device", ...target });
+    t.after(() => session.close());
+    assert.equal((await session.read()).controller, "unclaimed");
+    let base64 = "";
+    for (;;) {
+      const part = await session.read();
+      assert.equal(part.type, "frame");
+      assert.equal(part.start, !base64);
+      assert.ok(Buffer.byteLength(JSON.stringify(part)) < 1024 * 1024);
+      base64 += part.base64;
+      if (!part.more) break;
+    }
+    assert.ok(png.equals(Buffer.from(base64, "base64")));
+    await session.send({ type: "takeControl" });
+    if (platform === "ios") {
+      await assert.rejects(session.send({ type: "button", button: "home" }));
+      ws.receive(Uint8Array.of(0x83).buffer);
+    }
+    assert.equal((await session.read()).controller, "you");
+    await session.send({ type: "touch", action: "down", x: 0.1, y: 0.7, deviceId: "other" });
+    if (platform === "ios") {
+      assert.equal(ws.sent[0][0], 3);
+      assert.deepEqual(JSON.parse(ws.sent[0].toString("utf8", 1)), { type: "begin", x: 0.1, y: 0.7 });
+    } else assert.deepEqual(ws.sent[0], { type: "touch", action: "down", x: 0.1, y: 0.7 });
+    await assert.rejects(session.send({ type: "shell" }));
+    const stop = new AbortController();
+    const pending = session.read(stop.signal);
+    stop.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    session.close();
+    assert.equal(ws.closed, true);
+  }
+});
+
+// Rebinding must release held input once, but a late release after control loss must not disconnect the viewer.
+test("input cleanup releases a held mouse or device touch only while in control", async t => {
+  globalThis.window = new EventTarget();
+  t.after(() => delete globalThis.window);
+  for (const device of [null, "android"]) {
+    const canvas = Object.assign(new EventTarget(), { focus() {}, setPointerCapture() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
+    const socket = channel();
+    const tab = device ? { kind: "device", platform: device, hostId: "local", deviceId: "phone" } : { kind: "preview", tabId: "tab" };
+    const session = await mediaSession({ openMedia: () => socket }, "thread", tab);
+    t.after(() => session.close());
+    const control = { type: "control", controller: "you", canOperate: true };
+    if (device) await session.send({ type: "takeControl" });
+    else socket.receive(control);
+    const writes = [];
+    const viewport = { current: { width: 100, height: 100 } };
+    const bind = () => bindInput(canvas, device, viewport, event => writes.push(session.send(event)));
+    const unbind = bind();
+    const down = Object.assign(new Event("pointerdown"), { isPrimary: true, pointerId: 1, button: 0, clientX: 25, clientY: 50 });
+    canvas.dispatchEvent(down);
+    unbind();
+    canvas.dispatchEvent(down);
+    await Promise.all(writes);
+    const sent = socket.sent;
+    assert.deepEqual(sent.map(e => e.action), ["down", "up"]);
+    assert.equal(sent[1].type, device ? "touch" : "mouse");
+    if (!device) assert.equal(sent[1].buttons, 0);
+
+    const cleanup = bind();
+    canvas.dispatchEvent(down);
+    if (device) socket.dispatchEvent(new Event("close"));
+    else socket.receive({ ...control, controller: "agent" });
+    cleanup();
+    await Promise.all(writes);
+    assert.deepEqual(sent.map(e => e.action), ["down", "up", "down"]);
+  }
+});
+
+// Queued probes, frames or control upgrades on a socket that already closed must preserve the real close code.
+test("preview keeps queued 1012 and 4404 close codes when a socket closes before flushing", async t => {
+  function buffered(events, code) {
+    const socket = channel();
+    socket.readyState = 3;
+    const listen = socket.addEventListener.bind(socket);
+    let flushed = false;
+    socket.addEventListener = (...args) => {
+      listen(...args);
+      if (flushed) return;
+      flushed = true;
+      queueMicrotask(() => {
+        for (const data of events) socket.receive(data);
+        socket.dispatchEvent(Object.assign(new Event("close"), { code }));
+      });
+    };
+    return socket;
+  }
+
+  const closing = buffered([new ArrayBuffer(0), Uint8Array.of(1).buffer, Uint8Array.of(2).buffer], 1012);
+  const session = await mediaSession({ openMedia: () => closing }, "thread", { kind: "preview", tabId: "tab" });
+  t.after(() => session.close());
+  assert.deepEqual(await session.read(), { type: "closed", code: 1012 });
+
+  const watch = channel();
+  const gone = buffered([], 4404);
+  const upgrade = await mediaSession(
+    { openMedia: options => options.interactive ? gone : watch },
+    "thread",
+    { kind: "preview", tabId: "tab" },
+  );
+  t.after(() => upgrade.close());
+  watch.receive({ type: "control", controller: "unclaimed", canOperate: true, private: false });
+  assert.equal((await upgrade.read()).controller, "unclaimed");
+  await upgrade.send({ type: "takeControl", private: false });
+  assert.deepEqual(await upgrade.read(), { type: "closed", code: 4404 });
+});

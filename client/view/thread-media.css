@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.thread-media {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--paper);
+  container: viewer / inline-size;
+}
+.thread-media > .preview-message { margin: auto; }
+.thread-media .media-bar {
+  flex: none;
+  gap: 3px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--fog);
+  font-size: 13px;
+}
+.thread-media .media-bar:last-child { border-bottom: 0; border-top: 1px solid var(--line); }
+.thread-media .media-bar strong, .thread-media .media-bar small { padding-inline: 5px; }
+.thread-media .media-bar small { flex: 1 1 78px; }
+.thread-media .media-bar button { min-height: 31px; font-size: 12px; padding: 5px 8px; }
+.thread-media .media-bar .tool { width: 30px; padding: 0; }
+.thread-media .media-bar button:hover:enabled { background: var(--line); }
+.thread-media .media-bar input { padding: 6px 9px; font-size: 13px; border-radius: 7px; }
+.thread-media .media-bar input::placeholder { color: var(--ink); }
+.media-privacy { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--tint); color: var(--blue-ink); }
+.media-privacy strong { display: block; }
+.media-stage {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  position: relative;
+  flex: 1;
+  min-height: 100px;
+  container-type: size;
+  overflow: clip;
+}
+.media-stage > * { grid-area: 1 / 1; }
+.media-display { position: relative; width: min(100cqw, calc(100cqh * var(--ratio))); }
+.media-display.waiting { opacity: 0; pointer-events: none; }
+.media-display canvas { display: block; width: 100%; height: auto; user-select: none; }
+.media-display canvas:focus-visible { outline-offset: -2px; }
+.media-display canvas.active { touch-action: none; }
+.media-display canvas.take { cursor: pointer; }
+.media-display canvas.pick { cursor: crosshair; touch-action: none; outline: 2px solid var(--blue); outline-offset: -2px; }
+.media-pointer { position: absolute; pointer-events: none; transform: translate(-3px, -3px); }
+.media-pointer svg { width: 22px; height: 22px; fill: var(--accent); stroke: white; filter: drop-shadow(0 1px 3px #0005); }
+.media-pointer.click { background: var(--tint); border-radius: 50%; }
+.media-stage .preview-message { padding: 14px; }
+.media-dialog {
+  position: relative;
+  max-height: calc(100% - 16px);
+  width: min(380px, 100% - 20px);
+  overflow: auto;
+  padding: 15px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--lift);
+}
+.media-stage:has(.media-dialog) .media-display { visibility: hidden; }
+@container viewer (max-width: 400px) {
+  .thread-media .media-bar.wrap small { flex-basis: 100%; }
+  .thread-media .media-bar.wrap button:not(.tool) { flex: 1; }
+}
+@media (pointer: coarse) {
+  .thread-media .media-bar .tool { width: 38px; }
+  .thread-media .media-bar button { min-height: 40px; }
+  .thread-media .media-bar input { font-size: 16px; }
+}

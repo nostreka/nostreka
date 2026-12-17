@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, Circle, CircleAlert,
   CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, LockKeyhole, Maximize, MessageCircleQuestion,
-  MessageSquare, Minimize, Monitor, Network, RefreshCw, ShieldAlert, X } from "lucide-react";
+  MessageSquare, Minimize, Monitor, PanelsTopLeft, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { Markdown } from "./markdown.jsx";
 import { Requests } from "./requests.jsx";
 import { Counts, Diff, Output, Plan } from "./work.jsx";
 import { request, t } from "./ui.js";
+import { DevicePicker, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
+import { ThreadMedia } from "./thread-media.jsx";
+import { HostPreview } from "./artifacts.jsx";
 
-const team = t("Subagents", "Subagenci");
-const changes = t("Changes", "Zmiany");
 const locations = t("Locations", "Lokalizacje");
 const closeLabel = t("Close panel", "Zamknij panel");
 const unavailable = t("Unavailable", "Niedostępne");
@@ -30,10 +31,11 @@ function status(a) {
     case "pending": case "queued": return [Circle, t("Queued", "W kolejce"), "muted"];
     case "completed": return [CircleCheck, t("Completed", "Gotowe"), "done"];
     case "failed": return [CircleAlert, t("Failed", "Błąd"), "danger"];
-    case "interrupted": case "cancelled": return [CirclePause, t("Stopped", "Zatrzymano"), "muted"];
+    case "interrupted": case "cancelled": case "rolled_back": return [CirclePause, t("Stopped", "Zatrzymano"), "muted"];
     case "idle": return [Circle, t("Idle", "Bezczynny"), "muted"];
     case "waiting": return [CirclePause, t("Waiting", "Oczekuje"), "muted"];
-    default: return [CircleDashed, t("Working", "W toku"), "accent"];
+    default: return a.live === false ? [Circle, t("Finished", "Zakończone"), "muted"] :
+      [CircleDashed, t("Working", "W toku"), "accent"];
   }
 }
 
@@ -45,22 +47,10 @@ function elapsed(agent, now) {
     seconds < 3600 && seconds % 60 + " s"].filter(Boolean).join(" ");
 }
 
-const finished = a => !a.request && ["completed", "cancelled", "interrupted", "idle"].includes(a.status);
-const rank = a => a.request ? 0 : a.status === "failed" ? 1 : finished(a) ? 3 : 2;
+const finished = a => !a.request && ["completed", "failed", "cancelled", "interrupted", "idle", "rolled_back"].includes(a.status);
 const name = a => a.title || t("Subagent", "Subagent");
 
-function AgentRow({ agent, now, open }) {
-  const [Icon, label, style] = status(agent);
-  const detail = agent.progress || agent.result || (agent.prompt !== agent.title && agent.prompt);
-  return <button className="agent-row" onClick={open}>
-    <Icon className={style} />
-    <strong className="truncate">{name(agent)}</strong><time>{elapsed(agent, now)}</time><ChevronRight />
-    <small className="truncate">{agent.model}</small><small className={style}>{label}</small>
-    {detail && <span className="truncate">{detail}</span>}
-  </button>;
-}
-
-function Agent({ agent, child, state, now, error }) {
+function Agent({ agent, child, state, now, error, links }) {
   const [Icon, label, style] = status(agent);
   const chat = child && child.threadId === agent.childId ? child : null;
   const scroll = useRef(null);
@@ -70,7 +60,7 @@ function Agent({ agent, child, state, now, error }) {
   }, [chat]);
   return <>
     <div className="agent-head">
-      <strong>{name(agent)}</strong>
+      {state.threadTab && <strong title={name(agent)}>{name(agent)}</strong>}
       <div className="row"><small className="grow truncate">{[agent.model, elapsed(agent, now)].filter(Boolean).join(" · ")}</small>
         <span className={"row " + style}><Icon />{label}</span></div>
     </div>
@@ -79,20 +69,22 @@ function Agent({ agent, child, state, now, error }) {
       {agent.prompt && !chat?.messages.some(m => m.text === agent.prompt) &&
         <div className="assignment"><strong>{t("Assignment", "Zadanie")}</strong><p>{agent.prompt}</p></div>}
       {chat?.messages.map(m => <div key={m.id} className={m.role === "user" ? "assignment" : ""}>
-        {m.text && <Markdown text={m.text} />}{m.files.map((file, i) => <small key={i}>{file}</small>)}
+        {m.text && <Markdown text={m.text} links={links} />}{m.files.map((file, i) => <small key={i}>{file}</small>)}
       </div>)}
       {agent.progress && !finished(agent) && agent.progress !== chat?.messages.at(-1)?.text && <p>{agent.progress}</p>}
       {agent.result && !chat?.messages.some(m => m.text === agent.result) &&
-        <div><strong>{t("Result", "Wynik")}</strong><Markdown text={agent.result} /></div>}
+        <div><strong>{t("Result", "Wynik")}</strong><Markdown text={agent.result} links={links} /></div>}
       {agent.childId && !chat && !error && <small>{t("Opening conversation…", "Otwieranie rozmowy…")}</small>}
       {!agent.childId && <small>{t("No separate conversation available.", "Brak osobnej rozmowy.")}</small>}
     </div>
-    {chat && <Requests child state={{ ...chat, draftScope: state.draftScope, answerDrafts: state.answerDrafts,
+    {state.threadTab && !!chat?.requests.length && <small className="writing-to">
+      {t("Answer in the thread’s tabs panel.", "Odpowiedz w panelu kart głównego wątku.")}</small>}
+    {chat && !state.threadTab && <Requests child state={{ ...chat, draftScope: state.draftScope, answerDrafts: state.answerDrafts,
       environmentId: state.environmentId, spaceId: state.spaceId,
       parentThreadId: state.threadId, platform: state.platform, offline: state.offline || !!error,
       readOnly: chat.readOnly || state.readOnly || state.archived }} />}
-    <div className="writing-to row"><MessageSquare /><span className="truncate">{t("Writing in ", "Piszesz w wątku ")}
-      <strong>{state.title}</strong></span></div>
+    {!state.threadTab && <div className="writing-to row"><MessageSquare /><span className="truncate">{t("Writing in ", "Piszesz w wątku ")}
+      <strong>{state.title}</strong></span></div>}
   </>;
 }
 
@@ -155,7 +147,7 @@ function CommentHint() {
   return <small className="writing-to row"><MessageSquare />{t("Select a line to comment.", "Wybierz wiersz, żeby go skomentować.")}</small>;
 }
 
-function GitFile({ file, text, expanded, comment, load }) {
+function GitFile({ file, text, expanded, comment, load, openFile }) {
   const [open, setOpen] = useState(expanded);
   const [result, setResult] = useState();
   const diff = text || result?.diff;
@@ -168,7 +160,8 @@ function GitFile({ file, text, expanded, comment, load }) {
     if (show && !text && !result) load(file.path).then(setResult, () => setResult({ kind: "unavailable" }));
   }}>
     <summary><FileDiff /><bdi className="grow" title={file.path}>{file.path}</bdi>
-      <Counts item={file} /><ChevronDown /></summary>
+      <Counts item={file} /><Tool icon={Folder} label={t("Open current file", "Otwórz aktualny plik")}
+        onClick={event => { event.preventDefault(); openFile(file.path); }} /><ChevronDown /></summary>
     {open && (diff ? <>
       {result?.truncated && <p className="warning">{t("Showing part of this diff.", "Pokazano część zmian.")}</p>}
       <div className="code-block"><pre tabIndex={0} className="diff">
@@ -181,7 +174,7 @@ function GitFile({ file, text, expanded, comment, load }) {
   </details>;
 }
 
-function GitChanges({ state: { threadId, readRevision: revision, host }, comment, commits }) {
+function GitChanges({ state: { threadId, readRevision: revision, host }, comment, commits, openFile }) {
   const [sources, setSources] = useState();
   const [choice, select] = useState(0);
   const [result, setResult] = useState();
@@ -243,6 +236,7 @@ function GitChanges({ state: { threadId, readRevision: revision, host }, comment
           {patch.files.map((file, i) => {
             const text = byHeader.get("diff --git a/" + (file.previousPath || file.path) + " b/" + file.path);
             return <GitFile key={file.path} file={file} text={text} load={load}
+              openFile={path => openFile({ path: source.cwd.replace(/[\\/]$/, "") + "/" + path, fromDisk: true })}
               comment={comment && ((path, line) => comment(path + " · " + gitLabel(source), line))}
               expanded={!!text && (i === 0 || patch.diff.length < 64000)} />;
           })}</>}
@@ -251,7 +245,7 @@ function GitChanges({ state: { threadId, readRevision: revision, host }, comment
   </>;
 }
 
-function Changes({ entries, comment, state, runId }) {
+function Changes({ entries, comment, state, runId, openFile }) {
   const git = state.readRevision && !state.offline && !state.readOnly;
   const [scope, setScope] = useState(runId || !git ? "turn" : "tree");
   const [folded, setFolded] = useState(new Set());
@@ -266,7 +260,7 @@ function Changes({ entries, comment, state, runId }) {
       <button aria-pressed={scope === "commits"} onClick={() => setScope("commits")}>{t("Commits", "Commity")}</button>
     </div>}
     {(scope === "tree" || scope === "commits") && git ?
-      <GitChanges key={scope} state={state} comment={comment} commits={scope === "commits"} /> : <>
+      <GitChanges key={scope} state={state} comment={comment} commits={scope === "commits"} openFile={openFile} /> : <>
     <div className="row panel-bar">
       <span className="grow">{t("Recorded by tools", "Zapis narzędzi")}</span>
       {entries.some(e => e.runId !== turn) &&
@@ -454,93 +448,124 @@ function Environment({ state, data, openFile }) {
   </div>;
 }
 
-export function Panel({ ref, state, shown, active, direct, full, maximize, close, comment, openFile }) {
-  const [data, setData] = useState(null);
-  const [now, setNow] = useState(Date.now);
-  const [selected, select] = useState(null);
-  const [review, setDiff] = useState(null);
-  const diff = !!review && review.revision === state.readRevision;
-  useLayoutEffect(() => {
-    if (direct && !diff) close();
-    if (!diff || (!shown && !direct)) setDiff(null);
-  }, [diff, shown, direct]);
+function useInspection(state, active, childId) {
+  const [data, setData] = useState();
   const [error, setError] = useState("");
-  const back = useRef(null);
-  const list = useRef(null);
-  const agents = (data?.agents ?? []).toSorted((a, b) => rank(a) - rank(b));
-  const index = agents.findIndex(a => a.id === selected);
-  const agent = agents[index];
-  const childId = agent?.childId;
-  const count = agents.filter(a => !finished(a)).length;
-  const entries = (shown ? state.workLog ?? [] : []).flatMap(g => g.entries).filter(isChange);
-  const countFiles = fileCount(entries);
-  const threadId = state.threadId;
+  const { threadId, offline, running } = state;
   useEffect(() => {
-    if (!active || diff || state.offline || !threadId) return;
+    if (!active || offline || !threadId) return;
     let cancelled = false, timer;
     async function read() {
+      let live = false;
       try {
         const result = await request("inspectThread", { threadId, childId });
+        live = result.agents.some(a => !finished(a));
         if (!cancelled) { setData(result); setError(""); }
       } catch (reason) {
         if (!cancelled) setError(reason.message);
       }
-      if (!cancelled) timer = setTimeout(read, childId || state.running || count ? 2500 : 6500);
+      if (!cancelled) timer = setTimeout(read, childId || running || live ? 2500 : 6500);
     }
     read();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [active, diff, threadId, childId, state.offline, state.running, !!count]);
+  }, [active, threadId, childId, offline, running]);
+  return { data, error };
+}
+
+function AgentTab({ state, agent, data, error, active, links }) {
+  const [now, setNow] = useState(Date.now);
+  const live = active && !state.offline && agent && !finished(agent);
   useEffect(() => {
-    if (!active || !count || state.offline) return;
+    if (!live) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active, count, state.offline]);
-  function go(id) {
-    select(id);
-    setDiff(null);
-    requestAnimationFrame(() => (id ? back.current : list.current)?.focus({ preventScroll: true }));
+  }, [live]);
+  if (!agent) return <p className="empty" role="status">{state.offline ? "Offline" : data || error ?
+    t("Subagent unavailable.", "Subagent niedostępny.") : t("Loading…", "Wczytywanie…")}</p>;
+  return <Agent agent={agent} child={data.child} state={state} now={now} error={error} links={links} />;
+}
+
+function roster(state, data, files) {
+  const agents = new Map((data?.agents || []).map(a => [a.id, a]));
+  const tabs = (state.threadTabs ?? []).map(tab => {
+    if (tab.kind !== "agent") return tab;
+    const request = agents.get(tab.childId)?.request;
+    agents.delete(tab.childId);
+    return request ? { ...tab, request, live: true } : tab;
+  });
+  tabs.push(...files);
+  // Provider tasks without a separate thread still have an inspectable result.
+  for (const agent of agents.values()) {
+    if (!state.threadTabs || !agent.childId) tabs.push({ kind: "agent", id: agent.id, childId: agent.childId,
+      title: name(agent), status: agent.status, request: agent.request, live: !finished(agent) });
   }
-  function showChanges(runId) {
-    select(null);
-    setDiff({ revision: state.readRevision, runId, key: (review?.key ?? 0) + 1 });
-    requestAnimationFrame(() => back.current?.focus());
+  const changesIndex = tabs.findIndex(tab => tab.kind === "changes");
+  if (!state.threadTabs || (changesIndex >= 0 && tabs[changesIndex].plus == null && tabs[changesIndex].minus == null)) {
+    const entries = (state.workLog ?? []).flatMap(g => g.entries).filter(isChange);
+    if (entries.length || state.readRevision) {
+      const { additions, deletions } = entries.length ? totals(entries) : {};
+      const tab = { kind: "changes", title: tabs[changesIndex]?.title || changes, plus: additions, minus: deletions };
+      if (changesIndex < 0) tabs.unshift(tab);
+      else tabs[changesIndex] = tab;
+    }
   }
-  useImperativeHandle(ref, () => ({ roster: () => go(null), changes: showChanges }));
-  const leave = () => direct || (!diff && !agent) ? close() : go(null);
-  const row = a => <AgentRow agent={a} now={now} open={() => go(a.id)} key={a.id} />;
-  return <aside className="pro-panel" hidden={!shown} aria-label={diff ? changes : team}
-    onKeyDown={e => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
-      e.preventDefault();
-      leave();
-    }}>
-    <div className="panel-bar row">
-      {agent || diff ? <button ref={back} onClick={leave}><ArrowLeft />{direct ? t("Thread", "Wątek") : team}</button> :
-        <><Network /><strong>{team}</strong>{count > 0 && <span className="count">{count}</span>}</>}
-      <span className="grow" />
-      {agent && <><small>{index + 1} / {agents.length}</small>
-        <Tool icon={ChevronUp} disabled={!index} label={t("Previous agent", "Poprzedni subagent")} action={() => go(agents[index - 1].id)} />
-        <Tool icon={ChevronDown} disabled={index === agents.length - 1} label={t("Next agent", "Następny subagent")} action={() => go(agents[index + 1].id)} /></>}
-      {diff && <strong>{changes}</strong>}
+  return tabs;
+}
+
+export function Panel({ state, active, tab, open, files = [], remove, pin, links, original, full, maximize, close, comment }) {
+  const native = !!state.threadTab;
+  const list = !tab;
+  const inspect = list || tab.kind === "agent";
+  const { data, error } = useInspection(state, active && inspect, tab?.childId);
+  const tabs = native ? [] : roster(state, data, files);
+  const agents = tabs.filter(t => t.kind === "agent").sort((a, b) => Number(b.live) - Number(a.live));
+  const index = tab?.kind === "agent" ? agents.findIndex(a => (a.childId || a.id) === (tab.childId || tab.id)) : -1;
+  const agent = tab?.kind === "agent" && data?.agents.find(a => a.id === (tab.childId || tab.id));
+  const current = tab?.kind === "preview" && state.threadTabs?.find(t => t.kind === "preview" && t.tabId === tab.tabId);
+  const title = list ? tabsLabel : agent ? name(agent) : tabTitle(current || tab);
+  const leave = () => list ? close() : open(null);
+  return <aside className={"pro-panel" + (tab ? " tab-panel" : "")} aria-label={title} onKeyDown={e => {
+    if (native || e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || e.target.closest(".thread-media, dialog")) return;
+    e.preventDefault();
+    leave();
+  }}>
+    {!native && <div className="panel-bar row">
+      {list ? <PanelsTopLeft /> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
+      <strong className="grow truncate" title={title}>{title}</strong>
+      {list && state.threadTabs && !state.readOnly && !state.archived &&
+        <DevicePicker threadId={state.threadId} disabled={state.offline} open={open} />}
+      {index >= 0 && agents.length > 1 && <><small>{index + 1} / {agents.length}</small>
+        <Tool icon={ChevronUp} disabled={!index} label={t("Previous agent", "Poprzedni subagent")} action={() => open(agents[index - 1])} />
+        <Tool icon={ChevronDown} disabled={index === agents.length - 1} label={t("Next agent", "Następny subagent")} action={() => open(agents[index + 1])} /></>}
       <Tool icon={full ? Minimize : Maximize} className="maximize" label={full ? t("Restore split", "Przywróć podział") :
         t("Expand panel", "Powiększ panel")} action={maximize} />
       <Tool icon={X} label={closeLabel} action={close} />
-    </div>
-    {error && !diff && <small className="warning" role="alert">{error}</small>}
-    <div className="scroll roster" hidden={!!agent || diff} ref={list} tabIndex={0} aria-label={team}>
-      {data?.partial && <small className="warning">{t("Partial list", "Lista niepełna")}</small>}
-      {!agents.length && !error && <p className="muted">{data ? t("No subagents in this thread.", "W tym wątku nie ma subagentów.") :
-        state.offline ? "Offline" : t("Loading…", "Wczytywanie…")}</p>}
-      {agents.slice(0, count).map(row)}
-      {agents.length > count && <details><summary>{t("Finished", "Zakończone")} · {agents.length - count}<ChevronDown /></summary>
-        {agents.slice(count).map(row)}</details>}
-      <Plan steps={state.workspace?.plan} />
-      {(entries.length > 0 || state.readRevision) && <button className="show-changes" onClick={() => showChanges()}>
-        <FileDiff />{changes}{countFiles > 0 && <><span className="count">{countFiles}</span><Counts item={totals(entries)} /></>}<ChevronRight /></button>}
-    </div>
-    {agent ? <Agent key={agent.id} agent={agent} child={data.child} state={state} now={now} error={error} /> :
-      diff ? shown && <Changes key={review.key} runId={review.runId} entries={entries} comment={comment} state={state} /> :
-      <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={openFile} />}
+    </div>}
+    {error && inspect && <small className="warning" role="alert">{error}</small>}
+    {!native && <>
+      <div className="scroll roster" hidden={!list} tabIndex={0} aria-label={tabsLabel}>
+        {data?.partial && <small className="warning">{t("Partial list", "Lista niepełna")}</small>}
+        {!tabs.length && !error && <p className="muted">{data ? t("No tabs in this thread.", "W tym wątku nie ma kart.") :
+          state.offline ? "Offline" : t("Loading…", "Wczytywanie…")}</p>}
+        <ThreadTabs state={state} tabs={tabs} open={open} remove={remove} status={status} />
+        <Plan steps={state.workspace?.plan} />
+      </div>
+      {list && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
+    </>}
+    {tab?.kind === "agent" && <AgentTab key={tab.childId || tab.id} {...{ agent, state, data, error, active, links }} />}
+    {tab?.kind === "changes" && <Changes key={JSON.stringify([state.readRevision, tab.runId])} state={state}
+      runId={tab.runId} entries={(state.workLog ?? []).flatMap(g => g.entries).filter(isChange)}
+      comment={comment} openFile={links.openCurrent} />}
+    {tab?.kind === "file" && <div className="tab-content">
+      {state.readRevision && !state.offline && !state.readOnly ?
+        <HostPreview key={JSON.stringify([state.readRevision, tab.position.path])} position={tab.position} revision={state.readRevision}
+          threadId={state.threadId} links={links} original={original} close={close} comment={comment}
+          pinned={tab.pinned || files.some(f => f.position.path === tab.position.path && f.pinned)} pin={pin} /> :
+        <p className="empty" role="status">{state.offline ? "Offline" : unavailable}</p>}
+    </div>}
+    {(tab?.kind === "preview" || tab?.kind === "device") && <div className="tab-content">
+      <ThreadMedia key={JSON.stringify([tab.tabId, tab.hostId, tab.deviceId])} tab={tab} state={state} close={close} comment={comment} />
+    </div>}
   </aside>;
 }

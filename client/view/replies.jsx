@@ -5,9 +5,10 @@ import { QuoteIcon, Reply } from "lucide-react";
 import { isSelectionRectVisible, observeSelectionActions, resolveSelectionToolbarPosition } from "../t3/MessageSelection";
 import { run, t } from "./ui.js";
 
-export function ReplySelection({ scroll, composer }) {
+export function ReplySelection({ scroll, composer, comment }) {
   const [selection, setSelection] = useState(null);
   const toolbarRef = useRef(null);
+  const file = !!comment;
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
     if (!toolbar?.offsetParent || !selection) return;
@@ -30,14 +31,24 @@ export function ReplySelection({ scroll, composer }) {
       const range = native.getRangeAt(0);
       const node = range.commonAncestorContainer;
       const source = (node instanceof Element ? node : node.parentElement)?.closest(
-        "article[data-reply] .body > .markdown, article[data-reply] [data-user-message-body] .markdown",
+        file ? ".document-reader > .column" :
+          "article[data-reply] .body > .markdown, article[data-reply] [data-user-message-body] .markdown",
       );
       if (!source || !viewport.contains(source)) return clear();
       const rect = range.getBoundingClientRect();
       const bounds = viewport.getBoundingClientRect();
       const text = native.toString().trim();
       if (!text || !isSelectionRectVisible(rect, [bounds])) return clear();
+      const code = file && source.querySelector(":scope > pre");
+      let line;
+      if (code && code.contains(range.startContainer)) {
+        const before = range.cloneRange();
+        before.selectNodeContents(code);
+        before.setEnd(range.startContainer, range.startOffset);
+        line = before.toString().split("\n").length;
+      }
       setSelection({
+        line,
         reply: { messageId: source.closest("article").dataset.message, text },
         placement: { bounds, selection: rect, anchorLeft: source.getBoundingClientRect().left },
       });
@@ -61,13 +72,14 @@ export function ReplySelection({ scroll, composer }) {
       document.removeEventListener("selectionchange", actions.selectionChanged);
       actions.dispose();
     };
-  }, [scroll]);
+  }, [scroll, file]);
   return selection && <button type="button" ref={toolbarRef} className="reply-selection"
     onPointerDown={event => event.preventDefault()} onClick={() => {
       document.getSelection()?.removeAllRanges();
       setSelection(null);
-      composer.current?.reply(selection.reply);
-    }}><QuoteIcon aria-hidden="true" />{t("Reply with quote", "Odpowiedz z cytatem")}</button>;
+      if (comment) comment(selection.reply.text, selection.line);
+      else composer.current?.reply(selection.reply);
+    }}><QuoteIcon aria-hidden="true" />{file ? t("Comment", "Skomentuj") : t("Reply with quote", "Odpowiedz z cytatem")}</button>;
 }
 
 export function ReplyQuote({ reply, jump }) {

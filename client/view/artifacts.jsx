@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, RefreshCw, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { attachmentPosition, Markdown } from "./markdown.jsx";
+import { ReplySelection } from "./replies.jsx";
 import { hostImageUrl } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
 
@@ -144,7 +145,7 @@ export function InlinePage({ file, links, save, writable }) {
   </section>;
 }
 
-function DocumentText({ file, text, truncated, position, links }) {
+function DocumentText({ file, text, truncated, position, links, comment }) {
   const article = useRef(null);
   const { line, endLine, anchor } = position || {};
   const lines = line ? text.split("\n") : null;
@@ -154,7 +155,7 @@ function DocumentText({ file, text, truncated, position, links }) {
       anchor && [...article.current.querySelectorAll("[data-slug]")].find(node => node.dataset.slug === anchor);
     if (node) node.scrollIntoView({ block: line ? "center" : "start" });
   }, [line, anchor, text]);
-  return <article ref={article} className="scroll document-reader" tabIndex={0} aria-label={file.name}>
+  return <><article ref={article} className="scroll document-reader" tabIndex={0} aria-label={file.name}>
     <div className="column" dir="auto">
       {!text ? <small>{t("Empty file", "Pusty plik")}</small> : !line && markdown(file) ?
         <Markdown text={text} source={file.ref} links={links} /> :
@@ -163,7 +164,10 @@ function DocumentText({ file, text, truncated, position, links }) {
           {(endLine || line) < lines.length && "\n"}{lines.slice(endLine || line).join("\n")}</> : text}</pre>}
       {truncated && <small>{t("Showing the first 1 MiB.", "Pokazano pierwszy 1 MiB pliku.")}</small>}
     </div>
-  </article>;
+  </article>
+    {comment && <ReplySelection scroll={article} comment={(text, line) =>
+      comment(line ? position.path + ":" + line : position.path, text)} />}
+  </>;
 }
 
 function Versions({ host, path, original, current }) {
@@ -175,7 +179,7 @@ function Versions({ host, path, original, current }) {
 }
 
 // Only an explicit action opens this view. Never execute HTML from disk.
-export function HostPreview({ position, revision, threadId, links, original, close }) {
+export function HostPreview({ position, revision, threadId, links, original, close, pin, pinned, comment }) {
   const { path } = position;
   const [result, setResult] = useState();
   const [attempt, retry] = useState(0);
@@ -196,7 +200,7 @@ export function HostPreview({ position, revision, threadId, links, original, clo
   return <section className="artifact" aria-label={t("Current file", "Aktualny plik")}>
     <div className="row artifact-bar">
       {result?.url ? <Image /> : <FileText />}
-      <div className="grow" title={path}>
+      <div className="grow" title={path} onDoubleClick={pin && !pinned ? pin : undefined}>
         <span className="truncate">{name}{position.line ? ":" + position.line : ""}</span>
         <small className="truncate" title={links.host}>
           {links.host}
@@ -204,6 +208,8 @@ export function HostPreview({ position, revision, threadId, links, original, clo
         </small>
       </div>
       <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
+      {pin && <Tool icon={Pin} label={pinned ? t("File pinned", "Plik przypięty") : t("Pin file", "Przypnij plik")}
+        disabled={!!pinned} aria-pressed={!!pinned} action={pin} />}
       <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} disabled={!result}
         action={() => { setResult(undefined); retry(attempt + 1); }} />
     </div>
@@ -214,7 +220,7 @@ export function HostPreview({ position, revision, threadId, links, original, clo
         result.url ? <div className="image-canvas"><img src={result.url} alt={name}
           onError={() => setResult({ kind: "unavailable", reason: "image" })} /></div> :
         result.kind === "file" ? <DocumentText file={file} text={result.contents} position={position} links={links}
-          truncated={result.truncated} /> :
+          truncated={result.truncated} comment={comment} /> :
         <div className="preview-message" role="status">
           <p>{result.reason === "image" ? t("Couldn’t load this image.", "Nie udało się wczytać obrazu.") :
             result.reason === "binary" ? t("This file format has no preview.", "Brak podglądu tego formatu.") :

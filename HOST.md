@@ -130,7 +130,7 @@ Choose **Current** or **Open on** with the computer's name to read the file on t
 
 On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in the same reader. Browser screenshots embedded in an assistant reply can appear directly in the thread. When a reply has no saved copy, this preview depends on the screenshot still being available on the host. Ordinary file links and external images require a click.
 
-Select **Changes this turn** under a reply to review its edits. Return to **Thread** to continue in the same mode. In **Pro**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
+Select **Changes this turn** under a reply to review its edits. In **Changes**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 
 The host checks who controls the conversation and the permissions of its Codex or Claude Code agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. A policy the reader cannot enforce can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.
 
@@ -152,23 +152,44 @@ Choose the smile icon below an agent reply. Pick an emoji to see it under that m
 
 A reaction stays with the original message. It starts no work and grants no permissions. The next ordinary turn includes up to eight recent reactions with their message IDs and the first 600 characters of each reply. A request for approval still requires a separate answer.
 
+## Thread tabs
+
+Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to read its conversation. Finished subagents fold away under a count. Answer questions from the main conversation. Closing a child view leaves the agent running.
+
+Open a file link to preview it. The next file replaces that preview unless you pin it. On desktop you can also double-click the temporary tab to keep it. File references stay with the client. The host checks access whenever you reopen a file.
+
+Choose **Open a device** in **Thread tabs** to select a simulator or emulator on a configured local or SSH host. Enable input to interact with it. Closing the view stops the display on this client. **End session** removes the session from the thread and leaves the device running.
+
 ## Browse with an agent
 
-Ask a local agent to open a page. For an agent on a remote Fleet host, right-click the running conversation, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. This applies to the current turn on this computer.
+On a host with server browsing, ask the agent to show a page. The host runs the browser and shares a view across connected clients. It can keep working when a client disconnects, as long as the host stays awake. A local host sleeps with its computer. The agent can work in the background without showing a page.
+
+Opening a shared page starts in watch mode. The first click or keypress asks for control and is consumed. Wait for confirmation before interacting with the page. Choose **Release control** to hand it back. On hosts that retain control, switching tabs or disconnecting keeps the agent paused on that page until you take control again and release it. **End session** closes the page on the host for everyone.
+
+On a supported host, take control and choose **Point out a change** to quote an element in the main conversation. The draft identifies the tab, site, position and element without copying the page text. Check the draft before sending it. The page can change after you select an element.
+
+**Private sign-in** requires a host that confirms private control. Wait for that confirmation and check the site before entering anything. The agent and other viewers cannot see the private tab. If you disconnect, take control again and choose **Share again** to resume. Sharing lets the agent act on the signed-in account. Other pages can still use any login state they share with this page. The remote browser cannot use your local extensions, passkeys or USB security keys.
+
+In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. The page still runs on the host. Moving it leaves control and sign-in state unchanged.
+
+### Use tabs on this computer
+
+To use your own browser for sign-in, open the site in Nostreka, sign in locally and share the existing tab. For a separate local container on a remote Fleet host, right-click the running conversation, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. This applies to the current turn on this computer.
 
 The agent’s tabs appear under the conversation. They share a session separate from your own tabs. Right-click the conversation and choose **Follow agent** to keep the current page beside it in Split View. Choose **Stop following** to separate the two tabs or **Hide agent tabs** to fold the pages away.
 
 - Scroll to look around. The agent can still scroll the same page. **Open in my profile** opens the current URL in your own tab without copying the agent’s session or granting it access.
 - Choose **Take over tab** to keep the page and its current form. A click or keypress also takes over the tab. The agent can continue in other tabs that share the same sign-in. Choose **Give tab back** to resume.
-- To sign in, choose **Sign in** first. Wait until the browser shows you are in control. This pauses agent access to the entire session. Check the site before entering anything. Returning the tabs gives the agent access to the signed-in account. Choose **End access** to keep the tabs yourself.
+- To sign in, choose **Sign in** first. Wait until the browser shows you are in control. This pauses agent access to the entire session. Check the site before entering anything. Returning the tabs gives the agent access to the signed-in account.
+- Drag a tab out of the conversation or choose **Keep tabs and end access** to keep the live pages. This ends access to the entire container because its tabs share sign-in state.
 
 For a remote conversation, **Share with agent → Share URL** opens the address in a new isolated tab for the agent to watch. Check the full URL before sharing. A change of origin ends this access.
 
-To share your existing signed-in page with a local agent, drop its tab on the middle of the conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. The agent can ask to open a new page in your profile. Check the site and conversation before accepting.
+To share your existing signed-in page, drop its tab on the middle of a running conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. Check the site, host and conversation before accepting. If a remote agent already has an isolated session on this computer, end that access first.
 
 - **Let agent watch** gives the agent the visible text and interactive elements on that page. It can read sensitive information displayed there.
 - **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.
-- **Stop sharing** ends access. Access to a personal tab also ends on a change of origin, when the turn ends or when the browser loses its connection.
+- **Sign in** pauses sharing of this tab. Choose **Give tab back** or **Resume viewing** when you are ready. **Stop sharing** leaves the page open. Access also ends when the turn ends, the browser disconnects or the shared page changes origin outside a sign-in pause.
 
 The browser tools work on the top-level page. An agent can wait for text, an element or a URL even in watch mode. Control adds hovering and changing the tab’s color scheme. Only isolated agent tabs under agent control allow screenshots, reading page errors and running JavaScript.
 
@@ -402,7 +423,7 @@ The separate web app requires approval on the host for each browser. A browser t
 ./nostreka-ai web revoke ID
 ```
 
-To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app never receives host credentials or control of browser tabs.
+To serve a private HTTPS origin without Connect, set `NOSTREKA_WEB_ORIGIN` to that origin and forward it to the web port. If the proxy runs on another computer, also set `NOSTREKA_WEB_BIND=0.0.0.0` and restrict the port to that proxy. The web app can control server previews when authorized. It receives neither host credentials nor control of your personal browser tabs.
 
 ## Storage and updates
 
@@ -432,6 +453,6 @@ Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a director
 
 ## Local session boundary
 
-The `nostreka-ai` helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
+The `nostreka-ai` helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read`, `orchestration:operate` and `preview:operate`. The last scope allows control of server previews. It passes the session and a separate proof for native browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to your personal tabs.
 
 The helper revokes the browser session on disconnect. If cleanup is interrupted, it retries on the next verified start or attachment. Without another attachment, the session can remain valid until expiry.

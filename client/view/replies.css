@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* AssistantSelectionToolbar and response cards, T3 Code (MIT, see seszat/T3-LICENSE). */
-.timeline .reply-selection {
+.conversation .reply-selection {
   position: absolute; z-index: 5; max-width: calc(100% - 16px);
   box-shadow: var(--lift); border: 1px solid var(--line); border-radius: 7px;
   background: var(--raised); color: var(--ink); width: max-content;
   font-size: 12px; padding: 3px 7px; min-height: 26px;
 }
-.timeline .reply-selection svg { width: 14px; height: 14px; }
+.conversation .reply-selection svg { width: 14px; height: 14px; }
 .conversation .reply-quote {
   color: var(--muted); justify-content: start; text-align: start; padding: 6px 10px;
   background: var(--fog); border-radius: 8px; font-size: 14px; font-weight: 400;

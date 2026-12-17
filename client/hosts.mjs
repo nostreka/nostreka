@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
+import { isLiveSubagentShell, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
 import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { browserTabs, serveTabs } from "./browser.mjs";
+import { threadTabs } from "./thread-tabs.mjs";
+import { deviceScreenshot, openMedia } from "../shared/media.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
@@ -18,7 +20,11 @@ function summary(thread) {
   const message = time(latestVisibleMessage?.updatedAt);
   const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, time(thread.latestRunCompletedAt));
   const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
+  const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
+    !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
+    ...(child && { parentId: thread.lineage.parentThreadId, live: isLiveSubagentShell(thread),
+      status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(thread.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
@@ -80,6 +86,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         const early = native && !prior.size && merged.size;
         if (early) {
           host.threads = merged;
+          host.threadTabs.refresh([]);
           emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
           changed(host);
         }
@@ -93,6 +100,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           added.push(entry);
         }
         host.threads = merged;
+        host.threadTabs.refresh(added);
         host.tabs?.refresh();
         if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
         else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
@@ -127,6 +135,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         }
         if (previous.projects !== current.projects) host.projects = projects(current.projects);
         if (updates.length || removed.length || previous.projects !== current.projects) {
+          host.threadTabs.refresh(updates);
           host.tabs?.refresh();
           emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
           changed(host, updates, removed);
@@ -167,6 +176,13 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (spec.threadReadSocket) bindThreadReads(host, (input, signal) => readResource(host.client, input, signal));
       else if (spec.readThreadResource) bindThreadReads(host, spec.readThreadResource, spec.readAllowed);
       const { capabilities } = host.config.environment;
+      host.openMedia = spec.openMedia ?? ((input, signal) => openMedia(spec, input, signal));
+      host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
+      host.mediaAllowed = spec.readAllowed;
+      host.threadTabs = threadTabs(host, threads => {
+        emit("delta", { environmentId, threads, removed: [], projects: host.projects });
+        changed(host, threads);
+      });
       host.canReact = !!capabilities.threadReactions && typeof host.client.threads.react === "function";
       if (browserProof && capabilities.browserTabs && WS_METHODS.subscribeBrowserTabs) {
         void serveTabs(host, { proof: browserProof }, native, emit, signal);

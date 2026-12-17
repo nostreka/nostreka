@@ -10,6 +10,8 @@ import { answerError } from "../shared/answer.mjs";
 import { connectHome, followContact } from "./home.mjs";
 import { allowedModes, childRequests, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
+import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
+import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
 
@@ -312,7 +314,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       return { instanceId: p.instanceId, name, unavailable: !supportedProvider(p) };
     });
   }
-  function canFork(v, host) {
+  function ownsConversation(v, host) {
     const thread = direct(v) && v.stream?.projection()?.thread;
     return !!(thread && v.ref?.threadId === thread.id && v.stream.threadId === thread.id &&
       host?.ready && granted(host) && host.threads.has(thread.id) && !host.threads.get(thread.id).nested &&
@@ -327,9 +329,18 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
     const inspectable = direct(v) && !!v.stream && !live.modelLocked;
+    const owner = ownsConversation(v, host);
+    const current = owner && host.threads.get(v.ref.threadId);
+    v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
+    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : undefined;
+    if (v.viewer) {
+      const tab = matchMediaTab(threadTabs, v.viewer.tab);
+      if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
+    }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
-      ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: canFork(v, host),
+      ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      threadTabs, threadTab: v.threadTab, nativeTabs: !!native,
       readRevision: threadRead(v)?.revision,
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -378,6 +389,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
+    stopViewer(v);
     v.stream?.stop();
     v.pendingRun?.abort();
     v.cancel.abort();
@@ -496,6 +508,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         }
       }
       Object.assign(v.live, rest);
+      if (ownsConversation(v, host)) host.threadTabs?.edited(id, rest.workLog);
       push(v);
     };
     const key = threadKey(v.ref);
@@ -513,6 +526,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         emit("documents", documents);
       }
       Object.assign(v.live, pre.live);
+      if (ownsConversation(v, host)) host.threadTabs?.edited(id, pre.live.workLog);
       if (focus && !v.live.messages.some(message => message.id === focus)) v.stream.focus(focus);
       return;
     }
@@ -645,6 +659,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         }
       }
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
+          updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
@@ -664,7 +679,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (spec.mode !== "tet" && hosts.has(environmentId) && !granted(hosts.get(environmentId))) fail(403, "Host access is unavailable.");
     const v = { id, environmentId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
       focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
-      query: spec.query, section: spec.section, cancel: new AbortController(), live: empty(),
+      query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
+      cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
@@ -1018,9 +1034,91 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       ...(attachments.length && { attachmentsByQuestionId }) });
   }
 
+  function stopViewer(v) {
+    const viewer = v.viewer;
+    v.viewer = undefined;
+    viewer?.stop.abort();
+  }
+
+  // A view gets one socket. Validate both the current thread and the specific
+  // live tab before sending input or returning pixels from an outstanding read.
+  async function media(v, method, params, requestSignal) {
+    const host = online(hosts, v.environmentId);
+    const threadId = v.ref?.threadId;
+    const viewer = v.viewer;
+    function current() {
+      ensure(v);
+      const row = host.threads.get(threadId);
+      if (!ownsConversation(v, host) || hosts.get(v.environmentId) !== host || row.settledAt ||
+          threadId !== v.ref?.threadId || (host.mediaAllowed && !host.mediaAllowed()))
+        fail(403, "Thread access ended.");
+      return row.tabs;
+    }
+    if (method === "threadMediaClose") {
+      if (viewer && viewer.id === params.id) stopViewer(v);
+      return;
+    }
+    const tabs = current();
+    if (method === "separateThreadTab") {
+      if (v.threadTab?.kind !== "preview" || !viewer || viewer.id !== params.id ||
+          viewer.signal.aborted || !viewer.session?.privateControl ||
+          !matchMediaTab(tabs, viewer.tab) || typeof params.separate !== "boolean")
+        fail(403, "Take private control before moving this tab.");
+      return true;
+    }
+    if (method === "threadMediaRead" || method === "threadMediaSend") {
+      if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab))
+        fail(409, "Viewer unavailable.");
+      viewer.signal.throwIfAborted();
+      const result = await (method === "threadMediaRead"
+        ? viewer.session.read(requestSignal) : viewer.session.send(params.data));
+      viewer.signal.throwIfAborted();
+      if (viewer !== v.viewer || !matchMediaTab(current(), viewer.tab)) fail(409, "Viewer changed.");
+      return result;
+    }
+    if (!threadId || params.threadId !== threadId) fail(409, "Conversation changed.");
+    const signals = [v.cancel.signal, host.controller.signal];
+    if (host.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
+    if (method === "threadDeviceOpen") {
+      if (requestSignal) signals.push(requestSignal);
+      const result = await openDevice(host, threadId, params, AbortSignal.any(signals));
+      current();
+      return result;
+    }
+    const tab = matchMediaTab(tabs, params.tab);
+    if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
+    if (method === "threadSessionClose") {
+      if (tab.kind === "device" && (tab.openedAt !== params.tab.openedAt || tab.sessionThreadId !== params.tab.sessionThreadId))
+        fail(409, "Device session changed.");
+      const { tabId, hostId, deviceId } = tab;
+      return tab.kind === "preview"
+        ? host.client.rpc(WS_METHODS.previewClose, { threadId, tabId, source: "tab-button" }, AbortSignal.any(signals))
+        : host.client.rpc(WS_METHODS.deviceClose, { threadId: tab.sessionThreadId ?? threadId, hostId, deviceId }, AbortSignal.any(signals));
+    }
+    stopViewer(v);
+    const stop = new AbortController();
+    const signal = AbortSignal.any([...signals, stop.signal]);
+    const next = v.viewer = { id: randomUUID(), tab, signal, stop };
+    try {
+      next.session = await mediaSession(host, threadId, tab, signal);
+      signal.throwIfAborted();
+      if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
+      if (tab.attention) host.threadTabs?.viewed(tab.tabId);
+      return { id: next.id };
+    } catch (error) {
+      if (v.viewer === next) stopViewer(v);
+      throw error;
+    }
+  }
+
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
+    if (v.threadTab && method === "reference" && params.ref?.fileId)
+      return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
+    if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "threadMediaOpen",
+      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "separateThreadTab"].includes(method))
+      fail(403, "Use the conversation to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
     const action = (name, data) => library(name, space, data, signal);
@@ -1040,6 +1138,9 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     };
     let result;
     switch (method) {
+      case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
+      case "threadDeviceOpen": case "threadSessionClose": case "separateThreadTab":
+        return media(v, method, params, transfer?.signal);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.
         const { threadId, at } = params;
@@ -1215,7 +1316,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         const host = online(hosts, v.environmentId);
         const generation = host.generation;
         const { runId, messageId } = params;
-        const valid = () => active(v) && canFork(v, host) && currentSpace(v) === space &&
+        const valid = () => active(v) && ownsConversation(v, host) && currentSpace(v) === space &&
           host === hosts.get(v.environmentId) && host.generation === generation &&
           typeof messageId === "string" && forkableRuns(v.stream.projection()).get(runId) === messageId;
         if (v.fork || !valid()) fail(409, "This reply is unavailable.");

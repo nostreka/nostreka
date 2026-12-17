@@ -9,6 +9,7 @@ import { constants, gunzipSync, gzipSync } from "node:zlib";
 import { ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
+import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
 import { endpoint, fail } from "./seszat.mjs";
 
 const origin = "https://remote.invalid";
@@ -17,6 +18,12 @@ const limit = 190_000;
 const piece = 192 * 1024;
 const binaryPiece = 48 * 1024;
 const gzipThreshold = 2048;
+// A host media message crosses the binary lane in host order: a five-byte
+// header (1 for text, then the length) and its bytes. The channel splits
+// pieces further, so only a message's first piece carries the header. A stream
+// further behind than this is closed, as the preview host closes a slow viewer.
+const mediaLimit = 8 * 1024 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 const headers = ["accept", ORCHESTRATION_PROTOCOL_HEADER];
 
 function decompressText(encoded) {
@@ -214,7 +221,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
     if (!environmentId || !name || auth?.type !== "bearer" || !auth.token) throw new Error("Missing host grant.");
     target = endpoint(host.url, host.local);
     token = auth.token;
-    hello = { host: { environmentId, name, threadRead: !!host.readThreadResource,
+    hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, media: channel.binary === true,
       person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
     post = contactGrant(tet).request;
@@ -323,6 +330,53 @@ export function serveRemote(channel, { host, tet, client, current }) {
     };
   }
 
+  // This side mints the media ticket and holds the socket. The peer only
+  // chooses a validated route of this grant's host.
+  let streams = 0;
+  function media(id, reply, input) {
+    if (!binary || !channel.active || !current?.() || streams >= 4) return reply({ close: { code: 1013, reason: "" } });
+    streams++;
+    const control = new AbortController();
+    let socket, queued = 0;
+    function end(code, reason = "") {
+      if (control.signal.aborted) return;
+      control.abort();
+      streams--;
+      active.delete(id);
+      socket?.close();
+      reply({ close: { code, reason } });
+    }
+    function forward(data) {
+      if (!channel.active || !current()) return end(1008);
+      const text = typeof data === "string";
+      const bytes = text ? Buffer.from(data) : new Uint8Array(data);
+      if ((queued += 5 + bytes.length) > mediaLimit) return end(1006);
+      const head = new Uint8Array(5 + Math.min(bytes.length, binaryPiece - 5));
+      head[0] = text ? 1 : 0;
+      new DataView(head.buffer).setUint32(1, bytes.length);
+      head.set(bytes.subarray(0, head.length - 5), 5);
+      const pieces = [head];
+      for (let i = head.length - 5; i < bytes.length; i += binaryPiece) pieces.push(bytes.subarray(i, i + binaryPiece));
+      for (const piece of pieces) channel.sendBinary(id, piece).then(() => { queued -= piece.length; }, () => end(1006));
+    }
+    active.set(id, message => {
+      if (!channel.active || !current()) return end(1008);
+      try {
+        if (socket && typeof message.send === "string") return socket.send(message.send);
+        if (socket && typeof message.sendBytes === "string") return socket.send(Buffer.from(message.sendBytes, "base64"));
+      } catch { /* A closed host socket ends the stream below. */ }
+      end(1000);
+    });
+    openMedia(host, input, control.signal).then(ws => {
+      socket = ws;
+      ws.addEventListener("message", ({ data }) => forward(data));
+      ws.addEventListener("close", ({ code, reason }) => end(code, reason));
+      if (control.signal.aborted) return ws.close();
+      if (!channel.active || !current()) return end(1008);
+      reply({ open: true });
+    }, () => end(1006)); // Local errors can name the host's address.
+  }
+
   async function request(id, reply, work) {
     const controller = new AbortController();
     active.set(id, () => controller.abort());
@@ -378,6 +432,16 @@ export function serveRemote(channel, { host, tet, client, current }) {
       reply(hello);
     }
     else if (host && message.fetch) void request(id, reply, signal => relay(id, reply, message.fetch, signal));
+    else if (host && message.media !== undefined) media(id, reply, message.media);
+    else if (host && message.screenshot !== undefined) {
+      if (!binary || !channel.active || !current?.()) return reply({ error: true });
+      void request(id, reply, async signal => {
+        const bytes = await deviceScreenshot(host, message.screenshot, signal);
+        if (!channel.active || !current()) throw new Error();
+        await sendBytes(channel, id, bytes, signal);
+        reply({ size: bytes.length });
+      });
+    }
     else if (host && typeof message.open === "string") open(id, reply, message.open, message.browser);
     else if (tet && message.call) {
       const { method, spaceId, params } = message.call;
@@ -425,7 +489,7 @@ export async function remote(channel) {
       if (signal?.aborted) return reject(signal.reason);
       if (closed) return reject(new TypeError("fetch failed"));
       const id = ++next;
-      const download = ["contactFile", "openFile"].includes(message.call?.method);
+      const download = ["contactFile", "openFile"].includes(message.call?.method) || message.screenshot !== undefined;
       const reader = binary && body ? body.getReader() : null;
       const sending = binary && (body || files) ? new AbortController() : null;
       const parts = [];
@@ -442,6 +506,7 @@ export async function remote(channel) {
           return;
         }
         if (!reply || reply.error) return reject(error);
+        if (message.screenshot !== undefined) return reply.size === size ? resolve(Buffer.concat(parts)) : reject(error);
         if (binary && download && reply.status === 200) {
           if (reply.data.value?.size !== size) return reject(error);
           reply.data.value.base64 = Buffer.concat(parts).toString("base64");
@@ -582,6 +647,73 @@ export async function remote(channel) {
     return socket;
   }
 
+  function openMedia(input, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (closed || !host.media) return reject(Object.assign(new Error("Media is unavailable on this host."), { status: 503 }));
+      const id = ++next;
+      let view, message, filled = 0, kind = 0, pending = 0;
+      const stop = () => void send({ id, close: true }).catch(() => {});
+      const fault = () => { stop(); end(1006); };
+      function end(code, reason = "") {
+        if (!handlers.delete(id)) return;
+        signal?.removeEventListener("abort", abort);
+        if (view) return view.end(code, reason);
+        reject(signal?.aborted ? signal.reason : Object.assign(new Error("The media stream is unavailable."), { status: 503 }));
+      }
+      function abort() {
+        stop();
+        end(1000);
+      }
+      function transmit(data) {
+        const bytes = typeof data === "string" ? null : ArrayBuffer.isView(data)
+          ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
+        const length = bytes ? bytes.length : data.length;
+        if ((pending += length) > mediaLimit) return fault();
+        send(bytes ? { id, sendBytes: bytes.toString("base64") } : { id, send: data })
+          .then(() => { pending -= length; }, fault);
+      }
+      function handle(reply) {
+        if (reply?.open === true && !view) {
+          view = mediaSocket(transmit, () => {
+            handlers.delete(id);
+            signal?.removeEventListener("abort", abort);
+            stop();
+          });
+          return resolve(view.socket);
+        }
+        const { code, reason } = reply?.close ?? {};
+        end(Number.isSafeInteger(code) ? code : 1006, typeof reason === "string" ? reason : "");
+      }
+      handle.write = bytes => {
+        if (!view) return fault();
+        if (!message) {
+          if (bytes.length < 5 || bytes[0] > 1) return fault();
+          const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(1);
+          if (length > mediaLimit) return fault();
+          [kind, message, filled, bytes] = [bytes[0], new Uint8Array(length), 0, bytes.subarray(5)];
+        }
+        if (filled + bytes.length > message.length) return fault();
+        message.set(bytes, filled);
+        if ((filled += bytes.length) < message.length) return;
+        const data = message;
+        message = null;
+        if (!kind) return view.receive(data.buffer);
+        try { view.receive(utf8.decode(data)); } catch { fault(); }
+      };
+      handlers.set(id, handle);
+      signal?.addEventListener("abort", abort, { once: true });
+      send({ id, media: input }).catch(() => end(1006));
+    });
+  }
+  async function screenshot(input, signal) {
+    if (!host.media) fail(503, "Screenshots are unavailable on this host.");
+    return exchange({ screenshot: input }, signal).catch(() => {
+      signal?.throwIfAborted();
+      fail(503, "The screenshot is unavailable.");
+    });
+  }
+
   const { environmentId, name, person } = host;
   async function hostLoad(signal) {
     if (!channel.active) return null;
@@ -601,6 +733,7 @@ export async function remote(channel) {
   // It never leaves this process: the relay sends only the headers listed above.
   return { host: { environmentId, name, url: origin, auth: { type: "bearer", token: randomUUID() },
     person, personal: !person, fetch, webSocketConstructor: address => connectSocket(address), hostLoad,
+    openMedia, deviceScreenshot: screenshot,
     readThreadResource: host.threadRead === true ? readThreadResource : undefined,
     browserSocket(grant) {
       if (!channel.active || !opening) fail(403, "Browser access requires a permanent host connection.");

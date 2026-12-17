@@ -130,7 +130,7 @@ cp -R "$host_bin_dir/rust-notices" "$stage/"
 if [[ $mode == --client ]]; then
   mkdir -p "$stage"/{client,shared}
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
-  cp shared/{seszat,answer,remote,routes,transport,control,channel}.mjs "$stage/shared/"
+  cp shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
@@ -183,7 +183,7 @@ echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
 for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
-    client/NOTICES shared/{seszat,answer,remote,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
+    client/NOTICES shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
 if [[ $mode == --client ]]; then

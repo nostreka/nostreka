@@ -21,6 +21,7 @@ use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
 
 pub const HOST: &str = "127.0.0.1";
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
+pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedConfig {
@@ -75,13 +76,13 @@ fn expires_from_value(value: &Value) -> AppResult<f64> {
     sys::parse_iso8601_epoch(s)
 }
 
-fn scopes_match(value: Option<&Value>) -> bool {
+pub(crate) fn scopes_match(value: Option<&Value>, scopes: &[&str]) -> bool {
     let Some(arr) = value.and_then(Value::as_array) else {
         return false;
     };
     let got: HashSet<&str> = arr.iter().filter_map(Value::as_str).collect();
-    let expected: HashSet<&str> = SCOPES.into_iter().collect();
-    got == expected
+    let expected: HashSet<&str> = scopes.iter().copied().collect();
+    arr.len() == expected.len() && got == expected
 }
 
 fn json_string_field<'a>(value: &'a Value, key: &str) -> AppResult<&'a str> {
@@ -514,7 +515,7 @@ impl LocalHost {
                 "pairing", "create", "--ttl", "5m", "--label", &label, "--scope", SCOPES[0],
                 "--scope", SCOPES[1],
             ])?;
-            if !scopes_match(link.get("scopes")) {
+            if !scopes_match(link.get("scopes"), &SCOPES) {
                 return Err(AppError::msg("Unexpected pairing scopes"));
             }
             let credential = json_string_field(&link, "credential")?;
@@ -623,7 +624,7 @@ impl LocalHost {
             == config.get("sessionId").and_then(Value::as_str)
             && grant.get("sessionId").and_then(Value::as_str).is_some();
         let exp_ok = expires_from_value(&grant)? == expires_from_value(config)?;
-        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes")) || !exp_ok {
+        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), &SCOPES) || !exp_ok {
             return Err(AppError::msg("Invalid local Tet authorization"));
         }
         Ok(())
@@ -643,7 +644,9 @@ impl LocalHost {
             watched.push(fd);
         }
 
-        let mut args = vec!["--scope", SCOPES[0], "--scope", SCOPES[1]];
+        // Only the owner's attached browser or web client operates shared previews.
+        // Tet's separate long-lived grant keeps its conversation scopes.
+        let mut args: Vec<_> = VIEW_SCOPES.iter().flat_map(|s| ["--scope", *s]).collect();
         if native && tet.is_some() {
             args.extend_from_slice(&["--subject", "local-home-owner"]);
         }
@@ -664,7 +667,7 @@ impl LocalHost {
         drop(launch_lock);
 
         let result = (|| -> AppResult<()> {
-            if !scopes_match(session.get("scopes"))
+            if !scopes_match(session.get("scopes"), &VIEW_SCOPES)
                 || sys::is_stopping()
                 || sys::any_ready(&watched)?
             {

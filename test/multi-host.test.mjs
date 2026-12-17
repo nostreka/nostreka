@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { connections } from "../build/seszat/client/hosts.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 
@@ -10,7 +11,7 @@ test("search returns partial results from the current hosts while others wake", 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const hosts = new Map();
   for (const environmentId of ["sleeping", "ready", "replaced"]) {
-    hosts.set(environmentId, { environmentId, generation: 1, ready: environmentId !== "sleeping",
+    hosts.set(environmentId, { environmentId, generation: 1, catalogSynced: Promise.resolve(true), ready: environmentId !== "sleeping",
       parked: environmentId === "sleeping", threads: new Map([["thread", { id: "thread" }]]),
       config: { environment: { capabilities: { scopedThreadSearch: true } } },
       client: { threads: { search: async () => ({ matches: [{ threadId: "thread", messageId: "msg", snippet: "here" }] }) } } });
@@ -71,4 +72,38 @@ test("job summaries reuse verified runs and refresh them after access or run cha
   allowed = false;
   await assert.rejects(jobs(), { status: 503 });
   assert.deepEqual(await request("jobs", { space, commandId }), [{ ref, messageId }]);
+});
+
+// A ready host can expose active rows before its archive arrives, even after waking from idle.
+test("search waits for the full catalog and reports an interrupted sync", { timeout: 3000 }, async t => {
+  const archive = Promise.withResolvers(), active = Promise.withResolvers();
+  const client = {
+    threads: { listArchived: () => archive.promise,
+      search: async () => ({ matches: [{ threadId: "old", messageId: "msg", snippet: "here" }] }) },
+    async *subscribeConfig() {},
+    async *subscribe(tag, input, { signal }) {
+      yield { kind: "snapshot", snapshot: { snapshotSequence: 1, projects: [], threads: [{ id: "live" }], archivedThreads: [] } };
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+    },
+  };
+  const pool = connections({ native() {}, changed() {}, emit(type) { if (type === "snapshot") active.resolve(); },
+    openHost({ environmentId }, ready) {
+      const host = { environmentId, client, ready: true, close() {},
+        config: { environment: { capabilities: { scopedThreadSearch: true } } } };
+      queueMicrotask(() => ready(host));
+      return host;
+    },
+  });
+  t.after(() => pool.detach("env"));
+  const app = workspace({ hosts: pool.hosts, emit() {} });
+  pool.register({ environmentId: "env" });
+  await active.promise;
+  const pending = app.searchConversations({ query: "here" });
+  await setImmediate();
+  archive.resolve({ threads: [{ id: "old" }] });
+  const result = await pending;
+  assert.equal(result.partial, false);
+  assert.equal(result.hits[0].ref.threadId, "old");
+  pool.suspend("env");
+  assert.deepEqual(await app.searchConversations({ query: "here" }), { partial: true, hits: [] });
 });

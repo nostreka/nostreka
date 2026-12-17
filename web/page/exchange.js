@@ -71,3 +71,26 @@ export function binaryExchange(channel) {
     void send().catch(abort);
   });
 }
+
+export function searchResults(results, current, hasContact) {
+  const visible = new Set(current.threads.map(row => JSON.stringify([row.environmentId, row.threadId])));
+  let partial = results.partial || (!current.home && hasContact);
+  const hits = [];
+  for (const result of results.values) {
+    if (result.host.request !== result.request || result.host.session !== result.session) {
+      partial = true;
+      continue;
+    }
+    const { host, value } = result;
+    partial ||= !!value.partial;
+    for (const hit of value.hits) {
+      const { environmentId, threadId } = hit.ref;
+      if (host.route.service === "tet") {
+        if (current.split === host.route.host && hit.contact) hits.push(hit);
+      } else if (!hit.contact && hit.ref.source === "seszat" &&
+          host.nav.threads.some(row => row.threadId === threadId && row.environmentId === environmentId) &&
+          visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);
+    }
+  }
+  return { hits, partial };
+}

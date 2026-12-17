@@ -316,8 +316,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   apply.searchHost = (host, run) => {
     const service = services.get(host.routeId);
     if (!service?.lazy) return run(host);
-    return use(service, async () => {
-      if (host.parked) await service.synced;
+    return use(service, () => {
       const current = pool.hosts.get(host.environmentId);
       if (current?.routeId !== host.routeId || current.person?.subject !== host.person?.subject) {
         fail(409, "Access changed.");

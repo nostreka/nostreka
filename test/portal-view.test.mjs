@@ -4,7 +4,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange } from "../build/seszat/web/page/exchange.js";
+import { binaryExchange, searchResults } from "../build/seszat/web/page/exchange.js";
 
 // Streaming must not resend history, lose a coalesced focus or apply edits to a missed version.
 test("portal polls replay changed fields and recover a lost reply", { timeout: 5000 }, async t => {
@@ -63,4 +63,19 @@ test("portal polls replay changed fields and recover a lost reply", { timeout: 5
   await push([]);
   const legacy = await request("poll", { id, after: recovered.version, seen });
   assert.deepEqual(legacy.state.messages, []);
+});
+
+// A late host must not revive another channel's replies, while idle parking preserves a successful search.
+test("portal search discards disconnected and replaced sessions", () => {
+  const threads = ["closed", "replaced", "parked"].map(environmentId => ({ environmentId, threadId: "thread" }));
+  const values = threads.map(ref => {
+    const host = { request() {}, session: Symbol(), route: { service: "host" }, nav: { threads: [ref] } };
+    return { host, request: host.request, session: host.session, value: { hits: [{ ref: { ...ref, source: "seszat" } }] } };
+  });
+  values[0].host.session = null;
+  values[1].host.session = Symbol();
+  values[2].host.channel = null;
+  const collect = values => searchResults({ values, partial: false }, { threads }, false);
+  assert.deepEqual(collect(values), { hits: values[2].value.hits, partial: true });
+  assert.equal(collect(values.slice(2)).partial, false);
 });

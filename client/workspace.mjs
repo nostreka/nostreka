@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
+import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { readHosts } from "../shared/transport.mjs";
@@ -164,21 +165,23 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     }, signal);
     async function search(host, stop) {
       stop.throwIfAborted();
-      if (!host.ready || !granted(host)) fail(503, "Host unavailable.");
-      const { environmentId, generation } = host;
+      const { environmentId, generation, catalogSynced: synced } = host;
+      if (!synced || !await Promise.race([synced, aborted(stop, host)]) || host.catalogSynced !== synced ||
+          !host.ready || !granted(host)) fail(503, "Host unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&
           (placement.get(threadKey(ref)) || "personal") === spaceId;
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
-      return { host, generation, hits: matches };
+      return { host, generation, synced, hits: matches };
     }
     if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
-    const hits = groups.values.flatMap(({ host, generation, hits, partial: missing }) => {
+    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
       partial ||= !!missing;
       if (!host) return hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
-      if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host || host.generation !== generation) {
+      if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
+          host.generation !== generation || host.catalogSynced !== synced) {
         partial = true;
         return [];
       }

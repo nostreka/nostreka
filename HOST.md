@@ -367,6 +367,8 @@ Workers with `seszat_attachment_download` and `seszat_attachment_publish` can re
 
 Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Optional `quietHours` take `start`, `end` (24-hour `HH:MM`) and `timeZone`. A Seszat signal wakes the home for reminders and outstanding work. While online the home also checks active jobs every few seconds. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.
 
+Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. Delivery uses no model. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, Tet sends one notice for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
+
 Set `allowBackgroundInference` to `true` to let Tet use temporary models for follow-up and the release helper writer. It can review a conversation after ten quiet minutes, consider changes in explicitly observed sources and follow an agreed condition until a deadline. An idle signal or unchanged observation costs no model call. Ask Tet to pause unsolicited follow-up in the current Space or cancel a specific reminder. A pause leaves explicit commitments in place.
 
 Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.

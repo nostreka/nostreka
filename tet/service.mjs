@@ -10,6 +10,7 @@ import { createLibrary } from "./library.mjs";
 import { listed, listThreads, loadThreads, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
+import { parseCall } from "./tools.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
 // A home serves one person. The database, SDK credentials and schedules never
@@ -128,6 +129,7 @@ export function createHome(path, config, changed = () => {}) {
       }
       p = { ...p, visibleThreads: current ? [current] : [] };
     }
+    const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
       case "preparePost": case "postOutcome": {
@@ -189,11 +191,12 @@ export function createHome(path, config, changed = () => {}) {
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files, contacts,
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
+      case "reminders": return reminders();
       case "panel": {
         const [panel, local, helpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
           helpers, workHosts: work.list() };
       }
       case "history": return conversation.history(s, p);
@@ -230,6 +233,11 @@ export function createHome(path, config, changed = () => {}) {
     }
     if (space.archived) fail(409, "Restore this Space to make changes.");
     switch (method) {
+      case "changeReminder": {
+        const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
+        available(reminders().some(row => row.id === args.id));
+        return assistant.background.manage(s, args.id, args.action, args.reminder);
+      }
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.
         if (p.environmentId === homeEnvironmentId) requireWorker();

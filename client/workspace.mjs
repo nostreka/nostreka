@@ -1484,7 +1484,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
-      case "library": return action(method, {});
+      case "reminders": case "library": return action(method, {});
       case "startWork": {
         const { targetEnvironmentId, text } = params;
         if (!native || !catalog?.postCheckpoints) {
@@ -1513,7 +1513,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         }
         break;
       }
-      case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
+      case "changeReminder": case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
         result = await action(method, params);
         break;

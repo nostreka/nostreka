@@ -171,6 +171,8 @@ export function contactGrant(tet) {
         const { after, through, older } = params;
         return call({ after, through, older });
       }
+      case "reminders": return call({});
+      case "changeReminder": return call({ id: params.id, action: params.action, reminder: params.reminder });
       case "contactWork": return call({ targetThreadId: params.targetThreadId, eventIds: params.eventIds });
       case "respondWork": {
         const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;

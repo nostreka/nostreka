@@ -35,6 +35,6 @@ tokio-tungstenite = { version = "0.27", default-features = false, features = ["c
 
 [profile.release]
 opt-level = "s"
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true

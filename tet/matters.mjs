@@ -116,13 +116,17 @@ export function createMatters(db, {
   }
   function contactWork(s, threadId) {
     const requests = [];
+    const jobThreads = [];
     let activeJob;
     for (const row of contactJobs(s, threadId)) {
+      const { work, title } = JSON.parse(row.data);
+      const { environmentId, threadId: jobId } = work.ref;
+      jobThreads.push({ environmentId, threadId: jobId });
       const checkpoint = JSON.parse(row.checkpoint);
       if (checkpoint?.card) requests.push(checkpoint.card);
-      else if (!checkpoint && !row.risk) activeJob ??= JSON.parse(row.data).title;
+      else if (!checkpoint && !row.risk) activeJob ??= title;
     }
-    return { requests, activeJob };
+    return { requests, activeJob, jobThreads };
   }
   const answering = new Set();
   async function respond(s, params, signal) {

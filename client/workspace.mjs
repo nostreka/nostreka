@@ -51,7 +51,7 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, pickedFile = picked, localOwner = () => false, followThread = follow }) {
+export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked, localOwner = () => false, followThread = follow }) {
   const views = new Map();
   const warmed = new Map();
   const editors = new Map();
@@ -335,8 +335,9 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const sync = v.workSync = { key };
     library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
       if (!active(v) || v.workSync !== sync || v.ref?.threadId !== targetThreadId) return;
-      v.work = { targetThreadId, requests: result.requests, activeJob: result.activeJob,
+      v.work = { targetThreadId, requests: result.requests, activeJob: result.activeJob, jobThreads: result.jobThreads,
         files: Object.groupBy(result.files, f => f.eventId) };
+      watchJobs?.(v.id, result.jobThreads ?? [], v.cancel.signal);
       push(v);
     }).catch(() => {
       // An unchanged contact long-poll never pushes another snapshot.
@@ -365,7 +366,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
-    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : undefined;
+    // A Tet grant names the jobs. Only an independent work-host session
+    // supplies their live pages and opens the viewer.
+    const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
+    const pages = native && jobThreads && jobThreads.flatMap(job => {
+      const worker = hosts.get(job.environmentId);
+      if (!worker?.ready || !granted(worker) || (worker.mediaAllowed && !worker.mediaAllowed())) return [];
+      return (worker.threads.get(job.threadId)?.tabs ?? []).filter(t => t.kind === "preview").map(t => ({ ...t, job }));
+    });
+    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
     if (v.viewer) {
       const tab = matchMediaTab(threadTabs, v.viewer.tab);
       if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
@@ -373,7 +382,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
       ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
-      threadTabs, threadTab: v.threadTab, nativeTabs: !!native,
+      threadTabs, threadTab: v.threadTab, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       activeJob: contactWork(v)?.activeJob,
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
@@ -678,6 +687,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       accessRevision++;
     }
     for (const v of views.values()) {
+      if (native && contactWork(v)?.jobThreads?.some(job => job.environmentId === host.environmentId &&
+          (!updates?.length || removed.length || updates.some(row => row.id === job.threadId)))) push(v);
       if (v.contactOnly || v.environmentId !== host.environmentId) {
         if ((gone || removed.length) && v.mode !== "thread") push(v);
         continue;

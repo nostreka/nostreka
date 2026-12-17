@@ -191,6 +191,11 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (!views.has(v.id)) fail(410, "Reopen this conversation.");
   }
   function setState(v, state) {
+    if (v.pagesOnly) {
+      const threadTabs = state.threadTabs?.filter(t => t.kind === "preview") ?? [];
+      if (v.state && isDeepStrictEqual(v.state.threadTabs, threadTabs)) return;
+      state = { environmentId: state.environmentId, threadId: state.threadId, threadTabs };
+    }
     v.version++;
     // A one-shot focus can be followed by several states before the next poll.
     if (v.state?.threadId !== state.threadId || v.state?.environmentId !== state.environmentId) v.focus = null;
@@ -203,14 +208,14 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       navigation: seen === revision ? undefined : navigation() };
     if (after !== v.version) {
       const state = { ...v.state, focusId: v.focus?.id };
-      if (delta && v.base && after === v.base.version) reply.delta = viewDelta(v.base, state);
+      if (!v.pagesOnly && delta && v.base && after === v.base.version) reply.delta = viewDelta(v.base, state);
       else reply.state = state;
       v.base = { version: v.version, state };
     }
     return reply;
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice, chatModes, seen }, signal) {
+    focusId, section, projectId, choice, chatModes, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
         (environmentId && environmentId !== primary))) {
@@ -239,7 +244,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (originRef && !catalog) fail(503, "History is offline.");
     if (views.size >= 64) fail(429, "Close an unused page first.");
     const id = randomUUID();
-    const v = { id, client, version: 0, touched: Date.now(), originRef };
+    if (pagesOnly && (mode !== "thread" || !threadId || originRef)) fail(403, "Job unavailable.");
+    const v = { id, client, version: 0, touched: Date.now(), originRef, pagesOnly };
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
@@ -319,6 +325,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose"].includes(method) ||
+        (params.tab && params.tab.kind !== "preview")))
+      fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {
       if (contactOnly && (params.method !== "send" || (method === "sendOutcome" && params.kind !== "tet"))) {
         fail(403, "Contact only.");

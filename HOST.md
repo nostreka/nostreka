@@ -363,6 +363,10 @@ For longer work Tet can open a visible job. To return its result automatically, 
 
 Attachments on your request travel with the brief. Answer a job’s questions and one-time approvals in Tet. The home checks the pending request again on the worker before forwarding your answer. You can still open the job on a device with access to the work host.
 
+For browser work, enable agent browser access and server Chromium on the work host. In Fleet, allow this device to use both Tet and the work host. While the job is active, open **Thread tabs** in Tet. On desktop, selecting a page pins Tet and opens a native tab under the job conversation. On the web the page opens beside Tet. [Watch, take control, sign in privately and hand back the page](#browse-with-an-agent). Answer the worker’s request in Tet before it submits a form.
+
+These pages use isolated sessions. Closing a page or restarting the host loses its login. Plan to sign in again after a restart. Seszat 1.2.13 requires the environment owner for server browsing. Use a personal work environment for each person who needs this feature.
+
 Workers with `seszat_attachment_download` and `seszat_attachment_publish` can read an input under a separate system account and publish files, including PDFs, Word documents and images. Tet keeps a copy with the result in your conversation. A link to an HTML draft targets the publication from that run. With background inference enabled, Tet checks the available evidence against the request and its corrections. If the model is unavailable the home reports the confirmed status and retries the review. With background inference off you get the status, files and link.
 
 Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Optional `quietHours` take `start`, `end` (24-hour `HH:MM`) and `timeZone`. A Seszat signal wakes the home for reminders and outstanding work. While online the home also checks active jobs every few seconds. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.

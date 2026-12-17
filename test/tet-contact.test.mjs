@@ -98,7 +98,8 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   const catalog = { owner: "owner", homeEnvironmentId: "home", available: true, tetQuestions: true,
     contacts: [{ spaceId: "personal", ref }], spaces: [{ id: "personal" }], assignments: [] };
   let calls = 0, state;
-  const app = workspace({ hosts: new Map(), emit(type, data) { if (type === "view") state = data.update.state; } });
+  const worker = { environmentId: "work", ready: true, threads: new Map() };
+  const app = workspace({ native: true, hosts: new Map([["work", worker]]), emit(type, data) { if (type === "view") state = data.update.state; } });
   t.after(() => app.dispose());
   app.setHome({ contactOnly: true, async request({ method, params }) {
     const ok = value => ({ status: 200, data: { value } });
@@ -109,7 +110,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
       messages: [{ ref, eventId: "result", files: [] }] });
     if (method === "contactWork" && params.eventIds.length) {
       if (++calls !== 2) return { status: 503, data: {} };
-      return ok({ requests: [{ id: "color" }], activeJob: "Report", files: [{ eventId: "result", id: "job-1" }] });
+      return ok({ requests: [{ id: "color" }], activeJob: "Report", jobThreads: [{ environmentId: "work", threadId: "job" }], files: [{ eventId: "result", id: "job-1" }] });
     }
     return new Promise(() => {});
   } });
@@ -124,6 +125,14 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   assert.equal(state.requests[0].id, "color");
   assert.equal(state.activeJob, "Report");
   assert.equal(state.messages[0].files[0].id, "job-1");
+  // A page revealed after the contact loads must follow its own host grant.
+  const row = { id: "job", tabs: [{ kind: "preview", tabId: "page" }, { kind: "device" }] };
+  worker.threads.set("job", row);
+  app.changed(worker, [row]);
+  assert.deepEqual(state.threadTabs, [{ kind: "preview", tabId: "page", job: { environmentId: "work", threadId: "job" } }]);
+  worker.denied = true;
+  app.changed(worker);
+  assert.equal(state.threadTabs, undefined);
   await open();
   app.close("v");
   t.mock.timers.tick(5000);

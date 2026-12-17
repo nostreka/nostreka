@@ -59,6 +59,10 @@ export async function verifyAccess(host, expectedGeneration, signal) {
 
 export function workBrief(text, messageId, files) {
   return text + "\n\nAsk questions or seek exact approval through a pending request. Never act on an unanswered request. " +
+    "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
+    "Stop before submitting a form and ask for approval. For sign-in ask the person to take control, use Private sign-in " +
+    "and hand back the tab. Never ask for credentials. Pause during takeover. Check preview_status and get a fresh " +
+    "snapshot after hand-back. If the shared browser is unavailable, tell the person. " +
     "Return a written summary. Publish each finished file here: use seszat_attachment_prepare_upload, POST the bytes " +
     "to uploadUrl, then seszat_attachment_publish with the same metadata and attachmentId as id. Keep URLs private." +
     (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +

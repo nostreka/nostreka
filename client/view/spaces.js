@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, report, request, reset, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, report, request, reset, t, tool } from "./ui.js";
 import { note, result } from "./content.js";
 
 function names(spaces) {
@@ -125,9 +125,98 @@ export function notifications(state) {
         button("Release notes", () => request("openLink", { url: n.release.url }), "", "open"))));
 }
 
+const weekdays = t(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"]);
+
+function editReminder({ title, repeat, at }, change) {
+  const message = field(t("Reminder", "Przypomnienie"), true, title);
+  const time = field(t("Time", "Godzina"));
+  const fields = [message, time];
+  let schedule;
+  if (repeat) {
+    time.type = "time";
+    time.value = repeat.time;
+    const zone = field(t("Time zone", "Strefa czasowa"), false, repeat.timeZone);
+    const days = weekdays.map((name, i) => {
+      const day = el("input");
+      day.type = "checkbox";
+      day.checked = repeat.days.includes(i + 1);
+      return day;
+    });
+    fields.push(el("div", "row wrap", ...days.map((day, i) => el("label", "row", day, weekdays[i]))), zone);
+    schedule = () => {
+      const timeZone = zone.value.trim();
+      try { new Intl.DateTimeFormat("en", { timeZone }); }
+      catch {
+        zone.focus();
+        throw new Error(t("Enter a valid time zone, e.g. Europe/Warsaw.", "Podaj poprawną strefę czasową, np. Europe/Warsaw."));
+      }
+      const selected = days.flatMap((day, i) => day.checked ? [i + 1] : []);
+      if (!selected.length) throw new Error(t("Choose a weekday.", "Wybierz dzień tygodnia."));
+      return { repeat: { ...repeat, time: time.value, timeZone, days: selected } };
+    };
+  } else {
+    time.type = "datetime-local";
+    const local = date => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const original = local(new Date(at));
+    time.value = original;
+    schedule = () => {
+      if (time.value === original) return { at };
+      const date = new Date(time.value);
+      if (local(date) !== time.value) {
+        time.focus();
+        throw new Error(t("This local time does not exist.", "Ta godzina nie istnieje w lokalnej strefie czasowej."));
+      }
+      return { at: date.toISOString() };
+    };
+  }
+  const box = confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
+    if (!message.value.trim() || !time.value)
+      throw new Error(t("Enter a message and schedule.", "Podaj treść i termin."));
+    await change("edit", { title: message.value.trim(), ...schedule() });
+  });
+  fields.at(-1).after(box.querySelector("[role=alert]"));
+}
+
+function reminderRows(rows) {
+  if (!rows.length) return [el("p", "muted", t("Ask Tet to set a reminder.", "Poproś Teta o przypomnienie."))];
+  return rows.map(row => {
+    const { id, title, repeat, status, risk } = row;
+    const pause = status === "active";
+    const schedule = repeat ? weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ") +
+      " · " + repeat.time + " " + repeat.timeZone : date(row.at);
+    async function change(action, reminder) {
+      let updated;
+      try { updated = await request("changeReminder", { id, action, reminder, revision: row.revision }); }
+      catch (error) {
+        if (error.status !== 409 && error.status !== 404) throw error;
+        throw new Error(t("This reminder changed. Reopen Watches to see the latest version.",
+          "Przypomnienie się zmieniło. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
+      }
+      if (!item.isConnected || updated.status === "cancelled") return;
+      const focused = item.contains(document.activeElement);
+      const [next] = reminderRows([updated]);
+      item.replaceWith(next);
+      if (focused) next.querySelector("button").focus();
+    }
+    const cancel = t("Cancel reminder", "Usuń przypomnienie");
+    const item = el("section", "item", el("h3", "", title),
+      el("small", "", !pause && t("Paused · ", "Wstrzymano · "), schedule), risk && el("p", "warning", risk),
+      el("div", "row wrap",
+        button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
+        button(t("Edit", "Edytuj"), () => editReminder(row, change)),
+        button(cancel, () => confirm(cancel + "?", [el("p", "", title)], cancel, () => change("cancel"), true), "danger")));
+    return item;
+  });
+}
+
+export async function showReminders() {
+  dialog(t("Watches", "Obserwowane"), ...reminderRows(await request("reminders")));
+}
+
 function watches(state) {
-  const list = el("section", "", el("h2", "", "Watches"), ...notifications(state));
-  if (!state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
+  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
+    ...reminderRows(state.reminders ?? []));
+  if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
   for (const watch of state.watches) {
     const id = watch.id;
     const actions = el("div", "row wrap", button("Original message", () => request("openRef", { ref: watch.ref }), "accent"));
@@ -243,7 +332,7 @@ export function spacesView(main, initial) {
   let state;
   function show(next) {
     const sections = { history: ["History", history], files: ["Files", library], spaces: ["Spaces", settings] };
-    if (state.feeds?.length) sections.watches = ["Watches", watches];
+    sections.watches = [t("Watches", "Obserwowane"), watches];
     section = Object.hasOwn(sections, next) ? next : "history";
     nav.replaceChildren();
     for (const [id, [label]] of Object.entries(sections)) {

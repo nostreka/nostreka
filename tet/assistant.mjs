@@ -319,7 +319,9 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       case "edit_guidance": return skills.edit(s, ref.messageId, args, turns.get(ref.messageId)?.guidance?.revision);
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: feed.id, agreement: words, confirmed: true });
-      case "change_matter": return subject.feedId ? watches[args.action](args.id, s) : matters.manage(s, args.id, args.action);
+      case "change_matter":
+        if (args.action === "edit" && subject.kind !== "reminder") fail(400, "Choose a reminder to edit.");
+        return subject.feedId ? watches[args.action](args.id, s) : matters.manage(s, args.id, args.action, args.reminder, subject.revision);
       case "remind": return matters.add(s, ref, "reminder", args, signal);
       case "monitor": return matters.add(s, ref, "monitor", args, signal);
       case "start_work": {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
+import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { requestKey } from "./jobs.mjs";
 import { investigate, review, reviewWork } from "./observer.mjs";
@@ -12,6 +13,30 @@ const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("h
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
 const checkable = row => !["conversation", "source", "heartbeat"].includes(row.kind);
 const period = 120 * minute;
+
+// Rebuild each wall time from the agreed clock, including after a DST gap.
+function occurrence({ days, time, timeZone }, now) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail(400, "Choose a local time in HH:MM.");
+  const [hour, minute] = time.split(":").map(Number);
+  let today;
+  try { today = DateTime.toParts(DateTime.makeZonedUnsafe(now, { timeZone })); }
+  catch { fail(400, "Choose a valid time zone."); }
+  const { year, month, day, weekDay } = today;
+  for (let offset = 0; offset <= 7; offset++) {
+    if (!days.includes((weekDay + offset) % 7 || 7)) continue;
+    const at = DateTime.makeZonedUnsafe({ year, month, day: day + offset, hour, minute },
+      { timeZone, adjustForTimeZone: true }).epochMilliseconds;
+    if (at > now) return at;
+  }
+  fail(400, "Choose at least one weekday.");
+}
+
+function scheduleReminder(data, now) {
+  if (!data || !!data.at === !!data.repeat) fail(400, "Choose a single time or a repeating schedule.");
+  const due = data.repeat ? occurrence(data.repeat, now) : Date.parse(data.at);
+  if (!(due > now)) fail(400, "Choose a future time.");
+  return { ...data, at: iso(due) };
+}
 
 function jobLink(data, target) {
   const { environmentId, threadId } = data.work.ref;
@@ -65,8 +90,8 @@ export function createMatters(db, {
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, until, everyMinutes, work, integration } = JSON.parse(row.data);
-    return { id, kind, status, title, risk, at, until, everyMinutes, work, integration,
+    const { title, at, repeat, until, everyMinutes, work, integration } = JSON.parse(row.data);
+    return { id, kind, status, title, risk, revision: row.revision, at, repeat, until, everyMinutes, work, integration,
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
   function list(s) {
@@ -252,8 +277,8 @@ export function createMatters(db, {
     let checkpoint = null;
     let due = now();
     if (kind === "reminder") {
+      data = scheduleReminder(data, now());
       due = Date.parse(data.at);
-      if (!(due > now())) fail(400, "Choose a future time.");
     } else if (kind === "monitor") {
       if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
       due += data.everyMinutes * minute;
@@ -276,29 +301,38 @@ export function createMatters(db, {
     } finally { changed(); }
   }
 
-  async function manage(s, id, action) {
+  async function manage(s, id, action, reminder, revision) {
     const row = get(id);
-    if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel"].includes(action)) {
+    if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit"].includes(action)) {
       fail(404, "Matter unavailable.");
     }
-    const status = { pause: "paused", resume: "active", cancel: "cancelled" }[action];
-    if (row.status === status || !["active", "paused"].includes(row.status)) return view(row);
-    if (action === "resume" && !await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
+    const editing = action === "edit";
+    if (editing && revision !== row.revision) fail(409, "The reminder changed.");
+    if (editing && row.kind !== "reminder") fail(400, "Choose a reminder to edit.");
+    const status = editing ? row.status : { pause: "paused", resume: "active", cancel: "cancelled" }[action];
+    if ((!editing && row.status === status) || !["active", "paused"].includes(row.status)) return view(row);
+    if ((editing || action === "resume") && !await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
     if (action === "resume" && row.kind === "monitor") {
       const { integration, revision, until } = JSON.parse(row.data);
       if (!allowBackgroundInference || sourceFor(s, integration)?.revision !== revision || Date.parse(until) <= now()) {
         fail(409, "Check the source and agree on a new watch.");
       }
     }
-    const update = sql.run`UPDATE tet_matters SET status=${status},risk=NULL,revision=revision+1
+    const saved = JSON.parse(row.data);
+    const replacement = editing ? scheduleReminder(reminder, now()) :
+      action === "resume" && saved.repeat ? { ...saved, at: iso(occurrence(saved.repeat, now())) } : null;
+    const update = sql.run`UPDATE tet_matters SET status=${status},risk=NULL,revision=revision+1,
+      data=${replacement ? JSON.stringify(replacement) : row.data}, checkpoint=${replacement ? "null" : row.checkpoint},
+      nextCheck=${replacement ? Date.parse(replacement.at) : row.nextCheck}
       WHERE id=${id} AND revision=${row.revision}`;
     if (!update.changes) fail(409, "The matter changed.");
     changed();
-    try { await updateWake(); }
+    try { await (status === "active" ? confirmWake() : updateWake()); }
     catch (error) {
-      if (action === "resume") {
+      if (status === "active") {
         sql.run`UPDATE tet_matters SET status='paused',revision=revision+1
           WHERE id=${id} AND revision=${row.revision + 1}`;
+        changed();
         throw error;
       }
     }
@@ -417,8 +451,25 @@ export function createMatters(db, {
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
     if (kind === "reminder") {
-      await post(row.id, data.title);
-      return advance(row, "delivered");
+      if (!data.repeat) {
+        await post(row.id, data.title);
+        return advance(row, "delivered");
+      }
+      // Preserve the exact event across restarts and lost acknowledgements.
+      let event = previous;
+      if (!event) {
+        const at = Date.parse(data.at);
+        const late = now() - at >= minute;
+        const prefix = data.repeat.language === "pl" ? "Spóźnione przypomnienie" : "Late reminder";
+        event = { id: hash([row.id, at]), at, message: late ? prefix + " · " + data.title : data.title };
+        if (!advance(row, "active", 0, event)) return false;
+        Object.assign(row, get(row.id));
+      }
+      await post(event.id, event.message);
+      const next = occurrence(data.repeat, Math.max(event.at, now()));
+      data.at = iso(next);
+      return sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},checkpoint='null',
+        risk=NULL,revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
     }
     if (kind === "job") {
       if (!data.work) {

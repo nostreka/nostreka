@@ -6,6 +6,16 @@ import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
 import { binaryExchange, jobPages, searchResults } from "../build/seszat/web/page/exchange.js";
 
+const wire = message => JSON.parse(JSON.stringify(message));
+
+function webContact(t, tet) {
+  const server = { binary: true, async send(message) { browser.onmessage(wire(message)); } };
+  const browser = { async send(message) { server.onmessage(wire(message)); } };
+  serveDevice(server, "device", { tet, web: true }, () => true);
+  t.after(() => server.onclose());
+  return binaryExchange(browser);
+}
+
 // Streaming must not resend history, lose a coalesced focus or apply edits to a missed version.
 test("portal polls replay changed fields and recover a lost reply", { timeout: 5000 }, async t => {
   const ref = { environmentId: "home", threadId: "conversation" };
@@ -22,12 +32,7 @@ test("portal polls replay changed fields and recover a lost reply", { timeout: 5
     }
     throw new Error(method);
   } };
-  const wire = message => JSON.parse(JSON.stringify(message));
-  const server = { binary: true, async send(message) { browser.onmessage(wire(message)); } };
-  const browser = { async send(message) { server.onmessage(wire(message)); } };
-  serveDevice(server, "device", { tet, web: true }, () => true);
-  t.after(() => server.onclose());
-  const request = binaryExchange(browser);
+  const request = webContact(t, tet);
   const { revision: seen } = await request("navigation", {});
   const opened = await request("open", { mode: "tet", seen });
   const { id } = opened;
@@ -115,4 +120,34 @@ test("Tet forwards browser input only through the current job's work-host view",
   assert.deepEqual(views.sync([job]), []);
   assert.equal(closed, "worker-view");
   await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
+});
+
+// The web contact allowlist must not block memory or reminders, or open the general editor.
+test("web contact can review memory and manage reminders in the open conversation", async t => {
+  const ref = { source: "seszat", environmentId: "home", threadId: "conversation" };
+  const ok = value => ({ status: 200, data: { value } });
+  const tet = { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
+      spaces: [{ id: "personal" }], contacts: [{ spaceId: "personal", ref, memoryRevision: 7 }] });
+    if (method === "contactWork") return ok({ requests: [], files: [] });
+    if (method === "contactMemory") return ok(params.undoRevision);
+    if (method === "reminders") return ok([{ id: "monday" }]);
+    if (method === "changeReminder") return ok(params.revision);
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ ref, version: 1, messages: [], requests: [] });
+    if (method === "contact") return new Promise(() => {});
+    throw new Error(method);
+  } };
+  const request = webContact(t, tet);
+  const { revision: seen } = await request("navigation", {});
+  const opened = await request("open", { mode: "tet", seen });
+  const { id } = opened;
+  const call = (method, params) => request("call", { id, method, params });
+  assert.equal(opened.state.memoryRevision, 7);
+  assert.equal(await call("contactMemory", { targetThreadId: ref.threadId, undoRevision: 7 }), 7);
+  await assert.rejects(call("contactMemory", { targetThreadId: "other" }));
+  await assert.rejects(call("editGuidance", {}));
+  const [reminder] = await call("reminders", {});
+  assert.equal(await call("changeReminder", { id: reminder.id, action: "edit", revision: 3 }), 3);
 });

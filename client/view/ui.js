@@ -137,7 +137,7 @@ export async function run(control, action) {
 
 export function dialog(title, ...children) {
   removeDialog();
-  const header = el("header", "row", el("h2", "grow", title), tool("Close", "close", () => box.close()));
+  const header = el("header", "row", el("h2", "grow", title), tool(t("Close", "Zamknij"), "close", () => box.close()));
   const error = el("p", "warning");
   error.role = "alert";
   const box = el("dialog", "", header, ...children, error);

@@ -255,7 +255,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return data;
   }
 
-  async function prepare(s, ref, create, text, visibleThreads, signal, threads, localOwner = false) {
+  async function prepare(s, ref, create, text, visibleThreads, signal, threads, ownerRequest = false) {
     check(s, ref, signal);
     const agent = await register(threads);
     if (!create) await agent.bind(ref.threadId);
@@ -268,7 +268,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       fail(409, "Retry the original message.");
     }
     // A restart drops conversational edit authority. It is never reconstructed from a message.
-    turns.set(messageId, { space: s, localOwner,
+    turns.set(messageId, { space: s, ownerRequest,
       visible: [liveRef(home.environmentId, ref.threadId), ...(visibleThreads ?? [])] });
     if (turns.size > 32) turns.delete(turns.keys().next().value);
     return agentId;
@@ -286,6 +286,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     let subject;
     if (name === "ask_person" || name === "answer_person") {
       subject = people.target(s, args);
+    } else if (name === "edit_guidance") {
+      subject = turns.get(ref.messageId)?.guidance?.entries.find(row => row.kind === args.kind && row.name === args.name);
     } else if (name === "change_matter") {
       subject = matters.list(s).find(row => row.id === args.id) ??
         (await watches.list(s)).find(row => row.id === args.id && visible(s, ref, row.ref));
@@ -323,7 +325,11 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     if (later) fail(409, "Check the person's latest message before acting.");
     switch (name) {
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
-      case "edit_guidance": return skills.edit(s, ref.messageId, args, turns.get(ref.messageId)?.guidance?.revision);
+      case "edit_guidance": {
+        const result = skills.edit(s, ref.messageId, args, turns.get(ref.messageId)?.guidance?.revision);
+        changed();
+        return result;
+      }
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: feed.id, agreement: words, confirmed: true });
       case "change_matter":
@@ -388,9 +394,9 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const turn = turns.get(userMessageId);
     if (name === "seszat_turn_context") {
       // Only the engine calls this, after routing and dequeue. No private payload in message history.
-      const current = turn ?? { space: s, localOwner: false, visible: [] };
+      const current = turn ?? { space: s, ownerRequest: false, visible: [] };
       if (current.space !== s) fail(403, "The Space changed.");
-      if (current.runId && current.runId !== runId) current.localOwner = false;
+      if (current.runId && current.runId !== runId) current.ownerRequest = false;
       current.guidance = skills.snapshot(s);
       current.runId = runId;
       turns.set(userMessageId, current);
@@ -398,8 +404,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       return JSON.stringify(context(s, current.guidance.context, true));
     }
     const { args, change } = parseCall(name, input);
-    if (name === "edit_guidance" && (!turn?.localOwner || turn.space !== s || turn.runId !== runId)) {
-      fail(403, "Only a local owner request can change guidance in conversation.");
+    if (name === "edit_guidance" && (target.context?.guest || !turn?.ownerRequest || turn.space !== s || turn.runId !== runId)) {
+      fail(403, "Only the owner’s current request can change guidance in conversation.");
     }
     if (change) {
       const id = digest([ref, name, args]);
@@ -454,6 +460,15 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
+    memoryRevision: skills.revision,
+    contactMemory(s, undoRevision) {
+      if (undoRevision !== undefined) {
+        skills.undo(s, undoRevision);
+        changed();
+      }
+      const { context, revision } = skills.snapshot(s);
+      return { preview: JSON.stringify(context), revision, change: skills.lastChange(s) };
+    },
     guidance(s, edit) {
       if (edit !== undefined) {
         const { baseRevision, ...fields } = edit;

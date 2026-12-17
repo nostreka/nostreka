@@ -166,7 +166,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, localOwner) {
+  async function post(s, kind, params, signal, assistant, ownerRequest) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
@@ -201,7 +201,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle(s);
-      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list, localOwner);
+      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list, ownerRequest);
       check();
     }
     // A reminder may already have opened the thread without a user turn.
@@ -258,8 +258,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  function submit(s, kind, params, signal, assistant, localOwner = false) {
-    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, localOwner));
+  function submit(s, kind, params, signal, assistant, ownerRequest = false) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest));
   }
 
   function deliver(s, applicationAgentId, signal, notify) {

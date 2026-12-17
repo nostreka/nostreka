@@ -81,6 +81,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function contactRef(ref, spaceId) {
     return ref?.source === "seszat" && catalog?.contacts?.some(c => c.spaceId === spaceId && same(c.ref, ref));
   }
+  function memoryRevision(v) {
+    if (v.mode !== "tet" || v.ref?.source !== "seszat") return;
+    return catalog?.contacts?.find(c => c.spaceId === currentSpace(v) && same(c.ref, v.ref))?.memoryRevision;
+  }
   const visible = row => readable(row.ref);
   async function resolve(ref) {
     if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Host access is unavailable.");
@@ -385,6 +389,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       threadTabs, threadTab: v.threadTab, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       activeJob: contactWork(v)?.activeJob,
+      memoryRevision: memoryRevision(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -1287,6 +1292,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
         visibleFile(v, ref);
         return result;
+      }
+      case "contactMemory": {
+        if (memoryRevision(v) === undefined ||
+            readOnly(v) || params.targetThreadId !== v.ref.threadId) fail(403, "Use your own Tet conversation.");
+        return action(method, { targetThreadId: v.ref.threadId, undoRevision: params.undoRevision });
       }
       case "getGuidance": case "editGuidance": {
         if (v.mode === "tet" && v.contactOnly) return remoteGuidance(v, method, params);

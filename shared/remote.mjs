@@ -173,6 +173,7 @@ export function contactGrant(tet) {
       }
       case "reminders": return call({});
       case "changeReminder": return call({ id: params.id, action: params.action, reminder: params.reminder, revision: params.revision });
+      case "contactMemory": return call({ targetThreadId: params.targetThreadId, undoRevision: params.undoRevision });
       case "contactWork": return call({ targetThreadId: params.targetThreadId, eventIds: params.eventIds });
       case "respondWork": {
         const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
@@ -207,7 +208,7 @@ export function contactGrant(tet) {
           const { targetThreadId, requestId, answers, questionIds, dismiss } = params;
           return call({ targetThreadId, requestId, answers, files, questionIds, dismiss });
         }
-        // A supervised relay can hold the local socket. Downgrade the call before it crosses that boundary.
+        // Keep the contact on its own turn path, even when the relay holds the local socket.
         return post({ method: "sendContact", spaceId, params: { text, quote, reply, source, preview, files,
           commandId, targetRunId, queue, origin: selected, visibleThreads: [] } }, signal);
       }

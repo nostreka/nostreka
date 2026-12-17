@@ -111,7 +111,7 @@ export function stream(threadId, tab, canvas, handlers) {
             handlers.ready(false);
             handlers.origin(undefined);
           }
-          if (message.controller !== "you") queue.length = 0;
+          if (message.controller !== "you" || !message.canOperate) queue.length = 0;
           handlers.control(message);
           break;
         case "viewport": handlers.viewport.current = message; break;

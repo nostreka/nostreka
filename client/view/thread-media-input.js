@@ -96,5 +96,5 @@ export function bindInput(canvas, device, viewport, send) {
   }, options);
   canvas.addEventListener("blur", cancel, options);
   window.addEventListener("blur", cancel, options);
-  return () => life.abort();
+  return () => { cancel(); life.abort(); };
 }

@@ -1163,10 +1163,13 @@ function sharingMenu(win, addRemoteWatch) {
     if (target) follow(parent, followedTab(parent) ? null : target.tab);
   });
   track.id = "nostreka-follow-agent";
+  const visible = (parent, children) => !parent.hasAttribute("nostreka-folded") &&
+    children.some(p => !p.tab.hasAttribute("nostreka-collapsed"));
   const collapse = action(context, "Hide agent tabs", () => {
     const parent = win.TabContextMenu.contextTab;
     const group = childrenOf(parent);
-    const hide = group.some((p) => !p.tab.hasAttribute("nostreka-collapsed"));
+    const hide = visible(parent, group);
+    if (!hide) parent.removeAttribute("nostreka-folded");
     if (hide && group.some((p) => p.tab.selected)) win.gBrowser.selectedTab = parent;
     for (const entry of group) entry.tab.toggleAttribute("nostreka-collapsed", hide);
   });
@@ -1185,7 +1188,7 @@ function sharingMenu(win, addRemoteWatch) {
     track.hidden = !children.length || (tab.splitView && !watching) || tab.pinned;
     track.label = watching ? (pl ? "Przestań śledzić" : "Stop following") : (pl ? "Śledź agenta" : "Follow agent");
     collapse.hidden = !children.length || children.some((p) => p.tab.splitView);
-    collapse.label = children.some((p) => !p.tab.hasAttribute("nostreka-collapsed"))
+    collapse.label = visible(tab, children)
       ? (pl ? "Ukryj karty agenta" : "Hide agent tabs")
       : (pl ? "Pokaż karty agenta" : "Show agent tabs");
     menu.hidden = true;

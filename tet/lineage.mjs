@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { fail, granted, liveRef } from "../shared/seszat.mjs";
 
+// Seszat stores the environment owner's threads without a subject. Sharing
+// and operator access never transfer ownership to the person using Tet.
+export function ownsThread(host, thread) {
+  return (thread.ownerSubject ?? host.environmentOwnerSubject ?? null) === (host.person?.subject ?? null);
+}
+
 // A delegation follows the thread that started the work, including after a
 // move. Only SDK shells supply parent links. A fork has its own Space.
 export async function listThreads(host) {
@@ -10,8 +16,14 @@ export async function listThreads(host) {
   });
   if (!host.ready || !granted(host) || host.config !== config) fail(503, "The connection changed.");
   const parents = new Map();
-  for (const { id, lineage, delegatedFrom, deletedAt } of rows) {
-    if (deletedAt) continue;
+  const owned = [];
+  for (const row of rows) {
+    const { id, lineage, delegatedFrom, deletedAt } = row;
+    if (deletedAt || !ownsThread(host, row)) {
+      parents.set(id, null);
+      continue;
+    }
+    owned.push(row);
     if (delegatedFrom) {
       parents.set(id, liveRef(delegatedFrom.environmentId, delegatedFrom.threadId));
     } else if (lineage?.relationshipToParent === "subagent" || lineage?.sideChat || lineage?.workflowStep) {
@@ -21,7 +33,7 @@ export async function listThreads(host) {
     }
   }
   host.lineage = { config, parents };
-  return rows;
+  return owned;
 }
 
 function known(host, id) {
@@ -44,7 +56,7 @@ export function sourceThread(hosts, ref) {
   for (;;) {
     const host = hosts.get(current.environmentId);
     // A client may reserve a brand-new thread before it exists on its host.
-    if (!known(host, current.threadId)) return current === ref ? ref : null;
+    if (!known(host, current.threadId)) return current === ref ? undefined : null;
     const parent = host.lineage.parents.get(current.threadId);
     if (parent === false) return current;
     if (!parent || seen.has(parent)) return null;
@@ -54,5 +66,5 @@ export function sourceThread(hosts, ref) {
 }
 
 export function listed(host, threadId) {
-  return !!known(host, threadId);
+  return !!known(host, threadId) && host.lineage.parents.get(threadId) !== null;
 }

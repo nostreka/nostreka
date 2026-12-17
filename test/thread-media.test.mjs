@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindInput } from "../client/view/thread-media-input.js";
 import { mediaSession } from "../client/thread-media.mjs";
 
 function channel() {
   const socket = new EventTarget();
+  socket.readyState = 1;
   socket.sent = [];
-  socket.send = data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data);
-  socket.close = () => { socket.closed = true; };
+  socket.send = data => {
+    if (socket.readyState !== 1) throw new DOMException("The socket is not open.", "InvalidStateError");
+    socket.sent.push(typeof data === "string" ? JSON.parse(data) : data);
+  };
+  socket.close = () => { socket.readyState = 3; socket.closed = true; };
   socket.receive = data => socket.dispatchEvent(new MessageEvent("message", {
     data: data instanceof ArrayBuffer ? data : JSON.stringify(data),
   }));
@@ -114,4 +119,80 @@ test("device chunks, input admission, touch encoding and cancellation", async t 
     session.close();
     assert.equal(ws.closed, true);
   }
+});
+
+// Rebinding must release held input once, but a late release after control loss must not disconnect the viewer.
+test("input cleanup releases a held mouse or device touch only while in control", async t => {
+  globalThis.window = new EventTarget();
+  t.after(() => delete globalThis.window);
+  for (const device of [null, "android"]) {
+    const canvas = Object.assign(new EventTarget(), { focus() {}, setPointerCapture() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
+    const socket = channel();
+    const tab = device ? { kind: "device", platform: device, hostId: "local", deviceId: "phone" } : { kind: "preview", tabId: "tab" };
+    const session = await mediaSession({ openMedia: () => socket }, "thread", tab);
+    t.after(() => session.close());
+    const control = { type: "control", controller: "you", canOperate: true };
+    if (device) await session.send({ type: "takeControl" });
+    else socket.receive(control);
+    const writes = [];
+    const viewport = { current: { width: 100, height: 100 } };
+    const bind = () => bindInput(canvas, device, viewport, event => writes.push(session.send(event)));
+    const unbind = bind();
+    const down = Object.assign(new Event("pointerdown"), { isPrimary: true, pointerId: 1, button: 0, clientX: 25, clientY: 50 });
+    canvas.dispatchEvent(down);
+    unbind();
+    canvas.dispatchEvent(down);
+    await Promise.all(writes);
+    const sent = socket.sent;
+    assert.deepEqual(sent.map(e => e.action), ["down", "up"]);
+    assert.equal(sent[1].type, device ? "touch" : "mouse");
+    if (!device) assert.equal(sent[1].buttons, 0);
+
+    const cleanup = bind();
+    canvas.dispatchEvent(down);
+    if (device) socket.dispatchEvent(new Event("close"));
+    else socket.receive({ ...control, controller: "agent" });
+    cleanup();
+    await Promise.all(writes);
+    assert.deepEqual(sent.map(e => e.action), ["down", "up", "down"]);
+  }
+});
+
+// Queued probes, frames or control upgrades on a socket that already closed must preserve the real close code.
+test("preview keeps queued 1012 and 4404 close codes when a socket closes before flushing", async t => {
+  function buffered(events, code) {
+    const socket = channel();
+    socket.readyState = 3;
+    const listen = socket.addEventListener.bind(socket);
+    let flushed = false;
+    socket.addEventListener = (...args) => {
+      listen(...args);
+      if (flushed) return;
+      flushed = true;
+      queueMicrotask(() => {
+        for (const data of events) socket.receive(data);
+        socket.dispatchEvent(Object.assign(new Event("close"), { code }));
+      });
+    };
+    return socket;
+  }
+
+  const closing = buffered([new ArrayBuffer(0), Uint8Array.of(1).buffer, Uint8Array.of(2).buffer], 1012);
+  const session = await mediaSession({ openMedia: () => closing }, "thread", { kind: "preview", tabId: "tab" });
+  t.after(() => session.close());
+  assert.deepEqual(await session.read(), { type: "closed", code: 1012 });
+
+  const watch = channel();
+  const gone = buffered([], 4404);
+  const upgrade = await mediaSession(
+    { openMedia: options => options.interactive ? gone : watch },
+    "thread",
+    { kind: "preview", tabId: "tab" },
+  );
+  t.after(() => upgrade.close());
+  watch.receive({ type: "control", controller: "unclaimed", canOperate: true, private: false });
+  assert.equal((await upgrade.read()).controller, "unclaimed");
+  await upgrade.send({ type: "takeControl", private: false });
+  assert.deepEqual(await upgrade.read(), { type: "closed", code: 4404 });
 });

@@ -14,13 +14,24 @@ name = "nostreka-install"
 path = "src/bin/nostreka-install.rs"
 
 [dependencies]
+aes-gcm = "0.10"
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3"
+hkdf = "0.12"
 hmac = "0.12"
 libc = "0.2"
+p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util", "process", "signal"] }
+webrtc = "0.21.4"
+tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 
 [profile.release]
 opt-level = "s"

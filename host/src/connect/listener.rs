@@ -33,10 +33,10 @@ const SHELL: &str = "orchestration.subscribeShell";
 
 /// A scoped session of the local service, held by a `nostreka-ai session
 /// --attach` child until its input closes: `attach()` in `web/host.mjs`.
+/// Closing its input lets the child revoke the session and exit on its own.
 struct Attached {
     frame: Value,
     stdin: Mutex<Option<ChildStdin>>,
-    _child: Child,
 }
 
 impl Attached {
@@ -54,11 +54,15 @@ async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOn
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()
         .map_err(|_| ())?;
     let stdin = child.stdin.take().ok_or(())?;
     let mut stdout = child.stdout.take().ok_or(())?;
+    let reap = |mut child: Child| {
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        })
+    };
     let read = async {
         let mut length = [0u8; 4];
         stdout.read_exact(&mut length).await.ok()?;
@@ -70,19 +74,23 @@ async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOn
         stdout.read_exact(&mut body).await.ok()?;
         serde_json::from_slice::<Value>(&body).ok()
     };
-    let frame = tokio::time::timeout(Duration::from_secs(35), read).await.ok().flatten().ok_or(())?;
-    if frame.get("environmentId").and_then(Value::as_str) != Some(environment_id)
-        || !truthy(frame.get("access"))
-        || truthy(frame.get("browserProof"))
-    {
+    let frame = tokio::time::timeout(Duration::from_secs(35), read).await.ok().flatten();
+    let Some(frame) = frame.filter(|frame| {
+        frame.get("environmentId").and_then(Value::as_str) == Some(environment_id)
+            && truthy(frame.get("access"))
+            && !truthy(frame.get("browserProof"))
+    }) else {
+        drop(stdin);
+        reap(child);
         return Err(());
-    }
+    };
     tokio::spawn(async move {
         let mut rest = Vec::new();
         let _ = stdout.read_to_end(&mut rest).await;
         ended();
+        let _ = child.wait().await;
     });
-    Ok(Arc::new(Attached { frame, stdin: Mutex::new(Some(stdin)), _child: child }))
+    Ok(Arc::new(Attached { frame, stdin: Mutex::new(Some(stdin)) }))
 }
 
 struct Listener {
@@ -164,15 +172,17 @@ impl Listener {
             }
             None => Box::new(|| {}),
         };
-        let bound = self.worker.serve(&route, host, tet, channel.clone(), events, on_fail).await;
-        if let Some(link) = link {
-            // The session ends with its channel, including a refused one.
-            tokio::spawn(async move {
-                while channel.active() {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                link.close();
-            });
+        // The session ends with its channel, including a refused one.
+        let on_close: Box<dyn FnOnce() + Send> = match &link {
+            Some(link) => {
+                let link = link.clone();
+                Box::new(move || link.close())
+            }
+            None => Box::new(|| {}),
+        };
+        let bound = self.worker.serve(&route, host, tet, channel.clone(), events, on_fail, on_close).await;
+        if !bound && let Some(link) = link {
+            link.close();
         }
         bound
     }

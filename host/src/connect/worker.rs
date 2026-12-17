@@ -215,11 +215,16 @@ impl Worker {
         channel: Channel,
         mut events: mpsc::UnboundedReceiver<ChannelEvent>,
         on_fail: OnFail,
+        on_close: Box<dyn FnOnce() + Send>,
     ) -> bool {
         let (opened, opening) = oneshot::channel();
         let ch = {
             let mut state = self.0.state.lock().unwrap();
-            let Some(generation) = self.ensure(&mut state) else { return false };
+            let Some(generation) = self.ensure(&mut state) else {
+                drop(state);
+                on_close();
+                return false;
+            };
             state.next = state.next.wrapping_add(1).max(1);
             let ch = state.next;
             state.channels.insert(
@@ -232,10 +237,20 @@ impl Worker {
         };
         let pump = self.clone();
         tokio::spawn(async move {
+            let mut on_close = Some(on_close);
             while let Some(event) = events.recv().await {
                 let mut state = pump.0.state.lock().unwrap();
+                // Only the process that opened this channel hears about it.
+                let generation = state.process.as_ref().map(|p| p.generation);
+                let owned = state.channels.get(&ch).is_some_and(|s| Some(s.generation) == generation);
                 match event {
-                    ChannelEvent::Message(value) => pump.post(&mut state, &json!({ "t": "message", "ch": ch, "value": value })),
+                    ChannelEvent::Message(value) if owned => {
+                        pump.post(&mut state, &json!({ "t": "message", "ch": ch, "value": value }))
+                    }
+                    ChannelEvent::Message(_) => {}
+                    ChannelEvent::Binary(_, _, done) if !owned => {
+                        let _ = done.send(());
+                    }
                     ChannelEvent::Binary(id, bytes, done) => {
                         state.sequence = state.sequence.wrapping_add(1);
                         let seq = state.sequence;
@@ -258,11 +273,20 @@ impl Worker {
                         {
                             let _ = opened.send(false);
                         }
-                        pump.post(&mut state, &json!({ "t": "closed", "ch": ch }));
+                        if owned {
+                            pump.post(&mut state, &json!({ "t": "closed", "ch": ch }));
+                        }
+                        drop(state);
+                        if let Some(on_close) = on_close.take() {
+                            on_close();
+                        }
                         return;
                     }
                     ChannelEvent::Open(_) | ChannelEvent::Path(_) => {}
                 }
+            }
+            if let Some(on_close) = on_close.take() {
+                on_close();
             }
         });
         tokio::select! {

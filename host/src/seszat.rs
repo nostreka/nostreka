@@ -283,7 +283,7 @@ impl SeszatClient {
         for row in rows(&shell["threads"])?.iter().chain(rows(&shell["archivedThreads"])?) {
             owned.insert(thread_id(row)?.to_owned(), !row["ownerSubject"].is_null());
         }
-        if let Some(older) = shell.get("olderSettled") {
+        if let Some(older) = shell.get("olderSettled").filter(|older| !older.is_null()) {
             let mut cursor = json!({"settledAt": older["before"].as_str().ok_or_else(invalid)?});
             loop {
                 let page = self

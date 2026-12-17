@@ -133,7 +133,7 @@ async fn worker_serves_a_rust_channel_with_the_javascript_service_code() {
     }))
     .unwrap();
     let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), true);
-    let served = worker.serve(&route, json!({ "name": "Synthetic" }), None, channel.clone(), events, Box::new(|| {})).await;
+    let served = worker.serve(&route, json!({ "name": "Synthetic" }), None, channel.clone(), events, Box::new(|| {}), Box::new(|| {})).await;
     assert!(served);
     opened.send(true).unwrap();
     channel.relayed(true);

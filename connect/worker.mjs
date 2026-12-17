@@ -86,9 +86,11 @@ async function open({ ch, route, host, tet }) {
       external: init.external, receiver });
     post({ t: "opened", ch, ok: current() });
   } catch {
-    // The listener releases the session before it closes the channel.
-    if (channels.get(ch)?.channel === channel) {
-      channels.delete(ch);
+    // Clean up here (abort the session's requests, close its Seszat socket),
+    // then let the listener release the session and close the channel.
+    const entry = channels.get(ch);
+    if (entry?.channel === channel) {
+      entry.finish();
       post({ t: "failed", ch });
     }
   }
@@ -174,7 +176,12 @@ process.stdin.on("data", chunk => {
       const message = JSON.parse(body.toString("utf8"));
       queue = queue.then(() => handle(message)).catch(() => process.exit(1));
     }
-    else void binary(Buffer.from(body)).catch(() => {});
+    // A chunk starts in order after the request that announced it, but never
+    // blocks later messages, such as that request's cancellation.
+    else {
+      const chunk = Buffer.from(body);
+      queue = queue.then(() => { void binary(chunk).catch(() => {}); });
+    }
   }
 });
 // Without the listener nothing here is authorized any more.

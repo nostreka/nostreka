@@ -168,6 +168,7 @@ impl Cli {
 async fn verify(origin: &str, environment_id: &str) -> Result<(), SessionError> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|_| SessionError("Unexpected Seszat environment.".into()))?;
@@ -266,6 +267,7 @@ pub struct Existing {
     home: PathBuf,
     cli: Cli,
     sessions: Mutex<HashMap<String, Held>>,
+    retiring: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     active: Mutex<HashMap<String, Route>>,
     server: Mutex<Option<Value>>,
 }
@@ -283,6 +285,7 @@ impl Existing {
             home,
             cli: Cli { node: root.join("node"), script: root.join("node_modules/@seszat/server/dist/bin.mjs") },
             sessions: Mutex::new(HashMap::new()),
+            retiring: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
         }))
@@ -330,8 +333,21 @@ impl Existing {
         false
     }
 
-    /// `release(id)`.
+    /// `release(id)`. Concurrent releases of one grant wait for each other, so
+    /// none of them revokes by tag while another still awaits the session it issues.
     pub async fn release(&self, id: &str) {
+        let turn = self.retiring.lock().unwrap().entry(id.to_owned()).or_default().clone();
+        {
+            let _turn = turn.lock().await;
+            self.release_now(id).await;
+        }
+        let mut retiring = self.retiring.lock().unwrap();
+        if retiring.get(id).is_some_and(|t| Arc::ptr_eq(t, &turn) && Arc::strong_count(t) == 2) {
+            retiring.remove(id);
+        }
+    }
+
+    async fn release_now(&self, id: &str) {
         let held = self.sessions.lock().unwrap().remove(id);
         let tag: Option<String> = self
             .db
@@ -398,7 +414,7 @@ impl Existing {
         if !current() || !self.allowed(id, service, device) {
             return fail("Grant unavailable.");
         }
-        let (cell, fresh) = {
+        let (cell, issuing) = {
             let mut sessions = self.sessions.lock().unwrap();
             match sessions.get(id) {
                 Some(held) => (held.host.clone(), None),
@@ -411,18 +427,22 @@ impl Existing {
                         .unwrap()
                         .execute("INSERT INTO sessions VALUES (?,?)", [&tag, id])
                         .map_err(|_| SessionError("Grant unavailable.".into()))?;
+                    // Hold the new cell before anyone can see it: a concurrent
+                    // acquire waits for this session instead of finding it empty.
                     let cell = Arc::new(AsyncMutex::new(None));
+                    let guard = cell.clone().try_lock_owned().map_err(|_| SessionError("Grant unavailable.".into()))?;
                     sessions.insert(id.to_owned(), Held { host: cell.clone(), session_id: None, expires: None });
-                    (cell, Some(tag))
+                    (cell, Some((tag, guard)))
                 }
             }
         };
-        let host = {
-            let mut slot = cell.lock().await;
-            if let Some(tag) = fresh {
-                *slot = Some(self.attach(&tag).await);
+        let host = match issuing {
+            Some((tag, mut slot)) => {
+                let host = self.attach(&tag).await;
+                *slot = Some(host.clone());
+                host
             }
-            slot.clone().unwrap_or_else(|| fail("Grant unavailable."))
+            None => cell.lock().await.clone().unwrap_or_else(|| fail("Grant unavailable.")),
         };
         let host = match host {
             Ok(host) => host,
@@ -550,6 +570,7 @@ impl Existing {
         }
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| ())?;
@@ -616,25 +637,9 @@ async fn installation_owner(home: &Path, tag: &str) -> Option<Value> {
     installation(home, tag, false).await.ok().map(|i| i.owner_id)
 }
 
-/// `Date.parse` for the ISO timestamps Seszat writes.
+/// `Date.parse` for the ISO timestamps Seszat writes, in milliseconds.
 pub fn parse_time(value: &str) -> Option<i64> {
-    let (date, time) = value.split_once('T')?;
-    let mut date_parts = date.splitn(3, '-');
-    let (y, m, d): (i64, i64, i64) = (date_parts.next()?.parse().ok()?, date_parts.next()?.parse().ok()?, date_parts.next()?.parse().ok()?);
-    let time = time.strip_suffix('Z')?;
-    let (clock, fraction) = time.split_once('.').unwrap_or((time, "0"));
-    let mut clock_parts = clock.splitn(3, ':');
-    let (h, mi, s): (i64, i64, i64) = (clock_parts.next()?.parse().ok()?, clock_parts.next()?.parse().ok()?, clock_parts.next()?.parse().ok()?);
-    let millis: i64 = format!("{fraction:0<3}")[..3].parse().ok()?;
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(((days * 24 + h) * 60 + mi) * 60_000 + s * 1000 + millis)
+    crate::sys::parse_iso8601_epoch(value).ok().map(|seconds| (seconds * 1000.0).round() as i64)
 }
 
 #[cfg(test)]

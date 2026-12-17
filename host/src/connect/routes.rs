@@ -142,8 +142,14 @@ impl Routes {
                     let id = route.id.clone();
                     let serial = entry.serial;
                     entry.expiry = Some(tokio::spawn(async move {
-                        let left = (expires - now_ms()).max(0) as u64;
-                        tokio::time::sleep(Duration::from_millis(left)).await;
+                        // Recheck the wall clock: a host can sleep or its clock can move.
+                        loop {
+                            let left = expires - now_ms();
+                            if left <= 0 {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(left.min(60_000) as u64)).await;
+                        }
                         routes.expire(&id, serial);
                     }));
                 }
@@ -305,20 +311,21 @@ impl Routes {
                 return Err(());
             }
         };
-        {
+        // `if (!current()) channel.close()`: a detach while opening ends this session.
+        let recorded = {
             let mut state = self.0.state.lock().unwrap();
-            match state.active.get_mut(id).filter(|e| e.serial == serial) {
-                Some(entry) => {
-                    if let Some(s) = entry.sessions.iter_mut().find(|s| Arc::ptr_eq(&s.active, &session)) {
-                        s.channel = Some(channel.clone());
-                    }
-                }
-                None => {
-                    drop(state);
-                    channel.close();
-                    return Err(());
-                }
-            }
+            state
+                .active
+                .get_mut(id)
+                .filter(|e| e.serial == serial)
+                .and_then(|entry| entry.sessions.iter_mut().find(|s| Arc::ptr_eq(&s.active, &session)))
+                .filter(|s| s.active.load(Ordering::SeqCst))
+                .map(|s| s.channel = Some(channel.clone()))
+                .is_some()
+        };
+        if !recorded {
+            channel.close();
+            return Err(());
         }
         let routes = self.clone();
         let service = self.0.service.clone();

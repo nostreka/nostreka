@@ -16,7 +16,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::channel::{Channel, ChannelEvent, ChannelRoute, Link};
-use super::{Route, encode, now_ms, valid_id};
+use super::{Route, Stop, encode, now_ms, valid_id};
 
 const LEASE: Duration = Duration::from_secs(15);
 const RELAY_CAPACITY: usize = 1024 * 1024;
@@ -98,7 +98,7 @@ impl LinkEntry {
 
 struct Relay {
     out: mpsc::UnboundedSender<Message>,
-    cancel: Arc<Notify>,
+    cancel: Arc<Stop>,
     generation: u64,
     /// Bytes handed to this socket's writer and not yet sent: `bufferedAmount`.
     buffered: Arc<AtomicUsize>,
@@ -133,13 +133,13 @@ struct Inner {
     relay_url: String,
     state: Mutex<State>,
     out: mpsc::UnboundedSender<Message>,
-    buffered: AtomicUsize,
+    buffered: Arc<AtomicUsize>,
     relay_wake: Notify,
     events: mpsc::UnboundedSender<ControlEvent>,
     closed: AtomicBool,
     started: AtomicBool,
     socket_open: AtomicBool,
-    ended: Notify,
+    ended: Arc<Stop>,
     ready: Mutex<Option<oneshot::Sender<bool>>>,
 }
 
@@ -234,24 +234,26 @@ impl Control {
             relay_url: format!("{base}/v2/relay"),
             state: Mutex::new(State { version: Value::Null, ..Default::default() }),
             out,
-            buffered: AtomicUsize::new(0),
+            buffered: Arc::new(AtomicUsize::new(0)),
             relay_wake: Notify::new(),
             events,
             closed: AtomicBool::new(false),
             started: AtomicBool::new(false),
             socket_open: AtomicBool::new(true),
-            ended: Notify::new(),
+            ended: Stop::new(),
             ready: Mutex::new(Some(ready_tx)),
         });
         let control = Self(inner);
 
-        let writer = control.clone();
+        // The writer holds only the byte count, so a closed control can be dropped.
+        let buffered = control.0.buffered.clone();
         tokio::spawn(async move {
             while let Some(message) = outgoing.recv().await {
                 let size = message.len();
+                let closing = message.is_close();
                 let sent = sink.send(message).await;
-                writer.0.buffered.fetch_sub(size, Ordering::SeqCst);
-                if sent.is_err() {
+                buffered.fetch_sub(size, Ordering::SeqCst);
+                if sent.is_err() || closing {
                     break;
                 }
             }
@@ -263,7 +265,7 @@ impl Control {
             loop {
                 let next = tokio::select! {
                     next = stream.next() => next,
-                    _ = reader.0.ended.notified() => break,
+                    _ = reader.0.ended.wait() => break,
                 };
                 match next {
                     Some(Ok(Message::Text(text))) => {
@@ -456,10 +458,9 @@ impl Control {
         if self.0.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.0.ended.notify_waiters();
         let mut state = self.0.state.lock().unwrap();
         if let Some(relay) = state.relay.take() {
-            relay.cancel.notify_waiters();
+            relay.cancel.stop();
         }
         // A control socket can expire independently of every underlying grant.
         // Only a scoped revocation or the next authenticated directory may remove it.
@@ -478,6 +479,12 @@ impl Control {
         } else if !intentional {
             let _ = self.0.events.send(ControlEvent::Lost(code));
         }
+        self.0.ended.stop();
+    }
+
+    /// Resolves once this control socket closed, for any reason.
+    pub async fn closed(&self) {
+        self.0.ended.wait().await;
     }
 
     fn wants_relay(state: &State) -> bool {
@@ -556,7 +563,7 @@ impl Control {
         state.relay_generation += 1;
         let generation = state.relay_generation;
         let (out, outgoing) = mpsc::unbounded_channel();
-        let cancel = Arc::new(Notify::new());
+        let cancel = Stop::new();
         let buffered = Arc::new(AtomicUsize::new(0));
         state.relay = Some(Relay { out, cancel: cancel.clone(), generation, buffered: buffered.clone() });
         drop(state);
@@ -569,12 +576,12 @@ impl Control {
         ticket: String,
         generation: u64,
         mut outgoing: mpsc::UnboundedReceiver<Message>,
-        cancel: Arc<Notify>,
+        cancel: Arc<Stop>,
         buffered: Arc<AtomicUsize>,
     ) {
         let connected = tokio::select! {
             connected = connect_async(self.0.relay_url.as_str()) => connected.ok(),
-            _ = cancel.notified() => None,
+            _ = cancel.wait() => None,
         };
         let Some((socket, _)) = connected else { return self.lost_relay(generation) };
         let (mut sink, mut stream) = socket.split();
@@ -596,7 +603,7 @@ impl Control {
         loop {
             let next = tokio::select! {
                 next = stream.next() => next,
-                _ = cancel.notified() => None,
+                _ = cancel.wait() => None,
             };
             let current = self.0.state.lock().unwrap().relay.as_ref().is_some_and(|r| r.generation == generation);
             if !current || self.0.closed.load(Ordering::SeqCst) {
@@ -639,8 +646,10 @@ impl Control {
         }
         if state.queued + buffered + packet.len() > RELAY_CAPACITY {
             drop(state);
+            // The channel calls this while holding its own state, so finish it later.
             if !entry.closed.swap(true, Ordering::SeqCst) {
-                self.stop_link(entry, 4008, Some("overloaded".into()), None, true);
+                let (control, entry) = (self.clone(), entry.clone());
+                tokio::spawn(async move { control.stop_link(&entry, 4008, Some("overloaded".into()), None, true) });
             }
             return;
         }
@@ -657,7 +666,7 @@ impl Control {
         loop {
             tokio::select! {
                 _ = self.0.relay_wake.notified() => {}
-                _ = self.0.ended.notified() => return,
+                _ = self.0.ended.wait() => return,
             }
             loop {
                 if self.0.closed.load(Ordering::SeqCst) {
@@ -702,24 +711,30 @@ impl Control {
 
     /// Leases start when the operator *sends* a challenge. Neither a delayed
     /// answer nor a sleeping event loop can grant another 15 seconds on wake.
+    /// Whether an operator link may keep or renew its lease: `link.alive() && link.live()`.
+    fn lease_alive(link: &LinkEntry) -> bool {
+        !link.closed.load(Ordering::SeqCst) && link.lease.lock().unwrap().fresh() && link.channel().live()
+    }
+
     fn renew(&self) {
-        let mut state = self.0.state.lock().unwrap();
-        if !state.leasing {
-            return;
-        }
+        let links: Vec<Arc<LinkEntry>> = {
+            let state = self.0.state.lock().unwrap();
+            if !state.leasing {
+                return;
+            }
+            state.channels.values().filter(|l| l.operator).cloned().collect()
+        };
+        // Channels lock their own state before control's, so ask them without control's lock.
         let mut active = Vec::new();
         let mut dead = Vec::new();
-        for link in state.channels.values() {
-            if !link.operator {
-                continue;
-            }
-            let link_alive = !link.closed.load(Ordering::SeqCst) && link.lease.lock().unwrap().fresh();
-            if !link_alive || !link.channel().live() {
-                dead.push(link.clone());
+        for link in links {
+            if !Self::lease_alive(&link) {
+                dead.push(link);
             } else if link.accepted.load(Ordering::SeqCst) {
                 active.push(link.id.load(Ordering::SeqCst));
             }
         }
+        let mut state = self.0.state.lock().unwrap();
         let mut message = None;
         if active.is_empty() {
             if !state.channels.values().any(|l| l.operator) {
@@ -749,7 +764,7 @@ impl Control {
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
-                _ = self.0.ended.notified() => return,
+                _ = self.0.ended.wait() => return,
             }
             if self.0.closed.load(Ordering::SeqCst) {
                 return;
@@ -760,7 +775,7 @@ impl Control {
             if state.ticket_deadline.is_some_and(|d| now >= d) {
                 state.ticket_deadline = None;
                 if let Some(relay) = &state.relay {
-                    relay.cancel.notify_waiters();
+                    relay.cancel.stop();
                 } else if state.requesting {
                     let generation = state.relay_generation;
                     drop(state);
@@ -773,7 +788,7 @@ impl Control {
                 if !Self::wants_relay(&state)
                     && let Some(relay) = &state.relay
                 {
-                    relay.cancel.notify_waiters();
+                    relay.cancel.stop();
                 }
             }
             if state.retry_deadline.is_some_and(|d| now >= d) {
@@ -834,17 +849,29 @@ impl Control {
                 return;
             }
             "lease" => {
-                let mut state = self.0.state.lock().unwrap();
-                let Some(sent) = state.sent else { return };
-                if state.challenge.as_deref() != v.get("challenge").and_then(Value::as_str) || !sent.fresh() {
-                    return;
-                }
-                state.challenge = None;
-                for key in v.get("channels").and_then(Value::as_array).into_iter().flatten() {
-                    let Some(link) = valid_channel(key).and_then(|k| state.channels.get(&k)) else { continue };
-                    let mut lease = link.lease.lock().unwrap();
-                    if link.operator && !link.closed.load(Ordering::SeqCst) && lease.mono < sent.mono {
-                        *lease = sent;
+                let (sent, links) = {
+                    let mut state = self.0.state.lock().unwrap();
+                    let Some(sent) = state.sent else { return };
+                    if state.challenge.as_deref() != v.get("challenge").and_then(Value::as_str) || !sent.fresh() {
+                        return;
+                    }
+                    state.challenge = None;
+                    let links: Vec<_> = v
+                        .get("channels")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|key| valid_channel(key).and_then(|k| state.channels.get(&k)).cloned())
+                        .collect();
+                    (sent, links)
+                };
+                // An expired lease or a dead channel is never revived by a late reply.
+                for link in links {
+                    if link.operator && Self::lease_alive(&link) {
+                        let mut lease = link.lease.lock().unwrap();
+                        if lease.mono < sent.mono {
+                            *lease = sent;
+                        }
                     }
                 }
                 return;

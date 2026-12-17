@@ -367,7 +367,7 @@ impl Channel {
             return Box::pin(async { Err(Disconnected) });
         }
         let abort = value.get("abort") == Some(&Value::Bool(true));
-        Box::pin(self.send_lane(0, MessageId::of(value), bytes, abort))
+        self.send_lane(0, MessageId::of(value), bytes, abort)
     }
 
     /// `channel.sendBinary(id, bytes)`, ordered like `send`.
@@ -375,7 +375,7 @@ impl Channel {
         if bytes.is_empty() || bytes.len() > MAX_BINARY || id == MessageId::None {
             return Box::pin(async { Err(Disconnected) });
         }
-        Box::pin(self.send_lane(1, id, bytes, false))
+        self.send_lane(1, id, bytes, false)
     }
 
     // ---- Control side ----------------------------------------------------
@@ -624,7 +624,7 @@ impl Channel {
         state.retry_at = Some(Instant::now() + Duration::from_millis(delay));
     }
 
-    fn send_lane(&self, lane: usize, id: MessageId, bytes: Vec<u8>, abort: bool) -> impl Future<Output = Result<(), Disconnected>> + use<> {
+    fn send_lane(&self, lane: usize, id: MessageId, bytes: Vec<u8>, abort: bool) -> BoxFuture<'static, Result<(), Disconnected>> {
         let channel = self.clone();
         let len = bytes.len();
         let mut state = self.0.state.lock().unwrap();
@@ -632,17 +632,18 @@ impl Channel {
             || !self.live_locked(&state)
             || state.queued_bytes + len > MAX_MESSAGE
             || state.barriers.len() > 1024;
-        let entry = Arc::new(Sent { lane, result: Mutex::new(None), ready: Done { flag: AtomicBool::new(false), notify: Notify::new() } });
-        let mut previous = None;
-        if !rejected {
-            state.queued_bytes += len;
-            previous = state.barriers.insert(id.clone(), entry.clone());
+        if rejected {
+            // A refused message leaves the channel and its other messages alone.
+            return Box::pin(async { Err(Disconnected) });
         }
+        let entry = Arc::new(Sent { lane, result: Mutex::new(None), ready: Done { flag: AtomicBool::new(false), notify: Notify::new() } });
+        state.queued_bytes += len;
+        let previous = state.barriers.insert(id.clone(), entry.clone());
         drop(state);
         let name = if lane == 1 { serde_json::to_vec(&id.to_value()).unwrap_or_default() } else { Vec::new() };
         let (reply, written) = oneshot::channel();
         let job = WriteJob { lane, bytes, name, reply };
-        if !rejected {
+        {
             match previous.filter(|_| !abort) {
                 // When the same RPC switches lanes, wait for its metadata or last body
                 // chunk to be consumed. A cancellation must still reach a blocked writer.
@@ -692,15 +693,12 @@ impl Channel {
                 }
             }
         });
-        async move {
-            if rejected {
-                return Err(Disconnected);
-            }
+        Box::pin(async move {
             match completion.await {
                 Ok(true) => Ok(()),
                 _ => Err(Disconnected),
             }
-        }
+        })
     }
 
     /// One writer per lane keeps its messages in order.
@@ -844,19 +842,22 @@ impl Channel {
                 _ = self.0.stopped.wait() => return,
             }
             loop {
-                let next = {
-                    let mut state = self.0.state.lock().unwrap();
+                // The frame stays buffered until it is delivered, so a retransmission
+                // arriving meanwhile is recognized as a duplicate.
+                let (n, next) = {
+                    let state = self.0.state.lock().unwrap();
                     if state.closed {
                         return;
                     }
                     let n = state.lanes[lane].incoming + 1;
-                    state.lanes[lane].buffered.remove(&n)
+                    (n, state.lanes[lane].buffered.get(&n).cloned())
                 };
                 let Some((kind, bytes)) = next else { break };
                 if self.deliver(kind, bytes).await.is_err() || self.check().is_err() {
                     return self.0.link.stop(4000, None, None);
                 }
                 let mut state = self.0.state.lock().unwrap();
+                state.lanes[lane].buffered.remove(&n);
                 state.lanes[lane].incoming += 1;
                 state.lanes[lane].unacked += 1;
                 if kind == 2 || state.lanes[lane].unacked >= 4 {

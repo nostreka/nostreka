@@ -397,7 +397,13 @@ impl Directory {
     }
 
     async fn events(self, source: Control, mut events: mpsc::UnboundedReceiver<ControlEvent>) {
-        while let Some(event) = events.recv().await {
+        loop {
+            // A closed socket reports everything before it ends; then this loop ends with it.
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => match event { Some(event) => event, None => return },
+                _ = source.closed() => match events.try_recv() { Ok(event) => event, Err(_) => return },
+            };
             let current = self.0.state.lock().unwrap().control.as_ref().is_some_and(|c| c.same(&source));
             match event {
                 ControlEvent::Changed if current && !self.stopped() => {

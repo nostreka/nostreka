@@ -140,7 +140,8 @@ function useVisible() {
 }
 
 function openNative(tab, { pinned, beside } = {}) {
-  return request("openThreadTab", { tab, pinned, beside }).catch(report);
+  return request("openThreadTab", { tab, pinned, beside }).catch(error =>
+    report(tab?.job ? new Error(t("Job page unavailable.", "Strona zadania jest niedostępna.")) : error));
 }
 
 function tabLinks(state, open, current) {
@@ -211,8 +212,8 @@ function Conversation({ ref, state }) {
   const [panel, setPanel] = useState(null);
   const [files, setFiles] = useFileTabs(state);
   const [full, setFull] = useState(false);
-  const canInspect = state.inspectable && (showWork || !!state.threadTabs);
-  const panelOpen = state.inspectable && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
+  const canInspect = tet ? !!state.threadTabs?.length : state.inspectable && (showWork || !!state.threadTabs);
+  const panelOpen = (tet ? canInspect : state.inspectable) && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
   const tab = panel?.tab;
   const panelOrigin = useRef(null);
   const native = state.nativeTabs === true && !!state.threadTabs;
@@ -220,7 +221,10 @@ function Conversation({ ref, state }) {
     // The parent owns answers. A pending question opens here unless the
     // user explicitly chooses the separate, read-only view beside it.
     const localAgent = tab?.kind === "agent" && (!tab.childId || (tab.request && !options?.beside));
-    if (tab && native && !localAgent) return openNative(tab, options);
+    if (tab && native && !localAgent) {
+      if (tab.job) setPanel(null);
+      return openNative(tab, options);
+    }
     panelOrigin.current ??= document.activeElement;
     if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));
     setSelection(s => s.shown ? { key: s.key } : s);
@@ -287,6 +291,13 @@ function Conversation({ ref, state }) {
       target?.focus({ preventScroll: true });
     });
   }
+  useLayoutEffect(() => {
+    if (!tet || !panel) return;
+    if (!state.threadTabs?.length) closePanel(false);
+    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
+      setPanel({ tab: null, access: state.accessRevision });
+    }
+  }, [tet, panel, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
   function showPreview(key, marker, marking = false, position) {
     if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));

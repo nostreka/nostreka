@@ -121,6 +121,9 @@ test("a tools grant carries the brief, exact requests and finished files back to
     () => call("start", { space, commandId, text, requireResult: true, files }));
   assert.equal(matters.contactWork(space, "tet").activeJob, "Report");
   assert.equal(matters.contactWork(space, "other").activeJob, undefined);
+  assert.deepEqual(matters.contactWork(space, "tet").jobThreads, [{ environmentId, threadId }]);
+  assert.deepEqual(matters.contactWork(space, "other").jobThreads, []);
+  assert.match(sent.text, /preview_open with open=true.*Stop before submitting/);
   assert.deepEqual(inputs, files.map(f => f.mime));
   assert.deepEqual(sent.attachments.map(f => f.name), files.map(f => f.name));
   assert.ok(sent.text.includes(messageId) && sent.text.includes(text));
@@ -135,6 +138,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await check();
   const [choice] = matters.contactWork(space, "tet").requests;
   assert.equal(choice.kind, "question");
+  assert.deepEqual(matters.contactWork(space, "tet").jobThreads, [{ environmentId, threadId }]);
   const answers = { background: "blue" };
   await answer(choice, { answers });
   request.status = "resolved";

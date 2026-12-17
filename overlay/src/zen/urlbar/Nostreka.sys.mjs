@@ -537,6 +537,7 @@ function draftHosts({ view, tab }) {
 
 function decorateState(entry, state) {
   const { view } = entry;
+  if (view.mode === "tet") view.jobPages = state.threadTabs;
   if (view.threadTab) {
     state.threadTab = threadTabDescriptor(view);
     state.separateThreadTab = !!view.separateThreadTab;
@@ -1547,7 +1548,18 @@ function splitBeside(win, parent, tab) {
 
 async function openThreadTab(entry, { tab: requested, beside, pinned }) {
   const { win, view } = entry;
-  const parent = view.threadTab ? threadParent(win, view) : entry.tab;
+  let parent = view.threadTab ? threadParent(win, view) : entry.tab;
+  if (view.mode === "tet") {
+    const page = view.jobPages?.find(t => t.tabId === requested?.tabId && t.kind === "preview");
+    const owner = page && hostFor(page.job.environmentId);
+    const job = owner?.threads.get(page.job.threadId);
+    if (!owner?.ready || !job?.tabs?.some(t => t.kind === "preview" && t.tabId === page.tabId))
+      throw new Error("Job page unavailable");
+    requested = page;
+    parent = openTabFor(win, owner, job.id) ?? openView(win, threadView(owner, job), true);
+    panels.get(win).pin(true);
+    beside = false;
+  }
   const root = parent && viewFor(parent);
   if (!root?.threadId || root.mode || !ownerOf(root)?.ready || !threadFor(root)) throw new Error("Missing thread");
   if (requested === null) return focusTab(win, parent);

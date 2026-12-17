@@ -4,7 +4,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange, searchResults } from "../build/seszat/web/page/exchange.js";
+import { binaryExchange, jobPages, searchResults } from "../build/seszat/web/page/exchange.js";
 
 // Streaming must not resend history, lose a coalesced focus or apply edits to a missed version.
 test("portal polls replay changed fields and recover a lost reply", { timeout: 5000 }, async t => {
@@ -78,4 +78,41 @@ test("portal search discards disconnected and replaced sessions", () => {
   const collect = values => searchResults({ values, partial: false }, { threads }, false);
   assert.deepEqual(collect(values), { hits: values[2].value.hits, partial: true });
   assert.equal(collect(values.slice(2)).partial, false);
+});
+
+// A contact grant alone must never expose or keep control of a work host's page.
+test("Tet forwards browser input only through the current job's work-host view", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const job = { environmentId: "work", threadId: "job" };
+  const tab = { kind: "preview", tabId: "form" };
+  let granted = false, pages, closed;
+  const calls = [];
+  const views = jobPages(async (action, data) => {
+    if (action === "open") {
+      assert.equal(data.grant, "worker");
+      assert.ok(data.pagesOnly);
+      return { value: { id: "worker-view", state: { ...job, threadTabs: [tab, { kind: "device" }] } } };
+    }
+    if (action === "close") { closed = data.id; return; }
+    if (action === "poll") return new Promise(() => {});
+    calls.push(data);
+    return { value: { id: "viewer" } };
+  }, route => {
+    if (!granted) throw new Error();
+    route.grant = "worker";
+  }, controller.signal, next => { pages = next; });
+  assert.deepEqual(views.sync([job]), []);
+  await assert.rejects(views.call("threadMediaOpen", { tab }), { status: 403 });
+  granted = true;
+  views.sync([job]);
+  await setImmediate();
+  assert.deepEqual(pages, [tab]);
+  const viewer = await views.call("threadMediaOpen", { threadId: "tet", tab });
+  await views.call("threadMediaSend", { ...viewer, data: { type: "control" } });
+  assert.ok(calls.every(call => call.id === "worker-view" && call.params.threadId === "job"));
+  granted = false;
+  assert.deepEqual(views.sync([job]), []);
+  assert.equal(closed, "worker-view");
+  await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
 });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, publish } from "./bridge.js";
+import { jobPages } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
@@ -470,7 +471,21 @@ function pruneDrafts(data) {
   }
 }
 
+function syncJobPages() {
+  if (current.mode !== "tet") return;
+  view.pages ??= jobPages(post, route => portal?.target(route), view.controller.signal, threadTabs => {
+    current = { ...current, threadTabs };
+    if (opened) publish({ type: "state", state: current });
+  });
+  const threadTabs = view.pages.sync(current.offline ? [] : current.jobThreads);
+  if (threadTabs.length || current.threadTabs?.length) {
+    current = { ...current, threadTabs };
+    if (opened) publish({ type: "state", state: current });
+  }
+}
+
 function renderNav(data) {
+  syncJobPages();
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
@@ -487,9 +502,14 @@ function renderNav(data) {
     current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
     if (opened) publish({ type: "state", state: current });
   }
-  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  connectionStatus();
   refreshSelection();
+}
+
+function connectionStatus() {
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = view.disconnected ? t("Reconnecting…", "Ponowne łączenie…") :
+    unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
 function refreshSelection() {
@@ -688,7 +708,10 @@ function update(data, opening) {
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
-  else if (opening) refreshSelection();
+  else {
+    if (data.state) syncJobPages();
+    if (opening) refreshSelection();
+  }
   if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
@@ -779,7 +802,6 @@ async function open(route, reconnect = false) {
 }
 
 async function observe(active) {
-  let offline = false;
   while (active === view) {
     try {
       const { id, after, seen, controller } = active;
@@ -792,10 +814,16 @@ async function observe(active) {
           continue;
         }
       }
+      const recovered = active.disconnected;
+      active.disconnected = false;
+      if (recovered && !value.state) current = { ...current, offline: active.state.offline };
       update(value);
-      if (offline || value.navigation) void recoverSend(active);
-      if (offline && !value.state) publish({ type: "state", state: current });
-      offline = false;
+      if (recovered && !value.navigation) connectionStatus();
+      if (recovered || value.navigation) void recoverSend(active);
+      if (recovered && !value.state) {
+        if (!value.navigation) syncJobPages();
+        publish({ type: "state", state: current });
+      }
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
@@ -814,11 +842,13 @@ async function observe(active) {
           }
         }
       }
-      if (!offline && active === view) {
-        publish({ type: "state", state: { ...current, offline: true } });
-        get("session").querySelector("small").textContent = "Reconnecting…";
+      if (!active.disconnected && active === view) {
+        active.disconnected = true;
+        current = { ...current, offline: true };
+        syncJobPages();
+        publish({ type: "state", state: current });
+        connectionStatus();
       }
-      offline = true;
       await pause(2500);
     }
   }
@@ -916,6 +946,8 @@ async function openReference({ ref, spaceId, contact }, signal) {
 
 bind(async (method, params) => {
   const active = view;
+  if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
+    return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     const { value } = await post("call", { id: active.id, method, params, operationId }, active.controller.signal);
     if (active !== view) throw new DOMException("View changed", "AbortError");

@@ -516,7 +516,7 @@ function roster(state, data, files) {
 export function Panel({ state, active, tab, open, files = [], remove, pin, links, original, full, maximize, close, comment }) {
   const native = !!state.threadTab;
   const list = !tab;
-  const inspect = list || tab.kind === "agent";
+  const inspect = state.inspectable && (list || tab.kind === "agent");
   const { data, error } = useInspection(state, active && inspect, tab?.childId);
   const tabs = native ? [] : roster(state, data, files);
   const agents = tabs.filter(t => t.kind === "agent").sort((a, b) => Number(b.live) - Number(a.live));
@@ -533,7 +533,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
     {!native && <div className="panel-bar row">
       {list ? <PanelsTopLeft /> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
       <strong className="grow truncate" title={title}>{title}</strong>
-      {list && state.threadTabs && !state.readOnly && !state.archived &&
+      {list && state.inspectable && state.threadTabs && !state.readOnly && !state.archived &&
         <DevicePicker threadId={state.threadId} disabled={state.offline} open={open} />}
       {index >= 0 && agents.length > 1 && <><small>{index + 1} / {agents.length}</small>
         <Tool icon={ChevronUp} disabled={!index} label={t("Previous agent", "Poprzedni subagent")} action={() => open(agents[index - 1])} />
@@ -551,7 +551,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <ThreadTabs state={state} tabs={tabs} open={open} remove={remove} status={status} />
         <Plan steps={state.workspace?.plan} />
       </div>
-      {list && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
+      {list && state.inspectable && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
     </>}
     {tab?.kind === "agent" && <AgentTab key={tab.childId || tab.id} {...{ agent, state, data, error, active, links }} />}
     {tab?.kind === "changes" && <Changes key={JSON.stringify([state.readRevision, tab.runId])} state={state}

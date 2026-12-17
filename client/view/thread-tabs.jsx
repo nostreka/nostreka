@@ -92,7 +92,7 @@ function TabRow({ tab, native, open, remove, status }) {
       {Status && <Status className={style} aria-label={label} />}
       {tab.attention && <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
     </button>
-    {native && (tab.kind !== "agent" || tab.childId) &&
+    {native && !tab.job && (tab.kind !== "agent" || tab.childId) &&
       <Tool icon={Columns2} label={t("Open beside thread", "Otwórz obok wątku")} action={() => open(tab, { beside: true })} />}
     {tab.kind === "file" && <Tool icon={X} label={t("Close file", "Zamknij plik")} action={() => remove(tab)} />}
   </div>;

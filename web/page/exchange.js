@@ -94,3 +94,83 @@ export function searchResults(results, current, hasContact) {
   }
   return { hits, partial };
 }
+
+// The Tet channel only identifies jobs. Subscribe to page descriptors through
+// each work host's own grant and keep all media calls on that same view.
+export function jobPages(post, target, signal, notify) {
+  const jobs = new Map();
+  const tabs = () => [...jobs.values()].flatMap(job => job.tabs);
+  function close(job) {
+    clearTimeout(job.retry);
+    job.controller.abort();
+    if (job.id) void post("close", { id: job.id }).catch(() => {});
+    job.id = job.viewer = undefined;
+    job.tabs = [];
+  }
+  signal.addEventListener("abort", () => {
+    for (const job of jobs.values()) close(job);
+    jobs.clear();
+  }, { once: true });
+
+  async function follow(job) {
+    const { signal } = job.controller;
+    const { route } = job;
+    try {
+      let { value } = await post("open", { ...route, pagesOnly: true }, signal);
+      job.id = value.id;
+      if (signal.aborted) return close(job);
+      while (!signal.aborted) {
+        if (value.state) {
+          const { environmentId, threadId, threadTabs } = value.state;
+          if (environmentId !== route.environmentId || threadId !== route.threadId) throw failure(403);
+          job.tabs = threadTabs.filter(tab => tab.kind === "preview");
+          notify(tabs());
+        }
+        ({ value } = await post("poll", { id: job.id, after: value.version, seen: value.revision }, signal));
+      }
+    } catch {
+      if (signal.aborted) return;
+      close(job);
+      notify(tabs());
+      job.retry = setTimeout(() => {
+        if (jobs.get(job.key) === job) {
+          job.controller = new AbortController();
+          void follow(job);
+        }
+      }, 3000);
+    }
+  }
+
+  return {
+    sync(threads = []) {
+      const wanted = new Map();
+      for (const { environmentId, threadId } of threads) {
+        const route = { environmentId, threadId, mode: "thread" };
+        try { target(route); } catch { continue; }
+        wanted.set(JSON.stringify([environmentId, threadId, route.grant]), route);
+      }
+      for (const [key, job] of jobs) if (!wanted.has(key)) {
+        jobs.delete(key);
+        close(job);
+      }
+      for (const [key, route] of wanted) if (!jobs.has(key)) {
+        const job = { key, route, controller: new AbortController(), tabs: [] };
+        jobs.set(key, job);
+        void follow(job);
+      }
+      return tabs();
+    },
+    async call(method, params) {
+      const job = [...jobs.values()].find(j => params.tab ?
+        params.tab.kind === "preview" && j.tabs.some(t => t.tabId === params.tab.tabId) :
+        params.id && params.id === j.viewer);
+      if (!job?.id) throw failure(403, "Job page unavailable.");
+      const { signal } = job.controller;
+      const { value } = await post("call", { id: job.id, method,
+        params: { ...params, threadId: job.route.threadId } }, signal);
+      signal.throwIfAborted();
+      if (method === "threadMediaOpen") job.viewer = value.id;
+      return value;
+    },
+  };
+}

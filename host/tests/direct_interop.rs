@@ -6,7 +6,7 @@
 //! TMP=$(mktemp -d) && (cd "$TMP" && npm init -y && npm install werift@0.29.4)
 //! WERIFT_DIR="$TMP" cargo test --manifest-path host/Cargo.toml --test direct_interop werift -- --ignored --nocapture --test-threads=1
 //!
-//! # Optional Chromium answerer check:
+//! # Optional Chromium offerer check:
 //! (cd "$TMP" && npm install playwright-core)
 //! PLAYWRIGHT_DIR="$TMP" CHROMIUM_BIN=/path/to/chrome-headless-shell \
 //!   cargo test --manifest-path host/Cargo.toml --test direct_interop chromium -- --ignored --nocapture

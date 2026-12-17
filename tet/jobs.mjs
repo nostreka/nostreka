@@ -38,7 +38,7 @@ function unknown(runId = null) {
   return { runId: validId(runId) ? runId : null, status: "unknown" };
 }
 
-async function verifyAccess(host, expectedGeneration, signal) {
+export async function verifyAccess(host, expectedGeneration, signal) {
   if (signal?.aborted || !host?.ready || !granted(host) || !validId(host.environmentId) || !host.client) {
     return null;
   }
@@ -163,6 +163,27 @@ export function jobSummary(result) {
   const status = result?.status === "waiting" ? "Waiting for you" :
     result?.status === "working" ? "Working" : (result?.status ?? "unknown");
   return { runId: result?.runId ?? null, running, status };
+}
+
+// Only the same verified run can use the current shell's terminal status.
+export function settledJob(runId, thread) {
+  if (runId && runId === thread?.latestRunId && !thread.activeRunId &&
+      ["completed", "failed", "cancelled"].includes(thread.status)) return { runId, status: thread.status };
+}
+
+export async function jobRows(records, threads, read, signal) {
+  const byId = new Map(threads.map(t => [t.id, t]));
+  const rows = records.filter(row => byId.has(row.threadId));
+  const active = row => !!byId.get(row.threadId).activeRunId;
+  const pending = rows.sort((a, b) => active(b) - active(a)).entries();
+  const jobs = [];
+  await Promise.all(Array.from({ length: Math.min(3, rows.length) }, async () => {
+    for (const [index, row] of pending) {
+      signal.throwIfAborted();
+      jobs[index] = await read(row, byId.get(row.threadId));
+    }
+  }));
+  return jobs.filter(Boolean);
 }
 
 export async function workResult(host, target = {}, signal) {

@@ -1,5 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
 // Same implementation in a regular web page, the desktop broker and the operator.
+// Only for independent reads. Give slower hosts a short grace period after
+// the first reply. A failed host is never evidence of an empty result.
+export async function readHosts(hosts, read, signal, timeout = 9000) {
+  signal?.throwIfAborted();
+  const stop = new AbortController();
+  const done = Promise.withResolvers();
+  const deadline = setTimeout(done.resolve, timeout);
+  signal?.addEventListener("abort", done.resolve, { once: true });
+  const pending = hosts.entries();
+  const replies = [];
+  let grace;
+  async function worker() {
+    for (const [index, host] of pending) {
+      if (stop.signal.aborted) return;
+      try {
+        const reply = await read(host, stop.signal);
+        if (stop.signal.aborted) return;
+        replies[index] = reply;
+        grace ??= setTimeout(done.resolve, 1500);
+      } catch { /* Missing replies are reported below. */ }
+    }
+  }
+  const workers = Array.from({ length: Math.min(3, hosts.length) }, worker);
+  try { await Promise.race([Promise.all(workers), done.promise]); }
+  finally {
+    stop.abort();
+    clearTimeout(deadline);
+    clearTimeout(grace);
+    signal?.removeEventListener("abort", done.resolve);
+  }
+  signal?.throwIfAborted();
+  // Sparse slots belong to failed or unfinished reads. Keep the caller's order.
+  const values = Object.values(replies);
+  return { values, partial: values.length !== hosts.length };
+}
+
 const random = () => crypto.getRandomValues(new Uint8Array(32));
 export const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 export const decode = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));

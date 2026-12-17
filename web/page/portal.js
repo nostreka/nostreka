@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
-import { connectRoute } from "./transport.mjs";
+import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
@@ -145,23 +145,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function search({ query, spaceId }, signal) {
     const nav = navigation();
     const sources = [...grants("host"), ...(nav.home ? grants("tet") : [])];
-    const deadline = AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])]);
-    const results = await Promise.all(sources.map(async host => {
+    const results = await readHosts(sources, async (host, deadline) => {
       const request = host.request;
-      if (!request || !host.nav) return;
+      if (!request || !host.nav) throw offline();
       try {
         const value = await limited(() => request("search", { query, spaceId }, deadline));
         return { host, request, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
+        throw error;
       }
-    }));
+    }, signal);
     signal?.throwIfAborted();
     const current = navigation();
     const visible = new Set(current.threads.map(row => JSON.stringify([row.environmentId, row.threadId])));
-    let partial = !current.home && !!grants("tet").length;
+    let partial = results.partial || (!current.home && !!grants("tet").length);
     const hits = [];
-    for (const result of results) {
+    for (const result of results.values) {
       if (!result || result.host.request !== result.request) { partial = true; continue; }
       const { host, value } = result;
       partial ||= !!value.partial;

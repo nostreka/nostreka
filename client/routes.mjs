@@ -299,15 +299,6 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
     const environment = args.environmentId ?? args.ref?.environmentId ?? views.get(args.id);
     const requested = [...services.values()].filter(s => !s.tet && s.lazy && s.environmentId === environment);
-    if (method === "searchConversations") {
-      const idleHosts = [...services.values()].filter(s => !s.tet && s.lazy && pool.hosts.get(s.environmentId)?.parked);
-      await Promise.allSettled(Array.from({ length: Math.min(idleHosts.length, 3) }, async () => {
-        while (idleHosts.length) {
-          const next = idleHosts.shift();
-          await use(next, () => next.synced).catch(() => {});
-        }
-      }));
-    }
     try {
       if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call"].includes(method)) return await run();
       return await use(requested[0], async () => {
@@ -321,6 +312,18 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (method === "open") release(args.id);
       throw error;
     }
+  };
+  apply.searchHost = (host, run) => {
+    const service = services.get(host.routeId);
+    if (!service?.lazy) return run(host);
+    return use(service, async () => {
+      if (host.parked) await service.synced;
+      const current = pool.hosts.get(host.environmentId);
+      if (current?.routeId !== host.routeId || current.person?.subject !== host.person?.subject) {
+        fail(409, "Access changed.");
+      }
+      return run(current);
+    });
   };
   return apply;
 }

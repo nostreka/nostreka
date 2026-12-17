@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { busy, checkReplyModel, contextMessage, fail, liveRef, online, send } from "../shared/seszat.mjs";
+import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, send } from "../shared/seszat.mjs";
+import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
 import { available } from "./catalog.mjs";
-import { jobSummary, workResult } from "./jobs.mjs";
+import { jobRows, jobSummary, settledJob, workResult } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -263,7 +264,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     });
   }
 
-  async function job(s, ref, thread) {
+  async function job(s, ref, thread, signal) {
     const { environmentId, threadId } = ref;
     const host = hosts.get(environmentId);
     if (ref.source !== "seszat" || !host?.ready || lib.spaceOf(ref) !== s) return;
@@ -271,31 +272,31 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       WHERE w.environmentId=${environmentId} AND w.threadId=${threadId} AND p.kind='work'`;
     if (!row) return;
     // A later turn in the same thread can have a different pending request.
-    const result = row.runId && row.runId === thread?.latestRunId && !thread.activeRunId &&
-      ["completed", "failed", "cancelled"].includes(thread.status)
-      ? { runId: row.runId, status: thread.status }
-      : await workResult(host, { ...ref, messageId: row.messageId, statusOnly: true });
+    const result = settledJob(row.runId, thread) ??
+      await workResult(host, { ...ref, messageId: row.messageId, statusOnly: true }, signal);
+    signal?.throwIfAborted();
     if (!host.ready || lib.spaceOf(ref) !== s || (row.runId && result.runId && result.runId !== row.runId)) return;
     if (!row.runId && result.runId) sql.run`UPDATE tet_work SET runId=${result.runId} WHERE environmentId=${environmentId}
       AND threadId=${threadId} AND runId IS NULL`;
     return { ref, title: thread?.title ?? result.title, ...jobSummary(result) };
   }
 
-  async function jobs(s) {
-    const jobs = [];
-    const rows = sql.all`SELECT * FROM tet_work ORDER BY rowid DESC`;
-    for (const host of hosts.values()) {
-      if (!host.ready || !rows.some(row => row.environmentId === host.environmentId)) continue;
+  async function jobs(s, signal) {
+    const rows = sql.all`SELECT * FROM tet_work ORDER BY rowid DESC`.filter(row =>
+      lib.spaceOf(liveRef(row.environmentId, row.threadId)) === s);
+    const groups = Map.groupBy(rows, row => row.environmentId);
+    const batch = await readHosts([...groups], async ([id, records], stop) => {
+      const host = online(hosts, id);
+      const { generation } = host;
       const threads = await host.client.threads.list({ includeOlderSettled: true });
-      if (!host.ready) continue;
-      const byId = new Map(threads.map(thread => [thread.id, thread]));
-      for (const row of rows) {
-        if (row.environmentId !== host.environmentId || !byId.has(row.threadId)) continue;
-        const item = await job(s, liveRef(row.environmentId, row.threadId), byId.get(row.threadId));
-        if (item) jobs.push(item);
-      }
-    }
-    return jobs;
+      const jobs = await jobRows(records, threads, (row, thread) =>
+        job(s, liveRef(id, row.threadId), thread, stop), stop);
+      return { id, host, generation, jobs };
+    }, signal, 3000);
+    const current = batch.values.filter(({ id, host, generation }) =>
+      hosts.get(id) === host && host.ready && granted(host) && host.generation === generation);
+    return { jobs: current.flatMap(group => group.jobs).filter(item => lib.spaceOf(item.ref) === s),
+      partial: current.length !== groups.size };
   }
 
   async function control(s, { ref, text, commandId, runId }, stop) {

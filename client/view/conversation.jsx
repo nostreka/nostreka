@@ -182,7 +182,7 @@ function Conversation({ ref, state }) {
   const rows = foldWork(allRows, open);
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
   if (liveWork) buildTimelineRows(rows, allRows, open, liveWork);
-  const updates = libraryAvailable && !!(state.jobs?.length || remaining.length);
+  const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
     threadId: state.threadId, canFork: state.canFork, spaceName: currentSpace(state)?.name };
@@ -422,6 +422,7 @@ function Conversation({ ref, state }) {
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
                   tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
                 {updates && <div className="updates">
+                  {state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.", "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
                   <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
                     render={() => [...notifications({ notifications: remaining }), ...(state.jobs || []).map(job => work(job, offline))]} />
                 </div>}

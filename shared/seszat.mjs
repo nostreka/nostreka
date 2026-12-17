@@ -37,10 +37,15 @@ export async function requirePersonal(client) {
 }
 
 export async function requirePerson({ client, person, url, auth }, fetch, signal) {
-  const response = await fetch(url + "/api/auth/session", {
-    headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-  });
+  const [sessionResult, peopleResult] = await Promise.allSettled([
+    fetch(url + "/api/auth/session", {
+      headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+    }),
+    client.rpc("people.get", {}),
+  ]);
+  if (sessionResult.status === "rejected") throw sessionResult.reason;
+  const response = sessionResult.value;
   if (response.status >= 500 || response.status === 429) throw new Error("Session check unavailable.");
   const session = response.ok && await response.json();
   const exact = scopes => Array.isArray(scopes) && scopes.length === 2 &&
@@ -48,7 +53,8 @@ export async function requirePerson({ client, person, url, auth }, fetch, signal
   if (session?.authenticated !== true || session.sessionMethod !== "bearer-access-token" ||
       session.expiresAt !== person.expiresAt || !(Date.parse(person.expiresAt) > Date.now()) ||
       !exact(session.scopes) || !exact(session.permissions)) fail(403, "Invalid person session.");
-  const { selfSubject, people, environmentOwnerSubject } = await client.rpc("people.get", {});
+  if (peopleResult.status === "rejected") throw peopleResult.reason;
+  const { selfSubject, people, environmentOwnerSubject } = peopleResult.value;
   if (!environmentOwnerSubject || !person.subject || selfSubject !== person.subject ||
       !people.some(p => p.subject === selfSubject)) fail(403, "Unexpected host identity.");
 }

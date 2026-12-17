@@ -115,11 +115,10 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
   if (actual !== environmentId) throw new Error("Seszat installation changed.");
   const name = credentials.name;
   if (person) {
-    const { people } = await inspectSeszat(home);
-    if (!people.some(p => p.subject === person.subject)) throw new Error("This person is no longer admitted.");
+    // issuePerson checks admission via people.get and revokes the issued session on any mismatch.
     const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId);
     return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token },
-      person: { subject: session.subject, expiresAt: session.expiresAt } };
+      sessionId: session.sessionId, person: { subject: session.subject, expiresAt: session.expiresAt } };
   }
   // A namespaced subject denotes a person even on a single-user server.
   const session = await auth(home, "session", "issue",
@@ -130,7 +129,7 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
     throw new Error("Unexpected Seszat session.");
   }
   return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token }, personal: true,
-    expiresAt: session.expiresAt };
+    sessionId: session.sessionId, expiresAt: session.expiresAt };
 }
 
 async function singleOwner(home, local, environmentId) {
@@ -215,21 +214,34 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
     const { selfSubject, people, environmentOwnerSubject } = await client.rpc("people.get", {});
     if (!environmentOwnerSubject || selfSubject !== subject || !people.some(p => p.subject === subject) ||
         (await host(home, tag)).ownerId !== ownerId) throw new Error();
-    return { origin, name, environmentId, tag, session: { token, subject, expiresAt } };
+    return { origin, name, environmentId, tag, session: { token, subject, expiresAt, sessionId } };
   } catch {
     await auth(home, "session", "revoke", grant.sessionId);
     throw new Error("Could not verify the Seszat person and session.");
   }
 }
 
+export async function revokeSession({ home, sessionId }) {
+  if (typeof sessionId !== "string" || !/^[\w:-]{1,128}$/.test(sessionId)) {
+    throw new Error("Expected a valid Seszat session ID.");
+  }
+  await host(home, "0".repeat(32), true);
+  await auth(home, "session", "revoke", sessionId);
+  return { revoked: true };
+}
+
 export async function revoke({ home, tag }) {
   const { label } = await host(home, tag, true);
+  const [links, sessions] = await Promise.all([
+    auth(home, "pairing", "list"),
+    auth(home, "session", "list"),
+  ]);
   // Spend unredeemed offers first, then look for sessions. The server persists
   // the grant label over the exchanging client's label and across restarts.
-  for (const link of await auth(home, "pairing", "list")) {
+  for (const link of links) {
     if (link.label === label) await auth(home, "pairing", "revoke", link.id);
   }
-  for (const session of await auth(home, "session", "list")) {
+  for (const session of sessions) {
     if ((session.subject === "one-time-token" && session.client.label === label) || personSession(session, tag)) {
       await auth(home, "session", "revoke", session.sessionId);
     }

@@ -79,6 +79,7 @@ export async function serve(home, saved, existing, route, channel, current, onHo
       serveDevice(channel, device, service, current, confirmed);
     }
   } catch (error) {
+    if (existing && current()) existing.release(route.id)?.catch(() => {});
     channel.close();
     throw error;
   }
@@ -138,9 +139,9 @@ async function main(home, external) {
         route.guidance.environmentId !== saved.environmentId) return channel.close();
     if (!current()) return;
     receiver.setGuidance(route.id, { ...guidanceSession(channel, route, current), peer: route.host });
-  }, route => {
+  }, (route, removed) => {
     if (route.service === "guidance") receiver?.setGuidance(route.id, null);
-    else existing?.release(route.id)?.catch(() => {});
+    else if (removed) existing?.release(route.id)?.catch(() => {});
   });
   const runtime = () => JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
   const pid = existing ? null : runtime().pid;

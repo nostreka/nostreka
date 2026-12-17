@@ -154,6 +154,12 @@ export function createHome(path, config, changed = () => {}) {
         if (kind !== "tet") requireWorker();
         return prepare ? conversation.prepare(s, p) : conversation.outcome(s, p, signal);
       }
+      case "contactWork": {
+        const { targetThreadId, eventIds } = p;
+        const ref = available(conversation.contact(s));
+        available(home.ready && ref.threadId === targetThreadId && lib.spaceOf(ref) === s && Array.isArray(eventIds));
+        return { requests: assistant.background.requests(s, targetThreadId), files: conversation.jobFiles(targetThreadId, eventIds) };
+      }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
         const assignments = [];
@@ -248,6 +254,11 @@ export function createHome(path, config, changed = () => {}) {
       case "resume": return watches.resume(p.id, s);
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
+      case "respondWork": {
+        const ref = available(conversation.contact(s));
+        available(home.ready && ref.threadId === p.targetThreadId && lib.spaceOf(ref) === s);
+        return modified(await assistant.background.respond(s, p, signal));
+      }
       case "respondTet": return modified(await readContact(method, space, p, signal));
       case "sendContact": case "sendTet":
         return conversation.submit(s, "tet", p, signal, assistant, localOwner && method === "sendTet");
@@ -264,7 +275,7 @@ export function createHome(path, config, changed = () => {}) {
         signal.throwIfAborted();
         lib.assign(reserved.ref, s);
         const result = await work.call(p.targetEnvironmentId, "start", {
-          space: s, text: p.text, commandId: p.commandId, requireResult: p.requireResult === true,
+          space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
         });
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);

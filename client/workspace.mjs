@@ -323,6 +323,30 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       !v.live.archived && !v.live.error && !readOnly(v) && (!needsHome(v) || (catalog && !homeOffline)));
   }
 
+  // A contact can receive work via the home even when this device has no
+  // worker grant. Fetch metadata only for notifications in the loaded page.
+  function syncWork(v) {
+    if (v.mode !== "tet" || !v.ref || homeOffline || !contactRef(v.ref, currentSpace(v))) return;
+    const targetThreadId = v.ref.threadId;
+    const eventIds = v.live.messages.filter(m => m.eventId && same(m.ref, v.ref)).map(m => m.eventId);
+    const key = JSON.stringify([libraryRevision, targetThreadId, eventIds]);
+    if (v.workKey === key) return;
+    v.workKey = key;
+    library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
+      if (!active(v) || v.workKey !== key || v.ref?.threadId !== targetThreadId) return;
+      v.work = { targetThreadId, requests: result.requests, files: Object.groupBy(result.files, f => f.eventId) };
+      push(v);
+    }).catch(() => { if (v.workKey === key) v.workKey = null; });
+  }
+  function contactWork(v) {
+    if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId &&
+        contactRef(v.ref, currentSpace(v))) return v.work;
+  }
+  function messageFiles(v, message) {
+    const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
+    return files ? files.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...message.ref, fileId: id } })) : message.files;
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -342,7 +366,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       threadTabs, threadTab: v.threadTab, nativeTabs: !!native,
       readRevision: threadRead(v)?.revision,
-      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
+      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
+      mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
       notifications: v.panel.notifications?.filter(visible),
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
@@ -359,6 +384,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !catalog.contactOnly && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
+        if (message.eventId) return { ...message, files: messageFiles(v, message) };
         if (message.queuedRunId && direct(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
@@ -377,6 +403,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   }
   function push(v) {
     if (!active(v)) return;
+    syncWork(v);
     const next = state(v);
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
@@ -727,7 +754,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const signal = transfer?.signal ? AbortSignal.any([access.signal, transfer.signal]) : access.signal;
     if (item) return library("openSaved", spaceId, item, signal);
     if (ref.source !== "seszat") return library("openFile", spaceId, { ref }, signal);
-    if (contactRef(ref, spaceId) && (catalog.contactOnly || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
+    if (contactRef(ref, spaceId) && (ref.fileId?.startsWith("job-") ||
+        catalog.contactOnly || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
       const { messageId, fileId } = ref;
       const result = await library("contactFile", spaceId, { messageId, fileId }, signal);
       if (!contactRef(ref, spaceId)) fail(403, "Access changed.");
@@ -746,7 +774,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (!ref?.messageId || !ref.fileId) fail(404, "This attachment is unavailable.");
     const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
     const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches);
-    const match = message?.files?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
+    const match = message && messageFiles(v, message)?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
     if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref, currentSpace(v))))) fail(404, "This attachment is unavailable.");
     return { ...match, ref: match.ref ?? { ...message.ref, fileId: match.id } };
   }
@@ -1001,6 +1029,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       const row = requests.find(r => r.id === requestId);
       if (!row) fail(409, "This request changed.");
       return row;
+    }
+    check();
+    if (!child && contactWork(v)?.requests.some(row => row.id === requestId)) {
+      if (files.length || questionIds.length) fail(400, "Answer this request without attachments.");
+      const result = await library("respondWork", space, { targetThreadId: threadId, requestId, decision,
+        feedback, answers, dismiss }, signal);
+      v.workKey = null;
+      push(v);
+      return result;
     }
     const row = await pending();
     if (!Array.isArray(files) || !Array.isArray(questionIds) || files.length !== questionIds.length ||

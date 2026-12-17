@@ -39,7 +39,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   const input = useRef(null);
   const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
   const files = questions.flatMap(question => fields[question.id].files);
-  const heading = approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt;
+  const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt);
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
   const selected = !!field?.selectedOptionValues?.length;
@@ -97,6 +97,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   }
   function add(incoming) {
     if (!incoming.length || blocked || !q || confirm) return;
+    if (item.job) return setError(t("Reply with text or a choice.", "Odpowiedz tekstem lub wybierz opcję."));
     const warning = fileError([...files, ...incoming], state.platform === "web");
     if (warning) return setError(warning);
     update({ files: [...field.files, ...incoming] });
@@ -203,7 +204,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
           {index > 0 && <Tool icon={ChevronLeft} label={t("Previous question", "Poprzednie pytanie")}
             action={() => change({ ...draft, index: index - 1 })} />}
           <input type="file" ref={picker} multiple hidden onChange={e => { add([...e.target.files]); e.target.value = ""; }} />
-          <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />
+          {!item.job && <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />}
         </div>
         <div className="row answer-actions" data-chat-composer-actions="right">
           {selected && field.displaced && <button className="recover-answer" onClick={() =>

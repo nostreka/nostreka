@@ -5,6 +5,7 @@ import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
 import { expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
+import { ownsThread } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
 
 // A contact grant addresses a Space. Resolve its thread on the home for every
@@ -34,7 +35,7 @@ export function createContactReader({ home, lib, conversation }) {
   async function checkMessage({ threadId, messageId, fileId }, check) {
     let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
     check();
-    available(projection.thread.id === threadId && !projection.thread.deletedAt);
+    available(projection.thread.id === threadId && !projection.thread.deletedAt && ownsThread(home, projection.thread));
     const visited = new Set();
     for (;;) {
       const hasMessage = projection.messages.some(row => row.threadId === threadId && row.id === messageId);
@@ -45,6 +46,7 @@ export function createContactReader({ home, lib, conversation }) {
         check();
         const { messages } = transcript(entry, environmentId, home.person?.subject);
         const message = available(messages.find(row => row.id === messageId && row.ref.threadId === threadId));
+        if (fileId && message.eventId) return conversation.jobFile(threadId, message.eventId, fileId);
         if (fileId) available(message.files.some(file => file.id === fileId));
         return;
       }
@@ -203,7 +205,8 @@ export function createContactReader({ home, lib, conversation }) {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };
       available(lib.spaceOf(target) === s);
-      const file = await readAttachment(home, target).catch(() => null);
+      const file = fileId?.startsWith("job-")
+        ? await checkMessage(target, check) : await readAttachment(home, target).catch(() => null);
       check();
       available(lib.spaceOf(target) === s);
       return available(file);

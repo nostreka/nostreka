@@ -16,7 +16,7 @@ const isMessage = item => item.type === "user_message" || item.type === "assista
 function visibleTool(item) {
   if (item.type !== "dynamic_tool" || item.status !== "completed") return;
   if (item.toolName === "execute") return "execute";
-  return /^(?:(?:mcp__)?(?:seszat|t3[-_]?code)(?:[-_]direct)?(?:__|[.:/]| · ))?(html_render|send_to_user)$/i
+  return /^(?:(?:mcp__)?(?:seszat|t3[-_]?code)(?:[-_]direct)?(?:__|[.:/]| · ))?(html_render|send_to_user|seszat_attachment_publish|t3_attachment_publish)$/i
     .exec(item.toolName)?.[1].toLowerCase();
 }
 
@@ -37,7 +37,7 @@ function resultOf(value, depth = 0) {
     }
   } else if (data.structuredContent || data.content) {
     return resultOf(data.structuredContent ?? data.content, depth + 1);
-  } else if (data.htmlRender || data.sentMessage) {
+  } else if (data.htmlRender || data.sentMessage || data.publishedFile) {
     return data;
   }
 }
@@ -48,9 +48,21 @@ export function renderedPage(item) {
   if (tool === "execute") return resultOf(item.output)?.htmlRender;
 }
 
+export function publishedFile(item, threadId) {
+  const tool = visibleTool(item);
+  if (!["execute", "seszat_attachment_publish", "t3_attachment_publish"].includes(tool)) return;
+  const { id, name, mimeType, sizeBytes } = resultOf(item.output)?.publishedFile ?? {};
+  if (validId(id) && belongsToThread(id, threadId, false) && typeof name === "string" && name.trim() &&
+      !/[\\/\p{Cc}]/u.test(name) && typeof mimeType === "string" &&
+      Number.isSafeInteger(sizeBytes) && sizeBytes > 0 && sizeBytes <= PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+    return { id, name, mimeType, sizeBytes };
+}
+
 function publication(item, threadId, documents) {
   const tool = visibleTool(item);
   if (!tool) return;
+  const file = publishedFile(item, threadId);
+  if (file) return { role: "assistant", text: "", attachments: [file] };
   const result = resultOf(item.output);
   if (tool !== "html_render" && typeof result?.sentMessage === "string" && result.sentMessage.trim())
     return { role: "assistant", text: result.sentMessage };
@@ -560,10 +572,11 @@ function origin({ client, url }) {
 
 // A dynamic tool's output can contain an arbitrary ID. Seszat stores rendered
 // pages under the source thread's normalized segment followed by a UUID.
-export function belongsToThread(id, threadId) {
+export function belongsToThread(id, threadId, html = true) {
+  if (html && !id.endsWith("-html")) return false;
   const segment = threadId.toLowerCase().replace(/[^a-z0-9_]+/g, "-")
     .replace(/^[-_]+|[-_]+$/g, "").slice(0, 80).replace(/[-_]+$/, "");
-  const match = /^(.+)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-html$/i.exec(id);
+  const match = /^(.+)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:-[a-z0-9]{1,10})?$/i.exec(id);
   return match?.[1] === (segment === "pending" ? "_pending" : segment);
 }
 

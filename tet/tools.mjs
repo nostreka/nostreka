@@ -31,7 +31,7 @@ const actions = {
     { id: key, action: z.enum(["pause", "resume", "cancel"]) }, true),
   initiative: tool("Pause or resume unsolicited follow-up for this Space. Explicitly requested work continues.",
     { action: z.enum(["pause", "resume"]) }, true),
-  start_work: tool("Choose a ready host with result support. Include the required result, constraints, sources and limits in the brief. Provide a short title and factual waiting and stopped messages. Set language for offline status messages.",
+  start_work: tool("Choose a ready host with result support. Files attached to this message go with the brief. Include the required result, constraints, sources and limits in the brief. Provide a short title and factual waiting and stopped messages. Set language for offline status messages.",
     { environmentId: key, title: text.max(160), brief: text, language: z.enum(["pl", "en"]).optional(),
       waiting: text.max(320), stopped: text.max(320) }, true),
   steer_work: tool("Pass a correction to the original running job only.", { ...target, text }, true),

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
 import { AuthOrchestrationReadScope, isListedThreadLineage, ProviderRequestKind, sessionGrantsScope } from "@seszat/contracts";
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
-import { belongsToThread, expandTranscript, readAttachment, renderedPage } from "../client/transcript.mjs";
+import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
 import { ownsThread } from "./lineage.mjs";
-import { granted } from "../shared/seszat.mjs";
+import { fail, granted } from "../shared/seszat.mjs";
 
 const MAX_HISTORY_PAGES = 50;
 const MAX_DOCUMENT_BYTES = 256 * 1024;
@@ -56,6 +57,14 @@ export async function verifyAccess(host, expectedGeneration, signal) {
   return state.generation;
 }
 
+export function workBrief(text, messageId, files) {
+  return text + "\n\nAsk questions or seek exact approval through a pending request. Never act on an unanswered request. " +
+    "Return a written summary. Publish each finished file here: use seszat_attachment_prepare_upload, POST the bytes " +
+    "to uploadUrl, then seszat_attachment_publish with the same metadata and attachmentId as id. Keep URLs private." +
+    (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +
+      messageId + " and its zero-based index." : "");
+}
+
 function pendingRequest(projection, run) {
   for (const request of projection.runtimeRequests ?? []) {
     if (request?.status !== "pending" || request.resolvedAt != null || !validRequestId(request.id)) continue;
@@ -65,11 +74,53 @@ function pendingRequest(projection, run) {
       item.runId === run.id && item.requestId === request.id);
     if (!item || (item.nodeId && request.nodeId !== item.nodeId) ||
         (item.providerTurnId && request.providerTurnId !== item.providerTurnId)) continue;
-    if (item.type === "user_input_request" && !item.questionAnswer && request.kind === "user_input" &&
-        (mode === "live" || mode === "message")) return request.id;
-    if (item.type === "approval_request" && approvalKind(request.kind) && request.kind === item.requestKind &&
-        mode === "live") return request.id;
+    if (item.questionAnswer || (mode !== "live" && mode !== "message") ||
+        (request.kind !== "user_input" && !approvalKind(request.kind))) continue;
+    const [card] = pendingRequests({ thread: projection.thread, turnItems: [item], runtimeRequests: [request] });
+    if (!card) continue;
+    // A contact may authorize one action, never a standing grant.
+    if (card.options) card.options = card.options.filter(o => ["accept", "decline"].includes(o.decision));
+    return card;
   }
+}
+
+export function requestKey(result) {
+  return createHash("sha256").update(JSON.stringify([result.runId, result.request])).digest("hex");
+}
+
+// Re-read on the worker, even when the home just saw the same question.
+export async function answerWork(host, target, response, signal) {
+  const result = await workResult(host, target, signal);
+  const card = result.request;
+  if (!card || response.key !== requestKey(result)) fail(409, "This job request changed.");
+  const { threadId } = target;
+  const requestId = card.id;
+  const { decision, feedback, answers, dismiss } = response;
+  const threads = host.client.threads;
+  if (card.kind === "approval") {
+    if (!card.options.some(o => o.decision === decision) || answers || dismiss ||
+        (feedback && (!card.supportsFeedback || typeof feedback !== "string"))) fail(400, "Invalid approval.");
+    await threads.respondToRequest(threadId, { requestId, decision, feedback });
+  } else if (dismiss === true && card.dismissible && !answers && !decision) {
+    await threads.dismissUserInput(threadId, requestId);
+  } else {
+    if (dismiss || decision || !answers || typeof answers !== "object" || Array.isArray(answers) ||
+        !Object.keys(answers).length || !Object.entries(answers).every(([id, value]) =>
+          card.questions.some(q => q.id === id) && (typeof value === "string" ||
+          (Array.isArray(value) && value.every(v => typeof v === "string"))))) fail(400, "Invalid answer.");
+    await threads.respondToRequest(threadId, { requestId, answers });
+  }
+  return { answered: true };
+}
+
+export async function workFile(host, target, signal) {
+  const { runId, fileId } = target;
+  const result = await workResult(host, target, signal);
+  const file = result.files?.find(f => f.fileId === fileId);
+  if (!file || result.runId !== runId) fail(409, "This file is no longer a job result.");
+  const ref = { source: "seszat", environmentId: host.environmentId, threadId: target.threadId,
+    messageId: file.messageId, fileId };
+  return readAttachment(host, ref, { signal });
 }
 
 // Only static body text is evidence. Never execute a page, use tool input as
@@ -206,7 +257,17 @@ export async function workResult(host, target = {}, signal) {
     }
     const matches = projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId);
     if (matches.length !== 1 || !validId(matches[0].id)) return unknown();
-    const run = matches[0];
+    // A message-mode reply may dispatch a new run. Only follow the immediate
+    // continuation of an answered question in the original assignment.
+    let run = matches[0];
+    for (const next of projection.runs.filter(r => r.threadId === threadId && r.ordinal > run.ordinal)
+      .sort((a, b) => a.ordinal - b.ordinal)) {
+      if (run.status !== "completed" || !projection.turnItems?.some(item =>
+        item.threadId === threadId && item.runId === run.id && item.type === "user_input_request" &&
+        item.questionAnswer?.requestId === item.requestId && next.userMessageId === "async-answer:" + item.requestId)) break;
+      run = next;
+    }
+    const identity = { runId: run.id, ...(run !== matches[0] && { rootRunId: matches[0].id }) };
     const superseded = run.status === "completed" && projection.runs.some(next =>
       next.threadId === threadId && next.ordinal > run.ordinal && next.status !== "rolled_back" &&
       !(next.status === "cancelled" && !next.startedAt && !next.workStartedAt) && !next.delegatedCompletion);
@@ -214,7 +275,8 @@ export async function workResult(host, target = {}, signal) {
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
       (!target.statusOnly && run.status === "completed" && !superseded);
-    const requestId = canWait ? pendingRequest(projection, run) : undefined;
+    const request = canWait && !superseded && !projection.thread.archivedAt ? pendingRequest(projection, run) : undefined;
+    const requestId = request?.id;
     let status;
     if (run.status === "waiting" || requestId) {
       status = "waiting";
@@ -235,7 +297,7 @@ export async function workResult(host, target = {}, signal) {
         if (archivedAt || !isListedThreadLineage(lineage)) return unknown();
         return { runId: run.id, status, title };
       }
-      return { runId: run.id, status, ...(requestId && { requestId }) };
+      return { ...identity, status, ...(requestId && { requestId, request }) };
     }
 
     // Load older pages when newer runs pushed this completed run out of the bounded window.
@@ -250,14 +312,14 @@ export async function workResult(host, target = {}, signal) {
     const visited = new Set();
     let pages = 0;
     const reachedStart = () => rows.some(row =>
-      (row.item.type === "user_message" && row.item.runId === run.id && row.item.messageId === messageId) ||
+      (row.item.type === "user_message" && row.item.runId === run.id && row.item.messageId === run.userMessageId) ||
       (row.item.runId && earlierRunIds.has(row.item.runId)));
     if (snapshot.hasMoreHistory && !cursor && !reachedStart()) return unknown(run.id);
     while (cursor && !reachedStart()) {
       if (pages >= MAX_HISTORY_PAGES || visited.has(cursor)) return unknown(run.id);
       visited.add(cursor);
       pages += 1;
-      const page = await interruptible(client.threads.getHistoryPage(threadId, { cursor, throughEntryId: messageId }), signal);
+      const page = await interruptible(client.threads.getHistoryPage(threadId, { cursor, throughEntryId: run.userMessageId }), signal);
       if (!page || !Array.isArray(page.items) || page.detached || page.nextCursor === cursor) return unknown(run.id);
       if (page.hasMoreHistory && !page.nextCursor) return unknown(run.id);
       rows = prependUnique(localRows(page.items, threadId), rows);
@@ -269,8 +331,8 @@ export async function workResult(host, target = {}, signal) {
     if (cursor && !reachedStart()) return unknown(run.id);
 
     const runRows = rows.filter(row => row.item.runId === run.id);
-    const hasUserMessage = messagesById.get(messageId)?.role === "user" ||
-      runRows.some(row => row.item.type === "user_message" && row.item.messageId === messageId);
+    const hasUserMessage = messagesById.get(run.userMessageId)?.role === "user" ||
+      runRows.some(row => row.item.type === "user_message" && row.item.messageId === run.userMessageId);
     if (!hasUserMessage) return unknown(run.id);
 
     const turnAssistantItems = (projection.turnItems ?? [])
@@ -295,11 +357,30 @@ export async function workResult(host, target = {}, signal) {
       : eligible.toReversed();
 
     async function completed(answer, messageId) {
-      const result = { runId: run.id, status: "completed", ...(answer && { answer, messageId }) };
+      const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };
       if (superseded) result.superseded = true;
       else if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
         const document = await publishedDocument(host, projection, run, runRows, signal).catch(() => undefined);
         if (document) result.document = document;
+        const publications = runRows.filter(row => row.visibility === "local" && row.sourceItemId === row.item.id &&
+          row.item.type === "dynamic_tool" && (row.item.outputOmitted || publishedFile(row.item, threadId)));
+        const files = [];
+        for (const message of runAssistantMessages) {
+          for (const file of message.attachments ?? []) {
+            if (belongsToThread(file.id, threadId, false)) files.push({
+              messageId: message.id, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes,
+            });
+          }
+        }
+        if (publications.length) {
+          const expanded = await interruptible(expandTranscript(client, { ...projection, visibleTurnItems: publications }), signal);
+          for (const { sourceItemId, item } of expanded.visibleTurnItems) {
+            const file = publishedFile(item, threadId);
+            if (file && item.runId === run.id && !files.some(f => f.fileId === file.id))
+              files.push({ messageId: sourceItemId, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes });
+          }
+        }
+        if (files.length) result.files = files;
       }
       if (await verifyAccess(host, generation, signal) === null) return unknown();
       return result;

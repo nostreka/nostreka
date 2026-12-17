@@ -3,7 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
-import { workResult } from "./jobs.mjs";
+import { readAttachment } from "../client/transcript.mjs";
+import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createMatters } from "./matters.mjs";
 import { authorize, createSkills, role } from "./skills.mjs";
@@ -74,13 +75,29 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return registration;
   }
 
-  async function deliver(s, eventId, text, signal, current = () => true) {
+  async function deliver(s, eventId, text, signal, current = () => true, delivery) {
     const agent = await register();
+    const files = [];
+    if (delivery) {
+      const { work: job, runId } = delivery;
+      const { environmentId, threadId } = job.ref;
+      for (const { fileId, name, mime, size } of delivery.files) {
+        if (lib.spaceOf(job.ref) !== s) fail(403, "Job moved.");
+        const target = { threadId, messageId: job.messageId, runId, fileId };
+        const file = environmentId === home.environmentId
+          ? await workFile(home, target, signal)
+          : await work.call(environmentId, "file", { ...target, space: s }, signal);
+        if (file.id !== fileId || file.name !== name || file.mime !== mime ||
+            Buffer.byteLength(file.base64, "base64") !== size) fail(409, "Job file changed.");
+        files.push(file);
+      }
+    }
     await conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
       if (!await current()) fail(409, "Delivery deferred.");
       check(s, ref, signal);
+      for (const file of files) conversation.storeFile(ref.threadId, eventId, file);
       await agent.notify(ref.threadId, { eventId, text });
     });
   }
@@ -182,7 +199,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, { threadId: ref.threadId, messageId }, signal)
-      : await work.call(ref.environmentId, "result", { space: s, threadId: ref.threadId, messageId });
+      : await work.call(ref.environmentId, "result", { space: s, threadId: ref.threadId, messageId }, signal);
     if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
     return result;
   }
@@ -205,6 +222,12 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
     lookup, trial: config.initiativeTrial,
+    async respondJob(s, { ref, messageId }, response, signal) {
+      const target = { threadId: ref.threadId, messageId };
+      return ref.environmentId === home.environmentId
+        ? answerWork(home, target, response, signal)
+        : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
+    },
     recoverJob, control, ownerWords, jobInSpace: (s, ref) => lib.spaceOf(ref) === s,
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
@@ -253,7 +276,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
   }
 
-  async function perform(s, ref, words, name, args, id, signal) {
+  async function perform(s, ref, words, name, args, id, signal, attachments = []) {
     const commandId = command(id);
     const feed = name === "watch_release" && watches.feeds.find(row => row.id === args.feedId);
     let subject;
@@ -281,6 +304,11 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
     await authorize(home, words, { name, args, subject, timeZone, now: localTime.format(Date.now()) }, signal);
     check(s, ref, signal);
+    const files = [];
+    if (name === "start_work") for (const file of attachments) {
+      files.push(await readAttachment(home, { ...ref, fileId: file.id }, { signal }));
+      check(s, ref, signal);
+    }
     // A correction can arrive during the isolated authorization call. Do not
     // act on a superseded request, even if the host keeps the original run ID.
     const later = sql.get`SELECT 1 FROM tet_posts WHERE kind='tet' AND threadId=${ref.threadId}
@@ -297,7 +325,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         const { environmentId, title, waiting, stopped, brief, language } = args;
         const text = "Tet delegated this task. The brief is the full scope. Ask before any external action.\n" + brief;
         return matters.launch(s, ref, { commandId, environmentId, title, waiting, stopped, brief, language }, signal, () =>
-          call("startWork", s, { targetEnvironmentId: environmentId, text, commandId, requireResult: true }, signal));
+          call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, requireResult: true }, signal));
       }
       case "steer_work": case "stop_work": {
         if (subject.tracked && !matters.assignment(s, subject.ref)) fail(409, "Check the current assignment.");
@@ -345,7 +373,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       const done = sql.get`SELECT result FROM tet_receipts WHERE id=${id}`;
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
-      const action = perform(s, ref, words, name, args, id, signal).then(result => {
+      const action = perform(s, ref, words, name, args, id, signal, target.attachments).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;
       }).finally(() => pending.delete(id));

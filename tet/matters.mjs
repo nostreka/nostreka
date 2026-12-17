@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { fail, granted } from "../shared/seszat.mjs";
+import { requestKey } from "./jobs.mjs";
 import { investigate, review, reviewWork } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
 const minute = 60_000;
+const jobInterval = 3000;
 const iso = when => new Date(when).toISOString();
 const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
@@ -27,6 +29,9 @@ function statusMessage(data, result) {
   if (result.superseded) return pl
     ? "W tym wątku jest już nowsza praca. Sprawdź bieżący stan."
     : "This thread has newer work. Check its current state.";
+  if (result.files?.length) return pl
+    ? "Załączam pliki z zadania. Nie sprawdziłem jeszcze ich zawartości."
+    : "The files are attached. I haven't checked their contents yet.";
   if (result.document) return pl
     ? "Możesz otworzyć tę wersję dokumentu. Nie sprawdziłem jej jeszcze."
     : "You can open this revision. I haven't checked it yet.";
@@ -36,7 +41,7 @@ function statusMessage(data, result) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, trial, lookup,
-  recent, settings, jobResult, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
 }) {
   const sql = db.createTagStore();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
@@ -99,6 +104,32 @@ export function createMatters(db, {
     if (!row) return;
     const { title, runId, changes = [] } = JSON.parse(row.data);
     return { ref, title, runId, running: !changes.some(change => change.stop) };
+  }
+
+  function pendingJobs(s, threadId) {
+    return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status='active'
+      AND json_extract(origin,'$.threadId')=${threadId} AND json_extract(checkpoint,'$.card') IS NOT NULL`
+      .filter(row => {
+        const data = JSON.parse(row.data);
+        return jobInSpace(s, data.work.ref) && !data.changes?.some(change => change.stop);
+      });
+  }
+  const answering = new Set();
+  async function respond(s, params, signal) {
+    const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
+    const row = pendingJobs(s, targetThreadId).find(row => JSON.parse(row.checkpoint).card.id === requestId);
+    if (!row || answering.has(requestId)) fail(409, "This job request changed.");
+    answering.add(requestId);
+    try {
+      const { work } = JSON.parse(row.data);
+      const { key } = JSON.parse(row.checkpoint);
+      if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, work.ref))
+        fail(409, "This job request changed.");
+      signal.throwIfAborted();
+      const result = await respondJob(s, work, { key, decision, answers, feedback, dismiss }, signal);
+      advance(row, "active", 0, null);
+      return result;
+    } finally { answering.delete(requestId); }
   }
 
   async function instructions(s, row, data) {
@@ -189,7 +220,10 @@ export function createMatters(db, {
       if (!current(row)) fail(409, "Work changed.");
       dispatched = true;
       const work = existing ? JSON.parse(existing.data).work ?? await recoverJob(s, data) : await start();
-      if (!data.work) saveJob(row, { ...data, work });
+      if (!data.work) {
+        saveJob(row, { ...data, work });
+        sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${id}`;
+      }
       return { ...view(get(id)), nextWake };
     } catch (error) {
       if (dispatched) sql.run`UPDATE tet_matters SET risk=${unknown} WHERE id=${id} AND revision=${row.revision}`;
@@ -365,11 +399,11 @@ export function createMatters(db, {
     };
     if (isQuietTime(quietHours, now())) return;
     if (!await valid()) return advance(row, "active", 5 * minute, previous, unknown);
-    const post = async (id, message, verify) => {
+    const post = async (id, message, verify, delivery) => {
       if (sql.get`SELECT 1 FROM tet_delivered WHERE id=${id}`) return;
       if (!await valid() || isQuietTime(quietHours, now())) throw new Error("Delivery deferred.");
       await deliver(s, id, message, signal, async () =>
-        (!verify || await verify()) && active() && !isQuietTime(quietHours, now()));
+        (!verify || await verify()) && active() && !isQuietTime(quietHours, now()), delivery);
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
     if (kind === "reminder") {
@@ -386,22 +420,27 @@ export function createMatters(db, {
       if (!active()) return advance(row, "paused", 0, previous, unknown);
       const result = await jobResult(s, data.work, signal);
       if (!result.runId || !["working", "waiting", "completed", "failed", "cancelled"].includes(result.status) ||
-          (data.runId && data.runId !== result.runId)) throw new Error("Missing work result.");
-      if (!data.runId) {
+          (data.runId && data.runId !== result.runId && (data.rootRunId ?? data.runId) !== result.rootRunId))
+        throw new Error("Missing work result.");
+      if (data.runId !== result.runId) {
+        data.rootRunId = result.rootRunId;
         data.runId = result.runId;
         Object.assign(row, saveJob(row, data, row.risk));
       }
       const stopping = data.changes?.some(change => change.stop);
       const waiting = result.status === "waiting";
-      if (result.status === "working" || (waiting && (!result.requestId || stopping))) {
-        return advance(row, "active", minute, null, data.changes?.at(-1)?.acknowledged === false ? row.risk : null);
-      }
-      const requestId = waiting && hash([row.id, result.runId, result.requestId]);
-      if (requestId && sql.get`SELECT 1 FROM tet_delivered WHERE id=${requestId}`) {
-        return advance(row, "active", minute, null);
+      const key = waiting && result.request && requestKey(result);
+      const requestId = key && hash([row.id, key]);
+      if (result.status === "working" || (waiting && (!requestId || stopping || previous?.card?.id === requestId))) {
+        const checkpoint = !stopping && requestId ? previous : null;
+        const risk = data.changes?.at(-1)?.acknowledged === false ? row.risk : null;
+        if (previous !== checkpoint || row.risk !== risk) return advance(row, "active", jobInterval, checkpoint, risk);
+        // A heartbeat must not invalidate an in-flight answer or steering request.
+        sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
+        return;
       }
       const history = await recent(s);
-      if (history.busy) return advance(row, "active", minute, previous, row.risk);
+      if (history.busy) return advance(row, "active", jobInterval, previous, row.risk);
       const assignment = await instructions(s, row, data);
       const signature = hash([data.runId, assignment, result, stopping]);
       const verify = async () => {
@@ -414,7 +453,8 @@ export function createMatters(db, {
       };
       if (waiting) {
         await post(requestId, jobLink(data, data.work.messageId) + " · " + data.waiting, verify);
-        return advance(row, "active", minute, null);
+        const card = { ...result.request, id: requestId, job: data.title };
+        return advance(row, "active", jobInterval, { key, card });
       }
       const completed = result.status === "completed" && !result.superseded && !stopping;
       const link = jobLink(data, completed
@@ -439,7 +479,8 @@ export function createMatters(db, {
         if (!await verify() || !advance(row, "active", 5 * minute, event)) return false;
         Object.assign(row, get(row.id));
       }
-      await post(event.id, event.message, verify);
+      await post(event.id, event.message, verify, completed && result.files?.length ?
+        { work: data.work, runId: result.runId, files: result.files } : undefined);
       if (event.retry) return advance(row, "active", 5 * minute, null, "Result review pending.");
       return advance(row, "delivered", 0, null);
     }
@@ -533,12 +574,15 @@ export function createMatters(db, {
     return advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
   }
 
-  async function check(signal) {
+  const checking = new Set();
+  async function check(signal, jobsOnly = false) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
       ORDER BY kind='reminder' DESC,kind IN ('source','conversation','heartbeat'),kind='heartbeat',nextCheck`;
     let mutated = false;
     for (const row of rows) {
       if (signal.aborted) break;
+      if ((jobsOnly && row.kind !== "job") || checking.has(row.id) || !current(row)) continue;
+      checking.add(row.id);
       try {
         const checkSignal = trial && !checkable(row) ? AbortSignal.any([signal, AbortSignal.timeout(minute)]) : signal;
         if (await checkOne(row, checkSignal)) mutated = true;
@@ -549,12 +593,14 @@ export function createMatters(db, {
           continue;
         }
         // Never consume an unverified change. Retry with the last good cursor.
-        if (advance(row, "active", 5 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
-      }
+        if (advance(row, "active", row.kind === "job" ? 15_000 : 5 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
+      } finally { checking.delete(row.id); }
     }
     return mutated;
   }
 
   return { list, add, launch, assignment, assignments, controlJob, manage, check, afterMessage, unavailable, initiative, setInitiative,
+    respond, requests: (s, threadId) => pendingJobs(s, threadId).map(row => JSON.parse(row.checkpoint).card),
+    nextJob: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind='job' AND status='active'`.due,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

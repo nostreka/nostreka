@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-// A path in Markdown is a label, never a request to read a disk. Only an
-// explicit attachment ID can refer to a different message in the same thread.
+export function hostImageUrl(data) {
+  if (data?.kind === "image" && /^image\/(?:png|jpeg|gif|webp)$/.test(data.mime) && data.base64)
+    return "data:" + data.mime + ";base64," + data.base64;
+}
+
+// Only an explicit attachment ID can refer to a different message in the same thread.
 export function linkedFile(messages, ref, path) {
   if (!ref) return;
   const id = path.replace(/^attachment:(?:\/\/)?/, "");

@@ -280,6 +280,7 @@ window.addEventListener("DOMContentLoaded", () => {
   get("unlock").addEventListener("click", () => {
     const setup = !get("fleetSetup").hidden;
     const passphrase = get("passphrase").value;
+    const remember = get("rememberFleet").checked;
     const hosts = [];
     if (setup) {
       if (passphrase.trim().length < 15 || passphrase !== get("repeatPhrase").value) {
@@ -299,7 +300,7 @@ window.addEventListener("DOMContentLoaded", () => {
     run(() => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
-      return setup ? sync.setupFleet(passphrase, hosts) : sync.unlockFleet(passphrase);
+      return setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember);
     }, setup ? "Setting up Fleet…" : "Unlocking Fleet…", setup ? "Couldn’t set up Fleet. Check your hosts and connection."
       : "Couldn’t unlock Fleet. Check your passphrase and connection.");
   });
@@ -312,11 +313,13 @@ window.addEventListener("DOMContentLoaded", () => {
       return sync.allowFleet(selection);
     }, "Allowing access…", "Couldn’t allow access. Check this computer and the selected services.");
   });
-  get("lock").addEventListener("click", () => run(() => {
+  get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
     update();
-    return locking;
-  }));
+    run(() => locking, t("Locking Fleet…", "Blokuję Fleet…"),
+      t("Couldn’t save the lock. Fleet may unlock again after a restart.",
+        "Nie udało się zapisać blokady. Po ponownym uruchomieniu Fleet może się odblokować."));
+  });
 
   // Signing in opens a tab and closes this dialog. Resume only the broker's
   // local request. Never reuse a pasted ID, name or choice after locking.
@@ -973,6 +976,8 @@ window.addEventListener("DOMContentLoaded", () => {
     message("resourceTitle", "Hosty");
     message("refreshLoad", "Odśwież");
     message("lock", "Zablokuj Fleet");
+    message("rememberTitle", "Odblokowuj Fleet automatycznie na tym komputerze");
+    message("rememberHint", "Każdy, kto używa tego profilu, może zarządzać Fleet, dopóki nie wybierzesz „Zablokuj Fleet”.");
     message("ownerTitle", "Owner ID do połączenia przez terminal");
     message("accessTitle", "Dostęp dla tego komputera");
     message("allow", "Zezwól na tym komputerze");

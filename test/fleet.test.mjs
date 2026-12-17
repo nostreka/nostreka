@@ -91,4 +91,17 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
   await assert.rejects(tab.routes({ ...status, routes: [{ ...offered, host: other.id }] }));
   tab.lock();
   assert.deepEqual(await tab.routes({ ...status, routes: [offered] }), []);
+
+  // Reopening a remembered browser must restore only its chosen routes, never the owner's authority.
+  await other.unlockFleet(phrase);
+  const state = await other.allowFleet({ recipient: other.id, web: true, services: [{ host: host.id, service: "host" }] });
+  const profile = other.webProfile();
+  other.lock();
+  const reopened = await Connect.restore(profile.credentials);
+  await reopened.resumeWeb(profile.hosts);
+  const grant = { ...route, box: route.deviceBox, issuer: owner.id, sender: owner.credentials().publicKey, mode: "control" };
+  const [restored] = await reopened.routes({ ...state, routes: [grant] });
+  assert.ok(restored.web && restored.device === other.id && restored.expires === undefined);
+  await assert.rejects(reopened.allowFleet({ recipient: other.id, sidebar: true }), { status: 403 });
+  await assert.rejects(reopened.routes({ ...state, routes: [{ ...grant, service: "tet" }] }), { status: 403 });
 });

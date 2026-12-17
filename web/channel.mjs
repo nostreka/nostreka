@@ -13,7 +13,7 @@ export async function serveContact(channel, route, home, tet, active) {
   if (!current()) return channel.close();
   if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
   if (route.service !== "tet") return channel.close();
-  serveDevice(channel, route.device, { tet }, current);
+  serveDevice(channel, route.device, { tet, web: route.web }, current);
 }
 
 // Both clients prove possession of the same kind of device grant. Only an
@@ -22,7 +22,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
   channel.onmessage = message => {
     if (!current()) return channel.close();
     const finish = channel.onclose;
-    if (message?.hello === true && Number.isSafeInteger(message.id)) {
+    if (!service.web && message?.hello === true && Number.isSafeInteger(message.id)) {
       serveRemote(channel, service);
     } else if (Number.isSafeInteger(message?.request) && typeof message.action === "string") {
       servePage(channel, device, service.host, service.tet, current);

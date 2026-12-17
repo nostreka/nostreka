@@ -73,10 +73,10 @@ export async function serve(home, saved, existing, route, channel, current, onHo
       // hello frame nor the directory supplies the identity or lifetime.
       const device = route.device;
       if (onHostHello === undefined) onHostHello = openBrowserChannel.bind(null, saved.home ?? home);
-      const confirmed = service.host && route.expires === undefined && onHostHello
+      const confirmed = service.host && !route.web && route.expires === undefined && onHostHello
         ? () => { channel.browser = onHostHello(route, channel, current, host, { device, signal: access.signal }); }
         : undefined;
-      serveDevice(channel, device, service, current, confirmed);
+      serveDevice(channel, device, { ...service, web: route.web }, current, confirmed);
     }
   } catch (error) {
     if (existing && current()) existing.release(route.id)?.catch(() => {});

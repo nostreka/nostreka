@@ -377,11 +377,11 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Open conversations on the web
 
-The Fleet client requires the matching [Connect 0.2.2 server](https://github.com/nostreka/connect/releases/tag/v0.2.2) and an extracted Nostreka AI package with `connect-api=4` in `CONNECT_AI_DIR`. Keep the origin and issuer stable. Follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5) before serving existing accounts. On Connect 0.2.1, keep the 0.1a5 web client until the coordinated upgrade.
+Use a matching [Connect server](https://github.com/nostreka/connect) and extracted Nostreka AI package with `connect-api=5` in `CONNECT_AI_DIR`. Update host and Tet operators before enabling remembered web access. Keep the origin, issuer and data directory stable. Installations already running Connect 0.2.2 keep their Fleet and service grants. For older accounts follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
 
 Operators register on `/v2/control`. An idle operator needs no inbound port. Preserve WebSocket upgrades for control and `/v2/relay`, the complete binary `/v2/` API and unrelated proxy routes. Clients try WebRTC and can use an encrypted relay.
 
-[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web) and complete sign-in in a separate tab. Unlock locally with the encryption passphrase and grant this tab access to Tet or the original work hosts. No approval on the first computer is required. Lock the tab to end access. The client keeps drafts and attachments in memory until the tab is closed, locked, reloaded or access ends.
+[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web), sign in and unlock Fleet in the same tab. Choose access to Tet or the original work hosts. Remember the selection on a private browser profile or use only this tab for up to 30 minutes. No approval on the first computer is required. Drafts and attachments stay in memory until the tab is closed, locked, reloaded or access ends.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 

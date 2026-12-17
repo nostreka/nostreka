@@ -196,13 +196,13 @@ function guidanceScope(value, access) {
 
 // Only the trusted client runs this KDF. Neither a server-provided work
 // factor nor a Clerk session can lower the cost of guessing a stolen vault.
-async function vaultKey(passphrase, salt) {
+async function vaultKey(passphrase, salt, extractable = false) {
   requireValid(typeof passphrase === "string" && passphrase.trim().length >= 15, 403);
   const bytes = utf8.encode(passphrase.normalize("NFC"));
   const material = await crypto.subtle.importKey("raw", bytes, "PBKDF2", false, ["deriveKey"]);
   bytes.fill(0);
   return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 1_000_000, hash: "SHA-256" },
-    material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    material, { name: "AES-GCM", length: 256 }, extractable, ["encrypt", "decrypt"]);
 }
 
 export const fleetWarning = "Use a long, unique passphrase. We cannot retrieve or reset it or recover your encrypted data if you lose it.";
@@ -431,12 +431,18 @@ export class Connect {
     this.#fleet = null;
   }
 
-  async #openVault(passphrase, signal) {
+  async #openVault(passphrase, signal, { remembered, remember } = {}) {
     const { box } = await this.#request("vault", {}, signal);
     requireValid(typeof box === "string" && box.length <= 65536, 403);
     const bytes = decode(box);
     requireValid(bytes.length > 60 && encode(bytes) === box, 403);
-    const key = await vaultKey(passphrase, bytes.subarray(0, 32));
+    const salt = bytes.slice(0, 32);
+    if (remembered) {
+      requireValid(this.#credentials.sealed && validId(remembered.owner) && remembered.owner === this.#credentials.owner &&
+        remembered.recipient === this.id && remembered.context === this.#vaultContext() &&
+        remembered.salt === encode(salt) && validId(remembered.key), 403);
+    }
+    const key = remembered ? await aes(remembered.key) : await vaultKey(passphrase, salt, !!remember);
     const value = await open(key, this.#vaultContext(), bytes.subarray(32)).catch(() => requireValid(false, 403));
     const manager = await Connect.restore(value.credentials, { checkSidebar: this.#checkSidebar });
     requireValid(manager.#vaultContext() === this.#vaultContext() && manager.#credentials.owner === manager.id &&
@@ -444,15 +450,33 @@ export class Connect {
     const status = await manager.status(signal);
     const previous = await fingerprint(box);
     signal?.throwIfAborted();
-    requireValid(status.manager, 403);
-    return { manager, status, hosts: value.hosts, key, salt: bytes.slice(0, 32), previous };
+    requireValid(status.status === "connected" && status.manager, 403);
+    if (remembered) {
+      // Check both the recipient's live membership and the owner's view of it.
+      for (const directory of [this.#directory, status]) {
+        const device = directory?.devices?.find(d => d.id === this.id);
+        requireValid(directory?.status === "connected" && device && !device.pending && !device.blocked &&
+          !device.operator && device.publicKey === this.#credentials.publicKey &&
+          (this.id === manager.id ? device.manager : device.approvedBy === manager.id), 403);
+      }
+    }
+    return { manager, status, hosts: value.hosts, key, salt, previous };
   }
 
-  async unlockFleet(passphrase, signal) {
+  async unlockFleet(passphrase, signal, { remembered, remember } = {}) {
     this.lock();
     const generation = this.#generation;
-    const { manager, status, hosts, key, salt, previous } = await this.#openVault(passphrase, signal);
+    const { manager, status, hosts, key, salt, previous } =
+      await this.#openVault(passphrase, signal, { remembered, remember });
+    const secret = remember && new Uint8Array(await crypto.subtle.exportKey("raw", key));
+    signal?.throwIfAborted();
     requireValid(generation === this.#generation, 403);
+    // Keep the unlock key out of credentials (which also go into the vault) and UI state.
+    if (remember) {
+      remember({ owner: manager.id, recipient: this.id, context: this.#vaultContext(),
+        salt: encode(salt), key: encode(secret) });
+      secret.fill(0);
+    }
     this.#credentials.owner = manager.id;
     this.#credentials.sealed = true;
     // A pre-Fleet sidebar reader has no saved issuer pin. Trust the issuer
@@ -468,7 +492,7 @@ export class Connect {
   // Reopen the vault for one Space only. Never install the manager in the active tab.
   async allowTabGuidance(passphrase, { tetRouteId, homeEnvironmentId, spaceId }, signal) {
     const fleet = this.#fleet;
-    requireValid(fleet?.expires > Date.now() && validId(tetRouteId), 403);
+    requireValid(fleet?.web && validId(tetRouteId), 403);
     const guidance = guidanceScope({ access: "edit", homeEnvironmentId, spaceId }, "edit");
     const routes = await this.routes(await this.status(signal));
     const tet = routes.find(r => r.id === tetRouteId && r.service === "tet");
@@ -478,12 +502,16 @@ export class Connect {
     requireValid(manager.id === fleet.owner && hosts.some(h => h.id === tet.host && h.services.includes("tet")) &&
       target && !target.operator && !target.pending && !target.blocked && target.approvedBy === manager.id &&
       target.publicKey === this.#credentials.publicKey, 403);
+    // Editing stays with this document even when all tabs share a contact.
+    const editKey = await aes(random());
+    const expires = tet.expires ?? Date.now() + 30 * 60_000;
     const route = await manager.#route(status.devices, target, {
-      host: tet.host, service: "guidance", expires: tet.expires, guidance, tetRouteId,
+      host: tet.host, service: "guidance", expires, guidance, tetRouteId, web: true, editKey,
     });
-    requireValid(this.#fleet === fleet && tet.expires > Date.now(), 403);
+    requireValid(this.#fleet === fleet && expires > Date.now(), 403);
     await manager.#request("grant", { ...route, tetRouteId }, signal);
-    requireValid(this.#fleet === fleet && tet.expires > Date.now(), 403);
+    requireValid(this.#fleet === fleet && expires > Date.now(), 403);
+    fleet.edits.set(route.id, editKey);
     return route.id;
   }
 
@@ -525,16 +553,18 @@ export class Connect {
 
   // This method can only enroll this client's locally generated public key.
   // A directory entry, callback URL or substituted pending key is insufficient.
-  async allowFleet({ recipient, services = [], sidebar = false, temporary = false }) {
+  async allowFleet({ recipient, services = [], sidebar = false, temporary = false, web = temporary }) {
     const fleet = this.#fleet;
     requireValid(fleet && recipient === this.id && (services.length || sidebar) &&
-      typeof sidebar === "boolean" && typeof temporary === "boolean" && !(temporary && sidebar), 403);
+      typeof sidebar === "boolean" && typeof temporary === "boolean" && typeof web === "boolean" &&
+      (!temporary || web) && !(web && sidebar), 403);
     const { manager, hosts } = fleet;
     requireValid(manager, 403);
     const status = await manager.status();
     const target = status.devices.find(d => d.id === this.id);
     requireValid(status.manager && target && !target.operator && !target.blocked &&
-      target.publicKey === this.#credentials.publicKey && (!temporary || target.pending), 403);
+      target.publicKey === this.#credentials.publicKey &&
+      (!web || target.pending && !target.manager && !target.sidebar && manager.id !== this.id), 403);
     if (sidebar) {
       requireValid(status.sidebar && !target.sidebar &&
         (target.pending || (target.approvedBy === manager.id && !services.length)), 403);
@@ -542,12 +572,12 @@ export class Connect {
     const expires = temporary ? Date.now() + 30 * 60_000 : undefined;
     const selected = services.map(({ host, service, allowTools, guidance }) => {
       if (service === "guidance") {
-        requireValid(!temporary && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
+        requireValid(!web && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
         return { host, service, expires, guidance: guidanceScope(guidance, "edit") };
       }
       requireValid(["host", "tet"].includes(service) && hosts.some(h => h.id === host && h.services.includes(service)) &&
         (service !== "tet" || allowTools === true), 403);
-      return { host, service, expires };
+      return { host, service, expires, web };
     });
     const check = () => requireValid(this.#fleet === fleet, 403);
     check();
@@ -562,9 +592,34 @@ export class Connect {
     }
     check();
     if (sidebar) this.#credentials.syncOwner = manager.id;
-    // The tab only needs its own grant from now on. Drop the owner's key.
-    if (temporary) this.#fleet = { owner: manager.id, hosts, expires };
+    if (web) {
+      // Retain only the chosen services and the receiver's own credential.
+      const pins = hosts.map(({ id, name }) => ({ id, name,
+        services: selected.filter(s => s.host === id).map(s => s.service) })).filter(h => h.services.length);
+      this.#fleet = { owner: manager.id, hosts: pins, web: true, expires, edits: new Map() };
+    }
     return this.status();
+  }
+
+  webProfile() {
+    const fleet = this.#fleet;
+    requireValid(fleet?.web && !fleet.expires && !this.#credentials.syncOwner, 403);
+    return { credentials: this.credentials(), hosts: structuredClone(fleet.hosts) };
+  }
+
+  async resumeWeb(hosts, signal) {
+    this.lock();
+    const generation = this.#generation;
+    const { owner, sealed, syncOwner, instance } = this.#credentials;
+    requireValid(sealed && !syncOwner && instance && validId(owner) && owner !== this.id &&
+      hosts?.length && hosts.every(h => validId(h.id) && h.services.length &&
+        h.services.every(s => s === "host" || s === "tet")), 403);
+    const status = await this.status(signal);
+    const self = status.devices?.find(d => d.id === this.id);
+    requireValid(generation === this.#generation && status.status === "connected" && self &&
+      self.approvedBy === owner && !self.operator && !self.manager && !self.sidebar, 403);
+    this.#fleet = { owner, hosts: structuredClone(hosts), web: true, edits: new Map() };
+    return status;
   }
 
   // The host and the Tet home are independent, previously verified endpoints.
@@ -640,7 +695,7 @@ export class Connect {
     return this.#unwrap(envelope, "extension/" + purpose);
   }
 
-  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId }) {
+  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
     const peerService = service === "tools" ? "tet" : guidance?.access === "use" ? "tools" : null;
@@ -649,10 +704,13 @@ export class Connect {
     requireValid(target && (peerService || !target.operator), 403);
     const id = random(), secret = random(), hostToken = random(), deviceToken = random();
     const purpose = `fleet/1/route/${id}/${host}/${target.id}/${service}`;
+    const grant = { secret, expires, guidance, tetRouteId, web: web || undefined };
+    const receiver = { ...grant, token: deviceToken };
     return { id, host, device: target.id, service,
       hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
-      hostBox: await this.#wrap(operator, purpose + "/host", { secret, token: hostToken, expires, guidance, tetRouteId }),
-      deviceBox: await this.#wrap(target, purpose + "/device", { secret, token: deviceToken, expires, guidance, tetRouteId }),
+      hostBox: await this.#wrap(operator, purpose + "/host", { ...grant, token: hostToken }),
+      deviceBox: editKey ? await seal(editKey, purpose + "/device", receiver) :
+        await this.#wrap(target, purpose + "/device", receiver),
     };
   }
 
@@ -677,9 +735,14 @@ export class Connect {
         (operatorPin ? side === "host" || service === "tools" || service === "guidance" :
           side === "device" && service !== "tools" &&
           fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
-      const { secret, token, expires, guidance, tetRouteId } = await this.#unwrap(route,
-        `fleet/1/route/${id}/${host}/${device}/${service}/${side}`);
+      const tabEdit = !operatorPin && fleet.web && service === "guidance";
+      if (tabEdit && !fleet.edits.has(id)) continue;
+      const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;
+      const { secret, token, expires, guidance, tetRouteId, web } = tabEdit
+        ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
+      requireValid((web === undefined || web === true && service !== "tools") &&
+        (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === fleet.expires)), 403);
       if (expires <= Date.now()) continue;
       let scope;
       if (service === "guidance") {
@@ -687,13 +750,14 @@ export class Connect {
         scope = guidanceScope(guidance, access);
         if (expires !== undefined) requireValid(access === "edit" && validId(tetRouteId), 403);
       }
-      result.push({ id, host, device, service, side, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
+      result.push({ id, host, device, service, side, web, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
         stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin });
     }
     requireValid(operatorPin || fleet === this.#fleet, 403);
     // Both endpoints must also see the matching authenticated contact, in either order.
     return result.filter(r => !r.tetRouteId || result.some(t => t.id === r.tetRouteId && t.service === "tet" &&
-      t.host === r.host && t.device === r.device && t.expires === r.expires));
+      t.host === r.host && t.device === r.device && t.web === r.web &&
+      (t.expires === r.expires || t.web && t.expires === undefined && r.expires !== undefined)));
   }
 
   revoke(id) { return this.#request("revoke", { id }); }

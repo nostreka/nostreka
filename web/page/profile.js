@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MPL-2.0
+// Web Storage carries only public device IDs. Keep the receiver's credential
+// sealed with a non-exportable key in this browser profile. Same-origin code
+// can use the key, so the origin and its scripts must be trusted.
+export const browserSlot = "nostreka.browser";
+export const signInSlot = "nostreka.sign-in";
+const utf8 = new TextEncoder();
+
+async function access(action) {
+  const request = indexedDB.open("nostreka.devices", 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore("devices").createIndex("expires", "expires");
+  };
+  const db = await new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    const tx = db.transaction("devices", "readwrite");
+    const store = tx.objectStore("devices");
+    const expired = store.index("expires").openCursor(IDBKeyRange.upperBound(Date.now()));
+    expired.onsuccess = () => {
+      const cursor = expired.result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      }
+    };
+    const result = action(store);
+    return await new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve(result.result);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function forgetDevice(id, trusted) {
+  const slot = trusted ? browserSlot : signInSlot;
+  const storage = trusted ? localStorage : sessionStorage;
+  if (storage.getItem(slot) === id) storage.removeItem(slot);
+  return access(store => store.delete(slot + id)).catch(() => {});
+}
+
+export async function saveDevice(client, trusted, signal) {
+  const slot = trusted ? browserSlot : signInSlot;
+  const name = slot + client.id;
+  const profile = trusted ? client.webProfile() : { credentials: client.credentials() };
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8.encode(name) },
+    key, utf8.encode(JSON.stringify(profile)));
+  const expires = trusted ? undefined : profile.credentials.expires;
+  signal.throwIfAborted();
+  await access(store => store.put({ key, iv, box, expires }, name));
+  try {
+    signal.throwIfAborted();
+    if (trusted && (sessionStorage.getItem(signInSlot) !== client.id || localStorage.getItem(browserSlot))) {
+      throw new DOMException("Sign-in changed.", "AbortError");
+    }
+    (trusted ? localStorage : sessionStorage).setItem(slot, client.id);
+  } catch (error) {
+    await forgetDevice(client.id, trusted);
+    throw error;
+  }
+}
+
+export async function loadDevice(id, trusted) {
+  const name = (trusted ? browserSlot : signInSlot) + id;
+  const row = await access(store => store.get(name));
+  if (!row || row.expires <= Date.now()) return null;
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData: utf8.encode(name) },
+    row.key, row.box);
+  return JSON.parse(new TextDecoder().decode(plain));
+}

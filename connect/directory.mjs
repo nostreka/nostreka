@@ -20,6 +20,7 @@ function history(file, operator) {
     close: () => db.close(),
     block: id => block.run(id),
     revoke: id => retire.run(id, operator),
+    retired: id => !!retired.get(id),
     observe({ devices, routes = [] }, managerId) {
       const live = new Set();
       db.exec("BEGIN IMMEDIATE");
@@ -29,7 +30,7 @@ function history(file, operator) {
           if (!route || (route.host !== operator && route.device !== operator)) continue;
           if (typeof route.id !== "string" || !/^[\w-]{43}$/.test(route.id)) continue;
           if (route.pending || typeof route.host !== "string" || typeof route.device !== "string" ||
-              blocked.get(route.host) || blocked.get(route.device)) retire.run(route.id, operator);
+              blocked.get(route.host) || blocked.get(route.device) || retired.get(route.id)) retire.run(route.id, operator);
           else live.add(route.id);
         }
         for (const { id } of active.all(operator)) if (!live.has(id)) retire.run(id, operator);
@@ -66,11 +67,12 @@ export function operator(saved, client, update, { file, services, select, reconc
   let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500;
   const watchers = new Map();
   let generation = 0, requested = [], allowed = [], checked = 0, mono = 0;
+  let attemptController = new AbortController();
   // Bound directory freshness by the same 15s as a control lease. Check on
   // every frame, since JavaScript timers can run after queued I/O on wake.
   function authorized() {
     const age = Date.now() - checked;
-    return !stopped.aborted && version != null && control?.active && control.version === version &&
+    return !stopped.aborted && version != null && control?.active &&
       age >= 0 && age < 15000 && performance.now() - mono < 15000;
   }
   function checkBinding() {
@@ -109,12 +111,17 @@ export function operator(saved, client, update, { file, services, select, reconc
   function invalidate() {
     dirty = true;
     version = null;
+    checked = 0;
+    mono = 0;
     allowed = [];
     update([]);
     watch([]);
   }
   function reset() {
     generation++;
+    attemptController.abort();
+    attemptController = new AbortController();
+    task = null;
     const old = control;
     control = null;
     requested = [];
@@ -123,18 +130,30 @@ export function operator(saved, client, update, { file, services, select, reconc
   }
   function changed(source) {
     if (source !== control || stopped.aborted) return;
-    invalidate();
-    queueMicrotask(() => { void tick().catch(() => {}); });
+    // A notification says the directory changed, not which grants ended.
+    // Keep serving verified routes inside their existing 15-second lease.
+    dirty = true;
+    queueMicrotask(() => { void tick()?.catch(() => {}); });
   }
   function revoked(id) {
-    try { local.revoke(id); }
-    catch (error) { terminal = error; reset(); return; }
-    changed(control);
+    if (stopped.aborted) return;
+    try {
+      local.revoke(id);
+      for (const route of allowed) if (route.tetRouteId === id) local.revoke(route.id);
+    } catch (error) { terminal = error; reset(); return; }
+    allowed = allowed.filter(r => r.id !== id && r.tetRouteId !== id);
+    update.prune(allowed);
+    watchAllowed();
+    if (control && !stopped.aborted) {
+      dirty = true;
+      queueMicrotask(() => { void tick()?.catch(() => {}); });
+    }
   }
   async function incoming(id, offer, source) {
-    if (stopped.aborted || source !== control || !offer) return;
+    if (stopped.aborted || source !== control || !offer || local.retired(id)) return;
+    if (source.version !== version || !allowed.some(r => r.id === id)) dirty = true;
     await tick();
-    if (source !== control || dirty || !authorized()) return;
+    if (source !== control || source.version !== version || dirty || !authorized() || local.retired(id)) return;
     return update.incoming(id, offer, source);
   }
   function watchAllowed() {
@@ -143,11 +162,12 @@ export function operator(saved, client, update, { file, services, select, reconc
   }
   async function refresh() {
     const attempt = generation;
+    const attemptSignal = AbortSignal.any([attemptController.signal, stopped]);
     const current = () => attempt === generation && !stopped.aborted;
     while (dirty && current()) {
       dirty = false;
       const start = Date.now(), started = performance.now();
-      const status = await client.status(stopped).catch(error => {
+      const status = await client.status(attemptSignal).catch(error => {
         if (error.status === 401 && current()) local.block(client.id);
         throw error;
       });
@@ -161,13 +181,20 @@ export function operator(saved, client, update, { file, services, select, reconc
       const live = local.observe(status, saved.managerId);
       checkOperator(saved, client, status);
       // A slow or malformed unrelated envelope cannot delay a withdrawal.
-      update.prune(allowed.filter(r => live.has(r.id)));
+      allowed = allowed.filter(r => live.has(r.id) && (!r.tetRouteId || live.has(r.tetRouteId)));
+      update.prune(allowed);
+      watchAllowed();
+      if (dirty) continue;
       const list = await client.routes(status, saved.managerId);
       if (!current()) return;
       const wanted = list.filter(select).filter(route => {
         if (!["control", "offline"].includes(route.mode)) throw new Error("Unsupported route.");
         return local.allow(route);
       });
+      const wantedIds = new Set(wanted.map(r => r.id));
+      allowed = allowed.filter(r => wantedIds.has(r.id));
+      update.prune(allowed);
+      watchAllowed();
       if (reconcile) await reconcile(wanted);
       if (!current()) return;
       for (const route of status.routes ?? []) if (route.host === client.id && route.pending) {
@@ -175,11 +202,11 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (!current()) return;
       }
       if (!control) {
-        const info = await client.attach(stopped);
+        const info = await client.attach(attemptSignal);
         if (!current()) return;
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
-          services, signal: stopped, onchange: changed, onoffer: incoming,
+          services, signal: attemptSignal, onchange: changed, onoffer: incoming,
           onlost(_code, source) { if (control === source) reset(); },
           onwatch(list, source) {
             if (source !== control) return;
@@ -194,10 +221,18 @@ export function operator(saved, client, update, { file, services, select, reconc
       if (!control.active) throw new Error("Connect disconnected.");
       if (dirty) continue;
       checkBinding();
+      const age = Date.now() - start;
+      if (status.version == null || (status.version === version && control.version !== version) ||
+          age < 0 || age >= 15000 || performance.now() - started >= 15000) {
+        throw new Error("Stale directory.");
+      }
+      // HTTP can overtake the matching control event. Do not renew the
+      // lease or authorize a new channel until both snapshots agree.
+      if (control.version !== status.version) return;
       version = status.version;
       checked = start;
       mono = started;
-      if (version == null || !authorized()) throw new Error("Stale directory.");
+      if (!authorized()) throw new Error("Stale directory.");
       allowed = wanted;
       update(wanted, control, { authorized, revoked });
       watchAllowed();
@@ -213,15 +248,17 @@ export function operator(saved, client, update, { file, services, select, reconc
     if (task || Date.now() < retryAt) return task;
     if (Date.now() - checked >= 10000 || performance.now() - mono >= 10000) dirty = true;
     if (!dirty) return;
-    task = refresh().catch(error => {
-      if (stopped.aborted) return;
+    const attempt = generation;
+    const run = refresh().catch(error => {
+      if (stopped.aborted || attempt !== generation) return;
       reset();
       if ([401, 403].includes(error.status)) terminal = error;
       retryAt = Date.now() + backoff * (0.8 + Math.random() * 0.4);
       backoff = Math.min(30000, backoff * 2);
       throw error;
-    }).finally(() => { task = null; });
-    return task;
+    }).finally(() => { if (task === run) task = null; });
+    task = run;
+    return run;
   }
   return {
     tick, reset,

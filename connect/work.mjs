@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
+import { ownsThread } from "../tet/lineage.mjs";
 import { jobRows, jobSummary, settledJob, validId, validRequestId, verifyAccess, workDocument, workResult } from "../tet/jobs.mjs";
 
 const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
@@ -133,7 +134,7 @@ export function serveWork(channel, path, grant, host) {
         generation = current;
         verified.clear();
       }
-      const threads = await client.threads.list({ includeOlderSettled: true });
+      const threads = (await client.threads.list({ includeOlderSettled: true })).filter(row => ownsThread(host, row));
       const jobs = await jobRows(records, threads, async (record, thread) => {
         const result = settledJob(verified.get(thread.id), thread) ??
           await workResult(host, { threadId: thread.id, messageId: record.messageId, statusOnly: true }, signal);

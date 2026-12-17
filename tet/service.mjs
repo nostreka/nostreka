@@ -172,7 +172,7 @@ export function createHome(path, config, changed = () => {}) {
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contacts = conversation.contacts();
         if (contacts.length && home.ready && (home.tetOnly || config.connectTet)) {
-          const threads = await home.client.threads.list({ includeArchived: true, includeOlderSettled: true });
+          const threads = await listThreads(home);
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
           const byId = new Map(threads.map(thread => [thread.id, thread]));
           for (const row of contacts) {

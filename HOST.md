@@ -251,7 +251,7 @@ Without `--host-only`, `serve` keeps Tet in `userdata/secrets/tet/` under the ho
 }
 ```
 
-Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Each home keeps its installation key in the private database. Keep that database when replacing a session for the same person on the same host.
+Choose the owner and home once. For a shared host, replace `personal` with the verified `person` mapping. Tet uses only threads owned by that person, even when their session can see shared threads or administer the host. Each home keeps its installation key in the private database. Keep that database when replacing a session for the same person on the same host.
 
 ### Operator-managed container on Linux x64
 

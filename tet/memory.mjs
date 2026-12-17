@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { granted } from '../shared/seszat.mjs';
 import { readHosts } from '../shared/transport.mjs';
-import { listThreads, listed, loadThreads } from './lineage.mjs';
+import { listThreads, listed, loadThreads, ownsThread } from './lineage.mjs';
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ł', 'l');
 const key = ({ source, environmentId, threadId, messageId }) => JSON.stringify([source, environmentId, threadId, messageId]);
@@ -137,7 +137,7 @@ async function context(host, ref, canRead, around) {
   const { threadId, messageId } = ref;
   const result = await host.client.threads.readMessageContext({ threadId, messageId, ...around });
   const { thread, target, before, after } = result;
-  if (thread.id !== threadId || thread.deletedAt != null || target.messageId !== messageId ||
+  if (thread.id !== threadId || !ownsThread(host, thread) || thread.deletedAt != null || target.messageId !== messageId ||
     target.streaming || !canRead(ref)) fail('Conversation unavailable.');
   function message(row) {
     const at = { ...ref, messageId: row.messageId };

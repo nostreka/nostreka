@@ -335,7 +335,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const sync = v.workSync = { key };
     library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
       if (!active(v) || v.workSync !== sync || v.ref?.threadId !== targetThreadId) return;
-      v.work = { targetThreadId, requests: result.requests, files: Object.groupBy(result.files, f => f.eventId) };
+      v.work = { targetThreadId, requests: result.requests, activeJob: result.activeJob,
+        files: Object.groupBy(result.files, f => f.eventId) };
       push(v);
     }).catch(() => {
       // An unchanged contact long-poll never pushes another snapshot.
@@ -374,6 +375,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       threadTabs, threadTab: v.threadTab, nativeTabs: !!native,
       readRevision: threadRead(v)?.revision,
+      activeJob: contactWork(v)?.activeJob,
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -949,7 +951,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     v.pending = pending;
     if (asking || contact) {
       v.pendingRun = controller;
-      v.activity = asking ? "Checking memory…" : "Sending to Tet…";
+      v.activity = asking ? "ask_memory" : "sending";
       push(v);
     }
     try {

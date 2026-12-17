@@ -14,7 +14,13 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   const signal = AbortSignal.timeout(5000);
   let invoke;
   const home = { environmentId: "home", ready: true, client: {
-    applicationAgents: { register(_, callback) { invoke = callback; return { bind() {}, close() {} }; } },
+    applicationAgents: { register(options, callback) {
+      assert.equal(options.turnContext, "application");
+      assert.equal(options.webSearch, true);
+      assert.equal(options.requestUserInput, true);
+      invoke = callback;
+      return { bind() {}, close() {} };
+    } },
     threads: { readMessageContext: ({ threadId, messageId }) => ({
       thread: { id: threadId }, target: { messageId, runId: messageId, role: "user", text: "Compare" },
     }) },
@@ -56,6 +62,20 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   edit({ action: "remove", kind: "skill", name: "offer" });
   assert.ok(!(await send("third")).skills.some(row => row.name === "offer"));
   await assert.rejects(read("third"), /Skill unavailable/);
+
+  // Without a Tet post for an asynchronous answer, only a matching answered question may restore context.
+  const item = { threadId: "tet", type: "user_input_request", runId: "third", requestId: "format",
+    questionAnswer: { requestId: "format", answers: { format: "Tabela" } } };
+  const reply = { threadId: "tet", id: "next", userMessageId: "async-answer:format", ordinal: 4 };
+  home.client.threads.getSnapshot = (_, { bounded }) => ({ historyCursor: bounded && "older",
+    projection: { thread: { id: "tet" }, turnItems: bounded ? [] : [item],
+      runs: [{ threadId: "tet", id: "third", userMessageId: "third", ordinal: 3 }, reply] } });
+  edit({ action: "save", kind: "instruction", name: "unit", instructions: "Use PLN" });
+  const context = () => invoke({ threadId: "tet", runId: reply.id, userMessageId: reply.userMessageId,
+    name: "seszat_turn_context", arguments: {}, signal });
+  assert.equal(JSON.parse(await context()).instructions[0].instructions, "Use PLN");
+  item.questionAnswer.requestId = "other";
+  await assert.rejects(context(), /original request/);
 });
 
 // A stale device must neither overwrite a concurrent change nor revive a deleted or revoked share.

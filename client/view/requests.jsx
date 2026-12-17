@@ -251,7 +251,8 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     if (visible && entering.current) {
       entering.current = false;
       const question = requests.find(r => r.kind === "question" && r.questions?.length);
-      if (question && state.mode === "thread" && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
+      if (question && (state.mode === "thread" || state.mode === "tet") && !state.readOnly &&
+          !state.focusId && !document.querySelector("dialog[open]")) {
         showThread();
         if (!ids.has(active)) select(question.id);
         return;
@@ -260,7 +261,8 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     if (!next || expanded || preview || visible === false) return;
     const d = composer?.current?.currentDraft() ?? state.draft;
     if (child || (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
-        document.activeElement === document.body && !document.querySelector("dialog[open]"))) select(next.id);
+        (document.activeElement === document.body || (state.mode === "tet" && next.kind === "question")) &&
+        !document.querySelector("dialog[open]"))) select(next.id);
   }, [requests, state.loading, state.offline, visible]);
   function hide() {
     select(null);

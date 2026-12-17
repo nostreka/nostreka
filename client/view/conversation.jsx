@@ -104,13 +104,21 @@ function Status({ state, isDocument, focus, live }) {
   const model = state.currentModel;
   const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
     starting: t("Starting…", "Uruchamianie…"), preparing: t("Preparing…", "Przygotowywanie…"),
+    sending: t("Sending to Tet…", "Wysyłam do Teta…"),
+    replying: t("Preparing a reply…", "Przygotowuję odpowiedź…"),
+    web_search: t("Searching the web…", "Szukam w sieci…"),
+    ask_memory: t("Checking memory…", "Sprawdzam pamięć…"),
+    start_work: t("Starting a job…", "Uruchamiam zadanie…"),
+    checking: t("Checking details…", "Sprawdzam szczegóły…"),
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.length || live ? null :
-          running ? <p className="working">{label}</p> :
+          running || state.activeJob ? <p className="working truncate">
+            {running ? label : <>{t("In progress", "W toku")} · <bdi>{state.activeJob}</bdi></>}
+          </p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :

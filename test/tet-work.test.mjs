@@ -119,6 +119,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const text = "Compare and edit";
   await matters.launch(space, origin, { title: "Report", commandId, brief: text }, signal,
     () => call("start", { space, commandId, text, requireResult: true, files }));
+  assert.equal(matters.contactWork(space, "tet").activeJob, "Report");
+  assert.equal(matters.contactWork(space, "other").activeJob, undefined);
   assert.deepEqual(inputs, files.map(f => f.mime));
   assert.deepEqual(sent.attachments.map(f => f.name), files.map(f => f.name));
   assert.ok(sent.text.includes(messageId) && sent.text.includes(text));
@@ -131,7 +133,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const check = () => { now += 3000; return matters.check(signal, true); };
   const answer = (card, params) => matters.respond(space, { targetThreadId: "tet", requestId: card.id, ...params }, signal);
   await check();
-  const [choice] = matters.requests(space, "tet");
+  const [choice] = matters.contactWork(space, "tet").requests;
   assert.equal(choice.kind, "question");
   const answers = { background: "blue" };
   await answer(choice, { answers });
@@ -144,12 +146,12 @@ test("a tools grant carries the brief, exact requests and finished files back to
   projection.turnItems.push(approval);
   projection.runtimeRequests = [{ id: "allow", kind: "command", status: "pending", responseCapability: { type: "live" } }];
   await check();
-  const [card] = matters.requests(space, "tet");
+  const [card] = matters.contactWork(space, "tet").requests;
   await assert.rejects(answer(card, { decision: "acceptAlways" }), { status: 400 });
   approval.prompt = "Run something else?";
   await assert.rejects(answer(card, { decision: "accept" }), { status: 409 });
   await check();
-  await answer(matters.requests(space, "tet")[0], { decision: "decline" });
+  await answer(matters.contactWork(space, "tet").requests[0], { decision: "decline" });
   assert.deepEqual(replies.map(r => r.answers ?? r.decision), [answers, "decline"]);
   next.status = "completed";
   projection.runtimeRequests = [];
@@ -166,6 +168,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     projection.visibleTurnItems.push({ visibility: "local", sourceItemId: name, sourceThreadId: threadId, item });
   }
   await check();
+  assert.equal(matters.contactWork(space, "tet").activeJob, undefined);
   const delivery = events.at(-1);
   assert.equal(delivery.files.length, 3);
   assert.equal((await call("result", target)).answer, "Reviewed the sources.");

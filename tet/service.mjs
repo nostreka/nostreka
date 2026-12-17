@@ -7,7 +7,7 @@ import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { createLibrary } from "./library.mjs";
-import { listed, listThreads, loadThreads, sourceThread } from "./lineage.mjs";
+import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { parseCall } from "./tools.mjs";
@@ -91,13 +91,13 @@ export function createHome(path, config, changed = () => {}) {
       { space: s, threadId: p.ref.threadId, text: p.text, runId: p.runId, commandId: p.commandId }));
   }
 
-  async function call(method, s, p, signal, localOwner = false) {
+  async function call(method, s, p, signal, ownerRequest = false) {
     signal.throwIfAborted();
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     if (method === "getGuidance" || method === "editGuidance") {
-      if (!localOwner) fail(403, "Guidance access unavailable.");
+      if (!ownerRequest) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "getGuidance" && p?.sharing === true) {
@@ -188,7 +188,7 @@ export function createHome(path, config, changed = () => {}) {
             row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
           }
         }
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files, contacts,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, contactMemory: ownerRequest, spaces, assignments, history, files, contacts,
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();
@@ -268,8 +268,19 @@ export function createHome(path, config, changed = () => {}) {
         return modified(await assistant.background.respond(s, p, signal));
       }
       case "respondTet": return modified(await readContact(method, space, p, signal));
+      case "contactMemory": {
+        const ref = available(conversation.contact(s));
+        if (!ownerRequest || ref.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");
+        const generation = home.generation;
+        const { projection: { thread } } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
+        signal.throwIfAborted();
+        if (!granted(home) || !home.ready || home.generation !== generation || thread.id !== ref.threadId || !ownsThread(home, thread) ||
+            thread.archivedAt || thread.deletedAt || lib.spaceOf(ref) !== s || conversation.contact(s)?.threadId !== ref.threadId ||
+            !lib.spaces().some(row => row.id === s && !row.archived)) fail(403, "Conversation unavailable.");
+        return assistant.contactMemory(s, p.undoRevision);
+      }
       case "sendContact": case "sendTet":
-        return conversation.submit(s, "tet", p, signal, assistant, localOwner && method === "sendTet");
+        return conversation.submit(s, "tet", p, signal, assistant, ownerRequest);
       case "continueArchive":
         requireWorker();
         return conversation.submit(s, "archive", p, signal);

@@ -30,7 +30,7 @@ const actions = {
   read_skill: tool("Read a personal procedure to use in this conversation.", { name: key }),
   run_skill: tool("Ask an isolated microagent to apply a procedure to the supplied evidence only.",
     { name: key, question: text, evidence: z.array(z.strictObject({ source: text, text })).min(1).max(12) }),
-  edit_guidance: tool("Save or remove a personal skill or standing instruction at the person's explicit request. Use the same name to correct it.",
+  edit_guidance: tool("Save or remove a personal skill or standing instruction at the person's explicit request. Use the same name to correct it. Show the exact change and mention preview and undo under Conversation actions → Memory.",
     { action: z.enum(["save", "remove"]), kind: z.enum(["skill", "instruction"]), name: key,
       purpose: text.max(320).optional(), instructions: text.optional() }, true),
   find_helper: tool("Find verified calculations available here by purpose.", { query: key.optional() }),

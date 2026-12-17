@@ -6,7 +6,7 @@ import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
 import { contactGrant } from "../build/seszat/shared/remote.mjs";
 
-// A queued turn must take the latest private context without letting a contact edit it.
+// A queued turn must take the latest private context without letting an unverified turn edit it.
 test("Tet previews the next instruction and reads the selected skill only on demand", async t => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered)");
@@ -26,13 +26,13 @@ test("Tet previews the next instruction and reads the selected skill only on dem
     }) },
   } };
   const lib = { spaces: () => [{ id: "work", name: "Work" }], spaceOf: () => "work" };
-  const agent = createAssistant(db, { home, lib, config: {}, work: { list: () => [] },
+  const agent = createAssistant(db, { home, lib, config: {}, changed() {}, work: { list: () => [] },
     conversation: { contact: () => ref } });
   agent.attach({ feeds: [] });
   t.after(async () => { await agent.close(); db.close(); });
-  async function send(messageId, local = false, beforeStart = () => {}) {
+  async function send(messageId, owner = false, beforeStart = () => {}) {
     db.prepare("INSERT INTO tet_posts VALUES ('work','tet','tet',?,1)").run(messageId);
-    assert.equal(await agent.prepare("work", { ...ref, messageId }, false, "Compare", [], signal, [], local), "tet");
+    assert.equal(await agent.prepare("work", { ...ref, messageId }, false, "Compare", [], signal, [], owner), "tet");
     beforeStart();
     return JSON.parse(await invoke({ threadId: "tet", runId: messageId, userMessageId: messageId,
       name: "seszat_turn_context", arguments: {}, signal }));
@@ -54,14 +54,25 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   assert.equal((await read("second")).instructions, "Updated while queued");
   const change = id => invoke({ threadId: "tet", runId: id, userMessageId: id,
     name: "edit_guidance", arguments: skill, signal });
-  await assert.rejects(change("second"), /Only a local owner/);
+  await assert.rejects(change("second"), /Only the owner/);
   await send("owner", true);
   home.config = { environment: { capabilities: { ephemeralGeneration: true } } };
   home.client.rpc = async () => ({ output: { allowed: true } });
   assert.deepEqual(await change("owner"), { saved: "offer" });
-  edit({ action: "remove", kind: "skill", name: "offer" });
+  // A stale undo must not overwrite a later correction or leak forgotten steps to the next turn.
+  const saved = agent.contactMemory("work");
+  assert.equal(saved.change.before.instructions, "Updated while queued");
+  assert.equal(saved.change.after.instructions, "Check VAT");
+  await send("forget", true);
+  await invoke({ threadId: "tet", runId: "forget", userMessageId: "forget",
+    name: "edit_guidance", arguments: { action: "remove", kind: "skill", name: "offer" }, signal });
+  assert.throws(() => agent.contactMemory("work", saved.revision), { status: 409 });
   assert.ok(!(await send("third")).skills.some(row => row.name === "offer"));
   await assert.rejects(read("third"), /Skill unavailable/);
+  const removed = agent.contactMemory("work");
+  assert.equal(agent.contactMemory("work", removed.revision).change, undefined);
+  assert.equal(agent.guidance("work").entries.find(row => row.name === "offer").instructions, "Check VAT");
+  assert.throws(() => edit({ ...skill, name: "compare" }), /Built-in/);
 
   // Without a Tet post for an asynchronous answer, only a matching answered question may restore context.
   const item = { threadId: "tet", type: "user_input_request", runId: "third", requestId: "format",

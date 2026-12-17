@@ -47,13 +47,13 @@ async function main(path) {
     }
   }
 
-  async function call(method, spaceId, params, signal, localOwner = false) {
-    if ((method === "getGuidance" || method === "editGuidance") && !localOwner) {
+  async function call(method, spaceId, params, signal, ownerRequest = false) {
+    if ((method === "getGuidance" || method === "editGuidance") && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
     }
     if (method === "changes") return changes(params.after, signal);
     const before = revision;
-    const value = await home.call(method, spaceId, params, signal, localOwner);
+    const value = await home.call(method, spaceId, params, signal, ownerRequest);
     if (method !== "contact" || value.ref !== null || params.after !== value.version) return value;
     await changes(before, signal, 20000);
     if (revision === before) return { version: value.version };
@@ -69,9 +69,9 @@ async function main(path) {
   // needs to export a local API token or copy a managed browser session.
   if (!config.connectFile) {
     config.connectFile = join(dirname(path), "connect.json");
-    async function request({ method, spaceId, params = {} }, signal, editor) {
+    async function request({ method, spaceId, params = {} }, signal, ownerRequest) {
       try {
-        const value = await call(method, spaceId, params, signal, editor);
+        const value = await call(method, spaceId, params, signal, ownerRequest);
         return { status: 200, data: { value, revision } };
       } catch (error) {
         const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
@@ -79,7 +79,8 @@ async function main(path) {
       }
     }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-      request: (input, signal) => request(input, signal, false),
+      // The paired owner’s contact can change memory through a turn or undo its last edit.
+      request: (input, signal) => request(input, signal, ["catalog", "sendContact", "contactMemory"].includes(input.method)),
       guidance: (input, signal) => request(input, signal, true),
     };
   }

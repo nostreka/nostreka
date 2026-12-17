@@ -385,6 +385,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       threadTabs, threadTab: v.threadTab, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       activeJob: contactWork(v)?.activeJob,
+      contactMemory: v.mode === "tet" && catalog?.contactMemory && !!v.ref && contactRef(v.ref, spaceId),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -1287,6 +1288,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
         visibleFile(v, ref);
         return result;
+      }
+      case "contactMemory": {
+        if (v.mode !== "tet" || !catalog?.contactMemory || !v.ref || !contactRef(v.ref, space) ||
+            readOnly(v) || params.targetThreadId !== v.ref.threadId) fail(403, "Use your own Tet conversation.");
+        return action(method, { targetThreadId: v.ref.threadId, undoRevision: params.undoRevision });
       }
       case "getGuidance": case "editGuidance": {
         if (v.mode === "tet" && v.contactOnly) return remoteGuidance(v, method, params);

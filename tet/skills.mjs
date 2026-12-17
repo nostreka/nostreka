@@ -88,7 +88,8 @@ export function createSkills(db, home) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_guides (
     spaceId TEXT, kind TEXT, name TEXT, purpose TEXT, body TEXT, messageId TEXT, id TEXT, revision INTEGER,
     PRIMARY KEY(spaceId,kind,name)
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS tet_guide_undo (spaceId TEXT PRIMARY KEY, revision INTEGER, change TEXT)`);
   const sql = db.createTagStore();
   if (!sql.get`SELECT 1 FROM pragma_table_info('tet_guides') WHERE name='revision'`) {
     db.exec(`BEGIN IMMEDIATE;
@@ -120,33 +121,35 @@ export function createSkills(db, home) {
         },
       };
     },
-    edit(s, messageId, { action, kind, name, purpose = "", instructions }, baseRevision) {
-      if (kind === "skill" && procedures.some(row => row.name === name)) fail(409, "Built-in skill.");
-      // The home is the sole writer. Compare only the edited key against the editor's snapshot.
-      const now = revision(s);
-      const old = sql.get`SELECT id,revision,body FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
-      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now || old?.revision > baseRevision) {
-        fail(409, "This entry changed. Reload it before applying your draft.");
+    lastChange(s) {
+      const row = sql.get`SELECT change FROM tet_guide_undo WHERE spaceId=${s}`;
+      return row && JSON.parse(row.change);
+    },
+    undo(s, expected) {
+      const row = sql.get`SELECT * FROM tet_guide_undo WHERE spaceId=${s}`;
+      if (!row || row.revision !== expected || expected !== revision(s)) fail(409, "Memory changed. Check it again.");
+      const { kind, name, before } = JSON.parse(row.change);
+      this.edit(s, null, { kind, name, action: before ? "save" : "remove", ...before }, expected);
+    },
+    edit(s, messageId, args, baseRevision) {
+      const { kind, name, action, purpose = "", instructions } = args;
+      db.exec("SAVEPOINT edit_guidance");
+      try {
+        const before = sql.get`SELECT purpose,body AS instructions FROM tet_guides
+          WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
+        const result = write(s, messageId, args, baseRevision);
+        sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;
+        if (messageId) {
+          const after = action === "save" ? { purpose, instructions } : undefined;
+          const change = JSON.stringify({ kind, name, before, after });
+          sql.run`INSERT INTO tet_guide_undo VALUES (${s},${revision(s)},${change})`;
+        }
+        db.exec("RELEASE edit_guidance");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK TO edit_guidance; RELEASE edit_guidance");
+        throw error;
       }
-      if (action === "remove") {
-        if (!old?.body) fail(404, "Guidance entry unavailable.");
-        // Keep a tombstone for offline drafts. Recreating the name cannot restore an old grant.
-        sql.run`UPDATE tet_guides SET purpose=NULL,body=NULL,messageId=NULL,revision=${now + 1}
-          WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
-        return { removed: name };
-      }
-      if (!instructions || (kind === "skill" && !purpose)) fail(400, "Provide the complete instruction and skill purpose.");
-      const others = entries(s, kind).filter(row => row.name !== name)
-        .map(({ name, purpose, instructions }) => ({ name, purpose, instructions }));
-      if (others.length >= 40 || JSON.stringify(others).length + instructions.length + purpose.length > 12000) {
-        fail(409, "Condense existing guidance before adding more.");
-      }
-      const id = old?.body ? old.id : randomBytes(16).toString("hex");
-      sql.run`INSERT INTO tet_guides(spaceId,kind,name,purpose,body,messageId,id,revision)
-        VALUES (${s},${kind},${name},${purpose},${instructions},${messageId},${id},${now + 1})
-        ON CONFLICT(spaceId,kind,name) DO UPDATE SET purpose=excluded.purpose,
-          body=excluded.body,messageId=excluded.messageId,id=excluded.id,revision=excluded.revision`;
-      return { saved: name };
     },
     async run(skill, { question, evidence }, signal) {
       const result = await temporary(home, `Apply the selected procedure to one question using only the supplied evidence.
@@ -157,4 +160,32 @@ Cite the supporting item numbers. Return any uncertainty that could change the a
       return { ...result, sources: [...new Set(result.sources)].map(id => evidence[id - 1].source) };
     },
   };
+  function write(s, messageId, { action, kind, name, purpose = "", instructions }, baseRevision) {
+    if (kind === "skill" && procedures.some(row => row.name === name)) fail(409, "Built-in skill.");
+    // The home is the sole writer. Compare only the edited key against the editor's snapshot.
+    const now = revision(s);
+    const old = sql.get`SELECT id,revision,body FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now || old?.revision > baseRevision) {
+      fail(409, "This entry changed. Reload it before applying your draft.");
+    }
+    if (action === "remove") {
+      if (!old?.body) fail(404, "Guidance entry unavailable.");
+      // Keep a tombstone for offline drafts. Recreating the name cannot restore an old grant.
+      sql.run`UPDATE tet_guides SET purpose=NULL,body=NULL,messageId=NULL,revision=${now + 1}
+        WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
+      return { removed: name };
+    }
+    if (!instructions || (kind === "skill" && !purpose)) fail(400, "Provide the complete instruction and skill purpose.");
+    const others = entries(s, kind).filter(row => row.name !== name)
+      .map(({ name, purpose, instructions }) => ({ name, purpose, instructions }));
+    if (others.length >= 40 || JSON.stringify(others).length + instructions.length + purpose.length > 12000) {
+      fail(409, "Condense existing guidance before adding more.");
+    }
+    const id = old?.body ? old.id : randomBytes(16).toString("hex");
+    sql.run`INSERT INTO tet_guides(spaceId,kind,name,purpose,body,messageId,id,revision)
+      VALUES (${s},${kind},${name},${purpose},${instructions},${messageId},${id},${now + 1})
+      ON CONFLICT(spaceId,kind,name) DO UPDATE SET purpose=excluded.purpose,
+        body=excluded.body,messageId=excluded.messageId,id=excluded.id,revision=excluded.revision`;
+    return { saved: name };
+  }
 }

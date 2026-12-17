@@ -34,6 +34,43 @@ function preview(tet, text) {
   return panel;
 }
 
+export const memoryTitle = t("Memory", "Pamięć");
+
+export async function memory(targetThreadId) {
+  const content = el("div", "stack", t("Loading…", "Wczytywanie…"));
+  const box = dialog(memoryTitle, content);
+  box.className = "guidance";
+  async function show(undoRevision) {
+    let data;
+    try { data = await request("contactMemory", { targetThreadId, undoRevision }); }
+    catch (error) {
+      if (undoRevision === undefined) content.replaceChildren();
+      if (error.status === 409) throw new Error(t("Memory changed. Reopen Memory to review it.",
+        "Pamięć się zmieniła. Otwórz ją ponownie, żeby sprawdzić aktualną wersję."));
+      throw error;
+    }
+    if (!box.open) return;
+    const { change, revision } = data;
+    const current = preview(true, data.preview);
+    current.open = true;
+    content.replaceChildren();
+    if (change) {
+      const entry = row => el("p", "passage", row.purpose && row.purpose + "\n", row.instructions);
+      const { name, before, after } = change;
+      content.append(el("h3", "", t("Last change", "Ostatnia zmiana"), " · ", name));
+      if (before) content.append(el("small", "", t("Before", "Przed zmianą")), entry(before));
+      if (after) content.append(el("small", "", t("Saved", "Zapisano")), entry(after));
+      else content.append(el("small", "", t("Removed", "Usunięto")));
+      content.append(button(t("Undo change", "Cofnij zmianę"), () => show(revision), "secondary"));
+    }
+    if (undoRevision !== undefined)
+      content.append(Object.assign(el("p", "accent", t("Change undone.", "Cofnięto zmianę.")), { role: "status" }));
+    content.append(current);
+    if (undoRevision !== undefined) current.querySelector("summary").focus();
+  }
+  await show();
+}
+
 export function guidanceAction(state) {
   const { mode, guidanceAccess: access, guidanceTargets, offline, readOnly, contactOnly, spaceId } = state;
   if (offline || readOnly) return;

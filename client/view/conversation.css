@@ -33,6 +33,9 @@
 .subtitle .offline { background: var(--warning); }
 .conversation .subtitle button { color: inherit; font: inherit; padding: 0 3px; gap: 4px; min-height: 0; }
 .subtitle svg { width: 13px; height: 13px; }
+.subtitle .draft-host { position: relative; gap: 3px; min-width: 0; color: var(--blue); cursor: pointer; }
+.draft-host select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; min-height: 0; opacity: 0; cursor: pointer; }
+.draft-host:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
 .views { display: flex; padding: 3px; border-radius: 11px; background: var(--fog); gap: 1px; }
 .views button, .conversation .return { color: var(--muted); min-height: 29px; font-size: 12px; padding: 5px 10px; white-space: nowrap; border-radius: 8px; }
 .views button:hover:enabled { color: var(--ink); }

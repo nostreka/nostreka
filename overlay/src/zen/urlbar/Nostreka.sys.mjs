@@ -14,6 +14,7 @@ import {
   unread,
   host,
   hostFor,
+  hostsTopic,
   managed,
   moveThread,
   projectFor,
@@ -462,12 +463,29 @@ function valid(entry) {
 
 function push(entry, event) {
   if (!valid(entry)) return;
-  if (event.state) {
-    event.state.localProviders = !managed && ownerOf(entry.view) === host;
-    event.state.guidanceAccess = guidanceAccess(entry.view);
-  }
+  if (event.state) decorateState(entry, event.state);
   bridge.send({ event }, entry.context);
 }
+
+function draftHosts({ view, tab }) {
+  if (!tab || view.mode || view.threadId || view.originRef || view.attachmentId || view.sealedPending) return;
+  return allHosts().filter(h => !h.denied && h.environmentId)
+    .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
+}
+
+function decorateState(entry, state) {
+  const { view } = entry;
+  state.localProviders = !managed && ownerOf(view) === host;
+  state.guidanceAccess = guidanceAccess(view);
+  state.draftHosts = draftHosts(entry);
+}
+
+Services.obs.addObserver(() => {
+  for (const entry of sessions.values()) {
+    const hosts = entry.ready && draftHosts(entry);
+    if (hosts) push(entry, { type: "draftHosts", hosts });
+  }
+}, hostsTopic);
 
 Services.obs.addObserver(() => {
   for (const entry of sessions.values()) {
@@ -673,7 +691,8 @@ function ready(entry) {
     pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
     if (!valid(entry)) throw new Error("This view changed");
     delete view.focusId;
-    return { ...state, localProviders: !managed && owner === host, guidanceAccess: guidanceAccess(view), draft: publicDraft(view) };
+    decorateState(entry, state);
+    return { ...state, draft: publicDraft(view) };
   });
 }
 
@@ -806,7 +825,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       message.queue = params.queue;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
-      return call(method, message);
+      entry.submitting = true;
+      try { return await call(method, message); }
+      finally { entry.submitting = false; }
     }
     case "respond": {
       // Answer attachments come from the page's File objects, never native paths or the message draft.
@@ -823,6 +844,21 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call("previewDraft", { file: selected });
     }
     case "attachTab": if (!tab) return attachPage(entry); break;
+    case "switchComputer": {
+      const target = hostFor(params.environmentId);
+      if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.originRef ||
+          view.sending || entry.submitting || view.sealedPending || closing.has(view) ||
+          !canDraft(target) || !allHosts().includes(target)) break;
+      if (target === owner) return;
+      // Bind a fresh view so late events from the original host cannot affect the draft.
+      const { choice, ...content } = draft(view);
+      const next = { environmentId: target.environmentId, account: target.account, spaceId: spaceOf(view),
+        projectId: projectFor(target)?.id ?? null, sourceId: view.sourceId, sealedDraft: protectLocal(content) };
+      release(view);
+      remember(tab, next);
+      load(tab.linkedBrowser, next);
+      return;
+    }
     case "chooseProject": if (tab && !view.originRef) return chooseProject(owner, context, tab, view); break;
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
     case "dismiss": if (!tab) tet.dismiss(); return;
@@ -1438,9 +1474,20 @@ async function chooseProject(owner, context, tab, view) {
 
 async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   if (!windows.has(win)) return;
-  const owner = defaultHost();
-  if (!owner || owner.denied) return openConnect(win, true);
   const source = win.gBrowser.selectedTab;
+  let owner = defaultHost();
+  if (!canDraft(owner)) {
+    const available = allHosts().filter(canDraft);
+    if (available.length) {
+      const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+      const index = {};
+      if (!Services.prompt.select(win, pl ? "Nowy wątek" : "New thread", pl ? "Wybierz komputer" : "Choose computer",
+          available.map(h => h.name), index)) return;
+      owner = available[index.value];
+      if (!windows.has(win) || win.gBrowser.selectedTab !== source || !canDraft(owner) || !allHosts().includes(owner)) return;
+    }
+  }
+  if (!owner || owner.denied) return openConnect(win, true);
   const projectId = projectFor(owner)?.id ?? null;
   return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });

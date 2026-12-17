@@ -155,12 +155,18 @@ function draftKey(route) {
     ...(route.contact ? [route.contact] : [])]);
 }
 
-function draft() {
-  const saved = drafts.get(view.draft);
+function draft(key = view.draft) {
+  const saved = drafts.get(key);
   if (saved) return saved.content;
   if (portal) return { text: "" };
-  const { files, point, reply, quote, source } = JSON.parse(sessionStorage.getItem(view.draft + ".context") || "{}");
-  return { files, point, reply, quote, source, text: sessionStorage.getItem(view.draft) || "" };
+  const { files, point, reply, quote, source } = JSON.parse(sessionStorage.getItem(key + ".context") || "{}");
+  return { files, point, reply, quote, source, text: sessionStorage.getItem(key) || "" };
+}
+
+function clearDraft(key) {
+  drafts.delete(key);
+  sessionStorage.removeItem(key);
+  sessionStorage.removeItem(key + ".context");
 }
 
 function edit(next) {
@@ -476,6 +482,11 @@ function renderNav(data) {
       searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
   } else nav = { ...data, threads: nav.threads };
+  // Portal computers can come online after the conversation opens.
+  if (current.draftHosts && current.draftHosts !== data.environments) {
+    current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
+    if (opened) publish({ type: "state", state: current });
+  }
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
   get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
   recent();
@@ -526,9 +537,7 @@ function theme() {
 function rememberThread({ threadId, environmentId }) {
   if (!threadId || view.pending || current.mode !== "thread" || view.route.originRef || view.route.threadId) return;
   const content = draft();
-  drafts.delete(view.draft);
-  sessionStorage.removeItem(view.draft);
-  sessionStorage.removeItem(view.draft + ".context");
+  clearDraft(view.draft);
   Object.assign(view.route, { threadId, environmentId });
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
@@ -664,8 +673,9 @@ function update(data, opening) {
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
-    current = guidanceState({ ...data.state, platform: "web",
-      multipleHosts: (data.navigation || nav)?.environments.length > 1 });
+    const environments = (data.navigation || nav)?.environments;
+    current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
+      draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
     current.answerDrafts = view.answers;
@@ -783,9 +793,7 @@ async function observe(active) {
           if (retry.status === 404 || retry.status === 403) {
             if (portal) return portal.unavailable(active);
             publish({ type: "clear" });
-            sessionStorage.removeItem(active.draft);
-            sessionStorage.removeItem(active.draft + ".context");
-            drafts.delete(active.draft);
+            clearDraft(active.draft);
             get("recent").replaceChildren();
             get("shortcuts").replaceChildren();
             await open({}).catch(() => clear("Access ended"));
@@ -976,6 +984,29 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
+    case "switchComputer": {
+      const { environmentId } = params;
+      if (current.mode !== "thread" || current.threadId || active.route.originRef || active.route.threadId ||
+          active.pending || active.sending || !opening.hidden) throw uncertain();
+      if (!nav.environments.some(h => h.environmentId === environmentId && h.ready))
+        throw new Error(t("Computer offline.", "Komputer jest offline."));
+      if (current.environmentId === environmentId) return;
+      const route = { environmentId, spaceId: nav.split ? undefined : current.spaceId };
+      portal?.target(route);
+      const key = draftKey(route);
+      publish({ type: "flushDraft" });
+      const content = draft();
+      const filled = d => d.text || d.files?.length || d.quote || d.source || d.point || d.reply;
+      if (!filled(content)) return open(route);
+      if (filled(draft(key)) || sessionStorage.getItem(sendKey({ draft: key, route })))
+        throw new Error(t("There’s already a draft on this computer.", "Na tym komputerze jest już szkic."));
+      if (await open(route) && view.draft === key) {
+        edit(content);
+        clearDraft(active.draft);
+        publish({ type: "draft", draft: content });
+      }
+      return;
+    }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "switchSpace": {

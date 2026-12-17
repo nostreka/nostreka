@@ -23,7 +23,7 @@ import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
   const webThread = !tet && state.platform === "web";
@@ -37,6 +37,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
+  const chooseHost = mode === "thread" && !state.threadId && !recordKind && !state.readOnly && state.draftHosts?.length > 1;
   return <header className="top row">
     {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
       alt="" width="32" height="32" draggable={false} />}
@@ -48,7 +49,19 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         </button> : name}</h1>
       <div className="subtitle row">
         {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
-        <span className="truncate" title={subtitle}>{subtitle}</span>
+        {chooseHost ? <label className="draft-host row" title={t("Choose computer", "Wybierz komputer")}>
+          <span className="truncate">{host}</span><ChevronDown />
+          <select aria-label={t("Computer for this thread", "Komputer dla tego wątku")}
+            value={state.environmentId} disabled={busy || state.loading}
+            onChange={e => {
+              const id = e.currentTarget.value;
+              run(e.currentTarget, () => composer.current?.switchComputer(id));
+            }}>
+            {state.draftHosts.map(h => <option key={h.environmentId} value={h.environmentId} disabled={!h.ready}>
+              {h.name}{!h.ready && " · Offline"}
+            </option>)}
+          </select>
+        </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
         {space && <button title={space.name + (!tet && state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
           disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
@@ -413,7 +426,7 @@ function Conversation({ ref, state }) {
         hidePreview();
       }
     }}>
-    <Header state={state} links={links} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
+    <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
       panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : setPanel(true) : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>

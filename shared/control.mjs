@@ -14,7 +14,7 @@ const capacity = 1024 * 1024;
 // One generation per authenticated endpoint. Only single-use tickets cross
 // this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
 export async function attachControl(origin, info, {
-  services = [], web = false, signal, onchange, onoffer, onlost, onhint, onwatch,
+  services = [], web = false, signal, onchange, onoffer, onlost, onhint, onwatch, canOpen,
 } = {}) {
   signal?.throwIfAborted();
   const base = origin.replace(/^http/, "ws");
@@ -24,10 +24,11 @@ export async function attachControl(origin, info, {
   const socket = new WebSocket(base + "/v2/control");
   const ready = Promise.withResolvers();
   const channels = new Map(), pending = new Map(), offers = new Set();
+  const challenges = new Map();
   const queues = [[], []];
   let closed = false, started = false, sequence = 0, version;
   let data, bound = false, requesting = false, ticketTimeout, retry, idle, drain;
-  let leaseTimer, challenge, sent, previous = 0, queued = 0, quick = 0, failures = 0;
+  let leaseTimer, previous = 0, queued = 0, quick = 0, failures = 0;
   const auth = setTimeout(() => close(4008), 10000);
 
   function send(message) {
@@ -62,6 +63,7 @@ export async function attachControl(origin, info, {
     // Only a scoped revocation or the next authenticated directory may remove it.
     for (const link of [...channels.values(), ...pending.values()]) stop(link, 4000, "offline");
     offers.clear();
+    challenges.clear();
     queues.forEach(queue => { queue.length = 0; });
     if (!started) ready.reject(new Error("Cannot attach to Connect."));
     else if (!intentional) onlost?.(code, control);
@@ -72,22 +74,24 @@ export async function attachControl(origin, info, {
   // Leases start when the operator *sends* a challenge. Neither a delayed
   // answer nor a sleeping event loop can grant another 15 seconds on wake.
   function renew() {
-    const active = [];
+    for (const [key, { sent }] of challenges) if (!fresh(sent)) challenges.delete(key);
+    const active = new Map();
     for (const link of channels.values()) {
       if (!link.operator) continue;
       if (!link.alive() || link.live?.() === false) stop(link);
-      else if (link.accepted) active.push(link.id);
+      else if (link.accepted) active.set(link.id, link.nonce);
     }
-    if (!active.length) {
+    if (!active.size) {
       if (![...channels.values()].some(link => link.operator)) {
         clearInterval(leaseTimer);
         leaseTimer = null;
+        challenges.clear();
       }
     } else if (performance.now() - previous >= 4900) {
-      challenge = nonce();
-      sent = clock();
+      const challenge = nonce(), sent = clock();
+      challenges.set(challenge, { sent, active });
       previous = sent.mono;
-      send({ type: "lease", channels: active, challenge });
+      send({ type: "lease", channels: [...active.keys()], challenge });
     }
   }
 
@@ -179,7 +183,7 @@ export async function attachControl(origin, info, {
   }
 
   function open(route, options, offer) {
-    if (closed || !started || route.origin !== origin || (route.side === "host") !== !!offer) {
+    if (closed || !started || canOpen?.() === false || route.origin !== origin || (route.side === "host") !== !!offer) {
       throw new Error("Connect endpoint unavailable.");
     }
     const link = {
@@ -237,11 +241,14 @@ export async function attachControl(origin, info, {
     if (v.type === "watch") return onwatch?.(v.services, control);
     if (v.type === "ticket") return openRelay(v.ticket);
     if (v.type === "lease") {
-      if (challenge !== v.challenge || !fresh(sent)) return;
-      challenge = null;
+      const challenge = challenges.get(v.challenge);
+      if (!challenge) return;
+      challenges.delete(v.challenge);
+      const { sent, active } = challenge;
+      if (!fresh(sent)) return;
       for (const key of v.channels) {
         const link = channels.get(key);
-        if (link?.operator && link.alive() && link.live?.() !== false && link.lease.mono < sent.mono) link.lease = sent;
+        if (link && active.get(key) === link.nonce && link.live() && link.lease.mono < sent.mono) link.lease = sent;
       }
       return;
     }

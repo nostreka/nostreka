@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { WS_METHODS } from "@seszat/contracts";
+import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
+import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { answerText } from "./transcript.mjs";
@@ -37,7 +38,7 @@ export function draftAccount({ environmentId, url, person }) {
   return person && createHash("sha256").update(JSON.stringify([environmentId, url, person.subject])).digest("base64url");
 }
 
-export function connections({ emit, native, changed }) {
+export function connections({ emit, native, changed, openHost = connectHost }) {
   const hosts = new Map();
 
   async function observeModels(host, signal) {
@@ -50,31 +51,51 @@ export function connections({ emit, native, changed }) {
     }
   }
 
-  async function observe(host, signal) {
+  async function observe(host, signal, firstSnapshot) {
     const { client, environmentId } = host;
     let previous;
-    // Start the full listing concurrently with the shell subscription so both
-    // requests overlap instead of running back-to-back over Connect.
-    const initial = client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true });
-    initial.catch(() => {});
-    for await (const { state } of client.shell.subscribe({ signal })) {
+    let state = initialShellStreamState;
+    // The unfiltered socket includes settled threads and idle children. Only
+    // the archive needs a separate request. Start both reads in parallel.
+    const archive = client.threads.listArchived();
+    archive.catch(() => {});
+    for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, {}, { signal })) {
+      if (signal.aborted) return;
+      // These only change repositoryIdentity, which the catalog doesn't use.
+      // Their sequence can be ahead of pending thread edits.
+      if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) continue;
+      state = applyShellStreamItem(state, item);
       const current = state.snapshot;
-      if (!current || signal.aborted) continue;
+      if (!current || (previous?.threads === current.threads && previous.projects === current.projects)) continue;
+      if (!previous) clearTimeout(firstSnapshot);
       if (previous?.projects !== current.projects) {
         host.projectModels = new Map(current.projects.map(p => [p.id, p.defaultModelSelection]));
       }
       if (!previous) {
-        // The streaming shell intentionally omits older settlements. Ask for
-        // all shells once per connection, never for a transcript while typing.
-        const threads = await initial;
-        if (signal.aborted) break;
         const prior = host.threads;
-        const merged = new Map(threads.map(row => [row.id, summary(row)]));
-        for (const row of current.threads) merged.set(row.id, summary(row));
-        host.threads = merged;
+        const merged = new Map(current.threads.map(row => [row.id, summary(row)]));
         host.projects = projects(current.projects);
+        // A cold desktop can show active rows immediately. A portal navigation
+        // request or restored catalog needs a complete list including archives.
+        const early = native && !prior.size && merged.size;
+        if (early) {
+          host.threads = merged;
+          emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+          changed(host);
+        }
+        const { threads } = await archive;
+        if (signal.aborted) return;
+        const added = [];
+        for (const row of threads) {
+          if (merged.has(row.id)) continue;
+          const entry = summary(row);
+          merged.set(row.id, entry);
+          added.push(entry);
+        }
+        host.threads = merged;
         host.tabs?.refresh();
-        emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects });
+        if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+        else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
         host.onSnapshot?.();
         host.onSnapshot = null;
         changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
@@ -91,9 +112,8 @@ export function connections({ emit, native, changed }) {
         }
         let removed = [];
         if (rows.size) {
-          // A shell eviction can also mean archive or settlement. Confirm it
-          // before purging a protected local search entry.
-          const all = await client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true });
+          // A removed active row may have moved into the archive.
+          const { threads: all } = await client.threads.listArchived();
           if (signal.aborted) break;
           for (const thread of all) {
             if (!rows.delete(thread.id)) continue;
@@ -125,7 +145,7 @@ export function connections({ emit, native, changed }) {
     }
     const resuming = !!(existing?.parked && existing.person?.subject === spec.person?.subject && existing.routeId === routeId);
     const connection = spec.threadReadSocket ? { ...spec, webSocketConstructor: spec.threadReadSocket } : spec;
-    const host = connectHost(connection, current => {
+    const host = openHost(connection, current => {
       if (hosts.get(environmentId) !== current || current.parked) return;
       host.controller?.abort();
       host.limitRequest = null;
@@ -155,9 +175,25 @@ export function connections({ emit, native, changed }) {
       observeModels(host, signal).catch(() => {});
       void (async () => {
         while (!signal.aborted) {
-          try { await observe(host, signal); } catch { /* Retry a transient read only. */ }
+          // A silent initial subscription needs its own retry, even if RPCs still work.
+          const attempt = new AbortController();
+          const firstSnapshot = setTimeout(() => attempt.abort(), 75000);
+          try { await observe(host, AbortSignal.any([signal, attempt.signal]), firstSnapshot); } catch (error) {
+            if (signal.aborted) return;
+            if (isEnvironmentAuthorizationError(error) || [401, 403].includes(error?.status)) {
+              host.denied = true;
+              host.threads.clear();
+              host.projects = [];
+              host.onReady?.(false);
+              host.controller.abort();
+              void host.close();
+              emit("disconnected", { environmentId, denied: true, routeId });
+              changed(host);
+              return;
+            }
+          } finally { clearTimeout(firstSnapshot); }
           if (signal.aborted) break;
-          emit("disconnected", { environmentId, denied: false, routeId });
+          // Only the SDK connection observer can report a transport outage.
           await delay(3000, undefined, { signal }).catch(() => {});
         }
       })();

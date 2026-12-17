@@ -458,6 +458,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (v.mode === "tet" && catalog && (catalog.contactOnly || catalog.tetOnly || !granted(host) || v.contactOnly)) {
       if (v.contactOnly && v.stream) return;
       v.stream?.stop();
+      v.resume = undefined;
       v.contactOnly = true;
       v.contactOffline = undefined;
       v.environmentId = catalog.homeEnvironmentId;
@@ -500,6 +501,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       warmed.delete(key);
       clearTimeout(pre.timer);
       v.stream = pre.stream;
+      v.resume = undefined;
       pre.listener = handle;
       if (pre.files) {
         const refs = (pre.live.messages ?? []).flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
@@ -511,7 +513,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       if (focus && !v.live.messages.some(message => message.id === focus)) v.stream.focus(focus);
       return;
     }
-    v.stream = followThread(host, id, focus, handle);
+    v.stream = followThread(host, id, focus, handle, v.resume);
+    v.resume = undefined;
   }
 
   async function refresh() {
@@ -628,6 +631,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       if (v.fork && (!host.ready || host.threads.has(v.fork.threadId))) v.fork.resolve();
       if (v.mode === "thread" && host.pools === undefined) loadLimits(host);
       if (!host.ready) {
+        if (v.stream) v.resume = v.stream.checkpoint?.();
         v.stream?.stop();
         v.stream = null;
         v.picker = v.documents = undefined;

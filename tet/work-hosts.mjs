@@ -61,8 +61,8 @@ export function workHosts(file, home, changed, tet) {
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
-    const refresh = !target.ready || target.name !== name || target.result !== (result === true);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === true, prepare });
+    const refresh = !target.ready || target.name !== name || target.result !== (result === 2);
+    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare });
     targets.set(route.id, target);
     if (refresh) changed();
     idle(target);
@@ -181,10 +181,10 @@ export function workHosts(file, home, changed, tet) {
         targets.get(target.id) === target && target.request === request);
       return { jobs: current.flatMap(result => result.rows), partial: batch.partial || current.length !== targets.size };
     },
-    async call(environmentId, action, fields) {
+    async call(environmentId, action, fields, signal) {
       const target = [...targets.values()].find(t => t.environmentId === environmentId);
       if (!target?.ready) fail(503, "Reconnect to the selected host.");
-      const result = await invoke(target, action, fields);
+      const result = await invoke(target, action, fields, signal);
       if ((action === "start" || action === "prepare") && (result?.ref?.environmentId !== environmentId || result.ref.source !== "seszat")) {
         fail(502, "Unexpected work host.");
       }

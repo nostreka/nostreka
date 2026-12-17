@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { unzipSync } from "fflate";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, request, run, t } from "./ui.js";
@@ -11,14 +12,46 @@ import { fileLabel, saveVersion } from "./content.js";
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
 const htmlType = mime => /^text\/html(?:;|$)/i.test(mime);
 const markdown = file => /^text\/(?:x-)?markdown\b/i.test(file.mime) || /\.(?:md|markdown)$/i.test(file.name);
+const word = file => /\.docx$/i.test(file.name);
 const readable = file => markdown(file) || /^(?:text\/|application\/json\b)/i.test(file.mime);
 const visual = file => imageType(file.mime) || htmlType(file.mime);
-export const canPreview = file => !file.missing && (visual(file) || readable(file));
+export const canPreview = file => !file.missing && (visual(file) || readable(file) || word(file));
 export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) =>
   JSON.stringify([source, environmentId, threadId, messageId, fileId]);
 
 function decode(file) {
   const bytes = Uint8Array.fromBase64(file.base64);
+  if (word(file)) {
+    // Read just the body as plain text. Never load external relationships or embedded objects.
+    const path = "word/document.xml";
+    try {
+      const xml = unzipSync(bytes, { filter: entry => entry.name === path &&
+        entry.originalSize <= 4 * 1024 * 1024 && entry.size <= 4 * 1024 * 1024 })[path];
+      if (!xml) return { separate: true };
+      const source = new TextDecoder().decode(xml);
+      if (/<!DOCTYPE/i.test(source)) return { separate: true };
+      const doc = new DOMParser().parseFromString(source, "application/xml");
+      const lines = [];
+      let remaining = 1024 * 1024;
+      // A text box can contain paragraphs inside another paragraph. Each run
+      // belongs only to its nearest paragraph, even when the outer one resumes.
+      function visit(node, line) {
+        if (node.localName === "p") {
+          if (lines.length && --remaining < 0) return false;
+          line = lines.push("") - 1;
+        }
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+          if (child instanceof Text && node.localName === "t" && line !== undefined) {
+            remaining -= child.length;
+            if (remaining < 0) return false;
+            lines[line] += child.data;
+          } else if (child.nodeType === Node.ELEMENT_NODE && !visit(child, line)) return false;
+        }
+        return true;
+      }
+      return visit(doc.documentElement) && lines.length ? { text: lines.join("\n") } : { separate: true };
+    } catch { return { separate: true }; }
+  }
   if (htmlType(file.mime)) return { html: new TextDecoder().decode(bytes) };
   if (!imageType(file.mime) && readable(file)) {
     if (bytes.length > 1024 * 1024 || bytes.includes(0)) return { separate: true };
@@ -157,6 +190,7 @@ function DocumentText({ file, text, truncated, position, links, comment }) {
   }, [line, anchor, text]);
   return <><article ref={article} className="scroll document-reader" tabIndex={0} aria-label={file.name}>
     <div className="column" dir="auto">
+      {word(file) && <small>{t("Word text preview. Open separately to save the original.", "Podgląd tekstu Word. Otwórz osobno, żeby zapisać oryginał.")}</small>}
       {!text ? <small>{t("Empty file", "Pusty plik")}</small> : !line && markdown(file) ?
         <Markdown text={text} source={file.ref} links={links} /> :
         <pre>{highlight ? <>{lines.slice(0, line - 1).join("\n")}{line > 1 && "\n"}

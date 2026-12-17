@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, settledJob, workResult } from "./jobs.mjs";
+import { jobRows, jobSummary, settledJob, workBrief, workResult } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -17,6 +17,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   const sql = db.createTagStore();
   db.exec(`
     CREATE TABLE IF NOT EXISTS tet_contacts (spaceId TEXT PRIMARY KEY, threadId TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS tet_job_files (
+      threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB,
+      PRIMARY KEY(threadId,eventId,id));
     CREATE TABLE IF NOT EXISTS tet_work (environmentId TEXT, threadId TEXT, runId TEXT,
       PRIMARY KEY(environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_posts (commandId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT,
@@ -32,6 +35,21 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   function contacts() {
     return sql.all`SELECT spaceId,threadId FROM tet_contacts JOIN lib_spaces ON id=spaceId ORDER BY lib_spaces.rowid`
       .map(({ spaceId, threadId }) => ({ spaceId, ref: liveRef(home.environmentId, threadId) }));
+  }
+  // Application notifications carry text only. Keep the actual bytes at home
+  // so a contact can reopen the result after the worker goes offline.
+  function storeFile(threadId, eventId, { id, name, mime, base64 }) {
+    sql.run`INSERT OR IGNORE INTO tet_job_files VALUES
+      (${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")})`;
+  }
+  function jobFiles(threadId, eventIds) {
+    return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}
+      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(eventIds)})) ORDER BY rowid`;
+  }
+  function jobFile(threadId, eventId, fileId) {
+    const { id, name, mime, bytes } = available(sql.get`SELECT * FROM tet_job_files
+      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
+    return { id, name, mime, base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {
     return ref?.environmentId === home.environmentId &&
@@ -204,6 +222,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (reply) context.push(["selection", "Reply", reply]);
     if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     if (preview) context.push(["selection", "Preview feedback", preview]);
+    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files);
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home, signal);
     check();
@@ -312,5 +331,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }
     changed();
   }
-  return { contact, contacts, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
+  return { contact, contacts, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
 }

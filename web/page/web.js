@@ -868,10 +868,12 @@ function showFile(file) {
   } else if (type === "text/html" || type === "application/pdf") {
     const frame = el("iframe");
     frame.title = file.name;
-    frame.sandbox = "";
     if (type === "application/pdf") frame.src = url;
-    else frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \x27none\x27; style-src \x27unsafe-inline\x27; img-src data:">' +
-      new TextDecoder().decode(bytes);
+    else {
+      frame.sandbox = "";
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \x27none\x27; style-src \x27unsafe-inline\x27; img-src data:">' +
+        new TextDecoder().decode(bytes);
+    }
     box.append(frame);
   } else if (type.startsWith("text/") || type === "application/json") {
     box.append(el("pre", "", new TextDecoder().decode(bytes)));

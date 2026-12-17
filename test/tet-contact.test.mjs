@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
 
 // A contact-only device can answer one live question, but cannot resolve an approval or a replaced prompt.
 test("contact answers keep the original question and attachment binding across the relay", async () => {
@@ -78,4 +79,43 @@ test("contact answers keep the original question and attachment binding across t
   request.responseCapability.type = "message";
   assert.equal((await call(dismiss)).status, 200);
   assert.deepEqual(replies[1], { id: threadId, requestId });
+});
+
+// A dropped work read must not leave the contact waiting forever for an unrelated chat update.
+test("an unchanged Tet conversation retries missing job metadata until the view closes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const catalog = { owner: "owner", homeEnvironmentId: "home", available: true, tetQuestions: true,
+    contacts: [{ spaceId: "personal", ref }], spaces: [{ id: "personal" }], assignments: [] };
+  let calls = 0, state;
+  const app = workspace({ hosts: new Map(), emit(type, data) { if (type === "view") state = data.update.state; } });
+  t.after(() => app.dispose());
+  app.setHome({ contactOnly: true, async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "catalog") return ok(catalog);
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ version: "one", ref, requests: [],
+      messages: [{ ref, eventId: "result", files: [] }] });
+    if (method === "contactWork" && params.eventIds.length) {
+      if (++calls !== 2) return { status: 503, data: {} };
+      return ok({ requests: [{ id: "color" }], files: [{ eventId: "result", id: "job-1" }] });
+    }
+    return new Promise(() => {});
+  } });
+  const open = async () => {
+    await app.open({ id: "v", mode: "tet", environmentId: "home" });
+    await new Promise(setImmediate);
+  };
+  await open();
+  assert.equal(calls, 1);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(state.requests[0].id, "color");
+  assert.equal(state.messages[0].files[0].id, "job-1");
+  await open();
+  app.close("v");
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(calls, 3);
 });

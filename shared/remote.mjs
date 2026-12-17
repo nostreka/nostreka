@@ -171,6 +171,11 @@ export function contactGrant(tet) {
         const { after, through, older } = params;
         return call({ after, through, older });
       }
+      case "contactWork": return call({ targetThreadId: params.targetThreadId, eventIds: params.eventIds });
+      case "respondWork": {
+        const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
+        return call({ targetThreadId, requestId, decision, answers, feedback, dismiss });
+      }
       case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
       case "contactSearch": return call({ query: params.query });
       case "preparePost": case "postOutcome": {

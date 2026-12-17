@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
+import { outgoing } from "../client/transcript.mjs";
+import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
-import { jobRows, jobSummary, settledJob, validId, validRequestId, verifyAccess, workDocument, workResult } from "../tet/jobs.mjs";
+import {
+  answerWork, jobRows, jobSummary, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile, workResult,
+} from "../tet/jobs.mjs";
 
 const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
 
@@ -19,7 +24,18 @@ function normalizeResult(value, threadId) {
   if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
   const result = { runId, status: value.status };
   if (value.status === "waiting" && validRequestId(value.requestId)) result.requestId = value.requestId;
+  if (result.requestId && value.request?.id === result.requestId) result.request = value.request;
+  if (value.rootRunId && validId(value.rootRunId)) result.rootRunId = value.rootRunId;
   if (value.status === "completed") {
+    if (!value.superseded && Array.isArray(value.files)) {
+      result.files = [];
+      for (const file of value.files) {
+        const { messageId, fileId, name, mime, size } = file ?? {};
+        if (!validId(messageId, 1024) || !validId(fileId) || !validId(name, 512) || /[\\/]/.test(name) ||
+            !validId(mime) || !Number.isSafeInteger(size) || size < 1 || size > maxFile) return { runId, status: "unknown" };
+        result.files.push({ messageId, fileId, name, mime, size });
+      }
+    }
     if (value.superseded === true) result.superseded = true;
     else if (value.document !== undefined) {
       const document = workDocument(threadId, value.document);
@@ -71,9 +87,10 @@ export function serveWork(channel, path, grant, host) {
     db.close();
     close();
   };
-  async function handle({ action, space, text, commandId, threadId, messageId, runId }) {
+  const uploads = new Map();
+  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    if (action === "hello") return { name, environmentId, result: true, prepare: true };
+    if (action === "hello") return { name, environmentId, result: 2, prepare: true };
     if (action === "guidanceProviders" && host.guidance) {
       const config = await client.getConfig();
       if (signal.aborted || !config.environment.capabilities.scopedGuidance) return [];
@@ -95,6 +112,13 @@ export function serveWork(channel, path, grant, host) {
       if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, initialMessageId);
       // The caller must checkpoint both IDs before any work can be dispatched.
       if (action === "start") {
+        if (files?.length) {
+          if (uploads.size >= 4) fail(429, "Too many uploads.");
+          const stop = new AbortController();
+          const transfer = receiveFiles(files, AbortSignal.any([signal, stop.signal]));
+          uploads.set(id, { transfer, stop });
+          files = transfer.files;
+        }
         const context = host.guidance?.job(host.peer, space, ref.threadId);
         if (context && !contexts.has(ref.threadId)) {
           contexts.set(ref.threadId, context);
@@ -103,17 +127,22 @@ export function serveWork(channel, path, grant, host) {
           }, privateContext);
         }
         if (registered) await registered;
-        await send(host, ref, { text }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+        if (requireResult) text = workBrief(text, initialMessageId, files);
+        const attachments = await outgoing(files, host, signal);
+        await send(host, ref, { text, attachments }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
         if (contexts.has(ref.threadId)) return { ref, messageId: initialMessageId, guided: true };
       }
       return { ref, messageId: initialMessageId };
     }
-    if (action === "result") {
+    if (["result", "file", "answer"].includes(action)) {
       if (!validId(threadId) || !validId(messageId)) fail(400, "Invalid work.");
       const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
         .get(grant, space, threadId, messageId);
       if (!record) fail(403, "Work unavailable.");
-      const result = await workResult(host, { environmentId, threadId: record.threadId, messageId: record.messageId }, signal);
+      const target = { environmentId, threadId, messageId };
+      if (action === "answer") return answerWork(host, target, response, signal);
+      if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
+      const result = await workResult(host, target, signal);
       if (["completed", "failed", "cancelled"].includes(result.status)) contexts.delete(threadId);
       return result;
     }
@@ -171,11 +200,17 @@ export function serveWork(channel, path, grant, host) {
     }
     fail(400, "Unknown work request.");
   }
+  channel.onbinary = (id, bytes) => uploads.get(id)?.transfer.write(bytes);
   channel.onmessage = message => {
     const { id } = message;
     if (!Number.isSafeInteger(id)) return channel.close();
+    if (message.end) return uploads.get(id)?.transfer.end();
+    if (uploads.has(id)) return channel.close();
     const reply = data => { if (!signal.aborted) return channel.send({ id, ...data }); };
-    handle(message).then(value => reply({ value }), error =>
+    handle(message).finally(() => {
+      uploads.get(id)?.stop.abort();
+      uploads.delete(id);
+    }).then(value => reply({ value }), error =>
       reply({ status: error.status ?? 503 })).catch(() => channel.close());
   };
 }
@@ -183,11 +218,14 @@ export function serveWork(channel, path, grant, host) {
 export function workClient(channel) {
   let next = 0;
   const waiting = new Map();
+  channel.onbinary = (id, bytes) => waiting.get(id)?.write?.(bytes);
   channel.onmessage = reply => waiting.get(reply.id)?.(reply);
   channel.onclose = () => { for (const finish of waiting.values()) finish(); };
   return (action, fields, signal) => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = ++next;
+    const parts = [];
+    let size = 0;
     const timer = setTimeout(finish, 35_000);
     const abort = () => finish();
     signal?.addEventListener("abort", abort, { once: true });
@@ -195,11 +233,28 @@ export function workClient(channel) {
       if (!waiting.delete(id)) return;
       signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
+      if (action === "file" && reply?.value) {
+        if (reply.value.size !== size || reply.value.id !== fields.fileId) return reject(new Error("Incomplete file."));
+        reply.value.base64 = Buffer.concat(parts).toString("base64");
+      }
       if (!reply || reply.status) reject(Object.assign(new Error("Could not confirm work on this host."),
         { status: reply?.status ?? 503 }));
       else resolve(action === "result" ? normalizeResult(reply.value, fields?.threadId) : reply.value);
     }
+    if (action === "file") finish.write = bytes => {
+      if ((size += bytes.length) > maxFile) return finish();
+      parts.push(bytes);
+    };
     waiting.set(id, finish);
-    channel.send({ ...fields, id, action }).catch(() => finish());
+    const { files, ...params } = fields ?? {};
+    void (async () => {
+      const metadata = files?.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
+      await channel.send({ ...params, files: metadata, id, action });
+      for (const file of files ?? []) {
+        if (!waiting.has(id)) return;
+        await sendFile(channel, id, file, signal);
+        await channel.send({ id, end: true });
+      }
+    })().catch(() => finish());
   });
 }

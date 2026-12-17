@@ -196,6 +196,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
+    if (action === "open") body.seen = host.nav?.revision;
     if (view) body.id = view.id;
     if (action === "close") views.delete(data.id);
     const request = host.request;
@@ -224,11 +225,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       value.id = id;
     }
     if (action === "open" || action === "poll") {
-      if (value.state) value.state.host = names.get(host.route.host) ?? value.state.host;
-      if (value.navigation) {
-        host.nav = value.navigation;
-        value.navigation = navigation();
-      }
+      const fields = value.state ?? value.delta?.set;
+      if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
+      if (value.navigation) host.nav = { ...value.navigation, revision: value.revision };
+      if (action === "open" || value.navigation) value.navigation = navigation();
     }
     return { value };
   }

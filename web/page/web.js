@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { bind, publish } from "./bridge.js";
+import { applyViewDelta, bind, publish } from "./bridge.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
@@ -489,6 +489,10 @@ function renderNav(data) {
   }
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
   get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  refreshSelection();
+}
+
+function refreshSelection() {
   recent();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
@@ -673,6 +677,7 @@ function update(data, opening) {
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
+    view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
@@ -683,6 +688,7 @@ function update(data, opening) {
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
+  else if (opening) refreshSelection();
   if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
@@ -718,7 +724,7 @@ async function open(route, reconnect = false) {
   opening.hidden = !view || reconnect;
   let value;
   try {
-    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes }));
+    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes, seen: view?.seen }));
   } catch (error) {
     if (choice === generation) {
       portal?.reconnect();
@@ -777,8 +783,15 @@ async function observe(active) {
   while (active === view) {
     try {
       const { id, after, seen, controller } = active;
-      const { value } = await post("poll", { id, after, seen }, controller.signal);
+      const { value } = await post("poll", { id, after, seen, delta: true }, controller.signal);
       if (active !== view) break;
+      if (value.delta) {
+        value.state = applyViewDelta(active.state, active.after, value.delta);
+        if (!value.state) {
+          active.after = undefined;
+          continue;
+        }
+      }
       update(value);
       if (offline || value.navigation) void recoverSend(active);
       if (offline && !value.state) publish({ type: "state", state: current });

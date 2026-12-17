@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -97,9 +98,17 @@ def install(base, archive=None, tag=None):
             destination = base / 'ai-next'
             if destination.exists() and metadata(destination)['build'] >= metadata(target)['build']:
                 raise SystemExit('An equal or newer update is already pending')
+        previous = None
+        if current.is_symlink():
+            try:
+                previous = current.resolve(strict=True)
+            except OSError:
+                pass
         link = tmp / 'ai'
         link.symlink_to(target.name)
         link.replace(destination)
+        if destination == current:
+            prune(base, previous=previous)
     return current
 
 
@@ -108,6 +117,7 @@ def activate(base):
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending = base / 'ai-next'
         if not pending.is_symlink():
+            prune(base)
             return
         current = base / 'ai'
         try:
@@ -119,8 +129,89 @@ def activate(base):
         except (OSError, ValueError, TypeError, KeyError, SystemExit):
             print('Invalid pending release. Starting the installed version.', file=sys.stderr)
             return
+        previous_target = None
+        if current.is_symlink():
+            try:
+                previous_target = current.resolve(strict=True)
+            except OSError:
+                pass
         pending.replace(current)
+        prune(base, previous=previous_target)
         os.execv(sys.executable, [sys.executable, '-I', current / 'service.py', 'run'])
+
+
+RELEASE_DIR = re.compile(r'ai-[0-9a-f]{16}')
+
+
+def remove_tree(path):
+    try:
+        shutil.rmtree(path)
+        return
+    except OSError:
+        pass
+    if sys.platform == 'darwin':
+        try:
+            subprocess.run(['/bin/chmod', '-RN', str(path)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except OSError:
+            pass
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    for root, dirs, files in os.walk(path):
+        for name in dirs:
+            entry = os.path.join(root, name)
+            if not os.path.islink(entry):
+                try:
+                    os.chmod(entry, 0o700)
+                except OSError:
+                    pass
+        for name in files:
+            entry = os.path.join(root, name)
+            if not os.path.islink(entry):
+                try:
+                    os.chmod(entry, 0o600)
+                except OSError:
+                    pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def prune(base, keep=1, previous=None):
+    try:
+        base = Path(base)
+        protected = set()
+        for name in ('ai', 'ai-next'):
+            link = base / name
+            if link.is_symlink():
+                try:
+                    protected.add(link.resolve(strict=True))
+                except OSError:
+                    pass
+        if previous is not None:
+            try:
+                prev = Path(previous).resolve(strict=True)
+                if prev.parent == base.resolve() and RELEASE_DIR.fullmatch(prev.name) and prev not in protected:
+                    protected.add(prev)
+                    keep = max(0, keep - 1)
+            except OSError:
+                pass
+        candidates = []
+        for entry in base.iterdir():
+            if entry.is_symlink() or not entry.is_dir() or not RELEASE_DIR.fullmatch(entry.name):
+                continue
+            try:
+                resolved = entry.resolve(strict=True)
+                if resolved in protected:
+                    continue
+                candidates.append((entry.stat().st_mtime_ns, entry.name, entry))
+            except OSError:
+                continue
+        candidates.sort(reverse=True)
+        for _, _, entry in candidates[keep:]:
+            remove_tree(entry)
+    except OSError:
+        pass
 
 
 def digest(source):

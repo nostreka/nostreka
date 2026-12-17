@@ -245,13 +245,13 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
   const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
   const [active, setActive] = useState(saved.active);
   const expanded = !preview && requests.some(r => r.id === active);
-  const entering = useRef(true);
+  const entering = useRef(!drafts.has(scope));
   function select(id) {
     saved.active = id;
     setActive(id);
   }
   useLayoutEffect(() => {
-    if (!visible) entering.current = true;
+    if (visible === false && state.platform !== "web") entering.current = true;
     if (state.loading || state.offline) return;
     const ids = new Set(requests.map(r => r.id));
     const { answers } = saved;

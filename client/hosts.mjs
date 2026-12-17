@@ -53,6 +53,10 @@ export function connections({ emit, native, changed }) {
   async function observe(host, signal) {
     const { client, environmentId } = host;
     let previous;
+    // Start the full listing concurrently with the shell subscription so both
+    // requests overlap instead of running back-to-back over Connect.
+    const initial = client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true });
+    initial.catch(() => {});
     for await (const { state } of client.shell.subscribe({ signal })) {
       const current = state.snapshot;
       if (!current || signal.aborted) continue;
@@ -62,10 +66,12 @@ export function connections({ emit, native, changed }) {
       if (!previous) {
         // The streaming shell intentionally omits older settlements. Ask for
         // all shells once per connection, never for a transcript while typing.
-        const threads = await client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true });
+        const threads = await initial;
         if (signal.aborted) break;
         const prior = host.threads;
-        host.threads = new Map(threads.map(row => [row.id, summary(row)]));
+        const merged = new Map(threads.map(row => [row.id, summary(row)]));
+        for (const row of current.threads) merged.set(row.id, summary(row));
+        host.threads = merged;
         host.projects = projects(current.projects);
         host.tabs?.refresh();
         emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects });
@@ -117,17 +123,20 @@ export function connections({ emit, native, changed }) {
       if (!existing.suspended && !existing.parked && existing.url === url && existing.auth.token === auth.token) return;
       if (!existing.parked) suspend(environmentId);
     }
+    const resuming = !!(existing?.parked && existing.person?.subject === spec.person?.subject && existing.routeId === routeId);
     const connection = spec.threadReadSocket ? { ...spec, webSocketConstructor: spec.threadReadSocket } : spec;
     const host = connectHost(connection, current => {
       if (hosts.get(environmentId) !== current || current.parked) return;
       host.controller?.abort();
       host.limitRequest = null;
       host.pools = undefined;
-      host.projectModels = null;
       if (!current.ready) {
+        host.projectModels = null;
         if (current.denied) {
           current.threads.clear();
           current.projects = [];
+          host.onReady?.(false);
+          host.onReady = null;
         }
         emit("disconnected", { environmentId, denied: current.denied, routeId });
         changed(host);
@@ -152,11 +161,16 @@ export function connections({ emit, native, changed }) {
           await delay(3000, undefined, { signal }).catch(() => {});
         }
       })();
+      host.onReady?.(true);
+      host.onReady = null;
+      changed(host, []);
     });
-    host.threads = new Map();
+    host.threads = resuming ? existing.threads : new Map();
     host.routeId = routeId;
+    host.onReady = spec.onReady;
     host.onSnapshot = spec.onSnapshot;
-    host.projects = [];
+    host.projects = resuming ? existing.projects : [];
+    host.projectModels = resuming ? existing.projectModels : null;
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.

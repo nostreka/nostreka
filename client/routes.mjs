@@ -75,7 +75,7 @@ export async function checkRoutes(config, list, directory) {
   } finally { timeout.removeEventListener("abort", close); close(); }
 }
 
-export function connectedServices(pool, app, assignedHome, notify) {
+export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60_000 } = {}) {
   const owners = new Map(), services = new Map(), views = new Map();
   const fleet = new Set();
   let home, verified, selected, control, identityKey, generation = 0;
@@ -90,7 +90,7 @@ export function connectedServices(pool, app, assignedHome, notify) {
           [...views.values()].includes(service.environmentId)) return;
       if (!service.tet && !pool.park(service.environmentId)) return;
       update.park(service.id);
-    }, 5000);
+    }, idleMs);
   }
   async function use(service, run) {
     service.users++;
@@ -134,13 +134,16 @@ export function connectedServices(pool, app, assignedHome, notify) {
     const service = await remote(channel);
     const { host, tet } = service;
     if (!current()) return;
+    const previous = services.get(route.id);
     const pin = host ? verified?.hosts.find(h => h.environmentId === host.environmentId || h.routeId === route.id) : verified?.tet;
     if (pin) {
       match(route.id === pin.routeId && identity(service) === pin.identity);
-      await verify(service, AbortSignal.timeout(30000));
-      if (!current()) return;
+      // On host reconnects connectHost verifies descriptor + session/person live before ready.
+      if (!previous || tet) {
+        await verify(service, AbortSignal.timeout(30000));
+        if (!current()) return;
+      }
     }
-    const previous = services.get(route.id);
     if (previous && previous.identity !== identity(service)) return channel.close();
     const entry = previous ?? { id: route.id, identity: identity(service), users: 0 };
     entry.lazy = route.mode === "control";
@@ -163,17 +166,32 @@ export function connectedServices(pool, app, assignedHome, notify) {
       owners.set(route.id, environmentId);
       entry.environmentId = environmentId;
       entry.hostLoad = host.hostLoad;
-      const first = Promise.withResolvers();
+      const ready = Promise.withResolvers();
+      const synced = Promise.withResolvers();
+      entry.synced = synced.promise;
       pool.register({ ...host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
         readAllowed: () => current() && control?.active && fleet.has(route.id),
         browserAllowed: () => current() && control?.active && route.expires === undefined && fleet.has(route.id),
-        onSnapshot: first.resolve });
+        onReady: ready.resolve,
+        onSnapshot: () => synced.resolve(true) });
       if (entry.lazy) {
-        const previous = channel.onclose;
-        channel.onclose = () => { first.resolve(); previous?.(); };
+        const previousClose = channel.onclose;
+        channel.onclose = () => { ready.resolve(false); synced.resolve(false); previousClose?.(); };
         const timeout = setTimeout(() => channel.close(), 30000);
-        try { await first.promise; } finally { clearTimeout(timeout); }
-        if (current()) idle(entry);
+        const ok = await ready.promise;
+        if (!ok || !current()) {
+          clearTimeout(timeout);
+          if (current()) channel.close();
+          return;
+        }
+        // Hold the channel open until the initial shell snapshot finishes,
+        // without delaying open/call/dispatch/file/warm/hostLoad on threads.list.
+        entry.users++;
+        void synced.promise.finally(() => {
+          clearTimeout(timeout);
+          entry.users--;
+          if (current()) idle(entry);
+        });
       }
     } else channel.close();
   }, (route, removed) => {
@@ -241,7 +259,7 @@ export function connectedServices(pool, app, assignedHome, notify) {
           const service = services.get(id);
           if (!service) return;
           if (service.changed) service.changed();
-          else if (pool.hosts.get(service.environmentId)?.parked) void use(service, () => {}).catch(() => {});
+          else if (pool.hosts.get(service.environmentId)?.parked) void use(service, () => service.synced).catch(() => {});
         },
       });
       if (current !== generation) { endpoint.close(); return false; }
@@ -284,12 +302,21 @@ export function connectedServices(pool, app, assignedHome, notify) {
     if (method === "searchConversations") {
       const idleHosts = [...services.values()].filter(s => !s.tet && s.lazy && pool.hosts.get(s.environmentId)?.parked);
       await Promise.allSettled(Array.from({ length: Math.min(idleHosts.length, 3) }, async () => {
-        while (idleHosts.length) await use(idleHosts.shift(), () => {}).catch(() => {});
+        while (idleHosts.length) {
+          const next = idleHosts.shift();
+          await use(next, () => next.synced).catch(() => {});
+        }
       }));
     }
     try {
-      if (!requested.length || !["open", "resolve", "dispatch", "file", "call"].includes(method)) return await run();
-      return await use(requested[0], run);
+      if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call"].includes(method)) return await run();
+      return await use(requested[0], async () => {
+        if (method === "resolve" && args.ref?.source === "seszat" &&
+            !pool.hosts.get(environment)?.threads.has(args.ref.threadId)) {
+          await requested[0].synced;
+        }
+        return run();
+      });
     } catch (error) {
       if (method === "open") release(args.id);
       throw error;

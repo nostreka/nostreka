@@ -12,18 +12,18 @@
 
 [Nostreka](https://nostreka.com/) puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
 
-## Nostreka 0.1a6
+## Nostreka 0.1a8
 
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
-- [Browser · v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.6](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.6) includes [Seszat 1.2.9](https://github.com/nostreka/seszat/releases/tag/v1.2.9), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- [Browser · v0.1.0-alpha.8](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.8) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
+- [Nostreka AI · ai-v0.1.0-alpha.7](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7) includes [Seszat 1.2.10](https://github.com/nostreka/seszat/releases/tag/v1.2.10), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
 
-**Browser 0.1a6** installs [AI 0.1a5](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.5). Keep this pair while your portal runs Connect 0.2.1. Fleet requires [Connect 0.2.2](https://github.com/nostreka/connect/releases/tag/v0.2.2) with AI 0.1a6 and either its web client or the upcoming browser 0.1a7. [Plan the upgrade](connect/OWNER.md#upgrade-from-01a5) before switching.
+**Browser 0.1a8** installs AI 0.1a7 (build 107). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
 
 For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
 
-Download the [0.1a6 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.6/nostreka-b0acad7e48991a9c096b9e038212b7cfc1c8b5c7-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+Download the [0.1a8 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/nostreka-428caf3e5686077f49edc4eb60f32ef1f535793b-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
 
 For browser versions 0.1a2 through 0.1a5, see [earlier browser sources](BUILDING.md#earlier-browser-sources).
 
@@ -33,7 +33,7 @@ Install standalone browser downloads in a writable location. If your older build
 
 ## Using Nostreka
 
-These instructions cover the 0.1a7 source tree. For browser 0.1a6, see the [0.1a6 guide](https://github.com/nostreka/nostreka/blob/78e10030e9a4e80878947a6a77c8cce4d6e0505c/README.md#using-nostreka).
+On a trusted computer, leave **Unlock Fleet automatically on this computer** selected when you unlock Fleet. [Lock Fleet](connect/README.md) removes the saved key from the profile.
 
 - To find developer tools, open **☰ → Tools** beside the address bar. You can also press <kbd>Ctrl</kbd> + <kbd>L</kbd> or <kbd>⌘</kbd> + <kbd>L</kbd>, type `tools` and select **Tools**.
 - Use **☰ → Import browser data…** to preview a Zen profile and choose its sidebar, bookmarks or history. The sidebar includes folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.

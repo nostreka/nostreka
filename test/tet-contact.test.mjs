@@ -109,7 +109,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
       messages: [{ ref, eventId: "result", files: [] }] });
     if (method === "contactWork" && params.eventIds.length) {
       if (++calls !== 2) return { status: 503, data: {} };
-      return ok({ requests: [{ id: "color" }], files: [{ eventId: "result", id: "job-1" }] });
+      return ok({ requests: [{ id: "color" }], activeJob: "Report", files: [{ eventId: "result", id: "job-1" }] });
     }
     return new Promise(() => {});
   } });
@@ -122,6 +122,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   t.mock.timers.tick(5000);
   await new Promise(setImmediate);
   assert.equal(state.requests[0].id, "color");
+  assert.equal(state.activeJob, "Report");
   assert.equal(state.messages[0].files[0].id, "job-1");
   await open();
   app.close("v");

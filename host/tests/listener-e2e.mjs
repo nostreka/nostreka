@@ -6,14 +6,16 @@
 //
 //   git clone https://github.com/nostreka/connect /tmp/connect
 //   ./build-seszat.sh            # or copy an installed AI release and overlay this tree
-//   node host/tests/listener-e2e.mjs /tmp/connect build/seszat
+//   node host/tests/listener-e2e.mjs /tmp/connect build/seszat [werift directory]
 //
 // The second argument is a staged Nostreka AI directory with this revision's
-// `nostreka-ai`, `node`, `connect/`, `shared/` and `node_modules/`.
+// `nostreka-ai`, `node`, `connect/`, `shared/` and `node_modules/`. With a
+// directory where werift is installed, the device also opens the WebRTC path.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,7 +23,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-const [source, staged] = process.argv.slice(2).map(p => resolve(p));
+const [source, staged, werift] = process.argv.slice(2).map(p => resolve(p));
+const Peer = werift ? createRequire(join(werift, "package.json"))("werift").RTCPeerConnection : null;
 const { start } = await import(pathToFileURL(join(source, "test/server.mjs")));
 const { Connect } = await import(pathToFileURL(join(staged, "overlay/src/zen/urlbar/NostrekaConnect.sys.mjs")));
 const { attachControl } = await import(pathToFileURL(join(staged, "shared/control.mjs")));
@@ -123,7 +126,7 @@ try {
   const open = () => new Promise((resolve, reject) => {
     const channel = control.open({ id, host: operator.id, device: owner.id, service: "host", side: "device",
       mode: "control", origin: srv.origin, secret, token: deviceToken }, {
-      Peer: null, onopen: () => resolve(channel),
+      Peer, onopen: () => resolve(channel),
       onclose: (code, reason) => { closed = { code, reason }; reject(new Error("closed " + code + " " + reason)); },
     });
     channel.onmessage = message => replies.get(message.id)?.(message);
@@ -142,6 +145,13 @@ try {
   assert.equal(session.status, 200);
   assert.equal(JSON.parse(session.body).authenticated, true);
   assert.equal((await sessions()).length, 1);
+  if (Peer) {
+    step("WebRTC path");
+    await waitFor(async () => channel.path === "direct", "the direct path", 30_000);
+    const again = await call(channel, { id: 3, fetch: { method: "GET", path: "/api/auth/session", headers: {} } });
+    assert.equal(again.status, 200);
+    assert.equal(channel.path, "direct");
+  }
   const { stdout: tree } = await run("ps", ["-o", "args=", "--ppid", String(listener.pid)]);
   assert.match(tree, /connect\/worker\.mjs/);
   assert.doesNotMatch(tree, /listener\.mjs/);

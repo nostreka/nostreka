@@ -365,7 +365,12 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
             match &existing {
                 Some(existing) if !existing.online() => directory.reset(),
                 _ => {
-                    if let Err(error) = directory.tick().await
+                    // A signal ends the loop at once; close() below cancels the refresh.
+                    let tick = tokio::select! {
+                        tick = directory.tick() => tick,
+                        _ = stop.wait() => break,
+                    };
+                    if let Err(error) = tick
                         && matches!(error.status, Some(401 | 403))
                     {
                         return Ok(());

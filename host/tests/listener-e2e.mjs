@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-// End to end for `nostreka-ai listen --seszat`: a real Connect server, a fresh
-// Seszat server, a paired host-only operator and the JavaScript device client.
-// It catches any break between the Rust listener, the session it issues, the
+// End to end for `nostreka-ai listen`: a real Connect server, a fresh Seszat
+// server, a paired host-only operator and the JavaScript device client. It
+// catches any break between the Rust listener, the session it issues, the
 // worker's service code and revocation.
 //
 //   git clone https://github.com/nostreka/connect /tmp/connect
 //   ./build-seszat.sh            # or copy an installed AI release and overlay this tree
-//   node host/tests/listener-e2e.mjs /tmp/connect build/seszat [werift directory]
+//   node host/tests/listener-e2e.mjs [--own] /tmp/connect build/seszat [werift directory]
 //
 // The second argument is a staged Nostreka AI directory with this revision's
-// `nostreka-ai`, `node`, `connect/`, `shared/` and `node_modules/`. With a
-// directory where werift is installed, the device also opens the WebRTC path.
+// `nostreka-ai`, `node`, `connect/`, `shared/` and `node_modules/`. Without
+// `--own` the listener serves an existing Seszat installation (`--seszat`);
+// with it, this host's own `nostreka-ai serve --host-only` service through
+// `session --attach`. With a werift directory the device also opens WebRTC.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -23,7 +25,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-const [source, staged, werift] = process.argv.slice(2).map(p => resolve(p));
+const own = process.argv.includes("--own");
+const [source, staged, werift] = process.argv.slice(2).filter(a => a !== "--own").map(p => resolve(p));
 const Peer = werift ? createRequire(join(werift, "package.json"))("werift").RTCPeerConnection : null;
 const { start } = await import(pathToFileURL(join(source, "test/server.mjs")));
 const { Connect } = await import(pathToFileURL(join(staged, "overlay/src/zen/urlbar/NostrekaConnect.sys.mjs")));
@@ -80,20 +83,36 @@ try {
   step("Seszat");
   const base = mkdtempSync(join(tmpdir(), "listener-e2e-"));
   cleanups.push(() => rmSync(base, { recursive: true, force: true }));
-  const seszat = join(base, "seszat"), operatorHome = join(base, "operator");
+  const operatorHome = join(base, "operator");
+  // This host's own service keeps Seszat's data in the operator home.
+  const seszat = own ? operatorHome : join(base, "seszat");
   mkdirSync(seszat, { mode: 0o700 });
   mkdirSync(join(operatorHome, "userdata/secrets"), { recursive: true, mode: 0o700 });
   const env = { HOME: base, PATH: process.env.PATH, SESZAT_HOME: seszat };
-  const server = spawn(join(staged, "node"), [join(staged, "node_modules/@seszat/server/dist/bin.mjs"), "serve",
-    "--mode", "web", "--host", "127.0.0.1", "--port", String(await freePort()), "--base-dir", seszat],
-  { cwd: seszat, env, stdio: "ignore" });
-  cleanups.push(() => server.kill());
+  let server;
+  if (own) {
+    mkdirSync(join(base, "project"));
+    server = spawn(join(staged, "nostreka-ai"), ["serve", "--host-only", join(base, "project")],
+      { cwd: base, env: { HOME: base, PATH: process.env.PATH, NOSTREKA_HOME: operatorHome }, stdio: "ignore" });
+  } else {
+    server = spawn(join(staged, "node"), [join(staged, "node_modules/@seszat/server/dist/bin.mjs"), "serve",
+      "--mode", "web", "--host", "127.0.0.1", "--port", String(await freePort()), "--base-dir", seszat],
+    { cwd: seszat, env, stdio: "ignore" });
+  }
+  cleanups.push(async () => {
+    server.kill();
+    await new Promise(resolve => server.exitCode !== null ? resolve() : server.once("exit", resolve));
+  });
   const runtime = await waitFor(async () => JSON.parse(readFileSync(join(seszat, "userdata/server-runtime.json"), "utf8")), "Seszat");
   await waitFor(async () => (await fetch(runtime.origin + "/.well-known/seszat/environment")).ok, "Seszat HTTP");
   const environmentId = readFileSync(join(seszat, "userdata/environment-id"), "utf8").trim();
-  const sessions = async () => JSON.parse((await run(join(staged, "node"), [join(staged, "node_modules/@seszat/server/dist/bin.mjs"),
-    "auth", "session", "list", "--base-dir", seszat, "--json"], { cwd: seszat, env })).stdout)
-    .filter(s => s.client?.label?.startsWith("Connect person "));
+  const listed = async () => JSON.parse((await run(join(staged, "node"), [join(staged, "node_modules/@seszat/server/dist/bin.mjs"),
+    "auth", "session", "list", "--base-dir", seszat, "--json"], { cwd: seszat, env })).stdout);
+  // The sessions opened for Connect: labelled for an existing installation,
+  // otherwise whatever appeared beside the service's own sessions.
+  const baseline = new Set(own ? (await listed()).map(s => s.sessionId) : []);
+  const sessions = async () => (await listed()).filter(s => own ? !baseline.has(s.sessionId) :
+    s.client?.label?.startsWith("Connect person "));
 
   step("pairing");
   const owner = await Connect.begin(srv.origin, "Owner");
@@ -111,12 +130,12 @@ try {
       purpose + "/host", { secret, token: hostToken }),
   }] });
   await operator.status();
-  writeFileSync(join(operatorHome, "userdata/secrets/seszat.json"), JSON.stringify({
-    hostOnly: true, home: seszat, environmentId, managerId: owner.id, credentials: operator.credentials(),
+  writeFileSync(join(operatorHome, "userdata/secrets", own ? "connect.json" : "seszat.json"), JSON.stringify({
+    hostOnly: true, ...(!own && { home: seszat }), environmentId, managerId: owner.id, credentials: operator.credentials(),
   }), { mode: 0o600 });
 
   step("listener");
-  const listener = spawn(join(staged, "nostreka-ai"), ["listen", operatorHome, "--seszat"],
+  const listener = spawn(join(staged, "nostreka-ai"), ["listen", operatorHome, ...(own ? [] : ["--seszat"])],
     { cwd: base, env: { HOME: base, PATH: process.env.PATH }, stdio: ["ignore", "ignore", "inherit"] });
   cleanups.push(() => listener.kill());
   const control = await attachControl(srv.origin, await post("/v2/attach", ownerCredentials.access), {});

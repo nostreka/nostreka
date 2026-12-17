@@ -242,7 +242,11 @@ export async function mediaSession(host, threadId, tab, signal) {
       if (control.canOperate) socket.send(JSON.stringify(take));
       return;
     }
-    if (control.controller !== "you" || !control.canOperate) throw new Error("You do not have control.");
+    if (control.controller !== "you" || !control.canOperate) {
+      // Input cleanup can race with revocation. There is nothing left to release on this socket.
+      if (data.action === "up" && ["mouse", "touch", "key"].includes(data.type)) return;
+      throw new Error("You do not have control.");
+    }
     if (data.type === "releaseControl") {
       if (device) {
         disconnect();

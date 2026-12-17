@@ -121,22 +121,41 @@ test("device chunks, input admission, touch encoding and cancellation", async t 
   }
 });
 
-// Rebinding input mid-press must release the remote button before the old listeners disappear.
-test("input cleanup releases a held mouse or device touch exactly once", t => {
+// Rebinding must release held input once, but a late release after control loss must not disconnect the viewer.
+test("input cleanup releases a held mouse or device touch only while in control", async t => {
   globalThis.window = new EventTarget();
   t.after(() => delete globalThis.window);
   for (const device of [null, "android"]) {
     const canvas = Object.assign(new EventTarget(), { focus() {}, setPointerCapture() {},
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
-    const sent = [];
-    const unbind = bindInput(canvas, device, { current: { width: 100, height: 100 } }, event => sent.push(event));
+    const socket = channel();
+    const tab = device ? { kind: "device", platform: device, hostId: "local", deviceId: "phone" } : { kind: "preview", tabId: "tab" };
+    const session = await mediaSession({ openMedia: () => socket }, "thread", tab);
+    t.after(() => session.close());
+    const control = { type: "control", controller: "you", canOperate: true };
+    if (device) await session.send({ type: "takeControl" });
+    else socket.receive(control);
+    const writes = [];
+    const viewport = { current: { width: 100, height: 100 } };
+    const bind = () => bindInput(canvas, device, viewport, event => writes.push(session.send(event)));
+    const unbind = bind();
     const down = Object.assign(new Event("pointerdown"), { isPrimary: true, pointerId: 1, button: 0, clientX: 25, clientY: 50 });
     canvas.dispatchEvent(down);
     unbind();
     canvas.dispatchEvent(down);
+    await Promise.all(writes);
+    const sent = socket.sent;
     assert.deepEqual(sent.map(e => e.action), ["down", "up"]);
     assert.equal(sent[1].type, device ? "touch" : "mouse");
-    assert.equal(sent[1].buttons, 0);
+    if (!device) assert.equal(sent[1].buttons, 0);
+
+    const cleanup = bind();
+    canvas.dispatchEvent(down);
+    if (device) socket.dispatchEvent(new Event("close"));
+    else socket.receive({ ...control, controller: "agent" });
+    cleanup();
+    await Promise.all(writes);
+    assert.deepEqual(sent.map(e => e.action), ["down", "up", "down"]);
   }
 });
 

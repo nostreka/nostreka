@@ -110,7 +110,23 @@ if [[ $mode != --restage ]]; then
   rm -rf "$stage"; mv "$runtime" "$stage"
 fi
 if [[ $mode == --client ]]; then
+  host_bin=nostreka-install
+else
+  host_bin=nostreka-ai
+fi
+host_bin_dir=${NOSTREKA_HOST_BIN_DIR:-}
+if [[ -z $host_bin_dir ]]; then
+  if [[ $key != "$native" ]]; then
+    echo "Build $host_bin on $key or set NOSTREKA_HOST_BIN_DIR." >&2; exit 1
+  fi
+  CARGO_TARGET_DIR="$target/host-target" cargo build --release --locked \
+    --manifest-path "$root/host/Cargo.toml" --bin "$host_bin"
+  host_bin_dir="$target/host-target/release"
+fi
+test -x "$host_bin_dir/$host_bin" || { echo "Missing $host_bin_dir/$host_bin" >&2; exit 1; }
+if [[ $mode == --client ]]; then
   mkdir -p "$stage"/{client,shared}
+  cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp shared/{seszat,answer,remote,routes,transport,control,channel}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
@@ -119,7 +135,8 @@ else
   }
   rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
   mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,tet,web/page}
-  cp local-session.py service.py ai-release.mjs nostreka-ai HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
+  cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
+  cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
   node ai-release.mjs stage "$stage"
   cp web/*.mjs "$stage/web/"
   cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
@@ -143,7 +160,7 @@ tet/LICENSE-Nod and the licenses in each package.
 EOF
   bash seszat/inputs.sh > "$stage/inputs.sha256"
 fi
-cp install.py LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
+cp LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
 # The npm tarball includes the libwebrtc notices but omits werift’s own license.
 cp seszat/werift-LICENSE "$stage/node_modules/werift/LICENSE"
 cp client/*.mjs "$stage/client/"
@@ -166,7 +183,9 @@ for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.j
     client/NOTICES shared/{seszat,answer,remote,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
-if [[ $mode != --client ]]; then
+if [[ $mode == --client ]]; then
+  test -x "$stage/nostreka-install"
+else
   test -x "$stage/nostreka-ai"
   for file in web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/host-grant.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do

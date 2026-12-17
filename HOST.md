@@ -31,7 +31,7 @@ To install the application files only:
 
 Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
 
-On macOS, the local host needs Python from the Command Line Tools or Xcode. If those tools are missing, you can still browse and use a connected host. Run `xcode-select --install` in Terminal or select an existing Xcode installation before installing the service. Linux requires system Python with `os.pidfd_open`, SQLite and `libatomic.so.1`.
+Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
 ### Keep an existing installation
 
@@ -204,7 +204,7 @@ Keep the file and its sessions valid for as long as you need that option. Renew 
 
 ## Run the service without the browser
 
-Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs `/usr/bin/python3` with `os.pidfd_open` and system `libatomic.so.1`.
+Extract `nostreka-ai-<platform>.tar.gz` and enter `nostreka-ai/`. It includes Node, Seszat and Tet. On Linux it needs system `libatomic.so.1`.
 
 Choose a private data directory with `NOSTREKA_HOME` and use the same value for every command below. It defaults to the browser’s host directory.
 
@@ -419,10 +419,10 @@ Follow [Building Nostreka](BUILDING.md) to stage `build/nostreka-client/` for th
 ./run.sh --headless [--host-only] /path/to/project  # Service only, like serve
 ```
 
-Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a directory containing `node` and `client/main.mjs`. To use another staged host, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `local-session.py`.
+Use `NOSTREKA_BROWSER` for a custom browser and `NOSTREKA_CLIENT` for a directory containing `node` and `client/main.mjs`. To use another staged host, set `NOSTREKA_SESZAT` to its `seszat` executable and `NOSTREKA_SESSION` to its `nostreka-ai` executable.
 
 ## Local session boundary
 
-The Python helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
+The `nostreka-ai` helper verifies the local process, readiness proof, origin and environment before issuing a session with `orchestration:read` and `orchestration:operate`. It passes the session and a separate proof for browser tools over a private pipe. The web service attaches without that proof. Pairing a remote browser grants no access to those tools.
 
 The helper revokes the browser session on disconnect. If cleanup is interrupted, it retries on the next verified start or attachment. Without another attachment, the session can remain valid until expiry.

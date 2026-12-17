@@ -8,7 +8,7 @@ The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 wit
 
 Prepare the [Seszat release inputs](BUILDING.md#seszat-release-inputs) and run `./build-seszat.sh --client` to stage the [conversation client](BUILDING.md#browser-package). To enable installation of the [optional host](BUILDING.md#nostreka-ai-service) from the browser, also run `./build-seszat.sh --package`. Run `./package.sh` on the Mac to sign the nested executables and app and verify the disk image.
 
-On Linux x64, set `SESZAT_TARGET=darwin-arm64` for each `./build-seszat.sh` command to cross-stage under `build/packlab/darwin-arm64/`. Copy `nostreka-client-darwin-arm64.tar.gz` and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision. Include `nostreka-ai-darwin-arm64.tar.gz` and its sidecar there if you want to pin that archive for installation. The service runs on its own outside the disk image.
+On Linux x64, set `SESZAT_TARGET=darwin-arm64` and `NOSTREKA_HOST_BIN_DIR` (pointing to `nostreka-ai` and `nostreka-install` built from `host/` on Apple silicon) for each `./build-seszat.sh` command to cross-stage under `build/packlab/darwin-arm64/`. Copy `nostreka-client-darwin-arm64.tar.gz` and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision. Include `nostreka-ai-darwin-arm64.tar.gz` and its sidecar there if you want to pin that archive for installation. The service runs on its own outside the disk image.
 
 ## Run with a separate profile
 

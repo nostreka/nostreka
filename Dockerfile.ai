@@ -6,7 +6,7 @@ RUN docs=/usr/share/doc/nostreka-ai && mkdir -p "$docs" && \
     packages() { dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n'; } && \
     packages > /tmp/packages && \
     apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates git libatomic1 python3 && rm -rf /var/lib/apt/lists/* && \
+        ca-certificates git libatomic1 && rm -rf /var/lib/apt/lists/* && \
     packages >> /tmp/packages && LC_ALL=C sort -u /tmp/packages > "$docs/system-packages.tsv" && \
     rm /tmp/packages && printf '%s\n' \
         'For Ubuntu sources use system-sources.tar beside the matching OCI archive.' \

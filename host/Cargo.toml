@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "nostreka-host"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[[bin]]
+name = "nostreka-ai"
+path = "src/main.rs"
+
+[[bin]]
+name = "nostreka-install"
+path = "src/bin/nostreka-install.rs"
+
+[dependencies]
+getrandom = "0.3"
+hmac = "0.12"
+libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -70,6 +70,7 @@ def package(engine, app, dmg, release):
     if release:
         run("lipo", "-verify_arch", "arm64", app / "Contents/MacOS/nostreka")
         run("lipo", "-verify_arch", "arm64", app / "Contents/Resources/nostreka-client/node")
+        run("lipo", "-verify_arch", "arm64", app / "Contents/Resources/nostreka-client/nostreka-install")
         profile = os.getenv("NOSTREKA_NOTARY_PROFILE")
         if not profile:
             raise SystemExit("Set NOSTREKA_NOTARY_PROFILE to the notarytool keychain profile")

@@ -71,11 +71,12 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
     archive.extractall(sys.argv[2])
 PY
 test -x "$runtime/node"
+test -x "$runtime/nostreka-install"
 [[ $(cat "$runtime/platform") == "$key" ]]
-for file in install.py client/{main.mjs,view/index.html,NOTICES} LICENSE-Node node_modules/@seszat/{sdk,contracts}/package.json; do
+for file in client/{main.mjs,view/index.html,NOTICES} LICENSE-Node node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$runtime/$file" || { echo "Missing $file" >&2; exit 1; }
 done
-for file in seszat nostreka-ai local-session.py tet connect web node_modules/{@seszat/server,node-pty}; do
+for file in seszat nostreka-ai tet connect web node_modules/{@seszat/server,node-pty}; do
   [[ ! -e $runtime/$file ]] || { echo "Unexpected host component $file" >&2; exit 1; }
 done
 if ! bash seszat/inputs.sh --client | cmp - "$runtime/inputs.sha256"; then

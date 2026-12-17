@@ -25,7 +25,7 @@ const root = env.get("NOSTREKA_SESZAT")
   ? PathUtils.parent(env.get("NOSTREKA_SESZAT"))
   : PathUtils.join(data, "nostreka", "ai");
 const binary = env.get("NOSTREKA_SESZAT") || PathUtils.join(root, "seszat");
-const helper = env.get("NOSTREKA_SESSION") || PathUtils.join(root, "local-session.py");
+const helper = env.get("NOSTREKA_SESSION") || PathUtils.join(root, "nostreka-ai");
 // A launch override always wins. The current broker never changes modes.
 const switchPref = "nostreka.useConnectHosts";
 export const canSwitch = !!config && !env.get("NOSTREKA_CONFIG");
@@ -52,7 +52,7 @@ export let canInstallLocalHost = false;
 export let localAvailable = false;
 export async function refreshLocalHost() {
   localAvailable = !managed && (await Promise.all([
-    hasFile(binary, true), hasFile(helper), hasFile(PathUtils.join(root, "node"), true),
+    hasFile(binary, true), hasFile(helper, true), hasFile(PathUtils.join(root, "node"), true),
     hasFile(PathUtils.join(root, "nostreka-ai"), true),
   ])).every(Boolean);
   return localAvailable;
@@ -246,8 +246,8 @@ export async function withdrawHost(revoke) {
   if (!host.ready || !environmentId)
     throw new Error("Local host unavailable");
   const child = await Subprocess.call({
-    command: "/usr/bin/python3",
-    arguments: ["-I", helper, "--pairing", home, binary, project],
+    command: helper,
+    arguments: ["session", "--pairing", home, binary, project],
   });
   await child.stdin.write(JSON.stringify({ environmentId, revoke }));
   await child.stdin.close();
@@ -359,27 +359,6 @@ async function loadRemotes() {
   }
   notify();
 }
-
-async function localSetup() {
-  const python = "/usr/bin/python3";
-  if (Services.appinfo.OS === "Darwin") {
-    // The system python3 stub can start the developer tools installer. Browsing
-    // should never trigger an installation prompt, even on a brand new Mac.
-    const select = await Subprocess.call({
-      command: "/usr/bin/xcode-select",
-      arguments: ["--print-path"],
-    });
-    const path = (await select.stdout.readString()).trim();
-    const { exitCode } = await select.wait();
-    if (exitCode !== 0 || !path || !(await IOUtils.exists(path + python))) {
-      return "To install Apple’s Command Line Tools, run this command in Terminal.\nxcode-select --install";
-    }
-  } else if (!(await IOUtils.exists(python))) {
-    return "To run conversations on this computer, install Python 3.9 or later at /usr/bin/python3.";
-  }
-  return null;
-}
-
 
 let processHandle;
 let monitor;
@@ -561,15 +540,13 @@ function receive(frame) {
 
 export async function installLocalHost(window) {
   if (!canInstallLocalHost || await refreshLocalHost()) return false;
-  const problem = await localSetup();
-  if (problem) throw new Error(problem);
   const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
   picker.init(window.browsingContext, "Choose the Nostreka AI release archive", Ci.nsIFilePicker.modeOpen);
   picker.appendFilter("Nostreka AI", "*.tar.gz");
   if (await new Promise(resolve => picker.open(resolve)) !== Ci.nsIFilePicker.returnOK) return false;
   const installer = await Subprocess.call({
-    command: "/usr/bin/python3",
-    arguments: ["-I", PathUtils.join(runtime, "install.py"), picker.file.path],
+    command: PathUtils.join(runtime, "nostreka-install"),
+    arguments: [picker.file.path],
   });
   const { exitCode } = await installer.wait();
   if (exitCode === 2) throw new Error("Choose the Nostreka AI archive that came with this browser release.");
@@ -714,11 +691,11 @@ export async function connect(owner) {
   startingLocal = true;
   const process = processHandle;
   try {
-    host.setup = await localSetup();
-    if (host.setup || stopped) return;
+    host.setup = null;
+    if (stopped) return;
     if (useDefaultProject) await IOUtils.makeDirectory(project, { permissions: 0o700 });
     monitor = await Subprocess.call({
-      command: "/usr/bin/python3", arguments: ["-I", helper, ...(selectedHome ? ["--host-only"] : []), home, binary, project],
+      command: helper, arguments: ["session", ...(selectedHome ? ["--host-only"] : []), home, binary, project],
     });
     const length = await monitor.stdout.readUint32();
     if (!length || length > 65536) throw new Error("Unexpected host");

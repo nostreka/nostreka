@@ -655,6 +655,12 @@ function load(browser, view) {
   const url = page(view);
   if (browser.currentURI?.specIgnoringRef === url || view.loading === url) return;
   view.loading = url;
+  if (!view.attachmentId && !view.mode && view.threadId && !view.originRef) {
+    const owner = ownerOf(view);
+    if (owner && !owner.denied && owner.environmentId) {
+      broker("warm", { environmentId: owner.environmentId, threadId: view.threadId, focusId: view.focusId }).catch(() => {});
+    }
+  }
   browser.loadURI(Services.io.newURI(url), {
     triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
   });
@@ -2247,6 +2253,9 @@ export function initWindow(win) {
     win.addEventListener("TabClose", (event) => {
       release(viewFor(event.target));
       mirrored.delete(event.target.id);
+    });
+    win.addEventListener("TabBrowserDiscarded", (event) => {
+      release(viewFor(event.target));
     });
     for (const tab of tabs(win)) {
       restore(tab);

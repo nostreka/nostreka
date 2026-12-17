@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use super::api::{ApiError, ConnectClient};
 use super::binding::{check_operator, read_binding, require_binding};
-use super::control::{Control, ControlEvent};
+use super::control::{CanOpen, Control, ControlEvent};
 use super::routes::Routes;
 use super::{Route, Stop, now_ms, valid_id};
 
@@ -170,6 +170,8 @@ struct State {
     checked: i64,
     mono: Option<Instant>,
     watchers: HashMap<String, Arc<Stop>>,
+    /// Cancels the refresh of the current generation, as `attemptController`.
+    attempt: Arc<Stop>,
 }
 
 struct Inner {
@@ -198,7 +200,7 @@ impl Directory {
             local: Mutex::new(local),
             routes,
             options,
-            state: Mutex::new(State { dirty: true, backoff: 500, ..Default::default() }),
+            state: Mutex::new(State { dirty: true, backoff: 500, attempt: Stop::new(), ..Default::default() }),
             refresh: tokio::sync::Mutex::new(()),
             stopped: AtomicBool::new(false),
         })))
@@ -223,6 +225,15 @@ impl Directory {
             && state.mono.is_some_and(|m| m.elapsed() < Duration::from_secs(15))
     }
 
+    /// `canOpen()`: a new channel needs a fresh snapshot that matches control.
+    pub fn can_open(&self) -> bool {
+        let state = self.0.state.lock().unwrap();
+        Self::authorized_locked(&self.0, &state)
+            && state.control.as_ref().map(Control::version) == state.version
+            && !state.dirty
+            && state.retry_at == 0
+    }
+
     fn check_binding(&self) -> Result<(), ApiError> {
         match read_binding(&self.0.file) {
             Ok(Some(current)) if current == self.0.saved => Ok(()),
@@ -243,6 +254,8 @@ impl Directory {
         let old = {
             let mut state = self.0.state.lock().unwrap();
             state.generation += 1;
+            state.attempt.stop();
+            state.attempt = Stop::new();
             state.requested.clear();
             self.invalidate(&mut state);
             state.control.take()
@@ -382,13 +395,7 @@ impl Directory {
             }
         }
         let _ = self.tick().await;
-        let ready = {
-            let state = self.0.state.lock().unwrap();
-            state.control.as_ref().is_some_and(|c| c.same(&source))
-                && Some(source.version()) == state.version
-                && !state.dirty
-                && Self::authorized_locked(&self.0, &state)
-        };
+        let ready = self.0.state.lock().unwrap().control.as_ref().is_some_and(|c| c.same(&source)) && self.can_open();
         let retired = self.0.local.lock().unwrap().retired(&id).unwrap_or(true);
         if ready && !retired {
             self.0.routes.incoming(&id, offer, &source).await;
@@ -409,7 +416,11 @@ impl Directory {
                 ControlEvent::Changed if current && !self.stopped() => {
                     // A notification says the directory changed, not which grants ended.
                     // Keep serving verified routes inside their existing 15-second lease.
-                    self.0.state.lock().unwrap().dirty = true;
+                    {
+                        let mut state = self.0.state.lock().unwrap();
+                        state.dirty = true;
+                        state.retry_at = 0;
+                    }
                     let directory = self.clone();
                     tokio::spawn(async move {
                         let _ = directory.tick().await;
@@ -465,15 +476,20 @@ impl Directory {
             if now_ms() < state.retry_at {
                 return Ok(());
             }
-            if now_ms() - state.checked >= 10_000 || state.mono.is_none_or(|m| m.elapsed() >= Duration::from_secs(10)) {
+            if now_ms() - state.checked >= 6_000 || state.mono.is_none_or(|m| m.elapsed() >= Duration::from_secs(6)) {
                 state.dirty = true;
             }
             if !state.dirty {
                 return Ok(());
             }
-            state.generation
+            (state.generation, state.attempt.clone())
         };
-        let result = self.refresh(attempt).await;
+        let (attempt, cancel) = attempt;
+        // A reset or close cancels the attempt, including a request in flight.
+        let result = tokio::select! {
+            result = self.refresh(attempt) => result,
+            _ = cancel.wait() => Ok(()),
+        };
         if let Err(error) = &result {
             let mut state = self.0.state.lock().unwrap();
             if self.stopped() || attempt != state.generation {
@@ -504,13 +520,38 @@ impl Directory {
             }
             let start = now_ms();
             let started = Instant::now();
-            let status = match self.0.client.status().await {
-                Ok(status) => status,
-                Err(error) => {
-                    if error.status == Some(401) && current() {
+            // Leave room for another poll before the previous snapshot expires.
+            let verified = self.0.state.lock().unwrap().version.is_some();
+            let poll = async {
+                if verified {
+                    tokio::time::timeout(Duration::from_secs(6), self.0.client.status()).await.ok()
+                } else {
+                    Some(self.0.client.status().await)
+                }
+            };
+            let status = match poll.await {
+                Some(Ok(status)) => status,
+                failure => {
+                    if !current() {
+                        return Ok(());
+                    }
+                    let error = failure.and_then(Result::err);
+                    if error.as_ref().is_some_and(|e| e.status == Some(401)) {
                         let _ = self.0.local.lock().unwrap().block(&self.0.client.id);
                     }
-                    return Err(error);
+                    // A timeout, a lost connection or an overloaded server keeps the
+                    // verified snapshot for its remaining lease and polls again soon.
+                    let transient = error.as_ref().is_none_or(|e| {
+                        matches!(e.status, Some(408 | 429 | 500 | 502 | 503 | 504)) || e.is_unreachable()
+                    });
+                    if transient && self.authorized() {
+                        self.check_binding()?;
+                        let mut state = self.0.state.lock().unwrap();
+                        state.dirty = true;
+                        state.retry_at = now_ms() + 500;
+                        return Ok(());
+                    }
+                    return Err(error.unwrap_or_else(|| internal("Connect request failed.")));
                 }
             };
             if !current() {
@@ -587,7 +628,11 @@ impl Directory {
                         return Err(internal("Connect installation changed."));
                     }
                     let (events_tx, events) = mpsc::unbounded_channel();
-                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, events_tx)
+                    let can_open: CanOpen = {
+                        let directory = Arc::downgrade(&self.0);
+                        Arc::new(move || directory.upgrade().is_some_and(|d| Directory(d).can_open()))
+                    };
+                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, events_tx, Some(can_open))
                         .await
                         .map_err(|e| internal(e.0))?;
                     if !current() {
@@ -614,7 +659,8 @@ impl Directory {
             let version = status.get("version").cloned().unwrap_or(Value::Null);
             {
                 let state = self.0.state.lock().unwrap();
-                if version.is_null()
+                if (state.version.is_some() && !Self::authorized_locked(&self.0, &state))
+                    || version.is_null()
                     || (Some(&version) == state.version.as_ref() && Some(control.version()) != state.version)
                     || !(0..15_000).contains(&age)
                     || started.elapsed() >= Duration::from_secs(15)
@@ -625,6 +671,7 @@ impl Directory {
             // HTTP can overtake the matching control event. Do not renew the
             // lease or authorize a new channel until both snapshots agree.
             if control.version() != version {
+                self.0.state.lock().unwrap().dirty = true;
                 return Ok(());
             }
             {
@@ -636,6 +683,8 @@ impl Directory {
                     return Err(internal("Stale directory."));
                 }
                 state.allowed = wanted.clone();
+                // Before the update: outbound channels check canOpen() as they open.
+                state.retry_at = 0;
             }
             let authorized: Arc<dyn Fn() -> bool + Send + Sync> = {
                 let directory = Arc::downgrade(&self.0);
@@ -651,9 +700,7 @@ impl Directory {
             };
             self.0.routes.update(wanted, Some(control), Some(authorized), Some(revoked));
             self.watch_allowed();
-            let mut state = self.0.state.lock().unwrap();
-            state.retry_at = 0;
-            state.backoff = 500;
+            self.0.state.lock().unwrap().backoff = 500;
         }
     }
 }

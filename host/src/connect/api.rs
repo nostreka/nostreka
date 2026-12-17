@@ -55,6 +55,11 @@ impl ApiError {
     fn unreachable() -> Self {
         Self { status: None, message: "Connect request failed.".into() }
     }
+
+    /// Whether this is such a network failure rather than a rejected response.
+    pub fn is_unreachable(&self) -> bool {
+        self.status.is_none() && self.message == "Connect request failed."
+    }
 }
 
 /// `requireValid(value, status)`.

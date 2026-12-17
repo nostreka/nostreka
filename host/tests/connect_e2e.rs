@@ -73,7 +73,7 @@ async fn run_e2e(direct: bool) {
         .await
         .unwrap();
     let (control_tx, mut control_events) = mpsc::unbounded_channel();
-    let control = Control::attach(origin, &info, &["host".into()], control_tx).await.unwrap();
+    let control = Control::attach(origin, &info, &["host".into()], control_tx, None).await.unwrap();
     assert!(control.active());
 
     let (offer, channel_id) = loop {

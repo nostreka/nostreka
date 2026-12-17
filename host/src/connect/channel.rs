@@ -175,16 +175,34 @@ struct WindowItem {
     packet: Arc<Vec<u8>>,
     at: Instant,
     last: Instant,
+    retries: u32,
     done: Arc<Done>,
 }
 
-#[derive(Default)]
 struct Lane {
     sent: u32,
     incoming: u32,
     window: BTreeMap<u32, WindowItem>,
     buffered: BTreeMap<u32, (u8, Vec<u8>)>,
     unacked: u32,
+    /// When an ACK last moved this lane's window.
+    progress: Option<Instant>,
+    /// The retransmission delay, adapted from unambiguous round trips.
+    delay: Duration,
+}
+
+impl Default for Lane {
+    fn default() -> Self {
+        Self {
+            sent: 0,
+            incoming: 0,
+            window: BTreeMap::new(),
+            buffered: BTreeMap::new(),
+            unacked: 0,
+            progress: None,
+            delay: Duration::from_millis(1000),
+        }
+    }
 }
 
 struct WriteJob {
@@ -600,8 +618,10 @@ impl Channel {
         let now = Instant::now();
         let mut resend = Vec::new();
         for lane in &mut state.lanes {
+            lane.delay = Duration::from_millis(1000);
             for item in lane.window.values_mut() {
                 item.last = now;
+                item.retries = 0;
                 resend.push(item.packet.clone());
             }
         }
@@ -760,7 +780,7 @@ impl Channel {
         let packet = Arc::new(self.pack(&mut state, lane as u8, kind, n, bytes)?);
         let at = Instant::now();
         let done = Done::new();
-        state.lanes[lane].window.insert(n, WindowItem { packet: packet.clone(), at, last: at, done: done.clone() });
+        state.lanes[lane].window.insert(n, WindowItem { packet: packet.clone(), at, last: at, retries: 0, done: done.clone() });
         self.send_frame(&state, &packet);
         Ok(done)
     }
@@ -779,6 +799,15 @@ impl Channel {
         if n > lane.sent {
             return Err(Disconnected);
         }
+        let Some(latest) = lane.window.get(&n) else { return Ok(()) };
+        let now = Instant::now();
+        // Sample one unambiguous round trip per cumulative ACK. Adapt quickly
+        // to queueing and decay gradually as the path clears.
+        if latest.retries == 0 && latest.at == latest.last {
+            let sample = now.duration_since(latest.at).mul_f64(1.5);
+            lane.delay = sample.max(lane.delay.mul_f64(0.875)).clamp(Duration::from_millis(1000), Duration::from_millis(4000));
+        }
+        lane.progress = Some(now);
         let acknowledged: Vec<u32> = lane.window.range(..=n).map(|(k, _)| *k).collect();
         for k in acknowledged {
             if let Some(item) = lane.window.remove(&k) {
@@ -862,9 +891,12 @@ impl Channel {
                 state.lanes[lane].unacked += 1;
                 if kind == 2 || state.lanes[lane].unacked >= 4 {
                     self.ack(&mut state, lane);
+                } else {
+                    // The next write may block on a different file's reader.
+                    drop(state);
+                    self.schedule_ack();
                 }
             }
-            self.schedule_ack();
         }
     }
 
@@ -1093,17 +1125,25 @@ impl Channel {
         let mut drop_direct = false;
         let mut resend = Vec::new();
         let path = state.path;
-        for lane in &mut state.lanes {
+        for (index, lane) in state.lanes.iter_mut().enumerate() {
+            let (progress, delay) = (lane.progress, lane.delay);
             let Some(item) = lane.window.values_mut().next() else { continue };
-            if now.duration_since(item.at) > Duration::from_secs(15) {
+            let since = |at: Instant| now.duration_since(progress.map_or(at, |p| p.max(at)));
+            if since(item.at) >= Duration::from_secs(15) {
                 return Some((4008, Some("stalled"), None));
             }
-            if path == Some(PathKind::Direct) && now.duration_since(item.last) > Duration::from_secs(2) {
+            let idle = since(item.last);
+            // Binary ACKs also wait for the file reader. Give its timeout a chance
+            // to release the window before abandoning a reliable WebRTC path.
+            let patience = if index == 1 { Duration::from_secs(10) } else { delay * 2 };
+            let backoff = (delay * 2u32.saturating_pow(item.retries)).min(Duration::from_millis(4000));
+            if path == Some(PathKind::Direct) && idle > patience {
                 drop_direct = true;
-            } else if path == Some(PathKind::Relay) && now.duration_since(item.last) >= Duration::from_secs(1) {
+            } else if path == Some(PathKind::Relay) && idle >= backoff {
                 // The relay can shed a frame under pressure, or its ACK can be lost.
                 // Retry only the oldest gap and reuse the exact authenticated bytes.
                 item.last = now;
+                item.retries += 1;
                 resend.push(item.packet.clone());
             }
         }

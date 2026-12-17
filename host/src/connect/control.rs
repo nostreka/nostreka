@@ -121,8 +121,8 @@ struct State {
     failures: u32,
     leasing: bool,
     previous: Option<Instant>,
-    challenge: Option<String>,
-    sent: Option<Stamp>,
+    /// Outstanding lease challenges: when each was sent and the links it covered.
+    challenges: HashMap<String, (Stamp, HashMap<u32, String>)>,
     queues: [VecDeque<(Arc<LinkEntry>, Arc<Vec<u8>>)>; 2],
     queued: usize,
     quick: u32,
@@ -136,6 +136,7 @@ struct Inner {
     buffered: Arc<AtomicUsize>,
     relay_wake: Notify,
     events: mpsc::UnboundedSender<ControlEvent>,
+    can_open: Option<CanOpen>,
     closed: AtomicBool,
     started: AtomicBool,
     socket_open: AtomicBool,
@@ -206,13 +207,17 @@ pub struct OpenOptions {
     pub expires: Arc<dyn Fn() -> Option<i64> + Send + Sync>,
 }
 
+/// The directory's `canOpen()`: whether its snapshot may authorize a new channel.
+pub type CanOpen = Arc<dyn Fn() -> bool + Send + Sync>;
+
 impl Control {
-    /// `attachControl(origin, info, { services })`: resolves once Connect sends `ready`.
+    /// `attachControl(origin, info, { services, canOpen })`: resolves once Connect sends `ready`.
     pub async fn attach(
         origin: &str,
         info: &Value,
         services: &[String],
         events: mpsc::UnboundedSender<ControlEvent>,
+        can_open: Option<CanOpen>,
     ) -> Result<Self, ControlError> {
         let base = origin.replacen("http", "ws", 1);
         let ticket = info.get("ticket").and_then(Value::as_str).unwrap_or("");
@@ -237,6 +242,7 @@ impl Control {
             buffered: Arc::new(AtomicUsize::new(0)),
             relay_wake: Notify::new(),
             events,
+            can_open,
             closed: AtomicBool::new(false),
             started: AtomicBool::new(false),
             socket_open: AtomicBool::new(true),
@@ -344,6 +350,7 @@ impl Control {
         let host_side = route.side == "host";
         if self.0.closed.load(Ordering::SeqCst)
             || !self.0.started.load(Ordering::SeqCst)
+            || self.0.can_open.as_ref().is_some_and(|can_open| !can_open())
             || route.origin != self.0.origin
             || host_side != offer.is_some()
         {
@@ -466,6 +473,7 @@ impl Control {
         // Only a scoped revocation or the next authenticated directory may remove it.
         let links: Vec<_> = state.channels.values().chain(state.pending.values()).cloned().collect();
         state.offers.clear();
+        state.challenges.clear();
         state.queues.iter_mut().for_each(VecDeque::clear);
         state.queued = 0;
         drop(state);
@@ -725,28 +733,32 @@ impl Control {
             state.channels.values().filter(|l| l.operator).cloned().collect()
         };
         // Channels lock their own state before control's, so ask them without control's lock.
-        let mut active = Vec::new();
+        let mut active = HashMap::new();
         let mut dead = Vec::new();
         for link in links {
             if !Self::lease_alive(&link) {
                 dead.push(link);
             } else if link.accepted.load(Ordering::SeqCst) {
-                active.push(link.id.load(Ordering::SeqCst));
+                active.insert(link.id.load(Ordering::SeqCst), link.nonce.clone());
             }
         }
         let mut state = self.0.state.lock().unwrap();
+        state.challenges.retain(|_, (sent, _)| sent.fresh());
         let mut message = None;
         if active.is_empty() {
             if !state.channels.values().any(|l| l.operator) {
                 state.leasing = false;
+                state.challenges.clear();
             }
         } else if state.previous.is_none_or(|p| p.elapsed() >= Duration::from_millis(4900)) {
+            // Each challenge renews only the exact links it named, even when an
+            // answer arrives after the next challenge was sent.
             let challenge = nonce();
             let sent = Stamp::now();
             state.previous = Some(sent.mono);
-            state.sent = Some(sent);
-            state.challenge = Some(challenge.clone());
-            message = Some(json!({ "type": "lease", "channels": active, "challenge": challenge }));
+            let channels: Vec<u32> = active.keys().copied().collect();
+            state.challenges.insert(challenge.clone(), (sent, active));
+            message = Some(json!({ "type": "lease", "channels": channels, "challenge": challenge }));
         }
         drop(state);
         for link in dead {
@@ -851,17 +863,21 @@ impl Control {
             "lease" => {
                 let (sent, links) = {
                     let mut state = self.0.state.lock().unwrap();
-                    let Some(sent) = state.sent else { return };
-                    if state.challenge.as_deref() != v.get("challenge").and_then(Value::as_str) || !sent.fresh() {
+                    let challenge = v.get("challenge").and_then(Value::as_str).unwrap_or("");
+                    let Some((sent, active)) = state.challenges.remove(challenge) else { return };
+                    if !sent.fresh() {
                         return;
                     }
-                    state.challenge = None;
                     let links: Vec<_> = v
                         .get("channels")
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
-                        .filter_map(|key| valid_channel(key).and_then(|k| state.channels.get(&k)).cloned())
+                        .filter_map(|key| {
+                            let key = valid_channel(key)?;
+                            let link = state.channels.get(&key)?;
+                            (active.get(&key) == Some(&link.nonce)).then(|| link.clone())
+                        })
                         .collect();
                     (sent, links)
                 };

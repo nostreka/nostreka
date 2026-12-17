@@ -65,7 +65,12 @@ changing the host archive.
 
 ## 3. Releasing the browser (local builds + GitHub publication)
 
-For the in-browser AI installer, use the signed archives from the [AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7). Verify both archives and `nostreka-ai.json` with `ai-release.mjs verify` as in the AI release workflow. Place the matching archive and its `.sha256` in each builder’s `build/archives/`. When selecting a new AI release, update [both pins](updates/nostreka-ai.sha256) from the verified archives. `package.sh --release` checks the pin and compares the host inputs with the browser checkout, excluding only the separately maintained `HOST.md`. The browser ships just the checksum.
+For the in-browser AI installer, use the signed archives from the [AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7). Verify both archives and `nostreka-ai.json` with `ai-release.mjs verify` as in the AI release workflow. For build 107, put all three files in `build/archives/` and use the Ed25519 public key from an earlier trusted installation. Place the matching archive and its `.sha256` in each builder’s `build/archives/`. When selecting a new AI release, update [both pins](updates/nostreka-ai.sha256) from the verified archives. `package.sh --release` checks the pin and compares the host inputs with the browser checkout, excluding only the separately maintained `HOST.md`. The browser ships just the checksum.
+
+```bash
+NOSTREKA_AI_UPDATE_KEY=/path/to/trusted-update.pub.pem NOSTREKA_AI_BUILD=107 \
+  node ai-release.mjs verify ai-v0.1.0-alpha.7 build/archives
+```
 
 Build and package both platforms locally from the same green `main` commit
 following [`updates/README.md`](updates/README.md) and

@@ -163,7 +163,7 @@ if [[ $cmd == release ]]; then
 
   gh release create "$tag" --repo "$repo" --target "$sha" --prerelease \
     --title "Nostreka $tag" \
-    --notes "Official Nostreka browser prerelease $tag ($ver) from verified commit $sha." \
+    --notes "Official Nostreka browser prerelease $tag ($ver) from verified commit $sha. If you run Nostreka AI on this computer, read the [local host upgrade instructions](https://github.com/$repo/blob/$sha/HOST.md#keep-an-existing-installation) before enabling it." \
     "$dir/$l_inst" "$dir/$l_inst.sha256" "$dir/$m_inst" "$dir/$m_inst.sha256" \
     "$dir/$src_tar" "$dir/$src_tar.sha256" \
     "$l_upd/$l_mar" "$l_upd/$l_mar.sha256" "$m_upd/$m_mar" "$m_upd/$m_mar.sha256" \

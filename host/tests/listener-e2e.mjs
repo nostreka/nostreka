@@ -202,7 +202,9 @@ try {
     assert.equal(again.status, 200);
     assert.equal(channel.path, "direct");
   }
-  const { stdout: tree } = await run("ps", ["-o", "args=", "--ppid", String(listener.pid)]);
+  // Portable across Linux and macOS: list every process with its parent.
+  const tree = (await run("ps", ["-A", "-o", "ppid=,args="])).stdout.split("\n")
+    .filter(line => line.trim().split(/\s+/)[0] === String(listener.pid)).join("\n");
   assert.match(tree, /connect\/worker\.mjs/);
   assert.doesNotMatch(tree, /listener\.mjs/);
 

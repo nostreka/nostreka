@@ -634,6 +634,42 @@ export class Connect {
     await manager.#request("grant", route);
   }
 
+  async personConsent({ home, peer, name, revoke = false }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && validId(peer) && home !== peer &&
+      fleet.hosts.some(h => h.id === home && h.services.includes("tet")), 403);
+    const { manager } = fleet;
+    const { devices, people } = await manager.status();
+    requireValid(Array.isArray(people), 426);
+    const previous = people.find(p => p.home === home && p.peer === peer);
+    if (revoke) {
+      requireValid(fleet === this.#fleet && validId(previous?.id), 409);
+      return manager.#request("revoke", { service: "person", id: previous.id });
+    }
+    const local = devices.find(d => d.id === home && d.approvedBy === manager.id && d.operator &&
+      !d.pending && !d.blocked && d.services.includes("tet"));
+    requireValid(local && !previous && name?.trim() && name.length <= 60, 409);
+    const id = random(), token = random();
+    const box = await manager.wrap(local, `person/${id}/${home}/${peer}`, { name, token });
+    const auth = await fingerprint(token);
+    requireValid(fleet === this.#fleet, 403);
+    await manager.#request("person", { id, home, peer, auth, box });
+  }
+
+  async people(status, managerId) {
+    const grants = [];
+    for (const grant of status.people ?? []) {
+      const { id, home, peer, other, publicKey, sender, issuer } = grant;
+      requireValid([id, home, peer, other, managerId].every(validId) && home === this.id && home !== peer &&
+        issuer === managerId && await fingerprint(sender) === managerId && await fingerprint(publicKey) === peer, 403);
+      const { name, token } = await this.unwrap(grant, `person/${id}/${home}/${peer}`);
+      requireValid(validId(token) && typeof name === "string" && name.trim() && name.length <= 60, 403);
+      const pair = home < peer ? `person/${id}/${other}` : `person/${other}/${id}`;
+      grants.push({ id, pair, name, token, peer: { id: peer, publicKey } });
+    }
+    return grants;
+  }
+
   async shareGuidance({ host, recipient, guidance }) {
     const fleet = this.#fleet;
     requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tet")) &&

@@ -53,7 +53,7 @@ export function createHome(path, config, changed = () => {}) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
-  const work = workHosts(config.connectFile, home, changed, config.connectTet);
+  const work = workHosts(config.connectFile, home, changed, config.connectTet, (...args) => assistant?.people.sync(...args));
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
   // The local host checks this view on demand. A move changes access in the same transaction.
   db.exec(`

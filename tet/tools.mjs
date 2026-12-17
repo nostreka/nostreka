@@ -17,6 +17,12 @@ const reminder = z.strictObject({
 });
 const actions = {
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
+  ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
+    { person: key, question: text }, true),
+  person_request: tool("Check your own outgoing question and its reply by message ID in this conversation.",
+    { messageId: key }),
+  answer_person: tool("Send the owner’s authorized reply to a pending question in Personal. This does not perform the requested action.",
+    { person: key, messageId: key, answer: text }, true),
   ask_memory: tool("Find prior decisions, corrections and original citations. Ask a focused question in ordinary words.",
     { question: text, onlyThisConversation: z.boolean().optional() }),
   inspect_integration: tool("Check an integration's current read tools without retrieving account contents.", { integration: key }),

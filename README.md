@@ -12,18 +12,18 @@
 
 [Nostreka](https://nostreka.com/) puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
 
-## Nostreka 0.1a8
+## Nostreka 0.1a9
 
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
-- [Browser · v0.1.0-alpha.8](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.8) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.7](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7) includes [Seszat 1.2.10](https://github.com/nostreka/seszat/releases/tag/v1.2.10), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- [Browser · v0.1.0-alpha.9](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.9) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
+- [Nostreka AI · ai-v0.1.0-alpha.10](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.10) includes [Seszat 1.2.13](https://github.com/nostreka/seszat/releases/tag/v1.2.13), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
 
-**Browser 0.1a8** installs AI 0.1a7 (build 107). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
+**Browser 0.1a9** installs AI 0.1a9 (build 152). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
 
 For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
 
-Download the [0.1a8 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/nostreka-428caf3e5686077f49edc4eb60f32ef1f535793b-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+Download the [0.1a9 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.9/nostreka-cf1b97677ed7a5cb1dc5c67708db81812a8eb97a-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
 
 For browser versions 0.1a2 through 0.1a5, see [earlier browser sources](BUILDING.md#earlier-browser-sources).
 

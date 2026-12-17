@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
@@ -66,4 +68,20 @@ test("native child views cannot send messages or keep a stream after the tab dis
   app.changed(host, [row]);
   await assert.rejects(reading);
   assert.ok(closed);
+});
+
+// Closing a split or detached viewer must remove its own tab even without a parent conversation.
+test("closeThreadTab removes only the local child", async () => {
+  const source = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const handle = runInNewContext("(" + source.match(/^async function handle\([\s\S]*?^}/m)[0] + ")", {
+    ownerOf: () => null, panels: new WeakMap(), threadTabDescriptor: view => view.threadTab,
+  });
+  const removed = [];
+  const win = { gBrowser: { removeTab: tab => removed.push(tab) } };
+  for (const splitView of [true, false]) {
+    const tab = { splitView };
+    await handle({ win, tab, view: { threadTab: { kind: "preview" }, separateThreadTab: !splitView } }, "closeThreadTab");
+    assert.equal(removed.pop(), tab);
+  }
+  assert.equal(removed.length, 0);
 });

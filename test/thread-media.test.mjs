@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindInput } from "../client/view/thread-media-input.js";
 import { mediaSession } from "../client/thread-media.mjs";
 
 function channel() {
@@ -113,5 +114,24 @@ test("device chunks, input admission, touch encoding and cancellation", async t 
     await assert.rejects(pending, { name: "AbortError" });
     session.close();
     assert.equal(ws.closed, true);
+  }
+});
+
+// Rebinding input mid-press must release the remote button before the old listeners disappear.
+test("input cleanup releases a held mouse or device touch exactly once", t => {
+  globalThis.window = new EventTarget();
+  t.after(() => delete globalThis.window);
+  for (const device of [null, "android"]) {
+    const canvas = Object.assign(new EventTarget(), { focus() {}, setPointerCapture() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
+    const sent = [];
+    const unbind = bindInput(canvas, device, { current: { width: 100, height: 100 } }, event => sent.push(event));
+    const down = Object.assign(new Event("pointerdown"), { isPrimary: true, pointerId: 1, button: 0, clientX: 25, clientY: 50 });
+    canvas.dispatchEvent(down);
+    unbind();
+    canvas.dispatchEvent(down);
+    assert.deepEqual(sent.map(e => e.action), ["down", "up"]);
+    assert.equal(sent[1].type, device ? "touch" : "mouse");
+    assert.equal(sent[1].buttons, 0);
   }
 });

@@ -166,7 +166,7 @@ function NativeThreadTab({ state }) {
   const visible = useVisible();
   const current = useRef();
   current.current = state;
-  const close = () => openNative(null);
+  const close = () => request("closeThreadTab").catch(report);
   const links = { ...tabLinks(state, openNative, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
     (path, line) => request("threadTabComment", { path, line }).catch(report) : null;

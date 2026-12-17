@@ -841,6 +841,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   if (method === "ready") return ready(entry);
   if (view.attachmentId) throw new Error("Inactive file view");
   if (view.threadTab) {
+    if (method === "closeThreadTab") {
+      win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+      return;
+    }
     if (!threadTabDescriptor(view)) throw new Error("This item is unavailable");
     // Keep this an allowlist. New composer actions must stay on the root.
     switch (method) {

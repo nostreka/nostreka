@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
-import { jobSummary, validId, validRequestId, workDocument, workResult } from "../tet/jobs.mjs";
+import { jobRows, jobSummary, settledJob, validId, validRequestId, verifyAccess, workDocument, workResult } from "../tet/jobs.mjs";
 
 const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
 
@@ -45,6 +45,9 @@ export function serveWork(channel, path, grant, host) {
     messageId TEXT, PRIMARY KEY(grantId,commandId))`);
   const { environmentId, name, client } = host;
   const contexts = new Map();
+  // The receipt is immutable. Keep only the verified run ID for this grant and SDK generation.
+  const verified = new Map();
+  let generation;
   let registered;
   async function privateContext(event) {
     const { threadId, userMessageId } = event;
@@ -124,17 +127,21 @@ export function serveWork(channel, path, grant, host) {
       }
       const records = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? ORDER BY rowid DESC").all(grant, space);
       if (!records.length) return [];
-      const threads = await client.threads.list({ includeOlderSettled: true });
-      const byId = new Map(threads.map(t => [t.id, t]));
-      const jobs = [];
-      for (const record of records) {
-        if (signal.aborted) fail(503, "Connection closed.");
-        const thread = byId.get(record.threadId);
-        if (!thread) continue;
-        const result = await workResult(host, { threadId: record.threadId, messageId: record.messageId, statusOnly: true }, signal);
-        const { runId, running, status } = jobSummary(result);
-        jobs.push({ ref: liveRef(environmentId, thread.id), title: thread.title, runId: runId ?? undefined, running, status });
+      const current = await verifyAccess(host, undefined, signal);
+      if (current == null) fail(503, "Reconnect to the work host.");
+      if (current !== generation) {
+        generation = current;
+        verified.clear();
       }
+      const threads = await client.threads.list({ includeOlderSettled: true });
+      const jobs = await jobRows(records, threads, async (record, thread) => {
+        const result = settledJob(verified.get(thread.id), thread) ??
+          await workResult(host, { threadId: thread.id, messageId: record.messageId, statusOnly: true }, signal);
+        if (current === generation && result.runId && result.status !== "unknown") verified.set(thread.id, result.runId);
+        const { runId, running, status } = jobSummary(result);
+        return { ref: liveRef(environmentId, thread.id), title: thread.title, runId: runId ?? undefined, running, status };
+      }, signal);
+      if (await verifyAccess(host, current, signal) == null) fail(503, "Work access changed.");
       return jobs;
     }
     if (action === "stop" || action === "steer") {
@@ -177,11 +184,15 @@ export function workClient(channel) {
   const waiting = new Map();
   channel.onmessage = reply => waiting.get(reply.id)?.(reply);
   channel.onclose = () => { for (const finish of waiting.values()) finish(); };
-  return (action, fields) => new Promise((resolve, reject) => {
+  return (action, fields, signal) => new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const id = ++next;
     const timer = setTimeout(finish, 35_000);
+    const abort = () => finish();
+    signal?.addEventListener("abort", abort, { once: true });
     function finish(reply) {
       if (!waiting.delete(id)) return;
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
       if (!reply || reply.status) reject(Object.assign(new Error("Could not confirm work on this host."),
         { status: reply?.status ?? 503 }));

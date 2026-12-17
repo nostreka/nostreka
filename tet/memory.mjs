@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isDeepStrictEqual } from 'node:util';
 import { granted } from '../shared/seszat.mjs';
+import { readHosts } from '../shared/transport.mjs';
 import { listThreads, listed, loadThreads } from './lineage.mjs';
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ł', 'l');
@@ -186,7 +187,7 @@ export function createMemory({ lib, hosts, home }) {
     }
     // The public host ignores threadIds on search. Find only in allowed threads
     // and resolve entry IDs through the same message reads as indexed hits.
-    async function findInThreads(host, visible, gap) {
+    async function findInThreads(host, visible, gap, signal) {
       const { environmentId, client } = host;
       const [query] = queries;
       gaps.add(`${host.name} searches message text and titles only. Attachment details and author names are unavailable.`);
@@ -218,8 +219,10 @@ export function createMemory({ lib, hosts, home }) {
       }));
     }
     const titles = [];
-    const selected = thread ? [hosts.get(thread.environmentId)].filter(Boolean) : [...hosts.values()];
-    async function discover(host) {
+    const selected = thread ? [hosts.get(thread.environmentId)].filter(Boolean) :
+      [...hosts.values()].filter(host => !allowed || allowed.has(host.environmentId));
+    const multiple = manual && selected.length > 1;
+    async function discover(host, signal) {
       const { environmentId, client, auth, config } = host;
       const permitted = allowed && new Set(allowed.get(environmentId)?.map(ref => ref.threadId));
       if (permitted && !permitted.size) return;
@@ -231,6 +234,7 @@ export function createMemory({ lib, hosts, home }) {
       if (!scoped && !manual) return gaps.add(`${host.name} supports manual history search only.`);
       try {
         const shells = await listThreads(host);
+        signal?.throwIfAborted();
         await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
         signal?.throwIfAborted();
         const visible = shells.filter(row => !row.deletedAt && (!thread || row.id === thread.threadId) &&
@@ -245,7 +249,7 @@ export function createMemory({ lib, hosts, home }) {
             if (fold(row.title).includes(terms[0])) titles.push(titleHit(host, row));
           }
         }
-        if (!scoped) return findInThreads(host, visible, gap);
+        if (!scoped) return findInThreads(host, visible, gap, signal);
         if (config.environment.capabilities.scopedThreadSearch !== true) return gaps.add(gap);
         const threadIds = new Set(visible.map(row => row.id));
         const ids = [...threadIds];
@@ -258,6 +262,7 @@ export function createMemory({ lib, hosts, home }) {
             const { matches } = await client.threads.search({ query, threadIds: ids, limit: 50 });
             return matches;
           } catch {
+            signal?.throwIfAborted();
             gaps.add(gap);
             return [];
           }
@@ -280,20 +285,33 @@ export function createMemory({ lib, hosts, home }) {
         await loadThreads(hosts, [thread]).catch(() => {});
       }
       if (thread && (!selected.length || !lib.canRead(spaceId, thread))) gaps.add('The conversation is unavailable.');
-      else await Promise.all(selected.map(discover));
+      else if (multiple) {
+        const ready = selected.filter(host => host.ready && granted(host));
+        if (ready.length !== selected.length) gaps.add('A source is unavailable.');
+        const batch = await readHosts(ready, discover, signal, 5000);
+        if (batch.partial) gaps.add('Some computers did not finish searching.');
+      } else await Promise.all(selected.map(host => discover(host, signal)));
     }
     signal?.throwIfAborted();
     if (candidates.size > limit) gaps.add(`Only the top ${limit} matching Seszat messages were checked.`);
     const ranked = [...candidates.values()].filter(row => canRead(row.ref))
       .sort((a, b) => b.rank - a.rank || a.index - b.index || b.date - a.date).slice(0, limit);
-    const live = await Promise.all(ranked.map(async ({ ref }) => {
+    async function passageFor({ ref }, signal) {
       try {
         return await context(sessions.get(ref.environmentId).host, ref, canRead, around);
       } catch {
         signal?.throwIfAborted();
         gaps.add('Some message context is unavailable.');
       }
-    }));
+    }
+    let live;
+    if (multiple) {
+      const groups = Map.groupBy(ranked, row => row.ref.environmentId);
+      const batch = await readHosts([...groups.values()], (rows, stop) =>
+        Promise.all(rows.map(row => passageFor(row, stop))), signal, 4000);
+      if (batch.partial) gaps.add('Some message context is unavailable.');
+      live = batch.values.flat();
+    } else live = await Promise.all(ranked.map(row => passageFor(row, signal)));
     signal?.throwIfAborted();
     const visible = hit => hit && [hit, ...hit.before, ...hit.after].every(row =>
       canRead(row.ref) && row.files.every(file => canRead(file.ref)));

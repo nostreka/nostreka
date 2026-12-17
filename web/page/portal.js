@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
-import { connectRoute } from "./transport.mjs";
+import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange } from "./exchange.js";
+import { binaryExchange, searchResults } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, t } from "./ui.js";
 
@@ -145,36 +145,20 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function search({ query, spaceId }, signal) {
     const nav = navigation();
     const sources = [...grants("host"), ...(nav.home ? grants("tet") : [])];
-    const deadline = AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])]);
-    const results = await Promise.all(sources.map(async host => {
+    const results = await readHosts(sources, async (host, deadline) => {
       const request = host.request;
-      if (!request || !host.nav) return;
+      if (!request || !host.nav) throw offline();
       try {
-        const value = await limited(() => request("search", { query, spaceId }, deadline));
-        return { host, request, value };
+        const { session, value } = await limited(() => request("search", { query, spaceId }, deadline));
+        return { host, request, session, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
+        throw error;
       }
-    }));
+    }, signal);
     signal?.throwIfAborted();
     const current = navigation();
-    const visible = new Set(current.threads.map(row => JSON.stringify([row.environmentId, row.threadId])));
-    let partial = !current.home && !!grants("tet").length;
-    const hits = [];
-    for (const result of results) {
-      if (!result || result.host.request !== result.request) { partial = true; continue; }
-      const { host, value } = result;
-      partial ||= !!value.partial;
-      for (const hit of value.hits) {
-        const { environmentId, threadId } = hit.ref;
-        if (host.route.service === "tet") {
-          if (current.split === host.route.host && hit.contact) hits.push(hit);
-        } else if (!hit.contact && hit.ref.source === "seszat" &&
-            host.nav.threads.some(row => row.threadId === threadId && row.environmentId === environmentId) &&
-            visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);
-      }
-    }
-    return { hits, partial };
+    return searchResults(results, current, !!grants("tet").length);
   }
 
   async function post(action, data, signal) {
@@ -391,6 +375,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       onclose(code, reason, retryAt) {
         ready.reject(offline());
         if (channel !== host.channel) return;
+        // Intentional idle parking clears channel before close and keeps completed replies valid.
+        host.session = null;
         host.channel = host.opening = null;
         for (const [id, view] of views) if (view.host === host) views.delete(id);
         if (signal.aborted || hosts.get(host.route.id) !== host || !host.request) return;
@@ -417,6 +403,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     };
     channel = connectRoute(host.route, options);
     if (host.request && channel.active !== false) {
+      host.session = Symbol();
       host.channel = channel;
       host.opening = ready.promise;
     } else {
@@ -434,8 +421,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       clearTimeout(host.idle);
       host.users++;
       try {
-        const invoke = await connect(host, brief);
-        if (request !== host.request || !host.channel) throw ended();
+        const opening = connect(host, brief);
+        const invoke = await opening;
+        if (request !== host.request || opening !== host.opening) throw ended();
+        if (action === "search") return { session: host.session, value: await invoke(action, body, requestSignal) };
         if (!brief && host.channel.binary && action === "open") host.channel.relayOnly(false);
         return await invoke(action, body, requestSignal);
       } finally {

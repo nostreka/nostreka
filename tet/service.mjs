@@ -184,10 +184,11 @@ export function createHome(path, config, changed = () => {}) {
           contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
       }
       case "panel": {
-        const [panel, jobs, helpers, remote] = await Promise.all([
-          watches.panel(s), home.tetOnly ? [] : conversation.jobs(s), watches.helpers.status(s), work.jobs(s),
+        const [panel, local, helpers, remote] = await Promise.all([
+          watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, jobs: jobs.concat(remote), helpers, workHosts: work.list() };
+        return { ...panel, jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+          helpers, workHosts: work.list() };
       }
       case "history": return conversation.history(s, p);
       case "reference": {

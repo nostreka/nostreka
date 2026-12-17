@@ -51,7 +51,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     }
   }
 
-  async function observe(host, signal, firstSnapshot) {
+  async function observe(host, signal, firstSnapshot, synced) {
     const { client, environmentId } = host;
     let previous;
     let state = initialShellStreamState;
@@ -96,6 +96,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         host.tabs?.refresh();
         if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
         else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
+        synced.resolve(true);
         host.onSnapshot?.();
         host.onSnapshot = null;
         changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
@@ -178,7 +179,14 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           // A silent initial subscription needs its own retry, even if RPCs still work.
           const attempt = new AbortController();
           const firstSnapshot = setTimeout(() => attempt.abort(), 75000);
-          try { await observe(host, AbortSignal.any([signal, attempt.signal]), firstSnapshot); } catch (error) {
+          const synced = Promise.withResolvers();
+          host.catalogSynced = synced.promise;
+          const reset = () => {
+            if (host.catalogSynced === synced.promise) host.catalogSynced = null;
+            synced.resolve(false);
+          };
+          signal.addEventListener("abort", reset, { once: true });
+          try { await observe(host, AbortSignal.any([signal, attempt.signal]), firstSnapshot, synced); } catch (error) {
             if (signal.aborted) return;
             if (isEnvironmentAuthorizationError(error) || [401, 403].includes(error?.status)) {
               host.denied = true;
@@ -191,7 +199,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
               changed(host);
               return;
             }
-          } finally { clearTimeout(firstSnapshot); }
+          } finally {
+            clearTimeout(firstSnapshot);
+            signal.removeEventListener("abort", reset);
+            reset();
+          }
           if (signal.aborted) break;
           // Only the SDK connection observer can report a transport outage.
           await delay(3000, undefined, { signal }).catch(() => {});

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
+import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
+import { readHosts } from "../shared/transport.mjs";
 import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
@@ -132,7 +134,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     v.choice = undefined;
   }
 
-  async function searchConversations({ spaceId = "personal", query }, cancel) {
+  async function searchConversations({ spaceId = "personal", query }, cancel, useHost = (host, run) => run(host)) {
     query = searchQuery(query);
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
@@ -150,28 +152,42 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     }
     // Independent contact and host grants never borrow one another's access.
     let partial = !!currentHome && !connected;
-    const searches = [...hosts.values()].filter(granted).map(async host => {
-      const { environmentId, generation } = host;
+    const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
+    const contact = connected ? home : null;
+    if (contact) sources.unshift(contact);
+    const groups = await readHosts(sources, async (source, stop) => {
+      if (currentHome !== homeConfig) fail(409, "Access changed.");
+      if (source === contact) {
+        const { hits, partial } = await contact.call("contactSearch", spaceId, { query }, stop);
+        return { hits, partial };
+      }
+      return useHost(source, host => search(host, stop));
+    }, signal);
+    async function search(host, stop) {
+      stop.throwIfAborted();
+      const { environmentId, generation, catalogSynced: synced } = host;
+      if (!synced || await Promise.race([synced, aborted(stop, host)]) !== true || stop.aborted ||
+          host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Host unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&
           (placement.get(threadKey(ref)) || "personal") === spaceId;
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
-      if (!granted(host) || !host.ready || hosts.get(environmentId) !== host || host.generation !== generation) {
-        fail(409, "Access changed.");
+      return { host, generation, synced, hits: matches };
+    }
+    if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
+    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
+      partial ||= !!missing;
+      if (!host) return hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
+      if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
+          host.generation !== generation || host.catalogSynced !== synced) {
+        partial = true;
+        return [];
       }
-      return matches.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
+      return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
-    if (connected) searches.push(home.call("contactSearch", spaceId, { query }, signal).then(result => {
-      partial ||= !!result.partial;
-      return result.hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
-    }));
-    const groups = await Promise.allSettled(searches);
-    signal.throwIfAborted();
-    if (currentHome !== homeConfig || (connected && homeOffline)) fail(409, "Access changed.");
-    const hits = groups.flatMap(group => group.status === "fulfilled" ? group.value : []);
-    return { partial: partial || groups.some(g => g.status === "rejected"),
+    return { partial: partial || groups.partial,
       hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref, spaceId) : visible(hit)) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {

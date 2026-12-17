@@ -8,6 +8,7 @@ import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { workClient } from "../connect/work.mjs";
 import { routes } from "../shared/routes.mjs";
+import { readHosts } from "../shared/transport.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { serveContact } from "../web/channel.mjs";
 
@@ -26,7 +27,7 @@ export function workHosts(file, home, changed, tet) {
       if (!target.users && targets.get(target.id) === target && update.park(target.id)) target.request = null;
     }, 5000);
   }
-  async function invoke(target, action, fields) {
+  async function invoke(target, action, fields, signal) {
     target.users++;
     clearTimeout(target.idle);
     try {
@@ -35,7 +36,7 @@ export function workHosts(file, home, changed, tet) {
       if (action === "prepare" && !target.prepare) fail(503, "Update the work host before starting work here.");
       if ((action === "result" || fields.requireResult) && !target.result) fail(503, "Update the work host to return results.");
       const request = target.request;
-      const result = await request(action, fields);
+      const result = await request(action, fields, signal);
       if (target.request !== request || targets.get(target.id) !== target) fail(403, "Work access changed.");
       // A guided job can request a private skill long after the ordinary idle timeout.
       if (action === "start" && result?.guided) {
@@ -170,17 +171,15 @@ export function workHosts(file, home, changed, tet) {
       if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true });
       return hosts;
     },
-    async jobs(space) {
+    async jobs(space, signal) {
       const pending = [...targets.values()].filter(t => t.ready);
-      const jobs = [];
-      await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () => {
-        while (pending.length) {
-          const target = pending.shift();
-          const rows = await invoke(target, "jobs", { space }).catch(() => []);
-          jobs.push(...rows.filter(row => row.ref?.environmentId === target.environmentId));
-        }
-      }));
-      return jobs;
+      const batch = await readHosts(pending, async (target, stop) => {
+        const rows = await invoke(target, "jobs", { space }, stop);
+        return { target, request: target.request, rows: rows.filter(row => row.ref?.environmentId === target.environmentId) };
+      }, signal, 3000);
+      const current = batch.values.filter(({ target, request }) => target.ready && request &&
+        targets.get(target.id) === target && target.request === request);
+      return { jobs: current.flatMap(result => result.rows), partial: batch.partial || current.length !== targets.size };
     },
     async call(environmentId, action, fields) {
       const target = [...targets.values()].find(t => t.environmentId === environmentId);

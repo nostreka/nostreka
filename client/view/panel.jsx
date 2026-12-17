@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, Circle, CircleAlert,
-  CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, LockKeyhole, Maximize, MessageCircleQuestion,
+  CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, GitBranch, LockKeyhole, Maximize, MessageCircleQuestion,
   MessageSquare, Minimize, Monitor, PanelsTopLeft, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
@@ -9,7 +9,7 @@ import { Markdown } from "./markdown.jsx";
 import { Requests } from "./requests.jsx";
 import { Counts, Diff, Output, Plan } from "./work.jsx";
 import { request, t } from "./ui.js";
-import { DevicePicker, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
+import { DevicePicker, PanelTabs, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
 import { ThreadMedia } from "./thread-media.jsx";
 import { HostPreview } from "./artifacts.jsx";
 
@@ -513,8 +513,45 @@ function roster(state, data, files) {
   return tabs;
 }
 
+// Resize the web split without re-rendering the conversation or reconnecting the viewer.
+function PanelDivider() {
+  const handle = useRef(null);
+  function resize(left) {
+    const panel = handle.current.parentElement;
+    const chat = panel.closest(".conversation");
+    const width = chat.clientWidth;
+    const size = Math.max(390, Math.min(width - 390, width - left));
+    chat.style.setProperty("--panel-width", (100 * size / width) + "cqw");
+  }
+  useLayoutEffect(() => {
+    const node = handle.current;
+    const panel = node.parentElement;
+    const chat = panel.closest(".conversation");
+    const observer = new ResizeObserver(() => {
+      if (chat.clientWidth) node.setAttribute("aria-valuenow", Math.round(100 * (1 - panel.offsetWidth / chat.clientWidth)));
+    });
+    observer.observe(panel);
+    observer.observe(chat);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={handle} className="panel-divider" role="separator" aria-orientation="vertical"
+    aria-label={t("Resize thread panel", "Zmień szerokość panelu wątku")} tabIndex={0}
+    onPointerDown={e => { if (!e.button) e.currentTarget.setPointerCapture(e.pointerId); }}
+    onPointerMove={e => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        resize(e.clientX - e.currentTarget.closest(".conversation").getBoundingClientRect().left);
+      }
+    }}
+    onKeyDown={e => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      resize(e.currentTarget.parentElement.offsetLeft + (e.key === "ArrowLeft" ? -24 : 24));
+    }} />;
+}
+
 export function Panel({ state, active, tab, open, files = [], remove, pin, links, original, full, maximize, close, comment }) {
   const native = !!state.threadTab;
+  const web = state.platform === "web" && !native;
   const list = !tab;
   const inspect = list || tab.kind === "agent";
   const { data, error } = useInspection(state, active && inspect, tab?.childId);
@@ -530,9 +567,13 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
     e.preventDefault();
     leave();
   }}>
+    {web && <PanelDivider />}
     {!native && <div className="panel-bar row">
-      {list ? <PanelsTopLeft /> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
-      <strong className="grow truncate" title={title}>{title}</strong>
+      {list ? <PanelsTopLeft /> : web && agents.length ?
+        <Tool className="agent-count" icon={GitBranch} label={tabsLabel + " · " + t("Subagents", "Subagenci") + ": " + agents.length}
+          action={leave}><span>{t("Subagents", "Subagenci")}</span>{agents.length}</Tool> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
+      {web && tab && tab.kind !== "agent" ? <PanelTabs tabs={tabs} open={open} active={tab} /> :
+        <strong className="grow truncate" title={title}>{title}</strong>}
       {list && state.threadTabs && !state.readOnly && !state.archived &&
         <DevicePicker threadId={state.threadId} disabled={state.offline} open={open} />}
       {index >= 0 && agents.length > 1 && <><small>{index + 1} / {agents.length}</small>
@@ -540,7 +581,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <Tool icon={ChevronDown} disabled={index === agents.length - 1} label={t("Next agent", "Następny subagent")} action={() => open(agents[index + 1])} /></>}
       <Tool icon={full ? Minimize : Maximize} className="maximize" label={full ? t("Restore split", "Przywróć podział") :
         t("Expand panel", "Powiększ panel")} action={maximize} />
-      <Tool icon={X} label={closeLabel} action={close} />
+      <Tool icon={X} label={web ? t("Hide panel", "Schowaj panel") : closeLabel} action={close} />
     </div>}
     {error && inspect && <small className="warning" role="alert">{error}</small>}
     {!native && <>

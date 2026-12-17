@@ -6,6 +6,8 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
+const archived = t("Archived", "Archiwum");
+const groupVisibility = new Map();
 let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isPortal = !!document.querySelector('meta[name="portal"]');
@@ -60,6 +62,7 @@ function resetView() {
   reset();
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
+  groupVisibility.clear();
   get("shortcuts").replaceChildren();
   get("account").querySelector("small").textContent = "";
   get("actions").replaceChildren();
@@ -186,14 +189,14 @@ function edit(next) {
 }
 
 function browse(show) {
-  const drawer = show && narrow.matches;
+  const drawer = show && (narrow.matches || get("desk").classList.contains("browse") || !get("side").offsetWidth);
   get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
     if (nav && current) recent();
   }
   document.querySelector("main").inert = drawer;
-  get("shortcuts").inert = drawer;
+  get("shortcuts").inert = drawer && narrow.matches;
   if (show) {
     compact(false);
     get("filter").focus();
@@ -236,7 +239,6 @@ function recent() {
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
-  const archived = t("Archived", "Archiwum");
   const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
   for (const row of summary ? nav.threads.filter(row => !row.archived).slice(0, 6) : nav.threads) {
     groups.get(summary ? recent : row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
@@ -244,7 +246,13 @@ function recent() {
   list.replaceChildren();
   for (const [label, rows] of groups) {
     if (!rows.length) continue;
-    if (!summary && (label !== recent || list.childElementCount)) list.append(el("h3", "", label));
+    const group = summary ? list : el("details", "", el("summary", "", icon("down"), label));
+    if (!summary) {
+      group.ontoggle = () => {
+        if (group.isConnected) groupVisibility.set(label, group.open);
+      };
+      list.append(group);
+    }
     let offset = 0;
     function more() {
       for (const row of rows.slice(offset, offset + 40)) {
@@ -273,15 +281,16 @@ function recent() {
         }
         if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
             (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-        list.append(b);
+        group.append(b);
       }
       offset += 40;
       if (offset < rows.length) {
         const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
-        list.append(next);
+        group.append(next);
       }
     }
     more();
+    if (!summary) group.open = groupVisibility.get(label) ?? (label !== archived || !!group.querySelector("[aria-current=page]"));
   }
   if (!nav.environments.length) list.append(el("p", "muted", executorHelp()));
   else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));

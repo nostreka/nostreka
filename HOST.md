@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.10](https://github.com/nostreka/seszat/releases/tag/v1.2.10) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.11](https://github.com/nostreka/seszat/releases/tag/v1.2.11) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -10,7 +10,7 @@ Browser 0.1a8 installs AI 0.1a7. If you have an older host, [upgrade it once fro
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.7](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
+Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.8](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.8). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 For a background service, extract it, enter `nostreka-ai/` and run:
 
@@ -296,7 +296,7 @@ The bundled host hides the private context attached to older Tet messages from c
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-**Seszat 1.2.10 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
+**Seszat 1.2.11 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
 
 Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
 

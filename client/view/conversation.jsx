@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowDown, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
-import { preserveReadingPosition } from "../t3/preserveReadingPosition";
+import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { Requests } from "./requests.jsx";
@@ -13,10 +13,11 @@ import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { Record, Tool } from "./controls.jsx";
-import { Message } from "./messages.jsx";
+import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
+import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
+import { buildTimelineRows } from "../t3/timelineRows.js";
 import { ReplySelection } from "./replies.jsx";
 import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
-import { TurnDivider, WorkLog } from "./work.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
 import { canPreview, fileKey, HostPreview, Preview } from "./artifacts.jsx";
 import tetIdle from "../../overlay/src/zen/images/tet.svg";
@@ -52,6 +53,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         {chooseHost ? <label className="draft-host row" title={t("Choose computer", "Wybierz komputer")}>
           <span className="truncate">{host}</span><ChevronDown />
           <select aria-label={t("Computer for this thread", "Komputer dla tego wątku")}
+            aria-keyshortcuts="Control+Shift+H Meta+Shift+H"
             value={state.environmentId} disabled={busy || state.loading}
             onChange={e => {
               const id = e.currentTarget.value;
@@ -68,7 +70,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!tet && details && !recordKind && (!state.readOnly || state.projectId) &&
-          <button title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || state.readOnly}
+          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
@@ -76,7 +78,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
-      {!details && state.inspectable && state.readRevision && <ProResults state={state} links={links} compact />}
+      {state.inspectable && <ProResults state={state} links={links} details={details} />}
       {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
       {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
@@ -94,7 +96,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   </header>;
 }
 
-function Status({ state, isDocument, focus }) {
+function Status({ state, isDocument, focus, live }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
   const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
@@ -104,7 +106,7 @@ function Status({ state, isDocument, focus }) {
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
-        requests.length ? null :
+        requests.length || live ? null :
           running ? <p className="working">{label}</p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
@@ -116,11 +118,6 @@ function Status({ state, isDocument, focus }) {
   </div>;
 }
 
-function rowKey(item) {
-  const ref = item.ref;
-  return ref ? JSON.stringify([ref.source, ref.environmentId, ref.threadId, item.id]) : item.id;
-}
-
 function Conversation({ ref, state }) {
   const container = useRef(null);
   const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
@@ -128,28 +125,25 @@ function Conversation({ ref, state }) {
   const composer = useRef(null);
   const focusComposer = () => composer.current?.focus();
   const previous = useRef();
-  const following = useRef(true);
-  const observedEnd = useRef(0);
   const position = useRef();
   const focused = useRef();
   const entering = useRef(true);
   const [visible, setVisible] = useState(!document.hidden);
-  const [latest, setLatest] = useState(true);
-  const [details, setDetails] = useState(false);
-  const [open, setOpen] = useState(new Set());
   const [selection, setSelection] = useState({});
   const [point, setPoint] = useState(null);
   const [drag, setDrag] = useState(false);
   const tet = state.mode === "tet";
   const isDocument = recordKind === "page" || recordKind === "library";
+  const { details, setDetails, open, setOpen, latest, following, scrolled, bottom, layout } =
+    useTimelineFollow(scroll, state, isDocument);
   const canDetail = !tet && !isDocument && (!readOnly || (!recordKind && !messages[0]?.historical));
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
   const [wide, setWide] = useState(false);
-  const [panel, setPanel] = useState();
+  const [panel, setPanel] = useState(false);
   const [full, setFull] = useState(false);
   const canInspect = showWork && state.inspectable;
-  const panelOpen = state.inspectable && (panel === "changes" || showWork && (panel ?? wide));
+  const panelOpen = state.inspectable && (panel === "changes" || showWork && panel);
   const panelRef = useRef(null);
   const changesOrigin = useRef(null);
   const openTeam = useCallback(() => {
@@ -186,10 +180,12 @@ function Conversation({ ref, state }) {
     if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
   }
   const rows = foldWork(allRows, open);
+  const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
+  if (liveWork) buildTimelineRows(rows, allRows, open, liveWork);
   const updates = libraryAvailable && !!(state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    threadId: state.threadId, spaceName: currentSpace(state)?.name };
+    threadId: state.threadId, canFork: state.canFork, spaceName: currentSpace(state)?.name };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
@@ -234,6 +230,7 @@ function Conversation({ ref, state }) {
   const links = useMemo(() => ({
     environmentId: state.environmentId, host: state.host,
     messages: () => current.current.messages,
+    reply: !readOnly && (reply => composer.current?.reply(reply)),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
     offline, findFile: (ref, path) => linkedFile(current.current.messages, ref, path),
@@ -258,20 +255,6 @@ function Conversation({ ref, state }) {
       showPreview(key, point);
     },
   }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, readOnly, offline]);
-
-  function bottom() {
-    following.current = true;
-    scroll.current.scrollTop = scroll.current.scrollHeight;
-    setLatest(true);
-  }
-  function scrolled(event) {
-    const node = scroll.current;
-    const end = node.scrollHeight - node.clientHeight;
-    // A thumbnail can move the bottom and fire scroll before ResizeObserver runs.
-    const edge = event && following.current ? Math.min(observedEnd.current, end) : end;
-    following.current = edge - node.scrollTop < 32;
-    setLatest(following.current);
-  }
   function select(show) {
     if (show === details) return;
     if (panel === "changes") closePanel();
@@ -279,13 +262,17 @@ function Conversation({ ref, state }) {
     scrolled();
   }
   const toggle = useCallback(id => {
+    const node = scroll.current;
+    const trigger = node.querySelector('[data-fold="' + CSS.escape(id) + '"]');
+    const top = trigger?.getBoundingClientRect().top;
     flushSync(() => setOpen(current => {
       const next = new Set(current);
       if (!next.delete(id)) next.add(id);
       return next;
     }));
+    if (trigger?.isConnected) node.scrollTop += trigger.getBoundingClientRect().top - top;
     scrolled();
-  }, []);
+  }, [scrolled]);
   useLayoutEffect(() => {
     // A mobile keyboard can cover the layout viewport even when using dvh.
     const viewport = window.visualViewport;
@@ -305,23 +292,7 @@ function Conversation({ ref, state }) {
     };
   }, []);
 
-  useLayoutEffect(() => preserveReadingPosition(scroll.current, () => !following.current), []);
 
-  useLayoutEffect(() => {
-    const node = scroll.current;
-    const observer = new ResizeObserver(entries => {
-      observedEnd.current = node.scrollHeight - node.clientHeight;
-      if (!following.current || isDocument) return;
-      // Keep a growing diff in place, but still follow images loading elsewhere.
-      const stepResized = entries.some(entry => entry.target.matches(".step-body"));
-      if (stepResized && entries.every(entry => entry.target !== node)) scrolled();
-      else bottom();
-    });
-    observer.observe(node);
-    observer.observe(node.firstElementChild);
-    node.querySelectorAll(".step-body").forEach(step => observer.observe(step));
-    return () => observer.disconnect();
-  }, [isDocument, showWork, open]);
 
   useLayoutEffect(() => {
     function visibility() {
@@ -365,9 +336,7 @@ function Conversation({ ref, state }) {
       scrolled();
     } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
       node.scrollTop += before.element.getBoundingClientRect().top - before.top;
-    } else if (following.current && !isDocument) {
-      bottom();
-    }
+    } else layout();
     previous.current = { first: rowKey(rows[0] ?? {}) };
   }, [state, visible]);
 
@@ -413,8 +382,17 @@ function Conversation({ ref, state }) {
       }
     }}
     onKeyDownCapture={event => {
+      if (event.shiftKey && (event.metaKey || event.ctrlKey) && !event.altKey && event.code === "KeyH" &&
+          !event.nativeEvent.isComposing && !preview && !overlay) {
+        const host = container.current.querySelector(".draft-host select:enabled");
+        if (host) {
+          event.preventDefault();
+          host.focus();
+          host.showPicker?.();
+        }
+      }
       // ProseMirror may consume Escape after a preview point focuses the draft.
-      if (preview && event.target.closest("#draft") && event.key === "Escape" && !event.nativeEvent.isComposing) {
+      if (preview && event.target.closest("#draft:not([aria-controls])") && event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.preventDefault();
         event.stopPropagation();
         hidePreview();
@@ -431,7 +409,6 @@ function Conversation({ ref, state }) {
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
-        {canInspect && <ProResults state={state} links={links} />}
         <div className="workspace-area">
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
             <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
@@ -439,14 +416,8 @@ function Conversation({ ref, state }) {
               <div className="column">
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
-                <div className="messages">
-                  {rows.map(item => item.divider ?
-                    <TurnDivider key={item.id} fold={item.divider} open={open.has(item.id)} toggle={toggle} /> :
-                    item.entries && !item.ref ?
-                    <WorkLog key={item.id} group={item} team={canInspect ? openTeam : null} offline={offline} open={open} toggle={toggle} /> :
-                    <Message key={rowKey(item)} message={item} flags={flags} links={links}
-                      signature={signature} focus={state.focusId === item.id} />)}
-                </div>
+                <MessagesTimeline rows={rows} open={open} toggle={toggle} flags={flags} links={links}
+                  team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} />
                 {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
                   tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
@@ -456,8 +427,9 @@ function Conversation({ ref, state }) {
                 </div>}
               </div>
             </div>
+            {!isDocument && <TimelineMinimap scroll={scroll} rows={rows} />}
             {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
-            {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={bottom} />}
+            {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && live && <HostPreview key={JSON.stringify([selection.live, selection.position])}
             position={selection.position} revision={selection.live} threadId={state.threadId} links={links}
@@ -470,9 +442,9 @@ function Conversation({ ref, state }) {
             }} readOnly={readOnly} />}
         </div>
         <footer className="column">
-          <Status state={state} focus={focusComposer} isDocument={isDocument} />
+          <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />
           <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
-          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview}
+          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
             visible={visible} showThread={() => {
               if (preview) hidePreview();
               if (overlay) { setPanel(false); setFull(false); }

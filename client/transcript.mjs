@@ -283,7 +283,7 @@ function turnFolds({ thread, runs, visibleTurnItems }, byId) {
       rows.findLastIndex(({ item }) => item.type === "assistant_message" &&
         item.delivery !== "async" && item.phase !== "commentary" && item.status === "completed" &&
         (byId.get(item.messageId)?.text ?? item.text)?.trim());
-    const segment = (key, start, continued) => ({ id: "turn-" + key, continued,
+    const segment = (key, start, continued) => ({ id: "turn-" + key, runId: run.id, continued,
       seconds: finish == null ? undefined : Math.max(0, Math.round((finish - Date.parse(iso(start))) / 1000)) });
     let fold = segment(id, run.startedAt, false);
     for (const [index, { item }] of rows.entries()) {
@@ -328,12 +328,35 @@ function questionReply(item) {
   return { text, attachments };
 }
 
+// Adapted from T3 Code, client-runtime/state/threadWorkflows.ts (MIT, see seszat/T3-LICENSE).
+export function forkableRuns({ thread, runs, providerThreads, providerSessions, visibleTurnItems }) {
+  const result = new Map();
+  const completed = new Map(runs.filter(run => run.threadId === thread.id && run.status === "completed")
+    .map(run => [run.id, run]));
+  const sessions = new Map(providerSessions?.map(session => [session.id, session.capabilities]));
+  const providers = new Map(providerThreads?.map(provider => [provider.id, sessions.get(provider.providerSessionId)]));
+  for (const { item, sourceThreadId, visibility } of visibleTurnItems) {
+    if (item.type !== "assistant_message" || item.status !== "completed" || item.streaming ||
+        item.phase === "commentary" || item.delivery === "async" || sourceThreadId !== thread.id ||
+        item.threadId !== thread.id || visibility !== "local") continue;
+    const run = completed.get(item.runId);
+    if (!run) continue;
+    const caps = providers.get(run.providerThreadId);
+    if (thread.activeRunId && !caps?.threads.canForkWhileSourceRunning) continue;
+    if (caps && !caps.context.supportsFullThreadHandoff &&
+        !(caps.threads.canForkThread && caps.threads.canForkFromTurn && caps.identity.nativeThreadIds === "strong")) continue;
+    result.set(run.id, item.messageId);
+  }
+  return result;
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
   const folds = turnFolds(projection, byId);
+  const forks = forkableRuns(projection);
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
   const documents = new Map();
   const seen = new Set();
@@ -367,10 +390,16 @@ export function transcript(projection, environmentId, subject) {
         text, attachments, streaming, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
       }, environmentId, item, thread.id);
       if (!attachments?.length && !streaming && folds.has(item)) visible.fold = folds.get(item);
+      if (item.runId && forks.get(item.runId) === item.messageId) visible.forkRunId = item.runId;
       timeline.push(visible);
       continue;
     }
-    const step = activity(item, checkpoints);
+    // Only the SDK's user-visible preview in this thread. Never fetch omitted
+    // text, or import previews from inherited turns and delegated threads.
+    const preview = item.type === "reasoning" && row.visibility === "local" &&
+      sourceThreadId === thread.id && item.threadId === thread.id &&
+      item.text?.trim() && !sensitive(item.text) && item.text.slice(0, 2048).trim();
+    const step = preview ? { label: preview, status: item.status } : activity(item, checkpoints);
     if (step) {
       step.id = stepId(row);
       step.type = item.type;
@@ -447,10 +476,12 @@ export function transcript(projection, environmentId, subject) {
   const run = runs.findLast(r => r.threadId === thread.id && active.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
   const archived = thread.archivedAt != null;
+  const start = run?.workStartedAt ?? run?.startedAt;
   const readOnly = (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    activeTurn: run && { id: run.id, messageId: run.userMessageId, startedAt: start && iso(start) },
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,
     workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode,
       plan: projection.visibleTurnItems.findLast(row => row.sourceThreadId === thread.id && row.item.type === "todo_list")?.item.steps },

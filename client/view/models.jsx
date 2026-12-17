@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Star, Zap, Equal, Target } from "lucide-react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Star, Zap, Equal, Target } from "lucide-react";
+import { adjacentModelPickerProvider, focusEffort, ModelPickerSidebar, moveBetweenRows, stripLeadingQualifier } from "../t3/ModelPicker.jsx";
 import { prepareModelSearch, rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
@@ -13,7 +14,8 @@ const modes = { "approval-required": t("Supervised", "Z nadzorem"), "auto-accept
   auto: "Auto", "full-access": t("Full access", "Pełny dostęp") };
 
 function short(row) {
-  return row.shortName || modelShortName(row.model, families[row.driver] || []) || row.model;
+  const name = row.shortName || modelShortName(row.model, families[row.driver] || []) || row.model;
+  return stripLeadingQualifier(name, row.subProvider);
 }
 
 function Brand({ row }) {
@@ -31,14 +33,15 @@ function limit(row) {
     (row.resetsAt ? t(" · Resets ", " · Odnowienie ") + date(row.resetsAt) : "");
 }
 
-function ModelRow({ row, selected, pick, favorite, star, provider }) {
+function ModelRow({ row, selected, pick, favorite, star, provider, highlight, highlighted, id }) {
   const hint = limit(row) || (provider && row.provider);
   const label = (favorite ? t("Remove from favorites", "Usuń z ulubionych") : t("Add to favorites", "Dodaj do ulubionych")) + " · " + row.model;
-  return <div className="model-item row">
-    <button className="model-row" disabled={!row.available} aria-pressed={selected}
+  return <div className="model-item row" data-highlighted={highlighted || undefined} onPointerMove={highlight}>
+    <button className="model-row" id={id} role="option" aria-selected={selected} disabled={!row.available}
+      tabIndex={-1} onPointerDown={event => event.preventDefault()}
       title={[row.label, limit(row)].filter(Boolean).join(" · ")} onClick={() => pick(row)}>
       <Brand row={row} />
-      <span className="truncate">{row.model}{hint && <small className={row.available ? "" : "warning"}>{hint}</small>}</span>
+      <span className="truncate">{provider ? row.model : stripLeadingQualifier(row.model, row.subProvider)}{hint && <small className={row.available ? "" : "warning"}>{hint}</small>}</span>
       {row.badge === "new" && <span className="new-model">{t("New", "Nowy")}</span>}
       {selected && <Check />}
     </button>
@@ -109,12 +112,15 @@ function Settings({ current, choose }) {
   const reasoning = controls.find(c => c.reasoning);
   const set = (id, value) => choose(current.id, { id, value });
   if (!controls.length) return null;
-  return <div className="model-settings" data-nav="">
+  return <div className="model-settings" data-model-picker-effort="" onKeyDown={event => {
+    if (event.target.tagName !== "SELECT") moveBetweenRows(event);
+  }}>
     <div className="model-caption row"><span className="truncate">{reasoning?.label || "Options"}</span>
       <small className="truncate" title={current.model}>{short(current)}</small></div>
-    {reasoning && <div className="model-effort" role="group" aria-label={reasoning.label || "Reasoning"}>
-      {reasoning.options.map(o => <button key={o.id} aria-pressed={reasoning.value === o.id}
-        data-effort="" disabled={!current.available} onClick={() => set(reasoning.id, o.id)}>
+    {reasoning && <div className="model-effort" role="radiogroup" aria-label={reasoning.label || "Reasoning"}>
+      {reasoning.options.map((o, index) => <button key={o.id} role="radio" aria-checked={reasoning.value === o.id}
+        tabIndex={(reasoning.value === o.id || (!reasoning.value && index === 0)) ? 0 : -1}
+        data-effort-row="" data-effort-level={o.label} disabled={!current.available} onClick={() => set(reasoning.id, o.id)}>
         <span className="truncate">{o.label}</span>
         {reasoning.value === o.id ? <Check /> : o.isDefault && <small>{t("Default", "Domyślny")}</small>}
       </button>)}
@@ -123,13 +129,13 @@ function Settings({ current, choose }) {
       <label className="more-option row" key={id}>
         {type === "boolean" ? <>
           <span className="grow">{label}</span>
-          <input type="checkbox" checked={!!value} disabled={!current.available}
+          <input type="checkbox" data-effort-row="" checked={!!value} disabled={!current.available}
             onChange={event => set(id, event.target.checked)} />
         </> : <>
           <span className="grow"><small className="truncate">{label}</small>
             <span className="truncate">{options.find(o => o.id === value)?.label || t("Default", "Domyślny")}</span></span>
           <ChevronRight />
-          <select aria-label={label} value={value ?? ""} disabled={!current.available}
+          <select data-effort-row="" aria-label={label} value={value ?? ""} disabled={!current.available}
             onChange={event => set(id, event.target.value)}>
             {!value && <option value="" disabled>{t("Default", "Domyślny")}</option>}
             {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
@@ -152,67 +158,153 @@ function Speed({ current, choose }) {
   </div>;
 }
 
-function FullModels({ state, choose, focusEffort }) {
+function ModelPickerContent({ state, choose, box }) {
   const { currentModel: current, modelOptions } = state;
   const rows = useMemo(() => modelOptions.map(row => ({ ...row, search: prepareModelSearch({
     name: row.model, shortName: short(row), driverKind: row.driver || "", providerDisplayName: row.provider,
     subProvider: row.subProvider,
   }) })), [modelOptions]);
+  const providers = useMemo(() => [...Map.groupBy(rows, r => r.providerId).values()].map(group => group[0]), [rows]);
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState(current?.providerId);
-  const [more, setMore] = useState(!!current?.isLegacy);
+  const [expanded, setExpanded] = useState(() => new Set([
+    ...(current?.isLegacy ? [current.providerId] : []),
+    ...(current?.subProvider ? [current.providerId + "/" + current.subProvider] : []),
+  ]));
   const [favorites, setFavorites] = useState(new Set());
+  const [highlighted, setHighlighted] = useState(null);
   const input = useRef(null);
-  const providers = [...Map.groupBy(rows, r => r.providerId).values()].map(group => group[0]);
+  const id = useId();
   const all = provider === "favorites";
   const active = all || providers.some(p => p.providerId === provider) ? provider : providers[0]?.providerId;
   const searching = !!query.trim();
   const matches = searching ? rankModelPickerSearch(rows, query, favorites) :
     rows.filter(row => all ? favorites.has(row.id) : row.providerId === active);
-  const legacy = row => !searching && !all && row.isLegacy && !favorites.has(row.id);
-  const visible = matches.filter(row => !legacy(row));
-  if (more) visible.push(...matches.filter(legacy));
+  const items = [];
+  if (searching || all) {
+    items.push(...matches);
+  } else {
+    const groups = Map.groupBy(matches, row => row.subProvider || undefined);
+    const ungrouped = groups.get(undefined) || [];
+    const legacy = row => row.isLegacy && !favorites.has(row.id);
+    items.push(...ungrouped.filter(row => !legacy(row)));
+    if (ungrouped.some(legacy)) {
+      items.push({ section: true, id: active, label: expanded.has(active) ? t("Show less", "Pokaż mniej") : t("Show more", "Pokaż więcej") });
+      if (expanded.has(active)) items.push(...ungrouped.filter(legacy));
+    }
+    for (const [name, group] of groups) {
+      if (!name) continue;
+      const key = active + "/" + name;
+      items.push({ section: true, id: key, label: name, group: true });
+      if (expanded.has(key)) items.push(...group);
+    }
+  }
+  const enabled = items.filter(item => item.section || item.available);
+  const selected = enabled.find(item => item.id === (highlighted ?? (!searching && current?.id))) || enabled[0];
+  const optionId = item => id + "-" + item.id;
+
   useEffect(() => {
     let live = true;
     request("modelFavorites").then(ids => { if (live) setFavorites(new Set(ids)); }, report);
     return () => { live = false; };
   }, []);
+  useLayoutEffect(() => {
+    if (selected) document.getElementById(optionId(selected))?.scrollIntoView({ block: "nearest" });
+  }, [selected?.id, active, query]);
   function star(id, favorite) {
     request("modelFavorites", { id, favorite }).then(ids => setFavorites(new Set(ids)), report);
   }
+  function focusSearch() {
+    input.current?.focus({ preventScroll: true });
+  }
   function show(id) {
-    setMore(id === current?.providerId && current.isLegacy);
     setProvider(id);
-    input.current.focus();
+    setQuery("");
+    setHighlighted(null);
+    if (!matchMedia("(pointer: coarse)").matches) focusSearch();
   }
   async function pick(row) {
-    if (await choose(row.id)) {
-      if (searching) {
-        setQuery("");
-        setProvider(row.providerId);
-        setMore(!!row.isLegacy);
+    if (!row) return;
+    if (row.section) {
+      setExpanded(previous => {
+        const next = new Set(previous);
+        if (next.has(row.id)) next.delete(row.id);
+        else next.add(row.id);
+        return next;
+      });
+      return;
+    }
+    if (!row.available || !await choose(row.id)) return;
+    if (searching) {
+      if (row.isLegacy || row.subProvider) setExpanded(prev =>
+        new Set([...prev, row.subProvider ? row.providerId + "/" + row.subProvider : row.providerId]));
+      show(row.providerId);
+    }
+    requestAnimationFrame(() => focusEffort(box.current));
+  }
+  function keydown(event) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
+    if ((ctrlKey || metaKey) && !altKey) {
+      if (shiftKey && (key === "ArrowDown" || key === "ArrowUp")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) show(adjacentModelPickerProvider({ entries: providers, selectedInstanceId: active,
+          direction: key === "ArrowDown" ? 1 : -1 }));
+      } else if (!shiftKey && state.platform !== "web" && /^[1-9]$/.test(key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) pick(enabled.filter(row => !row.section)[Number(key) - 1]);
       }
-      requestAnimationFrame(focusEffort);
+      return;
+    }
+    if (altKey || event.target.tagName === "SELECT") return;
+    if (event.target.closest("[data-model-picker-effort]") && key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusSearch();
+      return;
+    }
+    if (event.target !== input.current) return;
+    if (event.key === "Escape") return;
+    event.stopPropagation();
+    if (!searching && ((key === "ArrowLeft" && !shiftKey && !query) || (key === "Tab" && shiftKey))) {
+      const rail = event.currentTarget.querySelector("[data-model-picker-sidebar]");
+      const button = rail?.querySelector('button[aria-pressed="true"]') ?? rail?.querySelector("button");
+      if (button) { event.preventDefault(); button.focus(); }
+    } else if (!shiftKey && (key === "ArrowDown" || key === "ArrowUp") && enabled.length) {
+      event.preventDefault();
+      const direction = key === "ArrowDown" ? 1 : -1;
+      setHighlighted(enabled[(enabled.indexOf(selected) + direction + enabled.length) % enabled.length].id);
+    } else if (key === "ArrowRight" && !shiftKey && input.current.selectionStart === query.length) {
+      event.preventDefault();
+      if (selected && !selected.section && selected.id !== current?.id) pick(selected);
+      else focusEffort(box.current, "any");
+    } else if (key === "Enter") {
+      event.preventDefault();
+      if (!event.repeat) pick(selected);
     }
   }
-  return <div className="model-panel">
-    {!searching && <div className="provider-rail" role="group" aria-label={t("Providers", "Dostawcy")} data-nav="">
-      <button aria-pressed={all} aria-label={t("Favorites", "Ulubione")} title={t("Favorites", "Ulubione")} onClick={() => show("favorites")}><Star /></button>
-      {providers.map(row => <button aria-pressed={row.providerId === active} key={row.providerId}
-        aria-label={row.provider} title={row.provider} onClick={() => show(row.providerId)}><Brand row={row} /></button>)}
-    </div>}
-    <div className="model-catalog" data-nav="">
+  return <div className="model-panel" data-model-picker-content="true" onKeyDown={keydown}>
+    {!searching && <ModelPickerSidebar entries={providers} selectedInstanceId={active} Brand={Brand}
+      onSelectInstance={show} onFocusSearch={focusSearch} />}
+    <div className="model-catalog">
       <label className="model-query row">
-        <Search /><input type="search" autoComplete="off" ref={input} aria-label={t("Search models", "Szukaj modeli")} placeholder={t("Search models…", "Szukaj modeli…")}
-          value={query} onChange={e => setQuery(e.target.value)} />
+        <Search /><input type="search" autoComplete="off" ref={input} role="combobox" aria-expanded="true"
+          aria-controls={id} aria-activedescendant={selected && optionId(selected)} aria-autocomplete="list"
+          aria-label={t("Search models", "Szukaj modeli")} placeholder={t("Search models…", "Szukaj modeli…")}
+          value={query} onChange={event => { setQuery(event.target.value); setHighlighted(null); }} />
       </label>
-      <div className="model-rows" key={active}>
-        {!searching && !all && providers.length > 1 && <small className="truncate">{providers.find(p => p.providerId === active)?.provider}</small>}
-        {visible.map(row => <ModelRow key={row.id} row={row} selected={current?.id === row.id}
-          provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}
-        {matches.some(legacy) && <button className="legacy" aria-expanded={more} onClick={() => setMore(!more)}>
-          {more ? t("Show fewer", "Pokaż mniej") : t("Show more", "Pokaż więcej")}</button>}
-        {!matches.length && <small role="status">{searching ? t("No matching models", "Brak pasujących modeli") :
+      <div className="model-rows" id={id} role="listbox" aria-label={t("Models", "Modele")} key={active}>
+        {items.map(row => row.section ?
+          <button key={row.id} className="legacy" id={optionId(row)} aria-expanded={expanded.has(row.id)}
+            onPointerMove={() => setHighlighted(row.id)} data-highlighted={selected === row || undefined}
+            onPointerDown={event => event.preventDefault()} onClick={() => pick(row)}>
+            {row.group && <ChevronRight />}{row.label}</button> :
+          <ModelRow key={row.id} row={row} selected={current?.id === row.id} id={optionId(row)}
+            highlight={() => setHighlighted(row.id)} highlighted={selected === row}
+            provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}
+        {!items.length && <small role="status">{searching ? t("No matching models", "Brak pasujących modeli") :
           all ? t("Star a model to add it here.", "Oznacz model gwiazdką, żeby go tu dodać.") : t("No models available", "Brak dostępnych modeli")}</small>}
       </div>
     </div>
@@ -221,7 +313,7 @@ function FullModels({ state, choose, focusEffort }) {
 }
 
 function Picker({ state, start, choose, dismiss }) {
-  const [details, setDetails] = useState(start === "effort");
+  const [details, setDetails] = useState(start !== "modes");
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const box = useRef(null);
@@ -241,35 +333,37 @@ function Picker({ state, start, choose, dismiss }) {
   }
   const offered = preview ? { ...state, currentModel: preview.currentModel } : state;
   const mode = modes[state.workspace?.runtimeMode];
-  function focusEffort() {
-    const popup = box.current;
-    const active = popup?.querySelector("[data-effort][aria-pressed=true]:enabled") ||
-      popup?.querySelector("[data-effort]:enabled");
-    active?.focus();
-    return !!active;
-  }
   useLayoutEffect(() => {
     const popup = box.current;
     const composer = popup.closest(".composer");
     function fit() {
       const rect = composer.getBoundingClientRect();
-      popup.style.maxHeight = Math.max(100, rect.top - (window.visualViewport?.offsetTop ?? 0) - 14) + "px";
+      const viewport = window.visualViewport;
+      const top = viewport?.offsetTop ?? 0;
+      const height = viewport?.height ?? window.innerHeight;
+      popup.style.maxHeight = Math.max(100, height - 20) + "px";
+      const available = rect.top - top - 18;
+      const shift = Math.min(Math.max(0, popup.offsetHeight - available), Math.max(0, top + height - rect.top - 2));
+      popup.style.bottom = "calc(100% + " + (8 - shift) + "px)";
     }
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(composer);
+    observer.observe(popup);
     observer.observe(composer.closest(".conversation"));
     window.addEventListener("resize", fit);
-    if (start !== "effort" || !focusEffort()) {
+    window.visualViewport?.addEventListener("resize", fit);
+    if (matchMedia("(pointer: coarse)").matches) popup.focus({ preventScroll: true });
+    else if (start !== "effort" || !focusEffort(popup, "any")) {
       (popup.querySelector("input[type=search], select:enabled") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
         popup.querySelector("button:enabled") || popup).focus();
-      popup.querySelector(".model-row[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
     }
     const outside = e => { if (!popup.parentElement?.contains(e.target)) dismiss(); };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
     return () => {
       window.removeEventListener("resize", fit);
+      window.visualViewport?.removeEventListener("resize", fit);
       observer.disconnect();
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
@@ -278,43 +372,28 @@ function Picker({ state, start, choose, dismiss }) {
 
   function keydown(event) {
     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-    const target = event.target;
-    const input = box.current.querySelector("input[type=search]");
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       dismiss(true);
       return;
     }
-    if (target.tagName === "SELECT" || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (target === input && event.key === "Enter") {
-      event.preventDefault();
-      box.current.querySelector(".model-row:enabled")?.click();
-      return;
-    }
-    const panel = target.closest("[data-nav]");
-    const dir = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const items = [...(panel || box.current).querySelectorAll("button:enabled:not(.star), input:enabled, select:enabled")];
+    const panel = event.target.closest("[data-nav]");
+    if (panel && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const items = [...panel.querySelectorAll("button:enabled")];
       if (!items.length) return;
       event.preventDefault();
-      items[(items.indexOf(target) + dir + items.length) % items.length].focus();
-    } else if (panel && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
-        (input !== target || !input.value)) {
-      const next = dir === 1 ? panel.nextElementSibling : panel.previousElementSibling;
-      if (!next?.hasAttribute("data-nav")) return;
-      event.preventDefault();
-      (next.querySelector("[aria-pressed=true]:enabled:not(.star)") || next.querySelector("button:enabled, input, select"))?.focus();
-    } else if (input && target !== input && event.key.length === 1 && event.key !== " ") {
-      input.focus();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      items[(items.indexOf(event.target) + direction + items.length) % items.length].focus();
     }
   }
   return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
     aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? t("Chat modes", "Tryby czatu") : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
     {!details ? <ChatModes state={state} choose={choose} more={() => setDetails(true)} /> : settings ? <ModeSettings state={state} choose={choose} /> :
-      <FullModels state={offered} choose={pick} focusEffort={focusEffort} />}
+      <ModelPickerContent state={offered} choose={pick} box={box} />}
     {details && <div className="model-bar row">
-      <button onClick={() => setSettings(!settings)}>
-        {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Chat modes", "Tryby czatu")}</>}</button>
+      {state.chatModes?.length > 0 && <button onClick={() => setSettings(!settings)}>
+        {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Customize modes", "Dostosuj tryby")}</>}</button>}
       {!settings && <>
         <Speed current={offered.currentModel} choose={pick} />
         {state.modelId && <button className="reset-model" onClick={() => pick("")}>
@@ -323,7 +402,8 @@ function Picker({ state, start, choose, dismiss }) {
       </>}
     </div>}
     {details && !settings && <div className="model-commit row">
-      <button onClick={() => { setDetails(false); setPreview(null); }}><ChevronLeft />{t("Modes", "Tryby")}</button>
+      {state.chatModes?.length > 0 && <button onClick={() => { setDetails(false); setPreview(null); }}>
+        <ChevronLeft />{t("Modes", "Tryby")}{state.chatMode && " · " + labels[state.chatMode]}</button>}
       <button onClick={() => dismiss(true)}>{t("Cancel", "Anuluj")}</button>
       <button className="primary" disabled={loading || !preview || !offered.currentModel?.available}
         onClick={() => choose(preview.choice || { id: "" })}>{t("Apply", "Zastosuj")}</button>
@@ -331,33 +411,36 @@ function Picker({ state, start, choose, dismiss }) {
   </section>;
 }
 
-export function Models({ state, disabled, choosing, focus }) {
+export function Models({ ref, state, disabled, choosing, focus }) {
   const [open, setOpen] = useState("");
   const pending = useRef(false);
   const current = state.currentModel;
   const hidden = !state.modelOptions || state.modelLocked;
   const available = !disabled && !hidden;
+  useImperativeHandle(ref, () => ({ open(panel = "model") { if (available) setOpen(panel); } }), [available]);
   useEffect(() => {
     if (!available) { setOpen(""); return; }
     function shortcut(event) {
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey || event.defaultPrevented ||
-          event.isComposing || document.querySelector("dialog[open], footer .answering, .overlay-panel, .pro-panel :focus")) return;
+          event.repeat || event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open], footer .answering, .overlay-panel, .pro-panel :focus")) return;
       const key = event.key.toLowerCase();
-      if (key !== "m" && key !== "e") return;
+      const next = key === "m" ? "model" : key === "e" ? "effort" : key === "a" && state.chatModes?.length ? "modes" : null;
+      if (!next) return;
       event.preventDefault();
-      const next = key === "e" ? "effort" : "model";
+      event.stopPropagation();
       if (open === next) dismiss(true);
       else setOpen(next);
     }
-    document.addEventListener("keydown", shortcut);
-    return () => document.removeEventListener("keydown", shortcut);
-  }, [open, available, focus]);
+    // Run before the editor turns Ctrl+Shift+A into Select All.
+    document.addEventListener("keydown", shortcut, true);
+    return () => document.removeEventListener("keydown", shortcut, true);
+  }, [open, available, focus, state.chatModes?.length]);
   if (hidden) return null;
-  const name = labels[state.chatMode] || description(current) || t("Choose model", "Wybierz model");
+  const name = current ? short(current) : t("Choose model", "Wybierz model");
   const speed = current?.controls?.find(c => c.speed);
   const tier = speed?.type === "boolean" ? speed.value ? "Fast" : "Standard" :
     speed?.options.find(o => o.id === speed.value)?.label;
-  const title = [t("Choose mode", "Wybierz tryb"), labels[state.chatMode], description(current), tier,
+  const title = [t("Choose model", "Wybierz model"), current?.model, current?.effortLabel || current?.effort, tier, labels[state.chatMode],
     current && limit(current)].filter(Boolean).join(" · ");
   function dismiss(back) {
     setOpen("");
@@ -377,12 +460,16 @@ export function Models({ state, disabled, choosing, focus }) {
     } finally { pending.current = false; choosing(false); }
   }
   return <div className="models">
-    <button className={"model-trigger" + (current && !current.available ? " warning" : "")}
+    <button type="button" data-chat-provider-model-picker="true" className={"model-trigger" + (current && !current.available ? " warning" : "")}
       disabled={disabled} title={title} aria-label={title} aria-haspopup="dialog"
       aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E"
       onClick={() => setOpen(open ? "" : "model")}>
-      <span className="mode-name truncate">{name}</span><ChevronDown aria-hidden="true" />
+      <span data-chat-provider-model-picker-icon=""><Brand row={current} /></span>
+      <span data-chat-provider-model-picker-label="true" className="mode-name truncate">{name}</span>
+      {(current?.effortLabel || current?.effort) && <span className="model-detail truncate" data-composer-control-label="">
+        {current.effortLabel || current.effort}</span>}
+      {(tier === "Fast" || tier === "Ultrafast") && <span className="model-fast"><Zap aria-hidden="true" /></span>}
     </button>
-    {open && available && <Picker state={state} start={open} choose={choose} dismiss={dismiss} />}
+    {open && available && <Picker key={open === "modes"} state={state} start={open} choose={choose} dismiss={dismiss} />}
   </div>;
 }

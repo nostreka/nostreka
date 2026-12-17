@@ -1,32 +1,22 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+/* AssistantSelectionToolbar and response cards, T3 Code (MIT, see seszat/T3-LICENSE). */
 .timeline .reply-selection {
-  position: absolute;
-  bottom: 6px;
-  left: 50%;
-  transform: translateX(-50%);
-  box-shadow: var(--lift);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  background: var(--raised);
-  color: var(--blue);
-  width: max-content;
-  padding-inline: 14px;
+  position: absolute; z-index: 5; max-width: calc(100% - 16px);
+  box-shadow: var(--lift); border: 1px solid var(--line); border-radius: 7px;
+  background: var(--raised); color: var(--ink); width: max-content;
+  font-size: 12px; padding: 3px 7px; min-height: 26px;
 }
-.reply-selection + .latest { visibility: hidden; }
+.timeline .reply-selection svg { width: 14px; height: 14px; }
 .conversation .reply-quote {
-  color: var(--blue);
-  justify-content: start;
-  text-align: start;
-  padding: 6px 10px;
-  background: var(--fog);
-  border-inline-start: 3px solid currentColor;
-  border-radius: 4px 9px 9px 4px;
+  color: var(--muted); justify-content: start; text-align: start; padding: 6px 10px;
+  background: var(--fog); border-radius: 8px; font-size: 14px; font-weight: 400;
 }
-.user .body .reply-quote { color: inherit; background: #0002; }
-.user .body .reply-quote:hover { background: #0003; }
+.conversation .reply-quote:hover:enabled { background: color-mix(in srgb, var(--ink) 10%, var(--paper)); }
+.user .body .reply-quote { color: inherit; background: light-dark(#0000001a, #00000059); }
+.user .body .reply-quote:hover:enabled { background: light-dark(#00000024, #00000080); }
 .reply-quote span {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   white-space: pre-wrap;
@@ -34,12 +24,6 @@
 .conversation .queue-actions { gap: 2px; justify-content: end; }
 .queue-actions button { padding-inline: 6px; }
 .draft-file .preview-draft { padding: 0; cursor: zoom-in; }
-.draft-file .preview-draft + .tool {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  background: var(--raised);
-}
 .composer .draft-preview { width: fit-content; max-width: min(840px, 100% - 24px); }
 .draft-preview > .row { min-width: min(260px, 72vw); }
 .draft-preview .thumbnail { display: grid; place-items: center; }

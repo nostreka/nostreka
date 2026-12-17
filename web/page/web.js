@@ -1020,6 +1020,9 @@ bind(async (method, params) => {
       }
       return;
     }
+    case "forkThread":
+      publish({ type: "flushDraft" });
+      return openReference(await call(method, params));
     case "openRef": return openReference(await call("reference", { ref: params.ref }));
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();

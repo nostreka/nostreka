@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronUp, FileText, MessageCircleQuestion, Plus, ShieldCheck, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
+import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
+import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
+import {
+  buildPendingUserInputAnswers, setPendingUserInputCustomAnswer, togglePendingUserInputOptionSelection,
+} from "../t3/pendingUserInput";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError } from "./composer.jsx";
 import { Tool } from "./controls.jsx";
@@ -11,50 +16,20 @@ import { report, request, t } from "./ui.js";
 const localDrafts = new Map();
 export function clearAnswers() { localDrafts.clear(); }
 
-function Approval({ item, send }) {
-  const [feedback, setFeedback] = useState("");
-  return <div className="approval-body stack">
-    <strong>{item.prompt}</strong>
-    {item.detail && <pre>{item.detail}</pre>}
-    {item.supportsFeedback !== false && item.options.some(o => o.decision === "decline") &&
-      <textarea aria-label={t("Reason for declining", "Powód odmowy")}
-        placeholder={t("Feedback if you decline (optional)", "Powód odmowy (opcjonalnie)")}
-        value={feedback} onChange={event => setFeedback(event.target.value)} />}
-    <div className="row wrap">{item.options.map(option => <div key={option.decision}>
-      <button className="secondary" onClick={() => send({ decision: option.decision,
-        feedback: option.decision === "decline" ? feedback.trim() || undefined : undefined })}>{option.label}</button>
-      {option.warning && <small className="warning">{option.warning}</small>}
-    </div>)}</div>
-  </div>;
-}
-
 function start(item) {
-  return { index: 0, fields: (item.questions || []).map(q => ({
-    text: q.allowCustomAnswer === false ? "" : q.initialAnswer || "", selected: [], files: [],
-  })) };
+  return { index: 0, feedback: "", fields: Object.fromEntries((item.questions || []).map(q => [q.id, {
+    customAnswer: q.allowCustomAnswer === false ? "" : q.initialAnswer || "", files: [],
+  }])) };
 }
 
-function answer(q, field) {
-  const choices = field.selected.map(i => q.options[i].value ?? q.options[i].label);
-  const text = field.text.trim();
-  if (text && !choices.length) choices.push(text);
-  return q.multiSelect ? choices : choices[0] ?? "";
-}
-
-function problem(q, field) {
-  if (field.selected.length && field.selected.length < q.minSelections)
-    return t("Minimum selections", "Minimalna liczba odpowiedzi") + " · " + q.minSelections;
-  if (!field.files.length && !answer(q, field).length && q.required !== false && (!q.multiSelect || q.required))
-    return t("Answer this question.", "Odpowiedz na to pytanie.");
-}
-
-function Pending({ item, state, answers, expanded, show, hide, child }) {
+function Pending({ item, state, answers, expanded, show, hide, child, links, visible }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
   const [draft, setDraft] = useState(() => answers.get(item.id) ?? start(item));
   const { index, fields } = draft;
   const q = questions[index];
-  const field = fields[index];
+  const field = fields[q?.id];
+  const [answerBoxFocused, setAnswerBoxFocused] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -62,21 +37,29 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
   const panel = useRef(null);
   const picker = useRef(null);
   const input = useRef(null);
-  const blocked = state.offline || state.readOnly || sending;
-  const files = fields.flatMap(f => f.files);
+  const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
+  const files = questions.flatMap(question => fields[question.id].files);
   const heading = approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt;
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
-  const selected = !!field?.selected.length;
-  const custom = q?.allowCustomAnswer !== false;
+  const selected = !!field?.selectedOptionValues?.length;
+  const minimum = q?.multiSelect && q.minSelections > 0 && (q.required || selected);
+  const custom = q?.allowCustomAnswer !== false && !(minimum && q.required);
+  const canAdvance = q && (!minimum || field.selectedOptionValues?.length >= q.minSelections) &&
+    buildPendingUserInputAnswers([q], fields) !== null;
+  const hint = q?.multiSelect && (minimum ?
+    t("Minimum selections", "Minimalna liczba odpowiedzi") + " · " + q.minSelections : custom ?
+    t("Select several options or write your own answer.", "Wybierz kilka opcji lub wpisz własną odpowiedź.") :
+    t("Select one or more options.", "Możesz wybrać kilka opcji."));
   function change(next) {
     setError("");
     answers.set(item.id, next);
     setDraft(next);
   }
   function update(patch) {
-    const next = { ...draft, fields: fields.with(index, { ...field, ...patch }) };
-    change(next);
+    const next = { ...field, ...patch };
+    next.attachmentCount = next.files.length;
+    change({ ...draft, fields: { ...fields, [q.id]: next } });
     return next;
   }
   async function send(params) {
@@ -88,27 +71,29 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
       await request("respond", { requestId: item.id, threadId: state.threadId, parentThreadId: state.parentThreadId, ...params });
       answers.set(item.id, null);
       // Stay disabled until the host removes the request, even on a delayed poll.
-      if (panel.current?.isConnected && expanded) hide();
+      if (panel.current?.isConnected) hide();
     } catch (reason) {
       busy.current = false;
       setSending(false);
       if (reason.name !== "AbortError") setError(reason.message);
     }
   }
-  function advance(next) {
-    if (blocked || !q) return;
-    const warning = problem(q, next.fields[index]);
-    if (warning) return setError(warning);
-    if (!last) return change({ ...next, index: index + 1 });
-    const answers = Object.fromEntries(questions.map((question, i) => [question.id, answer(question, next.fields[i])]));
-    send({ answers, files, questionIds: questions.flatMap((question, i) => fields[i].files.map(() => question.id)) });
+  function advance() {
+    if (blocked || !q || confirm) return;
+    if (!canAdvance) return setError(minimum ? hint : t("Answer this question.", "Odpowiedz na to pytanie."));
+    if (!last) return change({ ...draft, index: index + 1 });
+    const answers = buildPendingUserInputAnswers(questions, fields);
+    if (!answers) return setError(t("Check your answers.", "Sprawdź odpowiedzi."));
+    send({ answers, files, questionIds: questions.flatMap(question => fields[question.id].files.map(() => question.id)) });
   }
-  function choose(i) {
-    if (!q?.options[i] || blocked || confirm) return;
-    if (q.multiSelect) {
-      const current = field.selected;
-      update({ selected: current.includes(i) ? current.filter(n => n !== i) : [...current, i] });
-    } else advance(update({ selected: [i] }));
+  function choose(value) {
+    if (blocked || confirm) return;
+    const next = togglePendingUserInputOptionSelection(q, field, value);
+    if (next === field) return;
+    const displaced = field.customAnswer || field.displaced;
+    return update({ selectedOptionValues: next.selectedOptionValues,
+      displaced: next.selectedOptionValues ? displaced : undefined,
+      customAnswer: next.selectedOptionValues ? "" : displaced || "" });
   }
   function add(incoming) {
     if (!incoming.length || blocked || !q || confirm) return;
@@ -117,14 +102,16 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
     update({ files: [...field.files, ...incoming] });
   }
   useLayoutEffect(() => {
-    if (!expanded) { setConfirm(false); return; }
+    if (!expanded) { setConfirm(false); setAnswerBoxFocused(false); return; }
     const box = panel.current;
-    if (!child || box.parentElement.contains(document.activeElement))
-      box.focus({ preventScroll: true });
+    if (!child || box.parentElement.contains(document.activeElement)) {
+      const target = !q?.options.length && input.current ? input.current : box;
+      target.focus({ preventScroll: true });
+    }
     const list = box.querySelector(".question-scroll");
     if (list) list.scrollTop = field?.scroll ?? 0;
     if (input.current && field?.selection) input.current.setSelectionRange(...field.selection);
-  }, [expanded, index]);
+  }, [expanded, index, confirm]);
   function drag(event) {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
@@ -145,30 +132,33 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
       event.preventDefault();
       if (confirm) setConfirm(false);
       else hide();
-    } else if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
-        /^[1-9]$/.test(event.key) && !event.target.closest("input,textarea,select,[contenteditable=true]")) {
-      event.preventDefault();
-      choose(Number(event.key) - 1);
     }
   }
-  const dirty = fields.some(f => f.files.length || f.selected.length || f.text);
+  const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
   const caption = last ? child ? t("Answer subagent", "Odpowiedz subagentowi") :
     t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
-      disabled={sending} onClick={show} aria-expanded={false} onDragEnter={drag} onDragOver={drag} onDrop={drop}>
-      {approval ? <ShieldCheck /> : <MessageCircleQuestion />}
-      <span className="truncate">{approval && heading + " · "}{title}</span>
-      {dirty && <small>{t("Draft", "Szkic")}</small>}<ChevronUp />
+      disabled={sending} onClick={show} aria-expanded={false} onDragEnter={drag} onDragOver={drag} onDrop={drop}
+      data-pending-user-input-toggle={approval ? undefined : "collapsed"}>
+      {approval && <Shield aria-hidden />}
+      {heading !== title && <><span className="request-heading truncate" dir="auto">{heading}</span>
+        <span aria-hidden>·</span></>}
+      <span className="grow truncate" dir="auto">{title}</span>
+      {dirty && <small>{t("Draft", "Szkic")}</small>}{count}<ChevronDown aria-hidden />
     </button>
-    <section className="answer-dock" ref={panel} tabIndex={-1} aria-label={heading} hidden={!expanded}
+    {expanded && <section className="answer-dock" data-slot="composer-shell" ref={panel} tabIndex={-1} aria-label={heading}
       onKeyDown={keydown} onDragEnter={drag} onDragOver={drag} onDrop={drop}>
-      <div className="question-card">
+      <div className="question-card" data-composer-banner-surface={approval || confirm ? "detached" : "attached"}>
         <div className="question-head row">
-          <span className="grow truncate" title={heading}>{heading}</span>
-          {questions.length > 1 && <span>{index + 1} / {questions.length}</span>}
-          <button onClick={hide}>{t("Hide", "Ukryj")} <ChevronDown /></button>
-          {!approval && item.dismissible && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
+          <button type="button" className="grow" onClick={hide} aria-expanded={true}
+            title={t("Hide", "Ukryj") + " (Esc)"} aria-keyshortcuts="Escape"
+            data-pending-user-input-toggle={approval ? undefined : "expanded"}>
+            {approval && <Shield aria-hidden />}
+            <span className="grow" dir="auto">{heading}</span>{count}<ChevronDown aria-hidden />
+          </button>
+          {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>
         {confirm ? <div className="discard-question" role="alert">
@@ -177,69 +167,63 @@ function Pending({ item, state, answers, expanded, show, hide, child }) {
           <div className="row wrap"><button onClick={() => setConfirm(false)}>{t("Back", "Wróć")}</button>
             <button disabled={blocked} className="danger" onClick={() => send({ dismiss: true })}>
               {t("Dismiss", "Odrzuć")}</button></div>
-        </div> : <fieldset disabled={blocked} className="question-scroll" onScroll={e => {
-          if (field) field.scroll = e.currentTarget.scrollTop;
-        }}>
-          {approval ? <Approval item={item} send={send} /> : q && <>
-            <h3>{q.question}</h3>
-            {q.multiSelect && <small className="multi-hint">{custom ?
-              t("Select several options or write your own answer.", "Wybierz kilka opcji lub wpisz własną odpowiedź.") :
-              t("Select one or more options.", "Możesz wybrać kilka opcji.")}</small>}
-            {q.options.map((option, i) => <button key={i} className="question-option"
-              aria-pressed={field.selected.includes(i)} aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}
-              onClick={() => choose(i)}>
-              <span className={q.multiSelect ? "check" : "radio"}>{field.selected.includes(i) && <Check />}</span>
-              <span className="grow">{option.label}
-                {option.description !== option.label && <small>{option.description}</small>}
-                {option.preview && <pre>{option.preview}</pre>}</span>
-              {i < 9 && <kbd>{i + 1}</kbd>}
-            </button>)}
-          </>}
-        </fieldset>}
+        </div> : approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
+          feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
+          q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
+            child={child} panel={panel} links={links} answerBoxFocused={answerBoxFocused}
+            source={{ source: state.mode === "tet" ? "tet" : "seszat", environmentId: state.environmentId, threadId: state.threadId }}
+            onToggleOption={choose} onAdvance={advance} hint={hint} />}
       </div>
-      {q && !confirm && <fieldset className="answer-editor" disabled={blocked}>
-        {field.files.length > 0 && <div className="answer-files">
+      {q && !confirm && <fieldset className="answer-editor" data-inline-composer="" data-slot="composer-host" disabled={blocked}>
+        {field.files.length > 0 && <div className="answer-files" data-composer-attachments="">
           {field.files.map((file, i) => <div className="row" key={i}>
             <FileText /><span className="grow truncate">{file.name}</span>
             <Tool icon={X} label={t("Remove ", "Usuń ") + file.name}
               action={() => update({ files: field.files.filter((_, n) => i !== n) })} />
           </div>)}
         </div>}
-        {custom && <textarea ref={input} key={q.id} dir="auto" rows={1} aria-label={q.question}
+        {custom && <textarea data-chat-composer-body="" ref={input} key={q.id} dir="auto" rows={1} aria-label={q.question}
           placeholder={selected ? t("Write an answer instead…", "Własna odpowiedź zamiast wyboru…") :
             t("Write your own answer…", "Wpisz własną odpowiedź…")}
-          value={selected ? "" : field.text} onChange={e => update({ text: e.target.value, selected: [] })}
+          value={field.customAnswer} onChange={event => update({
+            selectedOptionValues: undefined, displaced: undefined,
+            ...setPendingUserInputCustomAnswer(q, field, event.target.value),
+          })}
+          onFocus={() => setAnswerBoxFocused(true)} onBlur={() => setAnswerBoxFocused(false)}
           onSelect={e => { field.selection = [e.target.selectionStart, e.target.selectionEnd]; }}
           onPaste={e => {
             if (e.clipboardData.files.length) { e.preventDefault(); add([...e.clipboardData.files]); }
           }} onKeyDown={e => {
             if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
-              if (!e.repeat) advance(draft);
+              if (!e.repeat) advance();
             }
           }} />}
-        <div className="row">
+        <div className="row answer-leading" data-composer-leading="">
           {index > 0 && <Tool icon={ChevronLeft} label={t("Previous question", "Poprzednie pytanie")}
             action={() => change({ ...draft, index: index - 1 })} />}
           <input type="file" ref={picker} multiple hidden onChange={e => { add([...e.target.files]); e.target.value = ""; }} />
           <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />
-          {selected && field.text && <button className="recover-answer" onClick={() => update({ selected: [] })}>
+        </div>
+        <div className="row answer-actions" data-chat-composer-actions="right">
+          {selected && field.displaced && <button className="recover-answer" onClick={() =>
+            update({ selectedOptionValues: undefined, customAnswer: field.displaced, displaced: undefined })}>
             {t("Restore draft", "Przywróć szkic")}</button>}
-          <button className="primary" disabled={!!problem(q, field)} onClick={() => advance(draft)}>{caption}</button>
+          <button className="primary" disabled={!canAdvance} onClick={advance}>{caption}</button>
         </div>
       </fieldset>}
       {error && <p role="alert" className="warning">{error}</p>}
-    </section>
+    </section>}
   </>;
 }
 
-export function Requests({ state, composer, child = false, preview = false, visible, showThread }) {
+export function Requests({ state, composer, child = false, preview = false, visible, showThread, links }) {
   const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
-  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, visible, showThread }} />;
+  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, visible, showThread, links }} />;
 }
 
-function RequestList({ requests, scope, drafts, state, child, composer, preview, visible, showThread }) {
+function RequestList({ requests, scope, drafts, state, child, composer, preview, visible, showThread, links }) {
   // A reconnect can start with an empty loading snapshot. Only the next live
   // snapshot can tell us whether the same request is still waiting.
   const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
@@ -283,7 +267,7 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
   }
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
-    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} child={child}
-      expanded={expanded && active === item.id} show={() => { if (preview) showThread(); select(item.id); }} hide={hide} />)}
+    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} child={child} links={links} visible={visible}
+      expanded={expanded && active === item.id} show={() => { showThread?.(); select(item.id); }} hide={hide} />)}
   </div>;
 }

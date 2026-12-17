@@ -1154,8 +1154,8 @@ fn serve_headless(
                     Some(proc) => proc.try_wait()?.is_some(),
                 };
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
-                    let mut cmd = Command::new(root.join("node"));
-                    cmd.arg(root.join("connect/listener.mjs")).arg(operator);
+                    let mut cmd = Command::new(root.join("nostreka-ai"));
+                    cmd.arg("listen").arg(operator);
                     if *external {
                         cmd.arg("--seszat");
                     }
@@ -1454,8 +1454,8 @@ pub fn run_session(
         && home.join("userdata/secrets/connect.json").is_file()
         && let Some(root) = binary.parent()
     {
-        let mut cmd = Command::new(root.join("node"));
-        cmd.arg(root.join("connect/listener.mjs"))
+        let mut cmd = Command::new(root.join("nostreka-ai"));
+        cmd.arg("listen")
             .arg(&home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

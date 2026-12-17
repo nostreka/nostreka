@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use nostreka_host::error::{AppError, AppResult};
-use nostreka_host::{install, service, session, sys};
+use nostreka_host::{connect, install, service, session, sys};
 
 const HELP: &str = "\
 Usage: nostreka-ai install
@@ -83,6 +83,12 @@ fn main() -> ExitCode {
         return finish(
             service::run_from_unit(&root),
             "Could not start or pair Nostreka AI. Check the installation and user service, then retry.",
+        );
+    }
+    if cmd == "listen" {
+        return finish(
+            connect::listener::main(&root, rest),
+            "Nostreka Connect unavailable",
         );
     }
     if cmd == "session" {
@@ -170,7 +176,7 @@ fn main() -> ExitCode {
                 let listener_args =
                     vec![home.to_string_lossy().into_owned(), "--seszat".to_string()];
                 return finish(
-                    exec_node(&root, "connect/listener.mjs", &listener_args),
+                    connect::listener::main(&root, &listener_args),
                     "Nostreka Connect unavailable",
                 );
             }

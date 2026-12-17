@@ -4,5 +4,6 @@ pub mod error;
 pub mod http;
 pub mod install;
 pub mod service;
+pub mod seszat;
 pub mod session;
 pub mod sys;

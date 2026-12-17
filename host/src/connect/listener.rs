@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The operator listener for a host-only binding, as `main()` in the former
+//! `connect/listener.mjs`. It holds the binding's lock, follows the directory,
+//! accepts channels and acquires one scoped session per channel. The services
+//! themselves run in `connect/worker.mjs` while a channel is open.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+
+use super::api::ConnectClient;
+use super::binding::{binding_path, read_binding, require_binding};
+use super::channel::{Channel, ChannelEvent};
+use super::directory::{Directory, Observer, Options, Reconcile};
+use super::existing::{Existing, parse_time, require_work_host};
+use super::routes::{Current, Routes, Service};
+use super::worker::Worker;
+use super::{Route, Stop, truthy};
+use crate::error::{AppError, AppResult};
+use crate::seszat::{SeszatClient, require_person, require_personal};
+
+/// The Seszat subscription behind `client.shell.subscribe()`.
+const SHELL: &str = "orchestration.subscribeShell";
+
+/// A scoped session of the local service, held by a `nostreka-ai session
+/// --attach` child until its input closes: `attach()` in `web/host.mjs`.
+struct Attached {
+    frame: Value,
+    stdin: Mutex<Option<ChildStdin>>,
+    _child: Child,
+}
+
+impl Attached {
+    fn close(&self) {
+        self.stdin.lock().unwrap().take();
+    }
+}
+
+async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOnce() + Send + 'static) -> Result<Arc<Attached>, ()> {
+    let mut child = Command::new(root.join("nostreka-ai"))
+        .args(["session", "--attach", "--host-only"])
+        .arg(home)
+        .arg(root.join("seszat"))
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| ())?;
+    let stdin = child.stdin.take().ok_or(())?;
+    let mut stdout = child.stdout.take().ok_or(())?;
+    let read = async {
+        let mut length = [0u8; 4];
+        stdout.read_exact(&mut length).await.ok()?;
+        let length = u32::from_le_bytes(length) as usize;
+        if length > 65_536 {
+            return None;
+        }
+        let mut body = vec![0u8; length];
+        stdout.read_exact(&mut body).await.ok()?;
+        serde_json::from_slice::<Value>(&body).ok()
+    };
+    let frame = tokio::time::timeout(Duration::from_secs(35), read).await.ok().flatten().ok_or(())?;
+    if frame.get("environmentId").and_then(Value::as_str) != Some(environment_id)
+        || !truthy(frame.get("access"))
+        || truthy(frame.get("browserProof"))
+    {
+        return Err(());
+    }
+    tokio::spawn(async move {
+        let mut rest = Vec::new();
+        let _ = stdout.read_to_end(&mut rest).await;
+        ended();
+    });
+    Ok(Arc::new(Attached { frame, stdin: Mutex::new(Some(stdin)), _child: child }))
+}
+
+struct Listener {
+    root: PathBuf,
+    home: PathBuf,
+    saved: Value,
+    existing: Option<Arc<Existing>>,
+    worker: Worker,
+}
+
+impl Listener {
+    fn environment_id(&self) -> &str {
+        self.saved.get("environmentId").and_then(Value::as_str).unwrap_or("")
+    }
+
+    fn receives_guidance(&self, route: &Route) -> bool {
+        self.existing.is_none()
+            && !truthy(self.saved.get("person"))
+            && route.side == "device"
+            && route.service == "guidance"
+            && route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("use")
+            && route.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == Some(self.environment_id())
+    }
+
+    async fn serve(self: Arc<Self>, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> bool {
+        if !current.get() || route.side != "host" || !["host", "tools"].contains(&route.service.as_str()) {
+            channel.close();
+            return false;
+        }
+        let (host, tet, link) = match &self.existing {
+            Some(existing) => {
+                let check = current.clone();
+                match existing.acquire(&route.id, Some(&route.service), Some(&route.device), &move || check.get()).await {
+                    Ok(host) => (host, None, None),
+                    Err(_) => {
+                        channel.close();
+                        return false;
+                    }
+                }
+            }
+            None => {
+                let closing = channel.clone();
+                let Ok(link) = attach(&self.root, &self.home, self.environment_id(), move || closing.close()).await else {
+                    channel.close();
+                    return false;
+                };
+                let host = json!({
+                    "name": self.saved.pointer("/credentials/name"), "environmentId": self.environment_id(),
+                    "url": link.frame["origin"], "auth": { "type": "bearer", "token": link.frame["access"] }, "personal": true,
+                });
+                let tet = link.frame.get("tet").cloned();
+                (host, tet, Some(link))
+            }
+        };
+        let expiry = host
+            .pointer("/person/expiresAt")
+            .or_else(|| host.get("expiresAt"))
+            .or_else(|| link.as_ref().and_then(|l| l.frame.get("expiresAt")))
+            .and_then(Value::as_str)
+            .and_then(parse_time);
+        if let Some(expiry) = expiry {
+            channel.set_expires(expiry);
+        }
+        if !current.get() {
+            if let Some(link) = &link {
+                link.close();
+            }
+            channel.close();
+            return false;
+        }
+        let on_fail: Box<dyn FnOnce() + Send> = match &self.existing {
+            Some(existing) => {
+                let (existing, current, id) = (existing.clone(), current.clone(), route.id.clone());
+                Box::new(move || {
+                    if current.get() {
+                        tokio::spawn(async move { existing.release(&id).await });
+                    }
+                })
+            }
+            None => Box::new(|| {}),
+        };
+        let bound = self.worker.serve(&route, host, tet, channel.clone(), events, on_fail).await;
+        if let Some(link) = link {
+            // The session ends with its channel, including a refused one.
+            tokio::spawn(async move {
+                while channel.active() {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                link.close();
+            });
+        }
+        bound
+    }
+}
+
+struct ListenerService(Arc<Listener>);
+
+impl Service for ListenerService {
+    fn open(&self, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> BoxFuture<'static, bool> {
+        let listener = self.0.clone();
+        Box::pin(async move {
+            if route.service != "guidance" {
+                return listener.serve(route, channel, events, current).await;
+            }
+            if !listener.receives_guidance(&route) || !current.get() {
+                channel.close();
+                return false;
+            }
+            listener.worker.add_guidance(&route, channel, events);
+            true
+        })
+    }
+
+    fn down(&self, route: &Route, removed: bool) {
+        if route.service == "guidance" {
+            self.0.worker.remove_guidance(&route.id, None);
+        } else if removed && let Some(existing) = self.0.existing.clone() {
+            let id = route.id.clone();
+            tokio::spawn(async move { existing.release(&id).await });
+        }
+    }
+}
+
+/// `observe(home, saved, existing, service, signal, hint)`: one coalesced
+/// change bit per visible service. Titles and previews stay end to end.
+struct ListenerObserver(Arc<Listener>);
+
+impl Observer for ListenerObserver {
+    fn observe(&self, _service: String, stop: Arc<Stop>, hint: Arc<dyn Fn() + Send + Sync>) -> BoxFuture<'static, ()> {
+        let listener = self.0.clone();
+        Box::pin(async move {
+            let lifetime = Stop::new();
+            let link = match &listener.existing {
+                Some(_) => None,
+                None => {
+                    let ended = lifetime.clone();
+                    match attach(&listener.root, &listener.home, listener.environment_id(), move || ended.stop()).await {
+                        Ok(link) => Some(link),
+                        Err(()) => return,
+                    }
+                }
+            };
+            let watching = async {
+                let host = match (&listener.existing, &link) {
+                    (Some(existing), _) => {
+                        let check = stop.clone();
+                        existing.acquire(":navigation", None, None, &move || !check.stopped()).await.ok()?
+                    }
+                    (None, Some(link)) => json!({
+                        "url": link.frame["origin"], "auth": { "type": "bearer", "token": link.frame["access"] }, "personal": true,
+                    }),
+                    (None, None) => return None,
+                };
+                let url = host.get("url").and_then(Value::as_str)?.to_owned();
+                let token = host.pointer("/auth/token").and_then(Value::as_str)?.to_owned();
+                let client = SeszatClient::connect(&url, &token, listener.environment_id()).await.ok()?;
+                let checked = match host.get("person") {
+                    Some(person) if truthy(Some(person)) => require_person(&client, &url, &token, person).await,
+                    _ => require_personal(&client).await,
+                };
+                if checked.is_ok()
+                    && let Ok(mut changes) = client.stream(SHELL, json!({})).await
+                {
+                    while let Some(Ok(_)) = changes.next().await {
+                        hint();
+                    }
+                }
+                client.close().await;
+                Some(())
+            };
+            tokio::select! {
+                _ = watching => {}
+                _ = stop.wait() => {}
+                _ = lifetime.wait() => {}
+            }
+            if let Some(link) = link {
+                link.close();
+            }
+            if let Some(existing) = &listener.existing {
+                existing.release(":navigation").await;
+            }
+        })
+    }
+}
+
+fn runtime_pid(home: &Path) -> Option<i64> {
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(home.join("userdata/server-runtime.json")).ok()?).ok()?;
+    record.get("pid").and_then(Value::as_i64)
+}
+
+/// Run the listener for the operator at `home` until the binding changes, the
+/// service it serves exits, or a signal arrives. `external` selects an existing
+/// Seszat installation (`seszat.json`) rather than this host's own service.
+pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
+    let path = binding_path(home, external);
+    let denied = |_| AppError::msg("Pair this host again.");
+    let Some(saved) = read_binding(&path).map_err(denied)? else { return Ok(()) };
+    // On a personal host the local Tet process owns the whole binding.
+    if !truthy(saved.get("hostOnly")) {
+        return Ok(());
+    }
+    require_binding(&saved).map_err(denied)?;
+    if truthy(saved.get("home")) != external || truthy(saved.get("owner")) || (!external && truthy(saved.get("person"))) {
+        return Err(AppError::msg("Wrong host binding."));
+    }
+    let work_home = saved.get("home").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| home.to_owned());
+    require_work_host(&work_home).map_err(|e| AppError::msg(e.0))?;
+    // A replaced listener can still be finishing a status request (30 s) or its
+    // polling delay. Wait for its exclusive lock before serving the new key.
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = Connection::open(PathBuf::from(lock_path)).map_err(|_| AppError::internal("lock"))?;
+    lock.busy_timeout(Duration::from_secs(35)).map_err(|_| AppError::internal("lock"))?;
+    if let Err(error) = lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT") {
+        // Another listener for this binding is already running.
+        if matches!(&error, rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseBusy) {
+            return Ok(());
+        }
+        return Err(AppError::internal("lock"));
+    }
+    let lock = Arc::new(Mutex::new(lock));
+    let client = ConnectClient::restore(saved.get("credentials").unwrap_or(&Value::Null)).map_err(denied)?;
+    let existing = if external { Some(Existing::new(lock.clone(), saved.clone(), root).map_err(|e| AppError::msg(e.0))?) } else { None };
+    let listener = Arc::new(Listener {
+        root: root.to_owned(),
+        home: home.to_owned(),
+        saved: saved.clone(),
+        existing: existing.clone(),
+        worker: Worker::new(root, home, &saved, external),
+    });
+    let routes = Routes::new(Arc::new(ListenerService(listener.clone())));
+    let services = vec!["host".to_owned(), "tools".to_owned()];
+    let select = {
+        let (listener, services) = (listener.clone(), services.clone());
+        Arc::new(move |r: &Route| if r.side == "host" { services.contains(&r.service) } else { listener.receives_guidance(r) })
+    };
+    let reconcile: Option<Reconcile> = existing.clone().map(|existing| -> Reconcile {
+        Arc::new(move |list: Vec<Route>| {
+            let existing = existing.clone();
+            Box::pin(async move {
+                existing.reconcile(&list).await;
+                Ok(())
+            })
+        })
+    });
+    let directory = Directory::new(
+        saved.clone(),
+        &path,
+        client,
+        routes,
+        Options { services, select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
+    )
+    .map_err(denied)?;
+
+    let stop = Stop::new();
+    for kind in [tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::interrupt()] {
+        let mut signal = tokio::signal::unix::signal(kind).map_err(|_| AppError::internal("signal"))?;
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            signal.recv().await;
+            stop.stop();
+        });
+    }
+    let pid = if external { None } else { runtime_pid(home) };
+    let result = async {
+        while !stop.stopped() && read_binding(&path).ok().flatten().as_ref() == Some(&saved) {
+            if !external && (runtime_pid(home) != pid || !pid.is_some_and(|p| crate::sys::kill_exists(p as i32))) {
+                return Ok(());
+            }
+            match &existing {
+                Some(existing) if !existing.online() => directory.reset(),
+                _ => {
+                    if let Err(error) = directory.tick().await
+                        && matches!(error.status, Some(401 | 403))
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+                _ = stop.wait() => {}
+            }
+        }
+        Ok(())
+    }
+    .await;
+    directory.close();
+    if let Some(existing) = &existing {
+        existing.reconcile(&[]).await;
+    }
+    result
+}
+
+/// Entry point for `nostreka-ai listen HOME [--seszat]`.
+pub fn main(root: &Path, args: &[String]) -> AppResult<()> {
+    let (home, external) = match args {
+        [home] => (home, false),
+        [home, flag] if flag == "--seszat" => (home, true),
+        _ => return Err(AppError::ExitCode(2)),
+    };
+    crate::sys::umask_private();
+    let home = std::path::absolute(home)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(run(root, &home, external))
+}

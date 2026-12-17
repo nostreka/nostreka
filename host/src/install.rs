@@ -208,6 +208,7 @@ pub fn validate(source: &Path) -> AppResult<()> {
         "tet/main.mjs",
         "ai-release.mjs",
         "connect/listener.mjs",
+        "connect/worker.mjs",
         "connect/pair.mjs",
         "node_modules/@seszat/server/dist/bin.mjs",
         "node_modules/@seszat/sdk/dist/index.js",

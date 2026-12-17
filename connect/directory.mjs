@@ -75,6 +75,9 @@ export function operator(saved, client, update, { file, services, select, reconc
     return !stopped.aborted && version != null && control?.active &&
       age >= 0 && age < 15000 && performance.now() - mono < 15000;
   }
+  function canOpen() {
+    return authorized() && control.version === version && !dirty && !retryAt;
+  }
   function checkBinding() {
     if (JSON.stringify(binding(file)) !== expected) {
       throw Object.assign(new Error("Binding changed."), { status: 403 });
@@ -133,6 +136,7 @@ export function operator(saved, client, update, { file, services, select, reconc
     // A notification says the directory changed, not which grants ended.
     // Keep serving verified routes inside their existing 15-second lease.
     dirty = true;
+    retryAt = 0;
     queueMicrotask(() => { void tick()?.catch(() => {}); });
   }
   function revoked(id) {
@@ -153,7 +157,7 @@ export function operator(saved, client, update, { file, services, select, reconc
     if (stopped.aborted || source !== control || !offer || local.retired(id)) return;
     if (source.version !== version || !allowed.some(r => r.id === id)) dirty = true;
     await tick();
-    if (source !== control || source.version !== version || dirty || !authorized() || local.retired(id)) return;
+    if (source !== control || !canOpen() || local.retired(id)) return;
     return update.incoming(id, offer, source);
   }
   function watchAllowed() {
@@ -167,10 +171,25 @@ export function operator(saved, client, update, { file, services, select, reconc
     while (dirty && current()) {
       dirty = false;
       const start = Date.now(), started = performance.now();
-      const status = await client.status(attemptSignal).catch(error => {
-        if (error.status === 401 && current()) local.block(client.id);
+      // Leave room for another poll before the previous snapshot expires.
+      const poll = version == null ? attemptSignal : AbortSignal.any([attemptSignal, AbortSignal.timeout(6000)]);
+      let status;
+      try {
+        status = await client.status(poll);
+      } catch (error) {
+        if (!current()) return;
+        if (error.status === 401) local.block(client.id);
+        const transient = [408, 429, 500, 502, 503, 504].includes(error.status) ||
+          (error instanceof TypeError && ["fetch failed", "terminated"].includes(error.message)) ||
+          (poll.aborted && (error === poll.reason || error.name === "AbortError"));
+        if (transient && authorized()) {
+          checkBinding();
+          dirty = true;
+          retryAt = Date.now() + 500;
+          return;
+        }
         throw error;
-      });
+      }
       if (!current()) return;
       if (status.status !== "connected") {
         local.observe({ devices: [], routes: [] }, saved.managerId);
@@ -206,7 +225,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (!current()) return;
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
-          services, signal: attemptSignal, onchange: changed, onoffer: incoming,
+          services, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
           onlost(_code, source) { if (control === source) reset(); },
           onwatch(list, source) {
             if (source !== control) return;
@@ -222,21 +241,22 @@ export function operator(saved, client, update, { file, services, select, reconc
       if (dirty) continue;
       checkBinding();
       const age = Date.now() - start;
-      if (status.version == null || (status.version === version && control.version !== version) ||
-          age < 0 || age >= 15000 || performance.now() - started >= 15000) {
+      if ((version != null && !authorized()) || status.version == null ||
+          (status.version === version && control.version !== version) || age < 0 || age >= 15000 ||
+          performance.now() - started >= 15000) {
         throw new Error("Stale directory.");
       }
       // HTTP can overtake the matching control event. Do not renew the
       // lease or authorize a new channel until both snapshots agree.
-      if (control.version !== status.version) return;
+      if (control.version !== status.version) { dirty = true; return; }
       version = status.version;
       checked = start;
       mono = started;
       if (!authorized()) throw new Error("Stale directory.");
       allowed = wanted;
+      retryAt = 0;
       update(wanted, control, { authorized, revoked });
       watchAllowed();
-      retryAt = 0;
       backoff = 500;
     }
   }
@@ -246,7 +266,7 @@ export function operator(saved, client, update, { file, services, select, reconc
     try { checkBinding(); } catch (error) { reset(); return Promise.reject(error); }
     if (version != null && !authorized()) reset();
     if (task || Date.now() < retryAt) return task;
-    if (Date.now() - checked >= 10000 || performance.now() - mono >= 10000) dirty = true;
+    if (Date.now() - checked >= 6000 || performance.now() - mono >= 6000) dirty = true;
     if (!dirty) return;
     const attempt = generation;
     const run = refresh().catch(error => {

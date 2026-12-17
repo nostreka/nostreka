@@ -16,7 +16,7 @@ async function pair(t, deviceOptions) {
       id: 1, nonce: random(), alive: () => !link.closed, useRelay() {},
       signal: message => queueMicrotask(() => peer.signaled(message)),
       forward: packet => peer.receive(packet),
-      stop() { link.closed = true; link.finish(); },
+      stop(code, reason) { link.closed = true; link.finish(code, reason); },
     });
     t.after(() => link.stop());
     link.channel = encryptedChannel({ ...grant, side }, link, {
@@ -32,6 +32,45 @@ async function pair(t, deviceOptions) {
   device.relayed(true);
   return { host, device };
 }
+
+function clock(t) {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"] });
+  t.mock.method(performance, "now", Date.now);
+  return ms => t.mock.timers.tick(ms);
+}
+
+// A deep queue used to retransmit each successive head even while ACKs were advancing.
+test("relay waits for progress, retries a lost frame and still expires a dead link", { timeout: 5000 }, async t => {
+  const tick = clock(t);
+  const closed = Promise.withResolvers();
+  const { host, device } = await pair(t, { onclose: (...args) => closed.resolve(args) });
+  const frames = [], received = [];
+  device.forward = packet => packet[4] ? host.receive(packet) : frames.push(packet);
+  host.channel.onmessage = ({ id }) => received.push(id);
+  host.channel.onbinary = () => {};
+  for (let id = 1; id <= 8; id++) await device.channel.send({ id, text: "x".repeat(12000) });
+  for (let id = 1; id <= 6; id++) {
+    tick(500);
+    host.receive(frames[id - 1]);
+    // Switching lanes for this id waits for its real cumulative ACK.
+    await device.channel.sendBinary(id, Uint8Array.of(1));
+  }
+  assert.equal(frames.length, 8);
+  host.receive(frames[7]);
+  tick(1000);
+  assert.equal(frames.length, 8);
+  tick(3000);
+  assert.equal(frames.length, 9);
+  assert.deepEqual(frames[8], frames[6]);
+  host.receive(frames[8]);
+  await device.channel.sendBinary(8, Uint8Array.of(1));
+  assert.deepEqual(received, [1, 2, 3, 4, 5, 6, 7, 8]);
+  await device.channel.send({ id: 9 });
+  for (let i = 0; i < 29; i++) tick(500);
+  assert.ok(device.channel.active);
+  tick(500);
+  assert.deepEqual((await closed.promise).slice(0, 2), [4008, "stalled"]);
+});
 
 // Losing and regaining Fleet permission on a live channel must not revive an old read or preview.
 test("thread reads stop at lock even if the same encrypted channel is reused", { timeout: 15000 }, async t => {
@@ -140,4 +179,50 @@ test("cancellation overtakes a stalled upload without dropping the channel", { t
   assert.deepEqual(await aborted.promise, { id: 7, abort: true });
   await pending;
   assert.ok(device.channel.active);
+});
+
+// An unread attachment must fail its own request and release the binary window without taking down RPC.
+test("a stalled HTTP reader releases the direct path for other requests", { timeout: 10000 }, async t => {
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const tick = clock(t);
+  let data;
+  class Peer {
+    iceGatheringState = "complete";
+    createDataChannel() {
+      return data = { readyState: "open", send: buffer => host.receive(new Uint8Array(buffer)) };
+    }
+    createOffer() { return { type: "offer" }; }
+    setLocalDescription(value) { this.localDescription = value; }
+    close() {}
+  }
+  const { host, device } = await pair(t, { Peer });
+  data.onopen();
+  const blocked = Promise.withResolvers();
+  let stall = true;
+  t.mock.method(globalThis, "fetch", async (_, { body, signal }) => {
+    if (body && stall) {
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    }
+    return new Response(body ? String((await new Response(body).arrayBuffer()).byteLength) : "ok");
+  });
+  serveRemote(host.channel, { host: { name: "Test", environmentId: "test", url: "https://example.invalid",
+    auth: { type: "bearer", token: random() } } });
+  const write = host.channel.onbinary;
+  host.channel.onbinary = (...args) => { blocked.resolve(); return write(...args); };
+  const { host: peer } = await remote(device.channel);
+  const body = new Uint8Array(192 * 1024);
+  const ticket = Buffer.from(JSON.stringify({ kind: "attachment-upload", sizeBytes: body.length })).toString("base64url");
+  const upload = () => peer.fetch(peer.url + "/api/attachments/upload/" + ticket + ".sig", { method: "POST", body });
+  const read = async () => (await peer.fetch(peer.url + "/api/auth/session")).text();
+  const failed = assert.rejects(upload(), /fetch failed/);
+  await blocked.promise;
+  tick(3000);
+  assert.equal(await read(), "ok");
+  tick(5500);
+  await failed;
+  stall = false;
+  assert.equal(await (await upload()).text(), String(body.length));
+  tick(8000);
+  assert.equal(device.channel.path, "direct");
+  assert.equal(await read(), "ok");
 });

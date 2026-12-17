@@ -62,6 +62,7 @@ export function guidanceSession(channel, route, current) {
 export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath, brief }) {
   const lanes = [0, 1].map(() => ({
     sent: 0, incoming: 0, queued: Promise.resolve(), window: new Map(), buffered: new Map(),
+    progress: 0, delay: 1000,
   }));
   const barriers = new Map();
   const confirmed = Promise.withResolvers();
@@ -155,8 +156,10 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     if (!next) return;
     // The same ciphertext can move between paths only within this generation.
     for (const lane of lanes) {
+      lane.delay = 1000;
       for (const item of lane.window.values()) {
         item.last = performance.now();
+        item.retries = 0;
         sendFrame(item.packet);
       }
     }
@@ -173,7 +176,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     const packet = await pack(lane, type, n, bytes);
     check();
     const at = performance.now();
-    const item = { packet, at, last: at, done: Promise.withResolvers() };
+    const item = { packet, at, last: at, retries: 0, done: Promise.withResolvers() };
     state.window.set(n, item);
     sendFrame(packet);
     return item;
@@ -233,6 +236,15 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   function acceptAck(n, lane) {
     const state = lanes[lane];
     if (!state || n > state.sent) throw disconnected();
+    const latest = state.window.get(n);
+    if (!latest) return;
+    state.progress = performance.now();
+    // Sample one unambiguous round trip per cumulative ACK. Adapt quickly
+    // to queueing and decay gradually as the path clears.
+    if (!latest.retries && latest.at === latest.last) {
+      const elapsed = state.progress - latest.at;
+      state.delay = Math.min(4000, Math.max(1000, elapsed * 1.5, state.delay * 0.875));
+    }
     for (const [k, item] of state.window) {
       if (k > n) break;
       state.window.delete(k);
@@ -281,11 +293,12 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
         state.buffered.delete(++state.incoming);
         state.unacked = (state.unacked ?? 0) + 1;
         if (next.type === 2 || state.unacked >= 4) ack(lane);
+        // The next write may block on a different file's reader.
+        else if (!ackTimer) ackTimer = setTimeout(() => {
+          ackTimer = null;
+          lanes.forEach((s, i) => { if (s.unacked) ack(i); });
+        }, 8);
       }
-      if (state.unacked && !ackTimer) ackTimer = setTimeout(() => {
-        ackTimer = null;
-        lanes.forEach((s, i) => { if (s.unacked) ack(i); });
-      }, 8);
     } finally { state.reading = false; }
   }
   function receive(packet) {
@@ -358,14 +371,18 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     for (const lane of lanes) {
       const item = lane.window.values().next().value;
       if (!item) continue;
-      const age = performance.now() - item.at;
-      if (age > 15000) return link.stop(4008, "stalled");
-      if (path === "direct" && performance.now() - item.last > 2000) rtc.drop();
-      else if (path === "relay" && performance.now() - item.last >= 1000) {
+      const now = performance.now();
+      if (now - Math.max(lane.progress, item.at) >= 15000) return link.stop(4008, "stalled");
+      const idle = now - Math.max(lane.progress, item.last);
+      // Binary ACKs also wait for the file reader. Give its timeout a chance
+      // to release the window before abandoning a reliable WebRTC path.
+      if (path === "direct" && idle > (lane === lanes[1] ? 10000 : 2 * lane.delay)) rtc.drop();
+      else if (path === "relay" && idle >= Math.min(4000, lane.delay * 2 ** item.retries)) {
         if (brief) startDirect();
         // The relay can shed a frame under pressure, or its ACK can be lost.
         // Retry only the oldest gap and reuse the exact authenticated bytes.
-        item.last = performance.now();
+        item.last = now;
+        item.retries++;
         sendFrame(item.packet);
       }
     }

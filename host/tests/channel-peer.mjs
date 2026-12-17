@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MPL-2.0
+// The device end of one encrypted channel, using the JavaScript implementation
+// that browsers and the web client run. Line-delimited JSON on stdio stands in
+// for the control socket and the relay.
+import { randomBytes } from "node:crypto";
+import { createInterface } from "node:readline";
+
+const { encryptedChannel } = await import(new URL("../../shared/channel.mjs", import.meta.url));
+const route = JSON.parse(process.argv[2]);
+const out = value => process.stdout.write(JSON.stringify(value) + "\n");
+const b64 = bytes => Buffer.from(bytes).toString("base64");
+let closed = false;
+const link = {
+  id: 1, nonce: randomBytes(32).toString("base64url"),
+  alive: () => !closed, useRelay() {},
+  signal: data => out({ op: "signal", data }),
+  forward: packet => out({ op: "forward", packet: b64(packet) }),
+  stop() { if (!closed) { closed = true; link.finish(); } },
+};
+const channel = encryptedChannel({ ...route, side: "device" }, link, {
+  Peer: null,
+  onopen() { out({ op: "open" }); },
+  onclose() { out({ op: "closed" }); process.exit(0); },
+});
+channel.onmessage = value => out({ op: "message", value });
+channel.onbinary = (id, bytes) => out({ op: "binary", id, bytes: b64(bytes) });
+out({ op: "nonce", nonce: link.nonce });
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const command = JSON.parse(line);
+  switch (command.op) {
+    case "connected": link.connected(command.nonce); break;
+    case "signaled": link.signaled(command.data); break;
+    case "receive": link.receive(new Uint8Array(Buffer.from(command.packet, "base64"))); break;
+    case "relayed": link.relayed(true); break;
+    // Sending waits for ACKs that arrive on this same input, so never await here.
+    case "send": channel.send(command.value).catch(() => out({ op: "failed" })); break;
+    case "sendBinary":
+      channel.sendBinary(command.id, new Uint8Array(Buffer.from(command.bytes, "base64"))).catch(() => out({ op: "failed" }));
+      break;
+    case "close": link.stop(); break;
+  }
+}

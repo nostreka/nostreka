@@ -6,7 +6,7 @@ export LC_ALL=C
 if [[ $(uname -s) == Darwin ]]; then sha=(shasum -a 256); else sha=(sha256sum); fi
 if [[ ${1-} == --client ]]; then
   "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,inputs.sh,stage.py,T3-LICENSE,werift-LICENSE,client/package{,-lock}.json} \
-    LICENSE TRADEMARK.md host/notices.py host/Cargo.{toml,lock} host/src/*.rs host/src/bin/*.rs \
+    LICENSE TRADEMARK.md host/notices.py host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs \
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
     overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,routes,transport,control,channel}.mjs
   exit 0
@@ -14,7 +14,7 @@ fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json}
 if [[ ${1-} != --engine ]]; then
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
-    host/notices.py host/Cargo.{toml,lock} host/src/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \
+    host/notices.py host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
     connect/{*.mjs,OWNER.md,README.md} \

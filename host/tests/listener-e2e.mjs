@@ -31,6 +31,7 @@ const Peer = werift ? createRequire(join(werift, "package.json"))("werift").RTCP
 const { start } = await import(pathToFileURL(join(source, "test/server.mjs")));
 const { Connect } = await import(pathToFileURL(join(staged, "overlay/src/zen/urlbar/NostrekaConnect.sys.mjs")));
 const { attachControl } = await import(pathToFileURL(join(staged, "shared/control.mjs")));
+const { workClient } = await import(pathToFileURL(join(staged, "connect/work.mjs")));
 const run = promisify(execFile);
 const utf8 = new TextEncoder();
 const digest = value => createHash("sha256").update(value).digest("base64url");
@@ -76,7 +77,7 @@ try {
     const response = await fetch(srv.origin + (action.startsWith("/") ? action : "/v1/" + action), { method: "POST",
       headers: { Origin: srv.origin, Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify(body) });
-    assert.ok(response.ok, action + " " + response.status);
+    assert.ok(response.ok, action + " " + response.status + " " + (response.ok ? "" : await response.text()));
     return response.status === 204 ? null : response.json();
   };
 
@@ -120,15 +121,41 @@ try {
   await post("start", owner.credentials().access);
   const operator = await Connect.begin(srv.origin, "Test host", undefined, { operator: true, services: ["host", "tools"] });
   await post("identify", srv.token(), { id: operator.id });
-  const id = opaque(), secret = opaque(), hostToken = opaque(), deviceToken = opaque();
-  const purpose = `fleet/1/route/${id}/${operator.id}/${owner.id}/host`;
+  // Another operator stands in for a Tet home that sends work to this host.
+  const home = await Connect.begin(srv.origin, "Tet home", undefined, { operator: true, services: ["tet"] });
+  await post("identify", srv.token(), { id: home.id });
   const ownerCredentials = owner.credentials(), operatorCredentials = operator.credentials();
-  await post("approve", ownerCredentials.access, { id: operator.id, trustOperator: true, routes: [{
-    id, host: operator.id, device: owner.id, service: "host",
-    hostAuth: digest(hostToken), deviceAuth: digest(deviceToken), deviceBox: opaque(96),
-    hostBox: await seal(owner.id, ownerCredentials, { id: operator.id, publicKey: operatorCredentials.publicKey },
-      purpose + "/host", { secret, token: hostToken }),
-  }] });
+  await post("approve", ownerCredentials.access, { id: home.id, trustOperator: true });
+  // The grant the owner's browser uses, a web tab's grant and Tet's tools grant.
+  async function grant(device, service, extra = {}) {
+    const id = opaque(), secret = opaque(), hostToken = opaque(), token = opaque();
+    const purpose = `fleet/1/route/${id}/${operator.id}/${device}/${service}`;
+    const route = { id, host: operator.id, device, service, hostAuth: digest(hostToken), deviceAuth: digest(token),
+      deviceBox: opaque(96), hostBox: await seal(owner.id, ownerCredentials, { id: operator.id, publicKey: operatorCredentials.publicKey },
+        purpose + "/host", { secret, token: hostToken, ...extra }) };
+    return { route, device: { id, host: operator.id, device, service, side: "device", mode: "control", origin: srv.origin,
+      secret, token, ...extra } };
+  }
+  const browser = await grant(owner.id, "host"), tools = await grant(home.id, "tools");
+  const { id } = browser.route;
+  await post("approve", ownerCredentials.access, { id: operator.id, trustOperator: true,
+    routes: [browser.route, tools.route] });
+  // A phone gets its own grant for the web client.
+  const phone = await Connect.begin(srv.origin, "Phone");
+  await post("identify", srv.token(), { id: phone.id });
+  const tab = await grant(phone.id, "host", { web: true });
+  await post("approve", ownerCredentials.access, { id: phone.id, routes: [tab.route] });
+  // Tet shares a Space's guidance with this host, which calls the home as a device.
+  const guide = { id: opaque(), secret: opaque(), hostToken: opaque(), token: opaque() };
+  const scope = { access: "use", homeEnvironmentId: "tet-home", spaceId: "personal", environmentId,
+    instanceId: "codex", driver: "codex", entryIds: [randomBytes(16).toString("hex")] };
+  if (own) {
+    await post("grant", ownerCredentials.access, { id: guide.id, host: home.id, device: operator.id, service: "guidance",
+      hostAuth: digest(guide.hostToken), deviceAuth: digest(guide.token), hostBox: opaque(96),
+      deviceBox: await seal(owner.id, ownerCredentials, { id: operator.id, publicKey: operatorCredentials.publicKey },
+        `fleet/1/route/${guide.id}/${home.id}/${operator.id}/guidance/device`,
+        { secret: guide.secret, token: guide.token, guidance: scope }) });
+  }
   await operator.status();
   writeFileSync(join(operatorHome, "userdata/secrets", own ? "connect.json" : "seszat.json"), JSON.stringify({
     hostOnly: true, ...(!own && { home: seszat }), environmentId, managerId: owner.id, credentials: operator.credentials(),
@@ -142,17 +169,21 @@ try {
   cleanups.push(() => control.close());
   const replies = new Map();
   let closed;
-  const open = () => new Promise((resolve, reject) => {
-    const channel = control.open({ id, host: operator.id, device: owner.id, service: "host", side: "device",
-      mode: "control", origin: srv.origin, secret, token: deviceToken }, {
+  const open = (route = browser.device, via = control) => new Promise((resolve, reject) => {
+    const channel = via.open(route, {
       Peer, onopen: () => resolve(channel),
-      onclose: (code, reason) => { closed = { code, reason }; reject(new Error("closed " + code + " " + reason)); },
+      onclose: (code, reason) => {
+        if (route === browser.device) closed = { code, reason };
+        reject(new Error("closed " + code + " " + reason));
+      },
     });
-    channel.onmessage = message => replies.get(message.id)?.(message);
+    channel.onmessage = message => replies.get(message.id ?? message.request)?.(message);
   });
-  const call = (channel, message) => new Promise(resolve => {
-    replies.set(message.id, resolve);
-    void channel.send(message);
+  const call = (channel, message) => new Promise((resolve, reject) => {
+    const key = message.id ?? message.request;
+    const timer = setTimeout(() => reject(new Error("No reply to " + JSON.stringify(message))), 30_000);
+    replies.set(key, reply => { clearTimeout(timer); resolve(reply); });
+    channel.send(message).catch(reject);
   });
   const channel = await waitFor(() => open(), "the operator to accept a channel", 60_000);
 
@@ -180,6 +211,37 @@ try {
   await waitFor(async () => closed, "the channel to close");
   assert.equal(closed.code, 4003);
   await waitFor(async () => (await sessions()).length === 0, "the session to be revoked");
+
+  step("web page");
+  const phoneControl = await attachControl(srv.origin, await post("/v2/attach", phone.credentials().access), {});
+  cleanups.push(() => phoneControl.close());
+  const page = await waitFor(() => open(tab.device, phoneControl), "the web grant's channel", 60_000);
+  const navigation = await call(page, { request: 1, action: "navigation" });
+  assert.equal(navigation.status, 200, JSON.stringify(navigation));
+  assert.equal(navigation.value.environments[0].environmentId, environmentId);
+
+  step("Tet work");
+  const guidance = Promise.withResolvers();
+  const homeControl = await attachControl(srv.origin, await post("/v2/attach", home.credentials().access), {
+    services: ["tet"],
+    onoffer(route, offer, control) {
+      if (route !== guide.id) return;
+      control.open({ id: guide.id, host: home.id, device: operator.id, service: "guidance", side: "host",
+        mode: "control", origin: srv.origin, secret: guide.secret, token: guide.hostToken },
+      { Peer: null, onopen: guidance.resolve }, offer);
+    },
+  });
+  cleanups.push(() => homeControl.close());
+  const work = await waitFor(() => open(tools.device, homeControl), "the tools grant's channel", 60_000);
+  const request = workClient(work);
+  const greeting = await request("hello");
+  assert.equal(greeting.environmentId, environmentId);
+  assert.equal(greeting.result, true);
+  assert.deepEqual(await request("jobs", { space: "personal" }), []);
+  if (own) {
+    step("guidance");
+    await Promise.race([guidance.promise, delay(30_000).then(() => { throw new Error("No guidance channel"); })]);
+  }
   console.error("✓ listener end to end");
 } finally {
   for (const cleanup of cleanups.reverse()) await cleanup();

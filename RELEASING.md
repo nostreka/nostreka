@@ -32,11 +32,17 @@ The Ubuntu image records the binary package, version, architecture, source
 package and source version in `/usr/share/doc/nostreka-ai/system-packages.tsv`.
 This includes earlier versions retained in the base layer. See each package's
 `/usr/share/doc/*/copyright` for license terms. CI fetches the corresponding
-Ubuntu sources only on pushes to `main`. It uses the image's archive keyring
-and isolated APT indexes to download the sources, patches and build rules.
-For a local image, run
-`bash .github/system-sources.sh IMAGE build/archives` on Linux amd64 with APT.
-Check the Ubuntu snapshot in that script when updating the base image.
+Ubuntu sources only on pushes to `main`. CI verifies the SHA-256 digest of the
+pinned AI release's source bundle before indexing it as a local APT source.
+This keeps older versions from the base layer available after Ubuntu replaces
+them. APT gets new versions from the live Ubuntu archive using the image's
+archive keyring. The source versions must match the image manifest exactly.
+
+For a local image, run `bash .github/system-sources.sh IMAGE build/archives`
+on Linux amd64 with APT, curl, xz and `dpkg-scansources` from `dpkg-dev`.
+When changing the Ubuntu base, verify that the pinned source bundle and live
+archive cover the new manifest. Update the bundle URL and digest together
+if a newer release contains the required versions.
 Keep `system-packages.tsv` and `system-sources.tar` beside the OCI archive
 for that build, including when distributing images outside GitHub. Retain the
 source files for previously distributed images.

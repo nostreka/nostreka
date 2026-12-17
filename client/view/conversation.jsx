@@ -141,7 +141,8 @@ function useVisible() {
 
 function openNative(tab, { pinned, beside } = {}) {
   return request("openThreadTab", { tab, pinned, beside }).catch(error =>
-    report(tab?.job ? new Error(t("Job page unavailable.", "Strona zadania jest niedostępna.")) : error));
+    report(tab?.job && error.name !== "AbortError" ?
+      new Error(t("Job page unavailable.", "Strona zadania jest niedostępna.")) : error));
 }
 
 function tabLinks(state, open, current) {

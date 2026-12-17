@@ -21,7 +21,7 @@ function history(file, operator) {
     block: id => block.run(id),
     revoke: id => retire.run(id, operator),
     retired: id => !!retired.get(id),
-    observe({ devices, routes = [] }, managerId) {
+    observe({ devices, routes = [], people = [] }, managerId) {
       const live = new Set();
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -32,6 +32,9 @@ function history(file, operator) {
           if (route.pending || typeof route.host !== "string" || typeof route.device !== "string" ||
               blocked.get(route.host) || blocked.get(route.device) || retired.get(route.id)) retire.run(route.id, operator);
           else live.add(route.id);
+        }
+        for (const { home, id } of people) {
+          if (home === operator && /^[\w-]{43}$/.test(id)) live.add("person/" + id);
         }
         for (const { id } of active.all(operator)) if (!live.has(id)) retire.run(id, operator);
         db.exec("COMMIT");
@@ -58,7 +61,7 @@ function history(file, operator) {
   };
 }
 
-export function operator(saved, client, update, { file, services, select, reconcile, observe, signal }) {
+export function operator(saved, client, update, { file, services, select, reconcile, observe, signal, people }) {
   requireBinding(saved);
   const local = history(file, client.id);
   const expected = JSON.stringify(saved);
@@ -118,6 +121,7 @@ export function operator(saved, client, update, { file, services, select, reconc
     mono = 0;
     allowed = [];
     update([]);
+    people?.([]);
     watch([]);
   }
   function reset() {
@@ -205,6 +209,7 @@ export function operator(saved, client, update, { file, services, select, reconc
       watchAllowed();
       if (dirty) continue;
       const list = await client.routes(status, saved.managerId);
+      const pairs = people && await client.people(status, saved.managerId);
       if (!current()) return;
       const wanted = list.filter(select).filter(route => {
         if (!["control", "offline"].includes(route.mode)) throw new Error("Unsupported route.");
@@ -256,6 +261,10 @@ export function operator(saved, client, update, { file, services, select, reconc
       allowed = wanted;
       retryAt = 0;
       update(wanted, control, { authorized, revoked });
+      if (people) {
+        const active = pairs.filter(p => local.allow({ id: "person/" + p.id, host: client.id, device: p.peer.id }));
+        people(active, client, authorized);
+      }
       watchAllowed();
       backoff = 500;
     }

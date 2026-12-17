@@ -14,7 +14,7 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet) {
+export function workHosts(file, home, changed, tet, people) {
   const targets = new Map();
   // A personal installation has one credential for the host, contact and
   // outbound work. The local Tet supervisor already lives as long as that host.
@@ -116,7 +116,7 @@ export function workHosts(file, home, changed, tet) {
         if (stop.signal.aborted) return;
         key = current;
         directory = operator(saved, client, update, {
-          file, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;

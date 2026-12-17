@@ -109,11 +109,44 @@ async function manager(origin) {
   return client;
 }
 
+async function person(origin) {
+  // Unlock the existing Fleet manager in memory. Never enroll this terminal.
+  const client = await Connect.begin(origin, "Personal contact");
+  try {
+    console.log("Sign in and verify the words and digits. Leave this device pending.");
+    console.log(origin + "/sign-in?manage#" + client.id, client.signIn.phrase);
+    while ((await client.status()).status === "sign-in") await delay(1500);
+    const { hosts } = await client.unlockFleet(await password("Fleet passphrase: "));
+    const homes = hosts.filter(h => h.services.includes("tet"));
+    for (const h of homes) console.log(h.name, h.id);
+    const home = (await terminal.question("Your verified Tet home ID: ")).trim();
+    check(homes.some(h => h.id === home), "Verify this home in Fleet first.");
+    const peer = (await terminal.question("Full Tet home ID verified directly with the other owner: ")).trim();
+    check(/^[\w-]{43}$/.test(peer) && home !== peer, "Check the other home ID.");
+    const action = (await terminal.question("Type allow or revoke: ")).trim();
+    check(["allow", "revoke"].includes(action), "Cancelled.");
+    const revoke = action === "revoke";
+    const name = revoke ? undefined : (await terminal.question("Private name for this person: ")).trim();
+    if (!revoke) {
+      check(name && name.length <= 60, "Use a name of 1–60 characters.");
+      console.log("Both Tets can ask and answer using Personal memory. Actions require the receiving owner.");
+    }
+    check(await confirm(`${action} person between ${home} and ${peer}?`), "Cancelled.");
+    await client.personConsent({ home, peer, name, revoke });
+    console.log(revoke ? "Access withdrawn." : "Consent saved. Both owners must allow the connection.");
+  } finally {
+    client.lock();
+    await client.cancel().catch(() => {});
+  }
+}
+
 async function manage() {
   check(process.stdin.isTTY && process.stdout.isTTY, "Use a private interactive terminal.");
-  const { values: { origin } } = parseArgs({ options: { origin: { type: "string" } } });
+  const { values } = parseArgs({ options: { origin: { type: "string" }, person: { type: "boolean" } } });
+  const { origin } = values;
   check(origin && new URL(origin).origin === origin, "Use connect manage --origin https://connect.example.org");
   console.log("Use an owner account separate from work hosts and agents.");
+  if (values.person) return person(origin);
   const client = await manager(origin);
   if (!client) return;
   console.log("Owner ID:", client.id);

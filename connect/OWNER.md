@@ -40,6 +40,22 @@ For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostrek
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 
+## Connect two people’s Tets
+
+Both owners need a verified Tet home in Fleet on the same Connect installation, under separate accounts. Choose someone you trust with answers based on your Personal memory. Each owner runs the following command on their own trusted computer.
+
+```sh
+./nostreka-ai connect manage --origin https://connect.example.org --person
+```
+
+1. Open the printed link, verify the terminal ID, sign in and unlock Fleet in the terminal. Leave the temporary terminal pending. The command cancels it on exit.
+2. Exchange the full public IDs of your **Tet homes** directly with each other. Verify both IDs. Keep your passphrase and device credentials private.
+3. Select your own home, paste the other home’s ID, type `allow`, choose a unique private name and confirm. The connection starts after both owners have confirmed.
+
+Ask Tet to send a question to that name. Your home saves it locally before sending. If either home is offline, both must come online again for delivery. Tet retries with the same message ID and brings the answer to the original conversation. The receiving Tet answers from Personal memory without giving the sender history, tools or browser access. Any request to act goes to the receiving owner’s Personal conversation for a decision. Saying what to reply and authorizing an action are separate choices.
+
+To withdraw, run the command again with the same IDs and type `revoke`. Either owner can end access. Reconnecting requires two new approvals. Outstanding questions stay bound to the old connection.
+
 ## Add a shared Seszat host
 
 Run this as the account that owns the running Seszat installation. `SESZAT_HOME` defaults to `~/.local/share/seszat`. Use a separate `NOSTREKA_HOME` for each operator if you run several installations.

@@ -9,7 +9,10 @@ pub mod channel;
 pub mod control;
 pub mod direct;
 pub mod directory;
+pub mod existing;
+pub mod listener;
 pub mod routes;
+pub mod worker;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

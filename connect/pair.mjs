@@ -62,7 +62,7 @@ export function checkOperator(saved, client, status) {
 }
 
 function listen(home, external) {
-  const child = spawn(process.execPath, [fileURLToPath(new URL("./listener.mjs", import.meta.url)), home,
+  const child = spawn(fileURLToPath(new URL("../nostreka-ai", import.meta.url)), ["listen", home,
     ...(external ? ["--seszat"] : [])],
     { detached: true, stdio: "ignore" });
   child.unref();

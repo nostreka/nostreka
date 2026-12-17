@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-// The device end of one encrypted channel, using the JavaScript implementation
-// that browsers and the web client run. Line-delimited JSON on stdio stands in
-// for the control socket and the relay.
+// One end of an encrypted channel, using the JavaScript implementation that
+// browsers, the web client and Tet run: the device end by default, or a Tet
+// home answering guidance requests with `host`. Line-delimited JSON on stdio
+// stands in for the control socket and the relay.
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 
 const { encryptedChannel } = await import(new URL("../../shared/channel.mjs", import.meta.url));
 const route = JSON.parse(process.argv[2]);
+const side = process.argv[3] ?? "device";
 const out = value => process.stdout.write(JSON.stringify(value) + "\n");
 const b64 = bytes => Buffer.from(bytes).toString("base64");
 let closed = false;
@@ -17,12 +19,14 @@ const link = {
   forward: packet => out({ op: "forward", packet: b64(packet) }),
   stop() { if (!closed) { closed = true; link.finish(); } },
 };
-const channel = encryptedChannel({ ...route, side: "device" }, link, {
+const channel = encryptedChannel({ ...route, side }, link, {
   Peer: null,
   onopen() { out({ op: "open" }); },
   onclose() { out({ op: "closed" }); process.exit(0); },
 });
-channel.onmessage = value => out({ op: "message", value });
+channel.onmessage = side === "host"
+  ? ({ id, call }) => void channel.send({ id, status: 200, data: { value: { echo: call } } })
+  : value => out({ op: "message", value });
 channel.onbinary = (id, bytes) => out({ op: "binary", id, bytes: b64(bytes) });
 out({ op: "nonce", nonce: link.nonce });
 

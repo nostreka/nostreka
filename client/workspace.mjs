@@ -1038,12 +1038,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         const { kind, revision, path, locationId, rangeId } = params;
         if (!read || read.revision !== revision || read.threadId !== params.threadId) fail(403, "File access unavailable.");
         const input = { kind, threadId: read.threadId };
-        if (kind === "file" || (kind === "diff" && path !== undefined)) {
+        if (kind === "file" || kind === "image" || (kind === "diff" && path !== undefined)) {
           if (typeof path !== "string" || !path || path.length > 4096 || path.includes("\0") ||
-              (kind === "file" && path.startsWith("attachment:"))) fail(400, "Invalid file.");
+              (kind !== "diff" && path.startsWith("attachment:"))) fail(400, "Invalid file.");
           input.path = path;
         }
-        if (kind === "diff") {
+        if (kind === "image") {
+          if (typeof params.inline !== "boolean") fail(400, "Invalid image request.");
+          input.inline = params.inline;
+        } else if (kind === "diff") {
           if (![locationId, rangeId].every(id => id === null || (typeof id === "string" && id.length > 0 && id.length <= 4096))) {
             fail(400, "Invalid Git selection.");
           }

@@ -4,6 +4,7 @@ import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileTex
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { attachmentPosition, Markdown } from "./markdown.jsx";
+import { hostImageUrl } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
 
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
@@ -173,7 +174,7 @@ function Versions({ host, path, original, current }) {
   </div>;
 }
 
-// Only an explicit action opens this view. A file from disk is always inert text.
+// Only an explicit action opens this view. Never execute HTML from disk.
 export function HostPreview({ position, revision, threadId, links, original, close }) {
   const { path } = position;
   const [result, setResult] = useState();
@@ -182,9 +183,11 @@ export function HostPreview({ position, revision, threadId, links, original, clo
   const file = { name, ref: { source: "seszat", environmentId: links.environmentId, threadId, currentPath: path } };
   useEffect(() => {
     let active = true;
-    request("readThreadResource", { threadId, revision, kind: "file", path }).then(
+    const type = /\.(?:png|jpe?g|gif|webp)$/i.test(path) ? { kind: "image", inline: false } : { kind: "file" };
+    request("readThreadResource", { threadId, revision, path, ...type }).then(
       data => {
-        if (active) setResult({ ...data, readAt: new Date().toLocaleTimeString(navigator.language, { timeStyle: "short" }) });
+        if (active) setResult({ ...data, url: hostImageUrl(data),
+          readAt: new Date().toLocaleTimeString(navigator.language, { timeStyle: "short" }) });
       },
       () => { if (active) setResult({ kind: "unavailable" }); },
     );
@@ -192,12 +195,12 @@ export function HostPreview({ position, revision, threadId, links, original, clo
   }, [threadId, revision, path, attempt]);
   return <section className="artifact" aria-label={t("Current file", "Aktualny plik")}>
     <div className="row artifact-bar">
-      <FileText />
+      {result?.url ? <Image /> : <FileText />}
       <div className="grow" title={path}>
         <span className="truncate">{name}{position.line ? ":" + position.line : ""}</span>
         <small className="truncate" title={links.host}>
           {links.host}
-          {result?.kind === "file" && " · " + result.readAt}
+          {(result?.kind === "file" || result?.url) && " · " + result.readAt}
         </small>
       </div>
       <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
@@ -208,10 +211,13 @@ export function HostPreview({ position, revision, threadId, links, original, clo
     <bdi className="file-path truncate" title={path}>{result?.path || path}</bdi>
     <div className="stage">
       {!result ? <div className="preview-message" role="status">{t("Opening file…", "Otwieranie pliku…")}</div> :
+        result.url ? <div className="image-canvas"><img src={result.url} alt={name}
+          onError={() => setResult({ kind: "unavailable", reason: "image" })} /></div> :
         result.kind === "file" ? <DocumentText file={file} text={result.contents} position={position} links={links}
           truncated={result.truncated} /> :
         <div className="preview-message" role="status">
-          <p>{result.reason === "binary" ? t("This file has no text preview.", "Ten plik nie ma podglądu tekstowego.") :
+          <p>{result.reason === "image" ? t("Couldn’t load this image.", "Nie udało się wczytać obrazu.") :
+            result.reason === "binary" ? t("This file format has no preview.", "Brak podglądu tego formatu.") :
             result.reason === "too-large" ? t("This file is too large to preview.", "Ten plik jest za duży na podgląd.") :
               t("Couldn’t open this file on ", "Nie udało się otworzyć pliku na komputerze ") + links.host + "."}</p>
           {links.askFile && <button className="accent" onClick={() => {

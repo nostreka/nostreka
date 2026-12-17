@@ -5,6 +5,7 @@ import { splitFilePathPosition } from "../t3/fileLinks";
 import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
+import { hostImageUrl } from "./file-links.js";
 
 const Links = createContext(null);
 
@@ -104,18 +105,54 @@ function Link({ children, href }) {
   return <button type="button" className="md-link" title={href} data-file-path={link.position?.path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));
-  }}>{children}<Icon aria-hidden="true" /></button>;
+  }}><Links.Provider value={null}>{children}</Links.Provider><Icon aria-hidden="true" /></button>;
+}
+
+function Screenshot({ links, position, alt, fallback }) {
+  const node = useRef(null);
+  const [url, show] = useState();
+  const { threadId } = links.source;
+  const revision = links.readRevision;
+  const { path } = position;
+  useEffect(() => {
+    let active = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting || !active) return;
+      observer.disconnect();
+      request("readThreadResource", { threadId, revision, kind: "image", path, inline: true })
+        .then(data => { if (active) show(hostImageUrl(data)); }, () => {});
+    }, { rootMargin: "160px" });
+    observer.observe(node.current);
+    return () => { active = false; observer.disconnect(); };
+  }, [threadId, revision, path]);
+  return <span ref={node}>{url ?
+    <button className="md-screenshot" title={links.host} type="button" onClick={() => links.openCurrent(position)}>
+      <img src={url} alt={alt} onError={() => show(null)} />
+    </button> : fallback}</span>;
+}
+
+function ImageLink({ src, alt }) {
+  const links = useContext(Links);
+  const label = alt || t("Image", "Obraz");
+  if (!links) return label;
+  const fallback = <Link href={src}>{label}</Link>;
+  if (!links.screenshots || !links.canRead(links.source)) return fallback;
+  const position = target(src, links)?.position;
+  if (!position || !/^\/.*\/browser-artifacts\/browser-screenshot-[\w.-]+\.png$/.test(position.path) ||
+      links.findFile(links.source, position.path)) return fallback;
+  return <Screenshot key={JSON.stringify([links.readRevision, position.path])} position={position} links={links}
+    alt={label} fallback={fallback} />;
 }
 
 const components = {
   ...CHAT_MARKDOWN_COMPONENTS,
   a: Link,
-  img: ({ src, alt }) => <Link href={src}>{alt || t("Image", "Obraz")}</Link>,
+  img: ImageLink,
 };
 
-export const Markdown = memo(function Markdown({ links, source, ...props }) {
+export const Markdown = memo(function Markdown({ links, source, screenshots, ...props }) {
   const [unavailable, missing] = useState(null);
-  const context = useMemo(() => links && { ...links, source, missing }, [links, source]);
+  const context = useMemo(() => links && { ...links, source, missing, screenshots }, [links, source, screenshots]);
   return <Links.Provider value={context}>
     <ChatMarkdown {...props} components={components} />
     {links && unavailable && <MissingFile position={unavailable.position} links={context} close={(restore = true) => {

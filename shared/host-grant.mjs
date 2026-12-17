@@ -232,16 +232,12 @@ export async function revokeSession({ home, sessionId }) {
 
 export async function revoke({ home, tag }) {
   const { label } = await host(home, tag, true);
-  const [links, sessions] = await Promise.all([
-    auth(home, "pairing", "list"),
-    auth(home, "session", "list"),
-  ]);
   // Spend unredeemed offers first, then look for sessions. The server persists
   // the grant label over the exchanging client's label and across restarts.
-  for (const link of links) {
+  for (const link of await auth(home, "pairing", "list")) {
     if (link.label === label) await auth(home, "pairing", "revoke", link.id);
   }
-  for (const session of sessions) {
+  for (const session of await auth(home, "session", "list")) {
     if ((session.subject === "one-time-token" && session.client.label === label) || personSession(session, tag)) {
       await auth(home, "session", "revoke", session.sessionId);
     }

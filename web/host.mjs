@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { connections } from "../client/hosts.mjs";
 import { readHostLoad } from "../client/inspection.mjs";
 import { workspace } from "../client/workspace.mjs";
@@ -52,6 +53,39 @@ export function upload({ name, mime, base64, path, stream, size }) {
   return { name, mime, base64 };
 }
 
+function changes(before, next) {
+  const patch = {};
+  for (const key of Object.keys(before)) {
+    if (before[key] !== undefined && next[key] === undefined) (patch.remove ??= []).push(key);
+  }
+  for (const [key, value] of Object.entries(next)) {
+    const old = before[key];
+    if (value === undefined || isDeepStrictEqual(old, value)) continue;
+    if (key === "text" && typeof old === "string" && typeof value === "string" && value.startsWith(old)) {
+      patch.append = value.slice(old.length);
+    } else (patch.set ??= {})[key] = value;
+  }
+  return patch;
+}
+
+function viewDelta(base, { messages, ...state }) {
+  const { messages: previous, ...fields } = base.state;
+  const delta = { base: base.version, ...changes(fields, state) };
+  // Only a structural edit needs an order. Indices refer to the delivered
+  // page, so prepending history or removing a row never resends its neighbors.
+  if (messages.length < previous.length || previous.some((row, i) => row.id !== messages[i].id)) {
+    const positions = new Map(previous.map((row, i) => [row.id, i]));
+    delta.order = messages.map(row => positions.get(row.id) ?? -1);
+  }
+  messages.forEach((row, i) => {
+    const prior = previous[delta.order?.[i] ?? i];
+    if (prior === row) return;
+    const patch = prior ? changes(prior, row) : { set: row };
+    if (patch.set || patch.append || patch.remove) (delta.rows ??= []).push([i, patch]);
+  });
+  return delta;
+}
+
 export function connect({ hosts, tet }, authorized, disconnected) {
   const contactOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
   if (!Array.isArray(hosts) || (!contactOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
@@ -63,7 +97,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   const primary = tet?.homeEnvironmentId ?? hosts[0].environmentId;
   let catalog;
   let unread = 0;
-  let revision = 0;
+  let revision = randomUUID();
   let cachedNavigation;
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
   const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload });
@@ -87,8 +121,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       const v = views.get(data.id);
       if (!v) return;
       if (data.update.type === "clear") return close(v);
-      v.state = data.update.state;
-      v.version++;
+      setState(v, data.update.state);
       v.wake?.();
       return;
     }
@@ -103,8 +136,11 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       case "inbox": unread = data.unread; break;
       default: return;
     }
-    revision++;
-    cachedNavigation = undefined;
+    if (!cachedNavigation) return;
+    const next = buildNavigation();
+    if (isDeepStrictEqual(cachedNavigation, next)) return;
+    cachedNavigation = next;
+    revision = randomUUID();
     for (const v of views.values()) v.wake?.();
   }
   function navigation() {
@@ -154,13 +190,27 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (pool.hosts.get(v.state?.environmentId)?.denied) close(v);
     if (!views.has(v.id)) fail(410, "Reopen this conversation.");
   }
-  function snapshot(v, after, seen) {
+  function setState(v, state) {
+    v.version++;
+    // A one-shot focus can be followed by several states before the next poll.
+    if (v.state?.threadId !== state.threadId || v.state?.environmentId !== state.environmentId) v.focus = null;
+    if (state.focusId) v.focus = { id: state.focusId, version: v.version };
+    v.state = state;
+  }
+  function snapshot(v, after, seen, delta) {
     check(v);
-    return { id: v.id, version: v.version, revision, state: after === v.version ? undefined : v.state,
+    const reply = { id: v.id, version: v.version, revision,
       navigation: seen === revision ? undefined : navigation() };
+    if (after !== v.version) {
+      const state = { ...v.state, focusId: v.focus?.id };
+      if (delta && v.base && after === v.base.version) reply.delta = viewDelta(v.base, state);
+      else reply.state = state;
+      v.base = { version: v.version, state };
+    }
+    return reply;
   }
   async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice, chatModes }, signal) {
+    focusId, section, projectId, choice, chatModes, seen }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
         (environmentId && environmentId !== primary))) {
@@ -189,13 +239,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     if (originRef && !catalog) fail(503, "History is offline.");
     if (views.size >= 64) fail(429, "Close an unused page first.");
     const id = randomUUID();
-    const v = { id, client, version: 1, touched: Date.now(), originRef };
+    const v = { id, client, version: 0, touched: Date.now(), originRef };
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
         spaceId, originRef, focusId, section, projectId, choice, chatModes });
       // A panel update may precede the contact subscription during open.
-      if (!v.state || (initial.contactOnly && !v.state.contactOnly)) v.state = initial;
+      if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // A quick projection fits in the opening reply. For a slow read, let the
       // page show loading and continue with the normal long poll.
       if (signal && v.state.loading && (contactOnly || (mode === "thread" && threadId && !originRef))) {
@@ -204,7 +254,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       // A caller that left during open never receives the view ID to close it.
       signal?.throwIfAborted();
       const checkpoint = (v.state.mode === "thread" && !originRef) || catalog?.postCheckpoints === true;
-      return { ...snapshot(v), checkpoint };
+      return { ...snapshot(v, undefined, seen), checkpoint };
     } catch (error) {
       close(v);
       throw error;
@@ -237,7 +287,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     return sample;
   }
   async function request(client, action, data, signal, transfer) {
-    const { id, after, seen, method, params = {} } = data;
+    const { id, seen, method, params = {} } = data;
     const v = views.get(id);
     if (action === "search" || action === "resolve") {
       if (!authorized(client)) fail(401, "Access ended.");
@@ -257,10 +307,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     v.touched = Date.now();
     if (action === "close") return close(v);
     if (action === "poll") {
+      // Only the last reply can be acknowledged. A lost reply needs a fresh snapshot.
+      const after = data.after === v.base?.version ? data.after : undefined;
+      if (v.focus && after >= v.focus.version) v.focus = null;
       if (after === v.version && seen === revision && !signal.aborted) {
         await wait(v, signal, 20_000);
       }
-      return snapshot(v, after, seen);
+      return snapshot(v, after, seen, data.delta === true);
     }
     if (action !== "call") fail(404, "Unknown request.");
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
@@ -358,7 +411,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   }
   return {
     open, request, hostLoad, resolve: app.resolve,
-    firstShell: firstShell.promise, navigation,
+    firstShell: firstShell.promise, navigation: () => ({ ...navigation(), revision }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

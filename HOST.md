@@ -377,7 +377,7 @@ Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the
 
 Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. Delivery uses no model. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, Tet sends one notice for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
 
-Set `allowBackgroundInference` to `true` to let Tet use temporary models for follow-up and the release helper writer. It can review a conversation after ten quiet minutes, consider changes in explicitly observed sources and follow an agreed condition until a deadline. An idle signal or unchanged observation costs no model call. Ask Tet to pause unsolicited follow-up in the current Space or cancel a specific reminder. A pause leaves explicit commitments in place.
+Set `allowBackgroundInference` to `true` to let Tet use temporary models for work reviews, the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
 
 Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.
 
@@ -399,23 +399,20 @@ Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named s
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 
-To try private follow-up in a single Space, enable `allowBackgroundInference`, set `observer` on the chosen integration and add this optional setting to the home configuration.
+To let Tet take initiative, set `allowBackgroundInference` to `true` and list the Spaces you choose in the home configuration. Use the actual Space IDs. The default list is empty.
 
 ```json
 {
-  "initiativeTrial": {
-    "spaceId": "personal",
-    "integration": "forecast",
-    "tool": "daily_forecast",
-    "args": { "days": 2 },
-    "heartbeat": false
-  }
+  "initiativeSpaces": [
+    { "spaceId": "personal", "integration": "forecast", "tool": "daily_forecast", "args": { "days": 2 } },
+    { "spaceId": "garden", "heartbeat": true }
+  ]
 }
 ```
 
-The next message to Tet starts the trial. It limits unsolicited checks to that contact and that integration. Tet can search the person's own words there and request the one configured read with fixed arguments. The tool must be in `readTools` and still advertise `readOnlyHint`. Removing the read disables the trial. Each opportunity uses up to two temporary model calls. The home rechecks the evidence before posting.
+The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words in that conversation and rechecks the evidence before posting there. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
 
-Leave `heartbeat` off for event-driven checks only. Turn it on and set nonempty `quietHours` to allow a check every two hours outside quiet hours even without a new event. The home skips missed heartbeats and allows up to eight opportunities in any 24 hours across both kinds of check. Ask Tet to pause or resume initiative in this Space. Explicit reminders and work continue independently.
+Set `heartbeat` to `true` and configure nonempty `quietHours` for a check even without a new event. Every two hours outside quiet hours the home picks one of those Spaces in rotation. Tet skips missed checks after sleep and starts a fresh baseline for overdue observers. All Spaces and all three triggers share at most eight opportunities in any 24 hours, at least ten minutes apart. Each uses up to two temporary model calls. Ask Tet to pause or resume initiative in the current Space. Explicit reminders, monitors and work continue independently.
 
 To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms the Tet conversation in that Space before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 

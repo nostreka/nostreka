@@ -91,7 +91,7 @@ export function createMatters(db, {
   function view(row) {
     const { id, kind, status, risk } = row;
     const { title, at, repeat, until, everyMinutes, work, integration } = JSON.parse(row.data);
-    return { id, kind, status, title, risk, at, repeat, until, everyMinutes, work, integration,
+    return { id, kind, status, title, risk, revision: row.revision, at, repeat, until, everyMinutes, work, integration,
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
   function list(s) {
@@ -301,12 +301,13 @@ export function createMatters(db, {
     } finally { changed(); }
   }
 
-  async function manage(s, id, action, reminder) {
+  async function manage(s, id, action, reminder, revision) {
     const row = get(id);
     if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit"].includes(action)) {
       fail(404, "Matter unavailable.");
     }
     const editing = action === "edit";
+    if (editing && revision !== row.revision) fail(409, "The reminder changed.");
     if (editing && row.kind !== "reminder") fail(400, "Choose a reminder to edit.");
     const status = editing ? row.status : { pause: "paused", resume: "active", cancel: "cancelled" }[action];
     if ((!editing && row.status === status) || !["active", "paused"].includes(row.status)) return view(row);

@@ -52,8 +52,10 @@ test("missed reminders coalesce into one late event outside quiet hours", async 
   const { set, restart, notices } = clock(t, "2026-05-01T12:00Z",
     { loseAck: true, quietHours: { start: "22:00", end: "06:00", timeZone: repeat.timeZone } });
   let matters = restart();
-  const { id } = await matters.add("personal", {}, "reminder", { title: "Gaz", repeat }, signal);
-  await matters.manage("personal", id, "edit", { title: "Woda", repeat: { ...repeat, days: [1], time: "08:00" } });
+  const { id, revision } = await matters.add("personal", {}, "reminder", { title: "Gaz", repeat }, signal);
+  await matters.manage("personal", id, "edit", { title: "Woda", repeat: { ...repeat, days: [1], time: "08:00" } }, revision);
+  // A text-only save from another device must not restore the old Sunday schedule.
+  await assert.rejects(matters.manage("personal", id, "edit", { title: "Gaz", repeat }, revision), { status: 409 });
   set("2026-05-19T02:00Z");
   await matters.check(signal);
   assert.equal(notices.length, 0);

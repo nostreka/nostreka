@@ -143,19 +143,38 @@ function editReminder({ title, repeat, at }, change) {
       return day;
     });
     fields.push(el("div", "row wrap", ...days.map((day, i) => el("label", "row", day, weekdays[i]))), zone);
-    schedule = () => ({ repeat: { ...repeat, time: time.value, timeZone: zone.value,
-      days: days.flatMap((day, i) => day.checked ? [i + 1] : []) } });
+    schedule = () => {
+      const timeZone = zone.value.trim();
+      try { new Intl.DateTimeFormat("en", { timeZone }); }
+      catch {
+        zone.focus();
+        throw new Error(t("Enter a valid time zone, e.g. Europe/Warsaw.", "Podaj poprawną strefę czasową, np. Europe/Warsaw."));
+      }
+      const selected = days.flatMap((day, i) => day.checked ? [i + 1] : []);
+      if (!selected.length) throw new Error(t("Choose a weekday.", "Wybierz dzień tygodnia."));
+      return { repeat: { ...repeat, time: time.value, timeZone, days: selected } };
+    };
   } else {
     time.type = "datetime-local";
-    const date = new Date(at);
-    time.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    schedule = () => ({ at: new Date(time.value).toISOString() });
+    const local = date => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const original = local(new Date(at));
+    time.value = original;
+    schedule = () => {
+      if (time.value === original) return { at };
+      const date = new Date(time.value);
+      if (local(date) !== time.value) {
+        time.focus();
+        throw new Error(t("This local time does not exist.", "Ta godzina nie istnieje w lokalnej strefie czasowej."));
+      }
+      return { at: date.toISOString() };
+    };
   }
-  confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
-    if (!message.value.trim() || !time.value || (repeat && !schedule().repeat.days.length))
+  const box = confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
+    if (!message.value.trim() || !time.value)
       throw new Error(t("Enter a message and schedule.", "Podaj treść i termin."));
     await change("edit", { title: message.value.trim(), ...schedule() });
   });
+  fields.at(-1).after(box.querySelector("[role=alert]"));
 }
 
 function reminderRows(rows) {
@@ -166,8 +185,18 @@ function reminderRows(rows) {
     const schedule = repeat ? weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ") +
       " · " + repeat.time + " " + repeat.timeZone : date(row.at);
     async function change(action, reminder) {
-      const updated = await request("changeReminder", { id, action, reminder });
-      if (item.isConnected && updated.status !== "cancelled") item.replaceWith(...reminderRows([updated]));
+      let updated;
+      try { updated = await request("changeReminder", { id, action, reminder, revision: row.revision }); }
+      catch (error) {
+        if (error.status !== 409 && error.status !== 404) throw error;
+        throw new Error(t("This reminder changed. Reopen Watches to see the latest version.",
+          "Przypomnienie się zmieniło. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
+      }
+      if (!item.isConnected || updated.status === "cancelled") return;
+      const focused = item.contains(document.activeElement);
+      const [next] = reminderRows([updated]);
+      item.replaceWith(next);
+      if (focused) next.querySelector("button").focus();
     }
     const cancel = t("Cancel reminder", "Usuń przypomnienie");
     const item = el("section", "item", el("h3", "", title),

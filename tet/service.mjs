@@ -236,7 +236,7 @@ export function createHome(path, config, changed = () => {}) {
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
         available(reminders().some(row => row.id === args.id));
-        return assistant.background.manage(s, args.id, args.action, args.reminder);
+        return assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
       }
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.

@@ -199,6 +199,8 @@ cp -R "$host_bin_dir/rust-notices" "$stage/"
 if [[ $mode == --client ]]; then
   mkdir -p "$stage"/{client,shared}
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
+  cp ai-release.mjs "$stage/ai-release.mjs"
+  cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
   cp shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
@@ -261,6 +263,8 @@ for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.j
 done
 if [[ $mode == --client ]]; then
   test -x "$stage/nostreka-install"
+  test -s "$stage/ai-release.mjs"
+  test -s "$stage/nostreka-ai.pub.pem"
 else
   test -x "$stage/nostreka-ai"
   for file in web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \

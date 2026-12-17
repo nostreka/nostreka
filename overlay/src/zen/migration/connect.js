@@ -367,19 +367,24 @@ window.addEventListener("DOMContentLoaded", () => {
     return next;
   }
 
-  function ownerFields(parent) {
-    const code = element("code", pairFleet.owner);
-    code.dir = "ltr";
-    const copy = button(t("Copy Owner ID", "Kopiuj Owner ID"), () => {
-      if (sync.fleet !== pairFleet || code.textContent !== sync.fleet?.owner) return;
+  function copyButton(code, label) {
+    const owner = pairFleet.owner;
+    const copy = button(label, () => {
+      if (sync.fleet !== pairFleet || owner !== sync.fleet?.owner) return;
       try {
         Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(code.textContent);
         copy.textContent = t("Copied", "Skopiowano");
       } catch {
-        message("status", t("Select and copy the full Owner ID.", "Zaznacz i skopiuj cały Owner ID."), true);
+        message("status", t("Select the text and copy it manually.", "Zaznacz tekst i skopiuj go ręcznie."), true);
       }
     });
-    parent.append(code, copy);
+    return copy;
+  }
+
+  function ownerFields(parent) {
+    const code = element("code", pairFleet.owner);
+    code.dir = "ltr";
+    parent.append(code, copyButton(code, t("Copy Owner ID", "Kopiuj Owner ID")));
   }
 
   function pairingFailure(e) {
@@ -475,7 +480,8 @@ window.addEventListener("DOMContentLoaded", () => {
     pairPage(t("1 of 3 · Get the Host ID", "1 z 3 · Skopiuj Host ID"),
       t("Run this on the other computer and sign in. Paste the full Host ID from its terminal here.",
         "Na drugim komputerze uruchom polecenie i zaloguj się. Wklej tutaj pełny Host ID z jego terminala."));
-    const command = element("code", "./nostreka-ai connect pair --origin '" + sync.origin.replaceAll("'", "'\\''") + "'");
+    const origin = "'" + sync.origin.replaceAll("'", "'\\''") + "'";
+    const command = element("code", "curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --origin " + origin);
     command.dir = "ltr";
     const id = element("input");
     id.type = "text";
@@ -485,10 +491,12 @@ window.addEventListener("DOMContentLoaded", () => {
     const label = element("label", "Host ID");
     label.append(id);
     const modes = element("details");
-    modes.append(element("summary", t("Separate host or Tet home", "Oddzielny host lub dom Teta")),
-      element("p", t("For a host running with --host-only, append --host-only. For a dedicated Tet home, append --tet followed by the path to its config.json.",
-        "Dla hosta uruchomionego z --host-only dopisz --host-only. Dla osobnego domu Teta dopisz --tet i ścieżkę do jego pliku config.json.")));
-    pairPanel.append(command, modes, label);
+    modes.append(element("summary", t("Roles and existing installations", "Role i istniejące instalacje")),
+      element("p", t("Append --role agent for a host only or --role tet for a dedicated Tet home.",
+        "Dopisz --role agent, jeśli komputer ma być tylko hostem, albo --role tet, jeśli ma być osobnym domem Teta.")),
+      element("p", t("Pair an existing Nostreka AI installation", "Parowanie zainstalowanej wersji Nostreka AI")),
+      element("code", "nostreka-ai connect pair --origin " + origin));
+    pairPanel.append(command, copyButton(command, t("Copy command", "Kopiuj polecenie")), modes, label);
     const check = pairActions(t("Check computer", "Sprawdź komputer"), () => inspect(id.value.trim(), false));
     check.disabled = true;
     id.addEventListener("input", () => { check.disabled = !id.value.trim(); });
@@ -968,7 +976,6 @@ window.addEventListener("DOMContentLoaded", () => {
     get("destinations").querySelector("h2").textContent = "Komputery do rozmów";
     get("destinations").querySelector("p").textContent =
       "Wybierz komputer dla nowych wątków. Dotychczasowe pozostaną na swoich komputerach.";
-    message("install", "Zainstaluj Nostreka AI");
     message("enableLocal", "Używaj tego komputera do rozmów");
     message("newHost", "Połącz bezpośrednio bez Fleet");
     message("directTitle", "Połącz bezpośrednio bez Fleet");
@@ -1055,6 +1062,12 @@ window.addEventListener("DOMContentLoaded", () => {
     const { enabled, ready } = Hosts.host;
     const pair = sync.canSetupFleet && sync.localPair;
     get("install").hidden = Hosts.localAvailable;
+    message("install", Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost
+      ? t("Open installation instructions", "Otwórz instrukcję instalacji")
+      : t("Install and enable Nostreka AI", "Zainstaluj i włącz Nostreka AI"));
+    message("localUpdate", Hosts.localAvailable && Hosts.localUpdateState
+      ? t("Nostreka AI update verified. It will take effect on the next restart.",
+        "Aktualizacja Nostreka AI została zweryfikowana. Zacznie działać po ponownym uruchomieniu.") : "");
     get("enableLocal").hidden = !Hosts.localAvailable || enabled;
     get("linkHost").hidden = !enabled || !ready || !signedIn() || !sync.canSetupFleet || !!pair;
     get("localPair").hidden = !pair;
@@ -1065,9 +1078,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     message("localHint", Hosts.localUpgradeRequired
       ? t("Update the local Nostreka AI host once from the terminal. Open the instructions to continue.", "Zaktualizuj lokalny host Nostreka AI z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
-      : !Hosts.localAvailable ? (Hosts.canInstallLocalHost
-      ? t("Choose the Nostreka AI archive that came with this browser release.", "Wybierz archiwum Nostreka AI dołączone do tej wersji przeglądarki.")
-      : t("Open the installation instructions, then return here.", "Otwórz instrukcję instalacji i wróć tutaj."))
+      : !Hosts.localAvailable ? ""
       : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
       : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
       : sync.fleet ? t("In Devices, choose Add computer → This computer.", "W zakładce Urządzenia wybierz Dodaj komputer → Ten komputer.")
@@ -1081,15 +1092,9 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   get("install").addEventListener("click", () => {
     if (Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost) return openTab("install");
-    run(async () => {
-      try {
-        await Hosts.installLocalHost(window);
-      } catch (e) {
-        // Only the installer’s local, user-facing diagnostics belong here.
-        error = e.message.startsWith("Choose the Nostreka AI archive")
-          ? e.message : "Couldn’t install Nostreka AI on this computer.";
-      }
-    }, "Installing Nostreka AI…");
+    run(() => Hosts.installLocalHost(), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"),
+      t("Couldn’t download or install Nostreka AI. Check your connection and try again.",
+        "Nie udało się pobrać lub zainstalować Nostreka AI. Sprawdź połączenie i spróbuj ponownie."));
   });
   get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
   get("link").addEventListener("click", () => {

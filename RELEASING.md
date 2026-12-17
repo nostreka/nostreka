@@ -78,17 +78,18 @@ changing the host archive.
    `ai-release.mjs verify`, publishes both `.tar.gz` archives,
    `nostreka-ai-linux-amd64.oci.tar.gz`, `system-packages.tsv`,
    `system-sources.tar`, matching application sources, `nostreka-ai.json`, and
-   checksums pinned to `GITHUB_SHA`, and reads back every asset against the
-   locally computed `SHA256SUMS`.
+   checksums pinned to `GITHUB_SHA`, reads back every asset against the locally
+   computed `SHA256SUMS`, and publishes the verified `nostreka-ai.json` to
+   `updates/ai/latest.json` on the `browser-updates` branch (verifying monotonic
+   `build` increase and readback).
 
 ## 3. Releasing the browser (local builds + GitHub publication)
 
-For the in-browser AI installer, use the signed archives from the [AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.9). Verify both archives and `nostreka-ai.json` with `ai-release.mjs verify` as in the AI release workflow. For build 152, put all three files in `build/archives/` and use the Ed25519 public key from an earlier trusted installation. Place the matching archive and its `.sha256` in each builder’s `build/archives/`. When selecting a new AI release, update [both pins](updates/nostreka-ai.sha256) from the verified archives. `package.sh --release` checks the pin and compares the host inputs with the browser checkout, excluding only the separately maintained `HOST.md`. The browser ships just the checksum.
-
-```bash
-NOSTREKA_AI_UPDATE_KEY=/path/to/trusted-update.pub.pem NOSTREKA_AI_BUILD=152 \
-  node ai-release.mjs verify ai-v0.1.0-alpha.9 build/archives
-```
+The packaged browser bundles `ai-release.mjs` and the Ed25519 public key
+[`updates/nostreka-ai.pub.pem`](updates/nostreka-ai.pub.pem) inside
+`nostreka-client/` and fetches/updates Nostreka AI automatically from the signed
+`updates/ai/latest.json` feed on `browser-updates`. No companion AI archive needs
+to be placed in `build/archives/` for browser packaging.
 
 Build and package both platforms locally from the same green `main` commit
 following [`updates/README.md`](updates/README.md) and
@@ -111,11 +112,12 @@ locally for signing, and Git commit signing configured. Set explicit Git
 identity variables to keep personal email addresses out of the commits.
 
 Promotion packages the verified Linux archive in a network-isolated Arch
-container. The host signs the package and databases, verifies their public
-downloads on the fixed `arch-x86_64` release, then publishes both `update.xml`
-files together to `browser-updates`. Use a new browser version for every
-release. To resume an interrupted promotion, rerun it with the same inputs.
-Existing versioned packages must match byte for byte.
+container, signs and verifies the pacman package and databases on `arch-x86_64`,
+updates `Casks/nostreka.rb` in [`nostreka/homebrew-tap`](homebrew/README.md) with
+the verified macOS DMG digest, and publishes both `update.xml` files together to
+`browser-updates`. Use a new browser version for every release. To resume an
+interrupted promotion, rerun it with the same inputs. Existing versioned
+packages must match byte for byte.
 
 ```bash
 GIT_AUTHOR_NAME="<name>" \

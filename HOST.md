@@ -6,30 +6,30 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 ## Install Nostreka AI
 
-Browser 0.1a9 installs AI 0.1a9. If you have an older host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
-
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.9](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.9). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
-
-For a background service, extract it, enter `nostreka-ai/` and run:
+- **On a desktop with Nostreka**, open **Fleet → Hosts → This computer** and enable Nostreka AI. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
+- **On a headless or additional computer** (Linux x86-64 or macOS Apple silicon), run one command to install Nostreka AI and link `~/.local/bin/nostreka-ai`:
 
 ```sh
-./nostreka-ai setup
+curl -fsSL https://nostreka.com/install-ai.sh | sh
 ```
+
+To install and configure a background service in one step, pass `setup` (and optionally `--origin`):
+
+```sh
+curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --origin https://connect.example.org
+```
+
+If you prefer manual download and verification, download `nostreka-ai-linux-x64.tar.gz` or `nostreka-ai-darwin-arm64.tar.gz` from the latest [Nostreka AI release](https://github.com/nostreka/nostreka/releases), verify its checksum against `SHA256SUMS`, extract it, enter `nostreka-ai/` and run `./nostreka-ai setup` (or `./nostreka-ai install` for files only). If you have an older 0.1a5 or 0.1a6 host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5). If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 Choose **agent** to run work and ordinary conversations, **tet** for a dedicated assistant with its own private engine, or **both** for a personal computer that does both. Keep one Tet home per person. Setup creates the directories and registers one user service. It runs under your Linux systemd user manager or as a macOS LaunchAgent at login. To stay available after logout, the Linux user manager must already support lingering. The Mac requires a logged-in user. An awake machine and a configured provider are needed to run work.
 
-Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `./nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `./nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
+Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
 
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
-To install the application files only:
-
-- **From Nostreka**, open **Fleet → Hosts → This computer → Install Nostreka AI**. Choose the matching archive from the separate AI release. The installer checks it against the digest bundled with the browser. If your browser has no matching digest, use the terminal installer.
-- **From a terminal**, extract an archive from a trusted source, enter `nostreka-ai/` and run `./nostreka-ai install`. It prints the path to the installed command. You can also [run the service directly](#run-the-service-without-the-browser).
-
-Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
+All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
@@ -439,11 +439,11 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The browser updates its own conversation client. After the [one-time upgrade](#keep-an-existing-installation) to AI 0.1a7, use the installed `nostreka-ai update TAG` command with the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+The browser updates its own conversation client and checks for signed Nostreka AI updates in the background against the signed latest feed. On headless or additional hosts, run `nostreka-ai update` (or `nostreka-ai update TAG` for a specific GitHub tag). The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
 
-For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
+For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched or browser-started service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
 
-Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. For the first signed release, start from a trusted archive. A development or browser installer cannot replace a signed installation with a different build.
+Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. Background browser updates skip unsigned development installations and installations signed with a different key.
 
 ## Run from source
 

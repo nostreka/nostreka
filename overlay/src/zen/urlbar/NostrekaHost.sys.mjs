@@ -51,6 +51,7 @@ const localPref = "nostreka.localHost";
 export let canInstallLocalHost = false;
 export let localAvailable = false;
 export let localUpgradeRequired = false;
+export let localUpdateState = "";
 export async function refreshLocalHost() {
   localUpgradeRequired = !managed && await hasFile(PathUtils.join(root, "local-session.py"));
   localAvailable = !managed && !localUpgradeRequired && (await Promise.all([
@@ -540,21 +541,74 @@ function receive(frame) {
   }
 }
 
-export async function installLocalHost(window) {
-  if (!canInstallLocalHost || await refreshLocalHost()) return false;
-  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-  picker.init(window.browsingContext, "Choose the Nostreka AI release archive", Ci.nsIFilePicker.modeOpen);
-  picker.appendFilter("Nostreka AI", "*.tar.gz");
-  if (await new Promise(resolve => picker.open(resolve)) !== Ci.nsIFilePicker.returnOK) return false;
-  const installer = await Subprocess.call({
-    command: PathUtils.join(runtime, "nostreka-install"),
-    arguments: [picker.file.path],
+let installingLocal;
+export async function installLocalHost() {
+  if (!canInstallLocalHost) return false;
+  if (await refreshLocalHost()) {
+    enableLocalHost();
+    return true;
+  }
+  if (installingLocal) return installingLocal;
+  installingLocal = (async () => {
+    const installer = await Subprocess.call({
+      command: PathUtils.join(runtime, "nostreka-install"),
+      arguments: [],
+    });
+    while (await installer.stdout.readString()) {}
+    const { exitCode } = await installer.wait();
+    if (exitCode !== 0 || !(await refreshLocalHost())) {
+      throw new Error("Couldn’t download or install Nostreka AI. Check your connection and try again.");
+    }
+    enableLocalHost();
+    scheduleLocalUpdate();
+    return true;
+  })().finally(() => {
+    installingLocal = null;
   });
-  const { exitCode } = await installer.wait();
-  if (exitCode === 2) throw new Error("Choose the Nostreka AI archive that came with this browser release.");
-  if (exitCode !== 0 || !(await refreshLocalHost())) throw new Error("Couldn’t install Nostreka AI on this computer.");
-  notify();
-  return true;
+  return installingLocal;
+}
+
+const updateIntervalMs = 6 * 60 * 60 * 1000;
+let updateTimer;
+let updatingLocal = false;
+
+function scheduleLocalUpdate(delay = updateIntervalMs) {
+  if (stopped || !canInstallLocalHost || localUpgradeRequired) return;
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(() => {
+    updateTimer = null;
+    checkLocalHostUpdate().finally(() => {
+      if (!stopped && localAvailable && canInstallLocalHost && !localUpgradeRequired) {
+        scheduleLocalUpdate(updateIntervalMs);
+      }
+    });
+  }, delay);
+}
+
+export async function checkLocalHostUpdate() {
+  if (stopped || updatingLocal || installingLocal || !canInstallLocalHost || localUpgradeRequired) return false;
+  if (!(await refreshLocalHost())) return false;
+  updatingLocal = true;
+  try {
+    const proc = await Subprocess.call({
+      command: PathUtils.join(runtime, "nostreka-install"),
+      arguments: ["--update"],
+    });
+    let out = "";
+    for (let chunk; (chunk = await proc.stdout.readString()); ) out += chunk;
+    const { exitCode } = await proc.wait();
+    const state = out.trim();
+    if (exitCode === 0 && (state === "updated" || state === "staged")) {
+      localUpdateState = state;
+      notify();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    updatingLocal = false;
+  }
 }
 
 export function enableLocalHost() {
@@ -650,19 +704,25 @@ export async function ensureClient() {
 }
 
 async function initialize() {
-  const [available, client, checksum, service, localData, saved, device] = await Promise.all([
-    refreshLocalHost(), hasFile(PathUtils.join(clientPath, "node"), true),
-    hasFile(PathUtils.join(clientPath, "nostreka-ai.sha256")), hasFile(PathUtils.join(home, "service.json")),
+  const [available, client, installer, pubKey, releaseHelper, service, localData, saved, device] = await Promise.all([
+    refreshLocalHost(),
+    hasFile(PathUtils.join(clientPath, "node"), true),
+    hasFile(PathUtils.join(clientPath, "nostreka-install"), true),
+    hasFile(PathUtils.join(clientPath, "nostreka-ai.pub.pem")),
+    hasFile(PathUtils.join(clientPath, "ai-release.mjs")),
+    hasFile(PathUtils.join(home, "service.json")),
     hasFile(PathUtils.join(home, "userdata", "environment-id")),
-    hasFile(registry), hasFile(PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json")),
+    hasFile(registry),
+    hasFile(PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json")),
   ]);
   if (stopped) return;
   if (client) runtime = clientPath;
-  canInstallLocalHost = !managed && client && checksum && !env.get("NOSTREKA_SESZAT");
+  canInstallLocalHost = !managed && client && installer && pubKey && releaseHelper && !env.get("NOSTREKA_SESZAT");
   host.enabled = available && (!useDefaultProject || Services.prefs.getBoolPref(localPref, false) ||
     (!usingConnect && (service || localData)));
   notify();
   if (managed || host.enabled || service || localData || saved || device) launch();
+  if (available && canInstallLocalHost && !localUpgradeRequired) scheduleLocalUpdate(15000);
 }
 
 export function startHost(listeners) {
@@ -672,6 +732,7 @@ export function startHost(listeners) {
     stopped = true;
     clearTimeout(retryClient);
     clearTimeout(retryLocal);
+    clearTimeout(updateTimer);
     monitor?.stdin.close().catch(() => {});
     processHandle?.stdin.close().catch(() => {});
   }, "quit-application-granted");

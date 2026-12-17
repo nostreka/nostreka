@@ -75,11 +75,13 @@ test("job summaries reuse verified runs and refresh them after access or run cha
 });
 
 // A ready host can expose active rows before its archive arrives, even after waking from idle.
-test("search waits for the full catalog and reports an interrupted sync", { timeout: 3000 }, async t => {
+test("search waits for the full catalog and reports a timed-out or interrupted sync", { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const archive = Promise.withResolvers(), active = Promise.withResolvers();
+  let searches = 0;
   const client = {
     threads: { listArchived: () => archive.promise,
-      search: async () => ({ matches: [{ threadId: "old", messageId: "msg", snippet: "here" }] }) },
+      search: async () => { searches++; return { matches: [{ threadId: "old", messageId: "msg", snippet: "here" }] }; } },
     async *subscribeConfig() {},
     async *subscribe(tag, input, { signal }) {
       yield { kind: "snapshot", snapshot: { snapshotSequence: 1, projects: [], threads: [{ id: "live" }], archivedThreads: [] } };
@@ -98,12 +100,19 @@ test("search waits for the full catalog and reports an interrupted sync", { time
   const app = workspace({ hosts: pool.hosts, emit() {} });
   pool.register({ environmentId: "env" });
   await active.promise;
+  const timedOut = app.searchConversations({ query: "here" });
+  await setImmediate();
+  t.mock.timers.tick(9000);
+  assert.deepEqual(await timedOut, { partial: true, hits: [] });
+  assert.equal(searches, 0);
   const pending = app.searchConversations({ query: "here" });
   await setImmediate();
   archive.resolve({ threads: [{ id: "old" }] });
   const result = await pending;
   assert.equal(result.partial, false);
   assert.equal(result.hits[0].ref.threadId, "old");
+  assert.equal(searches, 1);
   pool.suspend("env");
   assert.deepEqual(await app.searchConversations({ query: "here" }), { partial: true, hits: [] });
+  assert.equal(searches, 1);
 });

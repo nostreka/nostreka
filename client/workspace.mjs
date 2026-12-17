@@ -166,8 +166,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     async function search(host, stop) {
       stop.throwIfAborted();
       const { environmentId, generation, catalogSynced: synced } = host;
-      if (!synced || !await Promise.race([synced, aborted(stop, host)]) || host.catalogSynced !== synced ||
-          !host.ready || !granted(host)) fail(503, "Host unavailable.");
+      if (!synced || await Promise.race([synced, aborted(stop, host)]) !== true || stop.aborted ||
+          host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Host unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&

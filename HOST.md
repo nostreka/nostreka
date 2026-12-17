@@ -6,7 +6,7 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 ## Install Nostreka AI
 
-Browser 0.1a8 installs AI 0.1a7. If you have an older host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
+Browser 0.1a9 installs AI 0.1a8. If you have an older host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 

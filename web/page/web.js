@@ -502,9 +502,14 @@ function renderNav(data) {
     current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
     if (opened) publish({ type: "state", state: current });
   }
-  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  connectionStatus();
   refreshSelection();
+}
+
+function connectionStatus() {
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = view.disconnected ? t("Reconnecting…", "Ponowne łączenie…") :
+    unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
 function refreshSelection() {
@@ -797,7 +802,6 @@ async function open(route, reconnect = false) {
 }
 
 async function observe(active) {
-  let offline = false;
   while (active === view) {
     try {
       const { id, after, seen, controller } = active;
@@ -810,10 +814,16 @@ async function observe(active) {
           continue;
         }
       }
+      const recovered = active.disconnected;
+      active.disconnected = false;
+      if (recovered && !value.state) current = { ...current, offline: active.state.offline };
       update(value);
-      if (offline || value.navigation) void recoverSend(active);
-      if (offline && !value.state) publish({ type: "state", state: current });
-      offline = false;
+      if (recovered && !value.navigation) connectionStatus();
+      if (recovered || value.navigation) void recoverSend(active);
+      if (recovered && !value.state) {
+        if (!value.navigation) syncJobPages();
+        publish({ type: "state", state: current });
+      }
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
@@ -832,11 +842,13 @@ async function observe(active) {
           }
         }
       }
-      if (!offline && active === view) {
-        publish({ type: "state", state: { ...current, offline: true } });
-        get("session").querySelector("small").textContent = "Reconnecting…";
+      if (!active.disconnected && active === view) {
+        active.disconnected = true;
+        current = { ...current, offline: true };
+        syncJobPages();
+        publish({ type: "state", state: current });
+        connectionStatus();
       }
-      offline = true;
       await pause(2500);
     }
   }

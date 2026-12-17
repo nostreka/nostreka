@@ -1247,7 +1247,7 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
                 select_home(&args, &base)?
             };
             check_unit_for_setup(&base)?;
-            let _ = install::install(&base, None, None, root)?;
+            let _ = install::install(&base, install::InstallSource::SelfDir, root)?;
             if !path.exists() {
                 sys::write_state_atomic(&path, &serde_json::to_value(&cfg)?)?;
             }

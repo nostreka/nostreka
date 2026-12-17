@@ -73,7 +73,7 @@ PY
 test -x "$runtime/node"
 test -x "$runtime/nostreka-install"
 [[ $(cat "$runtime/platform") == "$key" ]]
-for file in client/{main.mjs,view/index.html,NOTICES} LICENSE-Node rust-notices/THIRD_PARTY_NOTICES node_modules/@seszat/{sdk,contracts}/package.json; do
+for file in ai-release.mjs nostreka-ai.pub.pem client/{main.mjs,view/index.html,NOTICES} LICENSE-Node rust-notices/THIRD_PARTY_NOTICES node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$runtime/$file" || { echo "Missing $file" >&2; exit 1; }
 done
 for file in seszat nostreka-ai tet connect web node_modules/{@seszat/server,node-pty}; do
@@ -84,19 +84,6 @@ if ! bash seszat/inputs.sh --client | cmp - "$runtime/inputs.sha256"; then
   exit 1
 fi
 cmp seszat/werift-LICENSE "$runtime/node_modules/werift/LICENSE"
-
-# An optional companion archive stays outside the app. Pin only the matching release.
-host=nostreka-ai-$key.tar.gz
-if [[ -f $out/$host ]]; then
-  (cd "$out" && "${sha[@]}" "$host" | cmp - "$host.sha256")
-  if [[ ${1-} == --release ]]; then
-    grep -F "  $host" updates/nostreka-ai.sha256 | cmp - "$out/$host.sha256"
-  fi
-  # The host guide can change between the AI and browser releases.
-  bash seszat/inputs.sh | sed '/  HOST\.md$/d' > "$stage/host-inputs"
-  tar -xOzf "$out/$host" nostreka-ai/inputs.sha256 | sed '/  HOST\.md$/d' | cmp - "$stage/host-inputs"
-  cp "$out/$host.sha256" "$runtime/nostreka-ai.sha256"
-fi
 cat > "$runtime/NOTICE" <<EOF
 Nostreka $version is an independent browser based on Zen and Firefox.
 Its conversation client uses the Seszat SDK, derived from T3 Code.

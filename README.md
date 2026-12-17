@@ -27,7 +27,19 @@ Download the [0.1a8 browser source](https://github.com/nostreka/nostreka/release
 
 For browser versions 0.1a2 through 0.1a5, see [earlier browser sources](BUILDING.md#earlier-browser-sources).
 
+On macOS Apple silicon, [install via Homebrew](homebrew/README.md):
+
+```sh
+brew install --cask nostreka/tap/nostreka
+```
+
 On Arch Linux x86_64, [install `nostreka-bin` from the signed pacman repository](arch/README.md) to receive browser updates with system upgrades.
+
+For headless or additional computers without the browser, install [Nostreka AI](HOST.md#install-nostreka-ai) in one command:
+
+```sh
+curl -fsSL https://nostreka.com/install-ai.sh | sh
+```
 
 Install standalone browser downloads in a writable location. If your older build has no updater, quit Nostreka and replace the whole installation once at the same path. Keep your profile. The standalone browser applies [signed updates](updates/README.md) on the next normal restart. Local builds keep the updater disabled by default. [Nostreka AI updates separately](HOST.md#storage-and-updates) and can keep running while the browser restarts.
 
@@ -38,7 +50,7 @@ On a trusted computer, leave **Unlock Fleet automatically on this computer** sel
 - To find developer tools, open **☰ → Tools** beside the address bar. You can also press <kbd>Ctrl</kbd> + <kbd>L</kbd> or <kbd>⌘</kbd> + <kbd>L</kbd>, type `tools` and select **Tools**.
 - Use **☰ → Import browser data…** to preview a Zen profile and choose its sidebar, bookmarks or history. The sidebar includes folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
 - Open **Fleet** at the bottom of the sidebar or choose **☰ → Fleet** to [install a local host](HOST.md#install-nostreka-ai), [pair a personal host directly](HOST.md#pair-a-personal-host-directly) or sync browsers with an optional [Connect server](connect/README.md).
-- On a machine without a browser, extract the trusted AI archive and run `./nostreka-ai setup` inside it. Choose what to run and optionally pair from another device. [Existing host requirements](HOST.md#keep-an-existing-installation) apply before switching.
+- On a machine without a browser, run `curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup` to install Nostreka AI and configure a background service. Choose what to run and optionally pair from another device. [Existing host requirements](HOST.md#keep-an-existing-installation) apply before switching.
 - Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
 - Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
 - Select text on a page and choose **Ask about selection** to add it to a new or existing thread, or to Tet. You can keep the page beside the conversation and include its link when you send.

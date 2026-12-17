@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Browser helper binary bundled in nostreka-client to verify and install a Nostreka AI archive.
+//! Browser helper binary bundled in nostreka-client to download, verify and install or update Nostreka AI.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use nostreka_host::error::AppError;
@@ -9,10 +8,14 @@ use nostreka_host::{install, sys};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 2 {
-        eprintln!("Usage: nostreka-install ARCHIVE");
-        return ExitCode::from(2);
-    }
+    let update_only = match args.as_slice() {
+        [_] => false,
+        [_, flag] if flag == "--update" => true,
+        _ => {
+            eprintln!("Usage: nostreka-install [--update]");
+            return ExitCode::from(2);
+        }
+    };
     let exe_dir = match sys::canonical_root() {
         Ok(d) => d,
         Err(e) => {
@@ -20,7 +23,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match install::run_archive_install(&exe_dir, Path::new(&args[1])) {
+    match install::run_browser_install(&exe_dir, update_only) {
         Ok(()) => ExitCode::SUCCESS,
         Err(AppError::ExitCode(code)) => ExitCode::from(code as u8),
         Err(AppError::Message(msg)) => {

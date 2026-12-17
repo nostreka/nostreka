@@ -379,32 +379,66 @@ nostreka-files {
   --zen-main-browser-background-toolbar: var(--nostreka-sky) !important;
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) :is(#navigator-toolbox, zen-workspace) {
-  color-scheme: dark !important;
-  color: #f4f6fd;
-  --toolbox-textcolor: #f4f6fd !important;
-  --toolbox-text-color-current: #f4f6fd !important;
-  --tab-text-color: #edf1fc !important;
-  --tab-text-color-hover: #fff !important;
-  --tab-text-color-selected: #fff !important;
-  --zen-tabs-dimmed-text-color: #c9d2e7;
-  --toolbar-color: #f4f6fd !important;
-  --toolbar-text-color: #f4f6fd !important;
-  --toolbar-field-color: #f4f6fd !important;
-  --toolbarbutton-icon-fill: #f4f6fd !important;
-  --toolbar-color-scheme: dark !important;
-  --toolbarbutton-background-color-hover: #f1f5ff14;
-  --toolbarbutton-background-color-active: #e2ebff28;
+  --toolbar-color-scheme: var(--nostreka-scheme, dark) !important;
+  color-scheme: var(--toolbar-color-scheme) !important;
+  --nostreka-ink: light-dark(#19273f, #f4f6fd);
+  color: var(--nostreka-ink);
+  --toolbox-textcolor: var(--nostreka-ink) !important;
+  --toolbox-text-color-current: var(--nostreka-ink) !important;
+  --tab-text-color: light-dark(#19273f, #edf1fc) !important;
+  --tab-text-color-hover: light-dark(#0d1830, #fff) !important;
+  --tab-text-color-selected: light-dark(#0d1830, #fff) !important;
+  --zen-tabs-dimmed-text-color: light-dark(#435875, #c9d2e7);
+  --toolbar-color: var(--nostreka-ink) !important;
+  --toolbar-text-color: var(--nostreka-ink) !important;
+  --toolbar-field-color: var(--nostreka-ink) !important;
+  --toolbarbutton-icon-fill: var(--nostreka-ink) !important;
+  --toolbarbutton-background-color-hover: light-dark(#152c500e, #f1f5ff14);
+  --toolbarbutton-background-color-active: light-dark(#152c5020, #e2ebff28);
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) #urlbar:not([breakout-extend]) #urlbar-background {
-  background: #0b0f2030 !important;
+  background: light-dark(#ffffffa8, #0b0f2030) !important;
   box-shadow: inset 0 1px 1px #080f2312, inset 0 -1px #e6efff12 !important;
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) .zen-essentials-container .tab-background {
-  background-color: #ffffff13 !important;
+  background-color: light-dark(#ffffffa8, #ffffff13) !important;
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) .zen-essentials-container .tabbrowser-tab:is(:hover,[selected]) .tab-background {
-  background-color: #ffffff29 !important;
+  background-color: light-dark(white, #ffffff29) !important;
 }
+
+/* Scope the frame to each panel so a website can sit beside a thread. */
+#tabbrowser-tabbox #tabbrowser-tabpanels .browserSidebarContainer:has(browser[nostreka-surface]) {
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  /* Keep Zen's active split indicator along the top edge. */
+  &[zen-split="true"]::after { border-width: 2px 0 0 !important; }
+  & browser[nostreka-surface] {
+    /* A custom workspace can have an arbitrary color behind the document. */
+    color-scheme: env(-moz-content-preferred-color-scheme, light dark);
+    background: light-dark(white, #12151b) !important;
+  }
+}
+
+@media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
+  :root[zen-default-theme="true"]:not([privatebrowsingmode]):has(
+    #tabbrowser-tabpanels .browserSidebarContainer:is(.deck-selected, [zen-split="true"]) browser[nostreka-surface]
+  ) {
+    --nostreka-scheme: env(-moz-content-preferred-color-scheme, light dark);
+    & #tabbrowser-tabbox #tabbrowser-tabpanels browser[nostreka-surface] {
+      background: transparent !important;
+    }
+    & .zen-browser-generic-background {
+      color-scheme: var(--nostreka-scheme);
+      --nostreka-sky: light-dark(#eff5fe, #151c2d);
+    }
+    & #zen-browser-background {
+      --zen-main-browser-background: url("chrome://browser/content/zen-images/nostreka-horizon.svg")
+        center bottom / 100% 100% no-repeat var(--nostreka-sky) !important;
+    }
+  }
+}
+
 :is(#nostreka-conversations, #nostreka-recent) {
   -moz-window-dragging: no-drag;
   font: 400 13px/1.35 "Inter", system-ui, sans-serif;
@@ -470,7 +504,7 @@ nostreka-files {
 }
 #nostreka-conversations button:first-child svg { width: 18px; height: 18px; }
 #nostreka-conversations button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-:root[zen-default-theme=true] #nostreka-conversations button:first-child svg { color: #c4d7ff; }
+:root[zen-default-theme=true] #nostreka-conversations button:first-child svg { color: light-dark(#254873, #c4d7ff); }
 #nostreka-conversations button:last-child { width: 28px; height: 28px; margin-inline-end: 6px; flex: none; }
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations button:last-child,
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations button span,

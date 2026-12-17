@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # --upstream downloads the pinned Seszat release for both packages.
+# --bump [version] pins the latest (or specified) Seszat release and verifies standalone.patch.
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
 unset CDPATH
@@ -10,9 +11,70 @@ release=1.2.12
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
-  ''|--upstream|--prepare|--smoke|--package|--restage|--client) ;;
-  *) echo 'Usage: ./build-seszat.sh [--upstream|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
+  ''|--upstream|--bump|--prepare|--smoke|--package|--restage|--client) ;;
+  *) echo 'Usage: ./build-seszat.sh [--upstream|--bump [version]|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
+  Darwin-arm64) native=darwin-arm64; sha=(shasum -a 256) ;;
+  *) echo 'Unsupported build platform' >&2; exit 1 ;;
+esac
+if [[ $mode == --bump ]]; then
+  ver=${2-}
+  if [[ -z $ver ]]; then
+    ver=$(curl --fail --location --silent --show-error --retry 2 \
+      https://api.github.com/repos/nostreka/seszat/releases/latest |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+  else
+    ver=${ver#v}
+  fi
+  if [[ ! $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Expected Seszat release version X.Y.Z, got: $ver" >&2; exit 2
+  fi
+  mkdir -p "$lab"
+  temp=$(mktemp -d "$lab/.bump.XXXXXXXX")
+  trap 'rm -rf -- "$temp"' EXIT
+  url="https://github.com/nostreka/seszat/releases/download/v$ver"
+  curl --fail --location --silent --show-error --retry 2 -o "$temp/SHA256SUMS" "$url/SHA256SUMS"
+  python3 - "$ver" "$temp/SHA256SUMS" <<'PY'
+import re, sys
+ver, path = sys.argv[1], sys.argv[2]
+expected = {
+    f"seszat-contracts-{ver}.tgz",
+    f"seszat-sdk-{ver}.tgz",
+    f"seszat-server-{ver}.tgz",
+    f"seszat-{ver}-source.tar.gz",
+}
+seen = set()
+for line in open(path, encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    m = re.fullmatch(r"([0-9a-f]{64})  (\S+)", line)
+    if not m:
+        raise SystemExit(f"Unexpected SHA256SUMS line: {line}")
+    seen.add(m.group(2))
+if seen != expected:
+    raise SystemExit(f"Unexpected Seszat release files: {sorted(seen)} != {sorted(expected)}")
+PY
+  cp "$temp/SHA256SUMS" "$root/seszat/SHA256SUMS"
+  python3 - "$root/build-seszat.sh" "$ver" <<'PY'
+import re, sys
+path, ver = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+updated, count = re.subn(r'^release=[0-9]+\.[0-9]+\.[0-9]+$', f'release={ver}', text, count=1, flags=re.M)
+if count != 1:
+    raise SystemExit("Could not find release= line in build-seszat.sh")
+open(path, "w", encoding="utf-8").write(updated)
+PY
+  "$root/build-seszat.sh" --upstream
+  input_dir=${SESZAT_INPUTS:-upstream}
+  mkdir -p "$temp/src"
+  tar -xzf "$input_dir/seszat-$ver-source.tar.gz" -C "$temp/src" --strip-components=1
+  patch -d "$temp/src" -p1 -F 0 --dry-run < "$root/seszat/standalone.patch" >/dev/null
+  echo "Pinned Seszat $ver and verified seszat/standalone.patch applies cleanly."
+  exit 0
+fi
 if [[ -z $mode || $mode == --package || $mode == --restage ]]; then
   revision=${NOSTREKA_REVISION:-}
   if [[ -z $revision && -e .git ]]; then revision=$(git rev-parse --verify HEAD); fi
@@ -20,18 +82,13 @@ if [[ -z $mode || $mode == --package || $mode == --restage ]]; then
     echo 'Expected a 40-character commit ID in NOSTREKA_REVISION.' >&2; exit 1
   fi
 fi
-case $(uname -s)-$(uname -m) in
-  Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
-  Darwin-arm64) native=darwin-arm64; sha=(shasum -a 256) ;;
-  *) echo 'Unsupported build platform' >&2; exit 1 ;;
-esac
 key=${SESZAT_TARGET:-$native}
 case $key in
   linux-x64|darwin-arm64) ;;
   *) echo 'Expected SESZAT_TARGET linux-x64 or darwin-arm64' >&2; exit 2 ;;
 esac
 target=$lab/$key
-src=$target/engine
+engine=$lab/engine
 mkdir -p "$target"
 name=nostreka-ai
 folder=seszat
@@ -47,6 +104,10 @@ input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
 if [[ $mode == --upstream ]]; then
+  if [[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
+     (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1); then
+    exit 0
+  fi
   url=https://github.com/nostreka/seszat/releases/download/v$release
   temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
   trap 'rm -rf -- "$temp"' EXIT
@@ -58,6 +119,7 @@ if [[ $mode == --upstream ]]; then
     "${sha[@]}" -c "$root/seszat/SHA256SUMS"
   )
   mkdir -p "$input_dir"
+  rm -f "$input_dir"/seszat-*.tgz "$input_dir"/seszat-*-source.tar.gz "$input_dir"/SHA256SUMS
   cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
   exit 0
 fi
@@ -84,20 +146,26 @@ elif [[ $mode != --restage ]]; then
     exit 0
   fi
   bash seszat/inputs.sh --engine > "$target/engine.sha256"
-  rm -rf "$src"; mkdir "$src"
-  tar -xzf "$inputs/seszat-$release-source.tar.gz" -C "$src" --strip-components=1
-  (
-    cd "$src"
-    patch -p1 -F 0 < "$root/seszat/standalone.patch"
-    pnpm install --frozen-lockfile
-    if [[ $mode != --prepare ]]; then
-      pnpm build
-      pnpm run pack
-    fi
-  )
-  if [[ $mode == --prepare ]]; then exit 0; fi
+  if [[ $mode == --prepare ]] ||
+     ! [[ -f "$engine/engine.sha256" && -s "$engine/artifacts/seszat-contracts-$release.tgz" &&
+          -s "$engine/artifacts/seszat-sdk-$release.tgz" && -s "$engine/artifacts/seszat-server-$release.tgz" ]] ||
+     ! cmp -s "$target/engine.sha256" "$engine/engine.sha256"; then
+    rm -rf "$engine"; mkdir -p "$engine"
+    tar -xzf "$inputs/seszat-$release-source.tar.gz" -C "$engine" --strip-components=1
+    (
+      cd "$engine"
+      patch -p1 -F 0 < "$root/seszat/standalone.patch"
+      pnpm install --frozen-lockfile
+      if [[ $mode != --prepare ]]; then
+        pnpm build
+        pnpm run pack
+      fi
+    )
+    if [[ $mode == --prepare ]]; then exit 0; fi
+    cp "$target/engine.sha256" "$engine/engine.sha256"
+  fi
   deps=seszat/tools
-  archives=$src/artifacts
+  archives=$engine/artifacts
 fi
 if [[ $mode != --restage ]]; then
   runtime=$target/$folder-runtime
@@ -106,7 +174,7 @@ if [[ $mode != --restage ]]; then
   npm ci --prefix "$runtime" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
     --include=optional --no-fund --no-audit --prefer-offline
   python3 seszat/stage.py "$key" "$release" "$runtime" "$archives" "$mode"
-  if [[ $mode != --client ]]; then mv "$target/engine.sha256" "$runtime/"; fi
+  if [[ $mode != --client ]]; then cp "$target/engine.sha256" "$runtime/"; fi
   rm -rf "$stage"; mv "$runtime" "$stage"
 fi
 if [[ $mode == --client ]]; then
@@ -119,9 +187,10 @@ if [[ -z $host_bin_dir ]]; then
   if [[ $key != "$native" ]]; then
     echo "Build $host_bin on $key or set NOSTREKA_HOST_BIN_DIR." >&2; exit 1
   fi
-  CARGO_TARGET_DIR="$target/host-target" cargo build --release --locked \
+  host_target=${CARGO_TARGET_DIR:-$target/host-target}
+  CARGO_TARGET_DIR="$host_target" cargo build --release --locked \
     --manifest-path "$root/host/Cargo.toml" --bin "$host_bin"
-  host_bin_dir="$target/host-target/release"
+  host_bin_dir="$host_target/release"
   python3 host/notices.py "$host_bin_dir"
 fi
 test -x "$host_bin_dir/$host_bin" || { echo "Missing $host_bin_dir/$host_bin" >&2; exit 1; }
@@ -167,7 +236,11 @@ cp LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
 # The npm tarball includes the libwebrtc notices but omits werift’s own license.
 cp seszat/werift-LICENSE "$stage/node_modules/werift/LICENSE"
 cp client/*.mjs "$stage/client/"
-npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
+client_lock_sum=$("${sha[@]}" client/package-lock.json | awk '{print $1}')
+if [[ ! -d client/node_modules || "$(cat client/node_modules/.ci-lock.sha256 2>/dev/null || true)" != "$client_lock_sum" ]]; then
+  npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
+  printf '%s\n' "$client_lock_sum" > client/node_modules/.ci-lock.sha256
+fi
 node client/build-view.js "$stage/client/view"
 if [[ $mode != --client ]]; then
   {

@@ -18,6 +18,86 @@ const pending = new Map();
 let sequence = 0;
 let receiver;
 let init;
+let ownerLibrary;
+let ownerLibraryDb;
+let ownerLibraryClient;
+let pendingLocalHost = null;
+let ownerLibraryQueue = Promise.resolve();
+const syncRoutes = new Set();
+
+function enqueueOwnerLibrary(task) {
+  ownerLibraryQueue = ownerLibraryQueue.then(task).catch(() => {});
+  return ownerLibraryQueue;
+}
+
+async function ensureOwnerLibrary({ createIfMissing = false } = {}) {
+  if (ownerLibrary || !init || init.external || init.saved?.person) return ownerLibrary;
+  const [{ existsSync, mkdirSync }, { join }, { DatabaseSync }, { createLibraryStore }, { createOwnerLibraryController }] =
+    await Promise.all([
+      import("node:fs"),
+      import("node:path"),
+      import("node:sqlite"),
+      import("../shared/library-store.mjs"),
+      import("../shared/owner-library.mjs"),
+    ]);
+  const dir = join(init.home, "userdata/secrets");
+  const dbPath = join(dir, "synced-library-cache.sqlite");
+  if (!createIfMissing && !existsSync(dbPath)) return null;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ownerLibraryDb = new DatabaseSync(dbPath);
+  ownerLibraryDb.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;");
+  const store = createLibraryStore(ownerLibraryDb);
+  ownerLibrary = createOwnerLibraryController({
+    store,
+    environmentId: init.saved.environmentId,
+    hostName: init.saved.credentials?.name ?? "",
+    mode: "synced",
+    onChanged() {
+      void enqueueOwnerLibrary(syncOwnerLibraryAttachment);
+    },
+  });
+  return ownerLibrary;
+}
+
+async function detachOwnerLibraryClient() {
+  await ownerLibrary?.detach().catch(() => {});
+  await ownerLibraryClient?.close().catch(() => {});
+  ownerLibraryClient = null;
+}
+
+async function syncOwnerLibraryAttachment() {
+  if (!pendingLocalHost) {
+    await detachOwnerLibraryClient();
+    return;
+  }
+  const controller = await ensureOwnerLibrary({ createIfMissing: false });
+  if (!controller || !controller.shouldRegister()) {
+    await detachOwnerLibraryClient();
+    return;
+  }
+  if (ownerLibraryClient) return;
+  const { createSeszatClient } = await import("@seszat/sdk");
+  const client = createSeszatClient({
+    url: pendingLocalHost.url,
+    auth: pendingLocalHost.auth,
+    expectedEnvironmentId: init.saved.environmentId,
+    reconnect: { enabled: false },
+  });
+  await client.connect();
+  if (!pendingLocalHost || !controller.shouldRegister()) {
+    await client.close().catch(() => {});
+    return;
+  }
+  ownerLibraryClient = client;
+  await controller.attach(client);
+}
+
+async function setLocalHost(host) {
+  await detachOwnerLibraryClient();
+  pendingLocalHost = host ?? null;
+  if (!pendingLocalHost) return;
+  await syncOwnerLibraryAttachment();
+}
 
 function write(kind, body) {
   const frame = Buffer.allocUnsafe(5 + body.length);
@@ -144,9 +224,51 @@ async function handle(message) {
       else result?.reject(disconnected());
       break;
     }
-    case "guidance":
-      receiver?.setGuidance(message.route, message.grant ? guidanceGrant(message.route, message.grant) : null);
+    case "local-host":
+      // Run owner-library Seszat lifecycle off the main frame queue so a slow local
+      // Seszat connection never stalls host/tools channel frames or exits the worker.
+      void enqueueOwnerLibrary(() => setLocalHost(message.host));
       break;
+    case "sync-routes": {
+      const active = Array.isArray(message.active) ? message.active : [];
+      void enqueueOwnerLibrary(async () => {
+        const controller = await ensureOwnerLibrary({ createIfMissing: false });
+        if (!controller) return;
+        controller.reconcileActiveRoutes(active);
+        const activeSet = new Set(active);
+        for (const id of [...syncRoutes]) {
+          if (!activeSet.has(id)) syncRoutes.delete(id);
+        }
+        await syncOwnerLibraryAttachment();
+      });
+      break;
+    }
+    case "guidance": {
+      const access = message.grant?.guidance?.access;
+      if (access === "sync") {
+        const routeId = message.route;
+        const grant = guidanceGrant(routeId, message.grant);
+        syncRoutes.add(routeId);
+        void enqueueOwnerLibrary(async () => {
+          const controller = await ensureOwnerLibrary({ createIfMissing: true });
+          if (!controller) return;
+          controller.setSyncRoute(routeId, grant);
+          await syncOwnerLibraryAttachment();
+        });
+      } else if (message.grant === null && syncRoutes.has(message.route)) {
+        const routeId = message.route;
+        syncRoutes.delete(routeId);
+        void enqueueOwnerLibrary(async () => {
+          const controller = await ensureOwnerLibrary({ createIfMissing: false });
+          controller?.setSyncRoute(routeId, null, { removed: false });
+          await syncOwnerLibraryAttachment();
+        });
+      }
+      if (access !== "sync") {
+        receiver?.setGuidance(message.route, message.grant ? guidanceGrant(message.route, message.grant) : null);
+      }
+      break;
+    }
   }
 }
 
@@ -187,5 +309,8 @@ process.stdin.on("data", chunk => {
 // Without the listener nothing here is authorized any more.
 process.stdin.on("end", () => {
   for (const { finish } of [...channels.values()]) finish();
+  void ownerLibrary?.detach().catch(() => {});
+  void ownerLibraryClient?.close().catch(() => {});
+  try { ownerLibraryDb?.close(); } catch {}
   process.exit(0);
 });

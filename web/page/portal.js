@@ -614,7 +614,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         params.environmentId !== state.environmentId || params.spaceId !== state.spaceId ||
         params.instanceId !== undefined) throw failure(403, "Editing access ended.");
     const { environmentId, instanceId, spaceId, ...fields } = params;
-    const call = { method, spaceId, params: method === "editGuidance" ? fields : {} };
+    const call = { method, spaceId, params: ["editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method) ? fields : {} };
     const { status, data } = await request("guidance", call, view.controller.signal);
     if (active() !== view || guidanceAccess(state)?.grant !== routeId || request !== host.request) throw ended();
     if (status !== 200) throw failure(status, data.error);

@@ -110,18 +110,24 @@ export function createHome(path, config, changed = () => {}) {
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
-    if (method === "getGuidance" || method === "editGuidance") {
+    if (["getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
+      if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
+      if (method === "agentEditGuidance") return modified(await assistant.agentEditGuidance(s, p, signal));
+      if (method === "undoGuidance") return modified(assistant.undoGuidance(s, p?.expectedRevision));
+      if (method === "resolveGuidanceProposal") return modified(assistant.resolveGuidanceProposal(s, p?.proposalId, p?.approve === true));
       if (method === "getGuidance" && p?.sharing === true) {
         const sharing = await work.sharing(s);
         signal.throwIfAborted();
         if (!sharing || !granted(home) || !lib.spaces().some(row => row.id === s && !row.archived))
           fail(503, "Reconnect to Fleet to share entries.");
-        return { ...assistant.guidance(s), sharing };
+        return { ...assistant.guidance(s, undefined, p?.context), sharing };
       }
-      return method === "getGuidance" ? assistant.guidance(s) : modified(assistant.guidance(s, p));
+      return method === "getGuidance"
+        ? assistant.guidance(s, undefined, p?.context)
+        : modified(assistant.guidance(s, p, p?.context));
     }
     if (method === "contactReference") return readContact(method, space, p, signal);
     if (method === "reference" && p.ref?.source === "seszat" && !conversation.isContact(p.ref)) {

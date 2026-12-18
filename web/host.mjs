@@ -13,9 +13,11 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 // Attach to an existing personal service. No raw RPC endpoint, native browser
 // proof or host credential is ever exposed by the web listener.
-export async function attach(home, hostOnly, environmentId, ended) {
+export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false } = {}) {
   const child = spawn(root + "nostreka-ai", ["session", "--attach",
-    ...(hostOnly ? ["--host-only"] : []), home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
+    ...(hostOnly ? ["--host-only"] : []),
+    ...(ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
+    home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
   const result = Promise.withResolvers();
   let payload = Buffer.alloc(0);
   let attached = false;
@@ -127,7 +129,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }
 
-export function connect({ hosts, tet }, authorized, disconnected) {
+export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnected) {
   const homeOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
   if (!Array.isArray(hosts) || (!homeOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
       (tet && !homeOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
@@ -141,7 +143,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   let revision = randomUUID();
   let cachedNavigation;
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
-  const app = workspace({ emit, hosts: pool.hosts, pickedFile: upload });
+  const app = workspace({
+    emit,
+    hosts: pool.hosts,
+    pickedFile: upload,
+    standaloneLibrary,
+    localOwner: host => Boolean(standaloneLibrary && host?.environmentId === standaloneLibrary.environmentId),
+  });
   try {
     for (const { environmentId, name, url, auth, person, local, readThreadResource } of hosts) {
       pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource });

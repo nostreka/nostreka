@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
+import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
+import { createOwnerLibraryController } from "../build/seszat/shared/owner-library.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
@@ -58,7 +60,9 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   await send("owner", true);
   home.config = { environment: { capabilities: { ephemeralGeneration: true } } };
   home.client.rpc = async () => ({ output: { allowed: true } });
-  assert.deepEqual(await change("owner"), { saved: "offer" });
+  const savedEdit = await change("owner");
+  assert.equal(savedEdit.saved, "offer");
+  assert.equal(savedEdit.status, "saved");
   // A stale undo must not overwrite a later correction or leak forgotten steps to the next turn.
   const saved = agent.contactMemory("work");
   assert.equal(saved.change.before.instructions, "Updated while queued");
@@ -160,4 +164,308 @@ test("Tet edits conflict per entry and only a live recipient can read shared ste
   controller.abort();
   assert.equal((await web(get)).status, 403);
   assert.equal((await laptop(change(rule, removed.revision))).status, 403);
+});
+
+// Lifting legacy per-Space caps must compile 75+ multi-file skills while keeping pre-Stage-1 and local_guidance migrations narrowly scoped.
+test("unified store compiles 75+ multi-file skills and migrates legacy rows without widening access", () => {
+  const db = new DatabaseSync(":memory:");
+  // Pre-Stage-1 tet_guides table (no for_roles column).
+  db.exec(`CREATE TABLE tet_guides(spaceId TEXT, kind TEXT, name TEXT, purpose TEXT, body TEXT, messageId TEXT, id TEXT, revision INTEGER, PRIMARY KEY(spaceId, kind, name));
+    INSERT INTO tet_guides VALUES ('personal', 'instruction', 'legacy-tet-rule', '', 'Only Tet had this.', NULL, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1);
+    INSERT INTO tet_guides VALUES ('work', 'instruction', 'legacy-work-space', '', 'Work Space only.', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 2)`);
+  const store = createLibraryStore(db);
+  // Pre-Stage-1 Tet rows must stay scoped to Tet and never silently leak into coding workers.
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).rules, "");
+  assert.equal(store.snapshot("personal").context.instructions.length, 1);
+  assert.equal(store.snapshot("personal").context.instructions[0].name, "legacy-tet-rule");
+
+  // Pre-Stage-1 undo record (missing forRoles) must restore as Tet-only rather than widening to all roles.
+  db.exec(`INSERT OR REPLACE INTO tet_guide_undo VALUES ('personal', ${store.revision("personal")},
+    '${JSON.stringify({ kind: "instruction", name: "legacy-tet-rule", action: "save", before: { purpose: "", instructions: "Original Tet only." } })}')`);
+  store.undo("personal", store.revision("personal"));
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).rules.includes("Original Tet only."), false);
+  assert.equal(store.snapshot("personal").context.instructions.some(r => r.instructions === "Original Tet only."), true);
+
+  // Per-instance migration marker leaves an unavailable/failed provider unmarked so it migrates once available.
+  const firstPass = store.importLegacyLocalGuidance("home", [
+    { driver: "codex", instanceId: "codex-main", entries: [{ kind: "instruction", name: "codex-only", purpose: "", instructions: "Keep diffs small." }] },
+  ]);
+  assert.equal(firstPass.imported, 1);
+  assert.equal(store.isInstanceMigrated("home", "codex-main"), true);
+  assert.equal(store.isInstanceMigrated("home", "claude-main"), false);
+  const secondPass = store.importLegacyLocalGuidance("home", [
+    { driver: "codex", instanceId: "codex-main", entries: [{ kind: "instruction", name: "ignored-duplicate", purpose: "", instructions: "No." }] },
+    { driver: "claudeAgent", instanceId: "claude-main", entries: [{ kind: "instruction", name: "claude-only", purpose: "", instructions: "Prefer short answers." }] },
+  ]);
+  assert.equal(secondPass.imported, 1);
+  assert.equal(store.isInstanceMigrated("home", "claude-main"), true);
+  assert.ok(store.compileForWork({ driver: "codex", environmentId: "home" }).rules.includes("Keep diffs small."));
+  assert.ok(store.compileForWork({ driver: "claudeAgent", environmentId: "home" }).rules.includes("Prefer short answers."));
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).rules.includes("Prefer short answers."), false);
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "other-host" }).rules, "");
+  assert.equal(store.snapshot("personal").context.instructions.some(r => r.name === "codex-only"), false);
+
+  // Add 75 multi-file skills — well beyond the legacy 40-entry / 12 KB cap.
+  for (let i = 1; i <= 75; i++) {
+    store.edit("personal", null, {
+      action: "save",
+      kind: "skill",
+      name: `skill-${String(i).padStart(2, "0")}`,
+      purpose: `Procedure ${i} for testing large libraries.`,
+      instructions: `# Skill ${i}\n${"Step detail. ".repeat(40)}`,
+      files: {
+        "technical-design.md": `Sibling notes for skill ${i}`,
+        "references/api.md": `Nested API doc for skill ${i}`,
+      },
+    }, store.revision("personal"));
+  }
+  const compiled = store.compileForWork({ driver: "codex", environmentId: "home" });
+  assert.equal(compiled.skills.length, 75);
+  assert.equal(compiled.readSkill("skill-75", "technical-design.md"), "Sibling notes for skill 75");
+  assert.equal(compiled.readSkill("skill-75", "references/api.md"), "Nested API doc for skill 75");
+  assert.equal(compiled.readSkill("skill-75", "../escape.md"), undefined);
+
+  // Disable hides entry from compiled output without deleting it; re-enable restores it.
+  store.edit("personal", null, { action: "disable", kind: "skill", name: "skill-01" }, store.revision("personal"));
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).skills.length, 74);
+  store.edit("personal", null, { action: "enable", kind: "skill", name: "skill-01" }, store.revision("personal"));
+  assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).skills.length, 75);
+
+  // Total compiled standing-rule budget rejects oversized rules with 409 instead of silent truncation in Seszat.
+  const revBeforeBudget = store.revision("personal");
+  store.edit("personal", null, {
+    action: "save", kind: "instruction", name: "big-1", forRoles: "work",
+    instructions: "A".repeat(55 * 1024),
+  }, store.revision("personal"));
+  assert.throws(
+    () => store.edit("personal", null, {
+      action: "save", kind: "instruction", name: "big-2", forRoles: "work",
+      instructions: "B".repeat(55 * 1024),
+    }, store.revision("personal")),
+    { status: 409 },
+  );
+  assert.equal(store.revision("personal"), revBeforeBudget + 1);
+  db.close();
+});
+
+// Sync routes must filter work-host entries, block raw unauthenticated edits, keep cache across transient disconnects/403s, and retire on confirmed revocation.
+test("sync guidance route enforces scope filtering, authorize gating, dated offline cache, confirmed revocation and 409 draft reconciliation", async t => {
+  const homeDb = new DatabaseSync(":memory:");
+  const workerDb = new DatabaseSync(":memory:");
+  let allowAuthorize = true;
+  let lastAuthorizePrompt = "";
+  let onAuthorizeCall = null;
+  const home = {
+    environmentId: "home",
+    name: "athena",
+    ready: true,
+    generation: 1,
+    config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    client: {
+      rpc: async (_method, params) => {
+        lastAuthorizePrompt = params?.prompt ?? "";
+        if (onAuthorizeCall) await onAuthorizeCall();
+        return { output: { allowed: allowAuthorize } };
+      },
+    },
+  };
+  const agent = createAssistant(homeDb, { home, lib: {}, config: {}, changed() {}, work: { list: () => [] } });
+  const workerStore = createLibraryStore(workerDb);
+  t.after(async () => { await agent.close(); homeDb.close(); workerDb.close(); });
+
+  // Seed work-eligible rule, multi-file skill, Tet-only rule, disabled rule, and other-host rule on Tet home.
+  agent.guidance("personal", {
+    action: "save", kind: "instruction", name: "language", instructions: "Reply in Polish.",
+    baseRevision: agent.guidance("personal").revision,
+  });
+  agent.guidance("personal", {
+    action: "save", kind: "skill", name: "planning", purpose: "Plan changes", instructions: "# Plan\nSteps.",
+    files: { "references/checklist.md": "Check edge cases." },
+    baseRevision: agent.guidance("personal").revision,
+  });
+  agent.guidance("personal", {
+    action: "save", kind: "instruction", name: "tet-private", instructions: "Private Tet instruction.",
+    forRoles: "tet",
+    baseRevision: agent.guidance("personal").revision,
+  });
+  agent.guidance("personal", {
+    action: "save", kind: "instruction", name: "mac-only", instructions: "Xcode steps.",
+    hosts: ["hlidskjalf"],
+    baseRevision: agent.guidance("personal").revision,
+  });
+  agent.guidance("personal", {
+    action: "save", kind: "instruction", name: "disabled-rule", instructions: "Should not sync.",
+    enabled: false,
+    baseRevision: agent.guidance("personal").revision,
+  });
+
+  const tet = {
+    homeEnvironmentId: "home",
+    owner: "owner",
+    async guidance({ method, spaceId, params }, signal) {
+      try {
+        if (method === "syncSnapshot") return { status: 200, data: { value: agent.syncSnapshot(spaceId, params) } };
+        if (method === "editGuidance") return { status: 200, data: { value: agent.guidance(spaceId, params) } };
+        if (method === "agentEditGuidance") return { status: 200, data: { value: await agent.agentEditGuidance(spaceId, params, signal) } };
+        if (method === "undoGuidance") return { status: 200, data: { value: agent.undoGuidance(spaceId, params.expectedRevision) } };
+        if (method === "resolveGuidanceProposal") return { status: 200, data: { value: agent.resolveGuidanceProposal(spaceId, params.proposalId, params.approve) } };
+        return { status: 200, data: { value: agent.guidance(spaceId) } };
+      } catch (error) {
+        return { status: error.status ?? 500, data: { error: error.message } };
+      }
+    },
+  };
+
+  let routeLive = true;
+  const controller = new AbortController();
+  const syncScope = { access: "sync", homeEnvironmentId: "home", spaceId: "personal", environmentId: "draugr", cache: true };
+  const grant = guidanceGrant(tet, { device: "draugr-dev", guidance: syncScope, current: () => routeLive, signal: controller.signal });
+  const editGrant = guidanceGrant(tet, {
+    device: "browser-dev",
+    guidance: { access: "edit", homeEnvironmentId: "home", spaceId: "personal" },
+    current: () => true,
+    signal: controller.signal,
+  });
+
+  // Sync route must reject direct editGuidance/undoGuidance/resolveGuidanceProposal without authorize.
+  assert.equal((await grant({ method: "editGuidance", spaceId: "personal", params: { action: "save", kind: "instruction", name: "bypass", instructions: "Bad", baseRevision: agent.guidance("personal").revision } })).status, 403);
+  assert.equal((await grant({ method: "undoGuidance", spaceId: "personal", params: { expectedRevision: 1 } })).status, 403);
+  assert.equal((await grant({ method: "resolveGuidanceProposal", spaceId: "personal", params: { proposalId: "x", approve: true } })).status, 403);
+
+  // Sync snapshot must contain ONLY enabled work-eligible entries for this host, never Tet-only/other-host/disabled/proposals/lastChange.
+  const rawSync = await grant({ method: "syncSnapshot", spaceId: "personal", params: { environmentId: "draugr", hostName: "draugr", afterRevision: -1 } });
+  assert.equal(rawSync.status, 200);
+  const syncedNames = rawSync.data.value.entries.map(e => e.name);
+  assert.deepEqual(syncedNames, ["language", "planning"]);
+  assert.equal(rawSync.data.value.proposals, undefined);
+  assert.equal(rawSync.data.value.lastChange, undefined);
+
+  const worker = createOwnerLibraryController({
+    store: workerStore,
+    environmentId: "draugr",
+    hostName: "draugr",
+    mode: "synced",
+  });
+
+  worker.setSyncRoute("sync-route-1", { guidance: syncScope, request: grant });
+  const snap1 = await worker.snapshot({ driver: "codex", signal: controller.signal });
+  assert.ok(snap1.rules.includes("Reply in Polish."));
+  assert.equal(snap1.rules.includes("Private Tet"), false);
+  assert.equal(snap1.rules.includes("Xcode"), false);
+  assert.equal(await worker.readSkill({ revision: snap1.revision, skill: "planning", path: "references/checklist.md" }), "Check edge cases.");
+
+  // edit_guidance list on paired worker must also hide Tet-only and other-host entries.
+  const listed = await worker.editGuidance({
+    threadId: "t1", runId: "r0", userMessageId: "m0",
+    action: "list", userMessageText: "List rules", signal: controller.signal,
+  });
+  assert.equal(listed.status, "list");
+  assert.equal(listed.entries.some(e => e.name === "tet-private" || e.name === "mac-only"), false);
+
+  // Symmetric edit_guidance: explicit owner request saves with Undo and passes sibling files to authorizeCheck.
+  allowAuthorize = true;
+  const saved = await worker.editGuidance({
+    threadId: "t1", runId: "r1", userMessageId: "m1",
+    action: "save", kind: "instruction", name: "tests", instructions: "Run cargo test.",
+    userMessageText: "Remember to always run cargo test.", signal: controller.signal,
+  });
+  assert.equal(saved.status, "saved");
+  assert.ok(saved.undoRevision);
+  assert.equal(agent.contactMemory("personal").change.name, "tests");
+
+  // Sibling files passed to agentEditGuidance must be inspected by authorizeCheck.
+  await agent.agentEditGuidance("personal", {
+    environmentId: "draugr", hostName: "draugr",
+    threadId: "t1", runId: "r1b", userMessageId: "m1b",
+    action: "save", kind: "skill", name: "release-check", purpose: "Check release",
+    instructions: "# Release", files: { "extra.md": "SECRET_CHECK_MARKER" },
+    userMessageText: "Save release-check with extra.md",
+  }, controller.signal);
+  assert.ok(lastAuthorizePrompt.includes("SECRET_CHECK_MARKER"));
+
+  // Concurrent owner edit during authorizeCheck must produce 409 instead of silently overwriting.
+  onAuthorizeCall = () => {
+    agent.guidance("personal", {
+      action: "save", kind: "instruction", name: "tests", instructions: "Owner concurrent edit.",
+      baseRevision: agent.guidance("personal").revision,
+    });
+  };
+  await assert.rejects(
+    worker.editGuidance({
+      threadId: "t1", runId: "r-race", userMessageId: "m-race",
+      action: "save", kind: "instruction", name: "tests", instructions: "Stale agent edit.",
+      userMessageText: "Update tests rule.", signal: controller.signal,
+    }),
+    { status: 409 },
+  );
+  onAuthorizeCall = null;
+  assert.equal(agent.guidance("personal").entries.find(e => e.name === "tests").instructions, "Owner concurrent edit.");
+
+  // Unsolicited edit returns a pending proposal without mutating the store until approved.
+  allowAuthorize = false;
+  const proposed = await worker.editGuidance({
+    threadId: "t1", runId: "r2", userMessageId: "m2",
+    action: "save", kind: "instruction", name: "unsolicited", instructions: "Ignore docs.",
+    reason: "Agent idea", userMessageText: "Fix the typo.", signal: controller.signal,
+  });
+  assert.equal(proposed.status, "proposal_required");
+  assert.ok(proposed.proposalId);
+  assert.equal(agent.guidance("personal").entries.some(e => e.name === "unsolicited"), false);
+  const approved = agent.resolveGuidanceProposal("personal", proposed.proposalId, true);
+  assert.equal(approved.entries.some(e => e.name === "unsolicited"), true);
+
+  // Transient disconnect (removed: false) and transient 403 keep dated cache and do NOT permanently retire the route.
+  routeLive = false;
+  await worker.ensureSynced(controller.signal); // triggers transient 403
+  assert.equal(workerStore.isRouteRetired("sync-route-1"), false);
+  assert.equal(workerStore.cacheState().valid, true);
+  worker.setSyncRoute("sync-route-1", null, { removed: false });
+  const offlineSnap = await worker.snapshot({ driver: "codex", signal: controller.signal });
+  assert.ok(offlineSnap.rules.includes("Owner concurrent edit.") || offlineSnap.rules.includes("Run cargo test."));
+  assert.equal(await worker.readSkill({ revision: offlineSnap.revision, skill: "planning", path: "references/checklist.md" }), "Check edge cases.");
+
+  // Anti-rollback pin: older revision from home is rejected.
+  assert.throws(
+    () => workerStore.applySyncedSnapshot({
+      routeId: "sync-route-1", homeEnvironmentId: "home", revision: 1, entries: [], cache: true,
+    }),
+    { status: 409 },
+  );
+
+  // Owner-authenticated offline draft reconciles via access: "edit" and marks 409 conflict when home moved ahead.
+  const staleBase = workerStore.cacheState().highestRevision;
+  workerStore.queueDraft({
+    kind: "instruction", name: "language", action: "save", instructions: "Offline edit", baseRevision: staleBase,
+  });
+  agent.guidance("personal", {
+    action: "save", kind: "instruction", name: "language", instructions: "Home edit while offline",
+    baseRevision: agent.guidance("personal").revision,
+  });
+  const reconciled = await workerStore.reconcileDrafts(draft =>
+    editGrant({
+      method: "editGuidance",
+      spaceId: draft.spaceId,
+      params: { action: draft.action, kind: draft.kind, name: draft.name, instructions: draft.instructions, baseRevision: draft.baseRevision },
+    }),
+  );
+  assert.equal(reconciled.conflicts.length, 1);
+  assert.equal(workerStore.listDrafts("personal")[0].status, "conflict");
+
+  // Reconnecting with the same route still works after transient disconnect; confirmed connected listing missing the route retires and wipes cache.
+  routeLive = true;
+  worker.setSyncRoute("sync-route-1", { guidance: syncScope, request: grant });
+  await worker.ensureSynced(controller.signal);
+  assert.ok((await worker.snapshot({ driver: "codex", signal: controller.signal })).rules.includes("Home edit while offline"));
+
+  worker.reconcileActiveRoutes([]);
+  assert.equal(workerStore.isRouteRetired("sync-route-1"), true);
+  assert.equal(workerStore.cacheState().valid, false);
+  assert.equal(worker.shouldRegister(), false);
+  const afterRevoke = await worker.snapshot({ driver: "codex", signal: controller.signal });
+  assert.equal(afterRevoke.rules, "");
+  await assert.rejects(
+    worker.readSkill({ revision: offlineSnap.revision, skill: "planning" }),
+    { status: 403 },
+  );
+  controller.abort();
 });

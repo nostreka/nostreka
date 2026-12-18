@@ -1020,9 +1020,12 @@ bind(async (method, params) => {
     case "allowGuidance": case "revokeGuidance":
       if (params.spaceId === current.spaceId) manageGuidance(active, params.grant);
       return;
-    case "getGuidance": case "editGuidance":
-      if (!portal || !current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
+    case "getGuidance": case "editGuidance": case "undoGuidance":
+      if (!current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
+      if (!portal) return call(method, params);
       return portal.guidance(active, current, method, params);
+    case "resolveGuidanceProposal":
+      return call(method, params);
     case "visit":
       if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
         return call(method, params);

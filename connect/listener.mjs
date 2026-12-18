@@ -17,7 +17,9 @@ export async function serve(home, saved, existing, route, channel, current, onHo
   if (!current() || route.side !== "host" || !(hostOnly ? ["host", "tools"] : ["host", "tet", "guidance"]).includes(route.service)) {
     return channel.close();
   }
-  const link = existing ? null : await attach(home, hostOnly, environmentId, () => channel.close());
+  const link = existing ? null : await attach(home, hostOnly, environmentId, () => channel.close(), {
+    ownerSession: route.service === "host",
+  });
   const host = existing ? { ...await existing.acquire(route, current) } : { name: credentials.name, environmentId,
     url: link.frame.origin, auth: { type: "bearer", token: link.frame.access }, personal: true };
   const tet = link?.frame.tet;

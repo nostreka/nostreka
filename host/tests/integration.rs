@@ -382,6 +382,7 @@ echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","
 fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path>, legacy: bool) {
     for rel in [
         "tet",
+        "shared",
         "connect",
         "node_modules/@seszat/server/dist",
         "node_modules/@seszat/sdk/dist",
@@ -402,6 +403,9 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
     }
     for file in [
         "tet/main.mjs",
+        "tet/library-main.mjs",
+        "shared/library-store.mjs",
+        "shared/owner-library.mjs",
         "ai-release.mjs",
         "connect/listener.mjs",
         "connect/worker.mjs",

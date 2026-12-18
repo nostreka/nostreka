@@ -70,7 +70,7 @@ Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-c
 
 **Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-In **Pro**, select the current activity to inspect the steps so far. Select **Tasks** to expand the plan. Failed steps stay visible. The host may hide sensitive output. Use the folder beside the title for **Locations** and **Git changes**. The side panel opens on demand.
+In **Pro**, select the current activity or an earlier group such as **Ran 3 commands** to inspect its steps. After the answer arrives, expand **Worked** to see the groups and interim messages. Open a command to load its output. Failed steps stay visible. Select **Tasks** to expand the plan. Use the folder beside the title for **Locations** and **Git changes**. The side panel opens on demand.
 
 Type `/` at the start of the message to see available model commands. Use Page Up and Page Down to read the conversation from the editor. In a long conversation, hover over the marks on the left to preview turns and select one to jump to it. **Fork from this response** opens a new thread at a completed answer when the host supports it.
 

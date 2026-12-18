@@ -262,12 +262,12 @@ function Conversation({ ref, state }) {
   const [lastFocus, setLastFocus] = useState();
   if (lastFocus !== focusId) {
     setLastFocus(focusId);
-    const fold = focusId && history.find(m => m.id === focusId)?.fold;
-    if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
+    const target = focusId && history.find(m => m.id === focusId);
+    const folds = [target?.fold, showWork && target?.attempt].filter(Boolean);
+    if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
-  const rows = foldWork(allRows, open);
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  if (liveWork) buildTimelineRows(rows, allRows, open, liveWork);
+  const rows = showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open);
   const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,

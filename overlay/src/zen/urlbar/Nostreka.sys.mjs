@@ -11,6 +11,7 @@ import {
   broker,
   viewOrigin,
   catalog,
+  catalogPending,
   unread,
   host,
   hostFor,
@@ -451,7 +452,25 @@ function mark(tab) {
   const description = [descriptions[state], unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean);
   if (description.length) tab.setAttribute("aria-description", description.join(" · "));
   else tab.removeAttribute("aria-description");
-  if (thread?.title || state === "offline" || view.mode === "spaces" || view.originRef || !view.threadId) {
+  const homes = catalog?.threadSpaces;
+  const placement = homes?.[JSON.stringify([view.environmentId, view.threadId])];
+  const spaceId = placement || view.spaceId || "personal";
+  const space = catalog?.spaces.find(s => s.id === spaceId);
+  const unlisted = view.threadId && homes && !placement;
+  const hidden = !view.mode && (catalogPending || unlisted || space?.visibleToOthers === false);
+  const content = tab.querySelector(".tab-content");
+  let marker = content?.querySelector(".nostreka-space");
+  if (hidden || view.mode || !content || !space) marker?.remove();
+  else {
+    if (!marker) {
+      marker = tab.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      marker.className = "nostreka-space";
+      content.querySelector(".tab-label-container")?.after(marker);
+    }
+    marker.textContent = space.name;
+    marker.style.setProperty("--hue", space.hue);
+  }
+  if (hidden || thread?.title || state === "offline" || view.mode === "spaces" || view.originRef || !view.threadId) {
     const hostName = owner?.name || view.hostName || "Host";
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
@@ -460,7 +479,8 @@ function mark(tab) {
       source ? archive?.title || "History" : "New conversation");
     if (!thread && view.sealedDraft) title = "Draft · " + hostName;
     else if (state === "offline") title = hostName + " offline" + (thread?.title ? " · " + thread.title : "");
-    if (tab.label !== title && !tab.zenStaticLabel) {
+    if (hidden) title = state === "offline" ? "Offline" : descriptions[state] || (pl ? "Zakończono" : "Finished");
+    if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
         _zenChangeLabelFlag: true,
@@ -1000,7 +1020,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
     case "openSpace": return openSpace(win, params.spaceId);
-    case "newThread": await openDraft(win, "", {}, params.spaceId || spaceOf(view)); return;
+    case "newThread": await openDraft(win, "", {}, params.spaceId); return;
     case "openTet": return openTet(win, spaceOf(view));
     case "openLink": {
       const url = new URL(params.url);
@@ -1686,17 +1706,18 @@ function reopenDraft(win, closedId) {
 
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
-function conversationRows(win, spaceId) {
+function conversationRows(win, scope, contactSpace = scope) {
   const rows = [];
   const id = ref => JSON.stringify([ref.environmentId, ref.threadId]);
-  const homes = new Map(catalog?.assignments.map(row => [id(row.ref), row.spaceId]));
-  const history = catalog?.history.filter(row => row.spaceId === spaceId && !row.isDocument) || [];
+  const homes = catalog?.threadSpaces;
+  const history = catalog?.history.filter(row => (!scope || row.spaceId === scope) && !row.isDocument) || [];
   const linked = new Map(history.filter(row => row.live).map(row => [id(row.live), row]));
   const local = new Map();
   function collect(view, open, closedId) {
     if (!view || view.threadTab || view.attachmentId || view.mode || view.originRef && !view.threadId) return;
     const owner = ownerOf(view);
-    if (!owner || owner.denied || (homes.get(id(view)) || view.spaceId || "personal") !== spaceId) return;
+    const spaceId = homes?.[id(view)] || view.spaceId || "personal";
+    if (!owner || owner.denied || (scope && spaceId !== scope)) return;
     if (view.threadId) {
       if (local.has(id(view)) || !owner.threads.has(view.threadId)) return;
       local.set(id(view), null);
@@ -1708,7 +1729,7 @@ function conversationRows(win, spaceId) {
       if (!sample) return;
       const row = { draft: sample, open, closedId, view };
       if (view.threadId) local.set(id(view), row);
-      else rows.push({ ...row, source: owner.name, refs: [], time: 0 });
+      else rows.push({ ...row, spaceId, source: owner.name, refs: [], time: 0 });
     } catch { /* A locked profile still has its thread list. */ }
   }
   for (const tab of tabs(win)) collect(viewFor(tab), () => focusTab(win, tab));
@@ -1730,14 +1751,15 @@ function conversationRows(win, spaceId) {
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
       const past = linked.get(key);
-      if ((homes.get(key) || "personal") !== spaceId) continue;
+      const spaceId = homes ? homes[key] : "personal";
+      if (!spaceId || (scope && spaceId !== scope)) continue;
       const saved = local.get(key);
-      rows.push({ title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
+      rows.push({ spaceId, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         closedId: saved?.closedId,
         status: owner.ready ? status(thread) : "offline", unread: thread.unread,
         async open(hit) {
-          if (hit?.source === "seszat") await broker("resolve", { ref: hit });
+          if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
           if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
@@ -1750,16 +1772,18 @@ function conversationRows(win, spaceId) {
   if (!home || home.denied) return rows;
   for (const row of history) {
     if (row.ref.source !== "chatgpt" || row.live && hostFor(row.live.environmentId)?.threads.has(row.live.threadId)) continue;
-    rows.push({ title: row.title, source: "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
+    const { spaceId } = row;
+    rows.push({ spaceId, title: row.title, source: "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
       open: ref => openReference(win, { ref: ref || row.ref, spaceId }) });
   }
+  const spaceId = contactSpace;
   const contact = catalog.contact;
   const thread = home.threads.get(contact?.threadId);
-  const earlier = history.filter(row => row.ref.source === "tet");
+  const earlier = history.filter(row => row.spaceId === spaceId && row.ref.source === "tet");
   const panel = { account: home.account, environmentId: home.environmentId, spaceId };
   let sample;
   try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
-  rows.push({ title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
+  rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
     status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
@@ -2647,7 +2671,10 @@ export function initWindow(win) {
       listening,
       event,
       native,
-      catalog: catalogChanged,
+      catalog() {
+        for (const window of windows) for (const tab of tabs(window)) if (tab.hasAttribute("nostreka-thread")) mark(tab);
+        catalogChanged();
+      },
       homeRemoved,
       files: refreshFiles,
       changed,
@@ -2733,11 +2760,12 @@ export function initWindow(win) {
         const view = bound(browser)?.view;
         if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
       },
-      spaces: () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }],
-      entries: id => {
+      spaces: () => catalog?.spaces ?? [],
+      entries: (scope, contactSpace) => {
         ensureClient();
-        return conversationRows(win, id);
+        return catalogPending ? [] : conversationRows(win, scope, contactSpace);
       },
+      stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       search: (spaceId, query) => broker("searchConversations", { spaceId, query }),
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,

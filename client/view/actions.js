@@ -79,7 +79,7 @@ export function menu(state, focus) {
     box.close();
     return fn();
   }, "choice", symbol));
-  add(t("New thread", "Nowy wątek"), "add", () => request("newThread", { spaceId }));
+  add(t("New thread", "Nowy wątek"), "add", () => request("newThread"));
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }

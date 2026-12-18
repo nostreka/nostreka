@@ -34,6 +34,9 @@ let generation = 0;
 let loginTimer;
 let lastThread;
 let search;
+const selectedSpaces = new Set();
+const filterLabel = t("Filter threads by Space", "Filtruj wątki według Space");
+const spaceFilter = tool(filterLabel, "filter", chooseSpaces);
 let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
@@ -56,6 +59,7 @@ function resetView() {
   if (portal && view && drafts.has(view.draft)) publish({ type: "flushDraft" });
   view?.controller.abort();
   view = nav = current = null;
+  selectedSpaces.clear();
   threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear" });
   reset();
@@ -232,72 +236,102 @@ function age(timestamp) {
   return Math.floor(minutes / 1440) + t("d", " d");
 }
 
+function marker(space) {
+  const label = el("span", "space-marker truncate", space.name);
+  label.style.setProperty("--hue", space.hue ?? 215);
+  return label;
+}
+
+function chooseSpaces() {
+  const choices = nav.spaces.map(space => {
+    const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
+    check.onchange = () => {
+      if (check.checked) selectedSpaces.add(space.id);
+      else selectedSpaces.delete(space.id);
+      recent();
+    };
+    return el("label", "row choice", check, marker(space));
+  });
+  const box = dialog(filterLabel, el("div", "choices", ...choices), button(t("All Spaces", "Wszystkie Spaces"), () => {
+    selectedSpaces.clear();
+    recent();
+    box.close();
+  }, "accent"));
+}
+
+function included(row) {
+  return !selectedSpaces.size || selectedSpaces.has(row.spaceId);
+}
+
 function recent() {
   const desk = get("desk");
   if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
     if (!listSignature) get("recent").replaceChildren();
     return;
   }
+  spaceFilter.hidden = nav.spaces.length < 2;
+  spaceFilter.ariaPressed = String(!!selectedSpaces.size);
+  spaceFilter.replaceChildren(icon("filter"), selectedSpaces.size || "");
   const query = get("filter").value.trim();
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const waiting = t("Waiting for you", "Czekają na Ciebie");
-  const running = t("In progress", "W toku");
-  const recent = t("Recent", "Ostatnie");
-  const summary = current.mode === "tet" && !narrow.matches && document.activeElement !== get("filter");
-  const signature = JSON.stringify([summary, current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  const signature = JSON.stringify([[...selectedSpaces], current.threadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
-  get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
-  const archived = t("Archived", "Archiwum");
-  const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
-  for (const row of summary ? nav.threads.filter(row => !row.archived).slice(0, 6) : nav.threads) {
-    groups.get(summary ? recent : row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
-  }
+  get("thread-head").querySelector("h2").textContent = threads;
+  const rows = nav.threads.filter(included);
   list.replaceChildren();
-  for (const [label, rows] of groups) {
-    if (!rows.length) continue;
-    if (!summary && (label !== recent || list.childElementCount)) list.append(el("h3", "", label));
-    let offset = 0;
-    function more() {
-      for (const row of rows.slice(offset, offset + 40)) {
-        const { environmentId, threadId, originRef, spaceId } = row;
-        const b = button("", () => open({ environmentId, threadId, originRef, spaceId }));
-        const host = nav.environments.find(h => h.environmentId === environmentId);
-        const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-        if (originRef || nav.environments.length > 1) {
-          title.append(el("small", "truncate", originRef ? "ChatGPT" : host?.name || ""));
+  let offset = 0;
+  function more() {
+    for (const row of rows.slice(offset, offset + 40)) {
+      const { environmentId, threadId, originRef, spaceId, space } = row;
+      const b = button("", () => open({ environmentId, threadId, originRef, spaceId }));
+      if ((threadId && threadId === current.threadId && environmentId === current.environmentId) ||
+          (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
+      const host = nav.environments.find(h => h.environmentId === environmentId);
+      const status = row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+        row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
+      if (space?.visibleToOthers === false) {
+        b.append(el("span", "truncate", status));
+        b.title = t("Open private thread", "Otwórz prywatny wątek");
+        const line = el("div", "row private-thread", b);
+        const target = threadId || row.liveThreadId;
+        if (row.running && target && host?.ready && !space.archived) {
+          line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
+            params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
         }
-        if (summary) b.append(icon("terminal"));
-        b.append(title);
-        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-        if (row.unread) {
-          title.classList.add("unread");
-          b.append(el("span", "dot"));
-        }
-        if (row.waiting) b.append(el("span", "waiting", "?"));
-        else if (row.running) b.append(el("span", "working-ring"));
-        else if (!summary && row.date) b.append(el("time", "", age(row.timestamp)));
-        const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
-          row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
-        if (status) {
-          b.ariaLabel = title.textContent + " · " + status;
-          b.title += " · " + status;
-        }
-        if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
-            (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-        list.append(b);
+        list.append(line);
+        continue;
       }
-      offset += 40;
-      if (offset < rows.length) {
-        const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
-        list.append(next);
+      const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
+      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
+      const source = originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
+      b.append(title);
+      if (row.unread) {
+        title.classList.add("unread");
+        b.append(el("span", "dot"));
       }
+      if (row.waiting) b.append(el("span", "waiting", "?"));
+      else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.date) b.append(el("time", "", age(row.timestamp)));
+      const info = [(row.waiting || row.running) && status, row.unread && t("Unread", "Nieprzeczytane"),
+        row.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
+      if (info) {
+        b.title += " · " + info;
+        b.ariaLabel = b.title;
+      }
+      list.append(b);
     }
-    more();
+    offset += 40;
+    if (offset < rows.length) {
+      const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
+      list.append(next);
+    }
   }
-  if (!nav.environments.length) list.append(el("p", "muted", executorHelp()));
+  more();
+  if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
   else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
 }
 
@@ -327,9 +361,11 @@ function excerpt(text, query) {
 
 function showSearch(query) {
   const { id } = view;
-  const spaceId = current.spaceId || "personal";
+  const thread = current.mode === "thread" && current.threadId && nav.threads.find(row =>
+    row.environmentId === current.environmentId && row.threadId === (current.parentThreadId || current.threadId));
+  const spaceId = thread?.spaceId || current.spaceId || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
-  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length,
+  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, [...selectedSpaces],
     nav.home, nav.homeId, nav.split, nav.contact?.threadId,
     nav.environments.map(host => [host.environmentId, host.ready])]);
   if (search?.query === query && search.scope === scope) return;
@@ -347,11 +383,14 @@ function showSearch(query) {
   const titles = [];
   const untitled = t("Untitled", "Bez tytułu");
   const term = normalize(query);
+  const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
   for (const row of nav.threads) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
-    if (row.searchTitle.includes(term)) titles.push(row);
+    if (row.liveThreadId) rows.set(resultKey({ environmentId: row.environmentId, threadId: row.liveThreadId }), row);
+    if (included(row) && (row.spaceId === spaceId || seesOthers) &&
+        row.space?.visibleToOthers !== false && row.searchTitle.includes(term)) titles.push(row);
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
@@ -360,7 +399,8 @@ function showSearch(query) {
     const b = button("", action, "search-hit");
     b.title = title || row?.title || source || untitled;
     b.append(el("span", "truncate", b.title));
-    if (info && info !== b.title) b.append(el("small", "truncate", info));
+    if (row?.space) b.append(el("small", "truncate", marker(row.space), info && " · " + info));
+    else if (info && info !== b.title) b.append(el("small", "truncate", info));
     return b;
   }
   if (titles.length) {
@@ -401,8 +441,9 @@ function showSearch(query) {
       for (const hit of value.hits) {
         const key = resultKey(hit.ref);
         if (seen.has(key)) continue;
-        seen.add(key);
         const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
+        if ((!row && !hit.contact) || row?.space?.visibleToOthers === false || !included(row ?? { spaceId })) continue;
+        seen.add(key);
         const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
         b.append(excerpt(hit.text, query));
         list.append(b);
@@ -502,11 +543,15 @@ function renderNav(data) {
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
-  const signature = JSON.stringify([hosts, data.threads]);
+  const signature = JSON.stringify([hosts, data.spaces, data.threads]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
-    const rows = data.threads.map(row => ({ ...row, timestamp: Date.parse(row.date),
+    const spaces = new Map(data.spaces.map(space => [space.id, space]));
+    for (const id of selectedSpaces) if (!spaces.has(id)) selectedSpaces.delete(id);
+    if (search) { search.abort(); search = null; }
+    const rows = data.threads.map(row => ({ ...row, space: spaces.get(row.spaceId),
+      timestamp: Date.parse(row.date) || 0,
       searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
   } else nav = { ...data, threads: nav.threads };
@@ -529,7 +574,7 @@ function refreshSelection() {
   recent();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
-  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, nav.split, working]);
+  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
   if (shortcutSignature === shortcuts && actions.childElementCount) return;
   shortcutSignature = shortcuts;
   actions.replaceChildren();
@@ -552,7 +597,7 @@ function refreshSelection() {
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
-  if (nav.home && !nav.split) {
+  if (nav.home) {
     const library = button(t("History and files", "Historia i pliki"), () => open({ mode: "spaces" }), "", "folder");
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);
@@ -1102,7 +1147,7 @@ bind(async (method, params) => {
 
 get("filter").oninput = recent;
 get("filter").onfocus = recent;
-get("thread-head").append(tool(compose, "add", () => newConversation()));
+get("thread-head").append(spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),

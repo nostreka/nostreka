@@ -78,16 +78,36 @@ export function portalNavigation(executors, homes, names) {
   const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
+  const byId = new Map(spaces.map(space => [space.id, space]));
   const environments = [], threads = [];
+  function add(row) {
+    const space = byId.get(row.spaceId);
+    if (!space) return;
+    if (space.visibleToOthers === false) delete row.title;
+    threads.push(row);
+  }
   for (const host of executors) {
     if (!host.nav) continue;
     for (const row of host.nav.environments) {
       environments.push({ ...row, name: names.get(host.route.host) ?? row.name, ready: !!host.request && row.ready });
     }
+    // Do not flash private titles while the home channel is still loading.
+    if (homes.length && !home) continue;
     for (const row of host.nav.threads) {
       if (row.environmentId === homeId && row.threadId === contact?.threadId) continue;
-      threads.push(home ? { ...row, spaceId: placement.get(key(row)) ?? "personal" } : row);
+      if (!home) {
+        threads.push(row);
+        continue;
+      }
+      // A full catalog only includes non-personal assignments.
+      const id = key(row);
+      add({ ...row, spaceId: placement.has(id) ? placement.get(id) : "personal" });
     }
+  }
+  // Imported history is opened through the home, independently of live host grants.
+  for (const row of history) {
+    if (row.ref?.source !== "chatgpt" || row.isDocument) continue;
+    add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
     spaces, assignments, history, files, feeds,

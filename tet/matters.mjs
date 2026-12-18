@@ -38,7 +38,7 @@ function scheduleReminder(data, now, quietHours) {
   if (isQuietTime(quietHours, due) && !data.duringQuietHours) {
     fail(400, "That time falls in quiet hours. Agree on an exception or another time before saving.");
   }
-  return { ...data, at: iso(due), lastEventId: null };
+  return { ...data, at: iso(due) };
 }
 
 function jobLink(data, target) {
@@ -69,10 +69,9 @@ function statusMessage(data, result) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, hasEvent, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
 }) {
   const sql = db.createTagStore();
-  const startedAt = now();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
   const spaces = new Map(initiativeSpaces.map(entry => [entry.spaceId, entry]));
   function readRevision(s) {
@@ -500,21 +499,14 @@ export function createMatters(db, {
     if (kind === "reminder") {
       const at = Date.parse(data.at);
       const eventId = `reminder/${row.id}/${data.at}`;
-      // Older one-time sends used the reminder ID without a checkpoint. Reconcile
-      // any in-flight delivery before switching to an attributed occurrence.
-      const legacy = previous?.id ?? (!data.repeat && data.lastEventId === undefined && at <= startedAt && row.id);
-      if (legacy && legacy !== eventId && await hasEvent(legacy)) {
-        data.lastEventId = legacy;
-      } else {
-        // Save the exact event before notifying. Seszat deduplicates identical retries.
-        const event = previous?.id === eventId ? previous : { id: eventId, message: data.title };
-        if (event !== previous) {
-          if (!advance(row, "active", 0, event)) return false;
-          Object.assign(row, get(row.id));
-        }
-        await post(event.id, event.message);
-        data.lastEventId = event.id;
+      // Save the exact event before notifying. Seszat deduplicates identical retries.
+      const event = previous?.id === eventId ? previous : { id: eventId, message: data.title };
+      if (event !== previous) {
+        if (!advance(row, "active", 0, event)) return false;
+        Object.assign(row, get(row.id));
       }
+      await post(event.id, event.message);
+      data.lastEventId = event.id;
       const next = data.repeat ? occurrence(data.repeat, Math.max(at, now())) : null;
       if (next) data.at = iso(next);
       return sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},checkpoint='null',

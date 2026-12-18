@@ -304,7 +304,6 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   const origin = { ...workshopRef, messageId: "msg-1" };
   db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status, nextCheck) VALUES ('rem-1', ?, 'reminder', ?, ?, 'active', 0)")
     .run(workshop.id, JSON.stringify(origin), JSON.stringify({ title: "Order belt", at: new Date(0).toISOString() }));
-  db.exec("INSERT INTO tet_matters SELECT 'rem-2',spaceId,kind,origin,data,status,nextCheck,revision,checkpoint,risk FROM tet_matters WHERE id='rem-1'");
   db.prepare("INSERT INTO tet_watches(id, spaceId, ref, feedId, agreement, status, knownIds, evidence, lastCheckedAt, delivery) VALUES ('watch-1', ?, ?, 'feed', 'Ping me', 'active', '[]', 'ev', '2026-01-01T00:00:00Z', ?)")
     .run(workshop.id, JSON.stringify(origin), JSON.stringify({ destination: workshopRef, feedKey: "k" }));
 
@@ -321,9 +320,6 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
       },
       threads: {
         list: async () => [...threads.values()],
-        getSnapshot: async threadId => ({ projection: { messages: [
-          { threadId, applicationEvent: { agentId: "tet", eventId: "rem-2" } },
-        ] } }),
         readMessageContext: async ({ threadId, messageId }) => ({
           thread: threads.get(threadId),
           target: { messageId, role: "user", text: "Order belt", createdAt: new Date().toISOString() },

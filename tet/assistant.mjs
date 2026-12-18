@@ -284,13 +284,6 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
-    async hasEvent(id) {
-      const ref = conversation.contact();
-      if (!ref) return false;
-      const { projection } = await home.client.threads.getSnapshot(ref.threadId);
-      return projection.messages.some(m => m.threadId === ref.threadId &&
-        m.applicationEvent?.agentId === agentId && m.applicationEvent.eventId === id);
-    },
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };

@@ -159,7 +159,7 @@ export function receiveFiles(metadata, signal) {
   };
 }
 
-// A Tet grant exposes the contact in each Space, even on a dual-role host.
+// A Tet grant exposes the person's Tet conversation, even on a dual-role host.
 // Apply the same boundary before a native call and before creating a web view.
 export function contactGrant(tet) {
   const { owner, homeEnvironmentId } = tet;
@@ -187,8 +187,8 @@ export function contactGrant(tet) {
       case "catalog": {
         const result = await call({ threads: [] });
         if (result.status !== 200) return result;
-        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact, spaces } = result.data.value;
-        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contacts, contact,
+        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions, spaces } = result.data.value;
+        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions,
           contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
           assignments: [], history: [], files: [], feeds: [] } } };
       }

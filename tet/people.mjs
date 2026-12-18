@@ -17,7 +17,7 @@ export function createPeople(db, { home, memory, conversation, deliver, guidance
   const tasks = new Set();
   const current = c => !!c && contacts.get(c.pair) === c && c.authorized() && granted(home);
   const active = () => [...contacts.values()].filter(current);
-  const original = row => row.incoming || conversation.contact(row.space)?.threadId === row.thread;
+  const original = row => row.incoming || conversation.contact()?.threadId === row.thread;
   const send = (c, row) => c.link.send({ type: row.incoming ? "answer" : "ask",
     messageId: row.messageId, text: row.incoming ? row.answer : row.question });
 

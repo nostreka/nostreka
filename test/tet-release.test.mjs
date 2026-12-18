@@ -9,7 +9,7 @@ const request = {
   spaceId, feedId: "engine", confirmed: true, agreement: "Bring me back when the engine ships.",
   ref: { source: "seszat", environmentId: "work", threadId: "plan", messageId: "decision" },
 };
-const destination = { source: "seszat", environmentId: "home", threadId: "tet-workshop" };
+const destination = { source: "seszat", environmentId: "home", threadId: "tet" };
 const release = { id: "42", version: "v2", url: "https://example.org/notes/v2" };
 const feedUrl = () => "https://example.org/releases";
 

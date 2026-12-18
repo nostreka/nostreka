@@ -87,10 +87,9 @@ function needsHome(view, source = catalog) {
       ref.environmentId === view.environmentId)));
 }
 
-function tetSpace(owner, threadId) {
-  if (!threadId || !catalog) return;
-  const matches = ref => ref?.environmentId === owner.environmentId && ref.threadId === threadId;
-  return catalog.contacts?.find(row => matches(row.ref))?.spaceId || (matches(catalog.contact) && "personal");
+function isContactThread(owner, threadId) {
+  if (!threadId || !catalog?.contact) return false;
+  return catalog.contact.environmentId === owner.environmentId && catalog.contact.threadId === threadId;
 }
 
 function tabs(win) {
@@ -1277,7 +1276,7 @@ function changed(owner, threads) {
 function showWork(owner, thread) {
   if (
     !owner?.ready ||
-    tetSpace(owner, thread.id) ||
+    isContactThread(owner, thread.id) ||
     thread.createdBy === "system" ||
     thread.nested
   ) {
@@ -1702,7 +1701,7 @@ function conversationRows(win, spaceId) {
   for (const owner of allHosts()) {
     if (owner.denied) continue;
     for (const thread of owner.threads.values()) {
-      if (thread.nested || thread.createdBy === "system" || tetSpace(owner, thread.id)) continue;
+      if (thread.nested || thread.createdBy === "system" || isContactThread(owner, thread.id)) continue;
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
       const past = linked.get(key);
@@ -1715,7 +1714,7 @@ function conversationRows(win, spaceId) {
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
-          if (hit && (spaceOf(ref) !== spaceId || tetSpace(owner, thread.id))) return;
+          if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
           if (hit?.source === "chatgpt") return openReference(win, { ref: hit, spaceId });
           return openThread(win, owner, thread.id, hit?.messageId);
@@ -1729,8 +1728,7 @@ function conversationRows(win, spaceId) {
     rows.push({ title: row.title, source: "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
       open: ref => openReference(win, { ref: ref || row.ref, spaceId }) });
   }
-  const contact = catalog.contacts?.find(row => row.spaceId === spaceId)?.ref ||
-    (spaceId === "personal" && catalog.contact);
+  const contact = catalog.contact;
   const thread = home.threads.get(contact?.threadId);
   const earlier = history.filter(row => row.ref.source === "tet");
   const panel = { account: home.account, environmentId: home.environmentId, spaceId };
@@ -1738,7 +1736,7 @@ function conversationRows(win, spaceId) {
   try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
   rows.push({ title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
-    time: Date.parse(thread?.lastMessageAt || catalog.contacts?.find(c => c.spaceId === spaceId)?.lastMessageAt || earlier[0]?.createdAt) || 0,
+    time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
     status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
@@ -1750,8 +1748,7 @@ function conversationRows(win, spaceId) {
 async function openThread(win, owner, threadId, focusId) {
   const thread = owner?.threads.get(threadId);
   if (!owner || !windows.has(win) || !thread || thread.nested) return;
-  const space = tetSpace(owner, threadId);
-  if (space) return openTet(win, space, focusId ? { threadId, messageId: focusId } : undefined);
+  if (isContactThread(owner, threadId)) return openTet(win, "personal", focusId ? { threadId, messageId: focusId } : undefined);
   const existing = openTabFor(win, owner, threadId);
   if (existing) return focusTab(win, existing, focusId);
   openView(win, threadView(owner, thread, focusId));
@@ -2183,7 +2180,7 @@ function screenshotTargets(win, browser) {
     const live = () => allowed(owner) && spaces().some(s => s.id === spaceId) &&
       (row?.tet ? homeHost() === owner && catalog?.available :
         hostFor(owner.environmentId) === owner && (!ref || owner.threads.has(ref.threadId) &&
-          !tetSpace(owner, ref.threadId) && spaceOf(ref) === spaceId));
+          !isContactThread(owner, ref.threadId) && spaceOf(ref) === spaceId));
     if (!live() || signal.aborted || (!row && defaultHost() !== owner)) throw new Error("Access changed");
     let tab, view;
     if (row?.tet) {
@@ -2311,7 +2308,7 @@ function pickSelection(win, pick, browser, quote) {
       const owner = row.tet ? homeHost() : hostFor(ref.environmentId);
       const allowed = () => available(owner) && (row.tet ? homeHost() === owner && catalog?.available :
         hostFor(ref.environmentId) === owner && owner.threads.has(ref.threadId) &&
-        !tetSpace(owner, ref.threadId) && spaceOf(ref) === spaceId);
+        !isContactThread(owner, ref.threadId) && spaceOf(ref) === spaceId);
       if (!allowed()) return unavailable();
       // Open the draft, including a recently closed tab, never an archived search hit.
       await row.open();
@@ -2846,11 +2843,7 @@ function threadGroup(thread, cutoff) {
 
 function localMatches(query, win) {
   const owners = allHosts();
-  const contacts = new Set();
-  for (const { ref } of catalog?.contacts ?? []) {
-    if (ref) contacts.add(ref.environmentId + "/" + ref.threadId);
-  }
-  if (catalog?.contact) contacts.add(catalog.contact.environmentId + "/" + catalog.contact.threadId);
+  const contactKey = catalog?.contact && catalog.contact.environmentId + "/" + catalog.contact.threadId;
   const cutoff = Date.now() - archiveAfter;
   const filter = query.startsWith(threadsFilter);
   const text = (filter ? query.slice(threadsFilter.length) : query).trim().toLowerCase();
@@ -2889,7 +2882,7 @@ function localMatches(query, win) {
   for (const owner of owners)
     for (const thread of owner.threads.values()) {
       if (!thread.nested && thread.title.toLowerCase().includes(text) && thread.createdBy !== "system" &&
-          !contacts.has(owner.environmentId + "/" + thread.id)) {
+          owner.environmentId + "/" + thread.id !== contactKey) {
         const group = threadGroup(thread, cutoff);
         matches.push({
           label: thread.title,

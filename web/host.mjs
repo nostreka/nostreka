@@ -150,7 +150,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const threads = [];
     const environments = [];
     if (contactOnly) return { environments, threads, home: true, homeId: primary, unread,
-      contacts: (catalog?.contacts || []).map(({ spaceId, ref }) => ({ spaceId, ref })) };
+      contact: catalog?.contact };
     const history = pool.hosts.get(primary)?.denied ? [] : catalog?.history ?? [];
     for (const host of pool.hosts.values()) {
       if (host.denied) continue;
@@ -158,9 +158,6 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
       environments.push({ name, environmentId, ready, projects });
       const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
-      for (const { ref } of catalog?.contacts ?? []) {
-        if (ref.environmentId === environmentId) linked.add(ref.threadId);
-      }
       if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
       for (const row of host.threads.values()) {
         if (row.nested || linked.has(row.id)) continue;
@@ -231,10 +228,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
         (originRef && !["tet", "chatgpt"].includes(originRef.source))) fail(404, "Conversation unavailable.");
     if (mode === "thread" && threadId) {
-      const contact = catalog?.contacts?.find(({ ref }) => ref.environmentId === environmentId && ref.threadId === threadId);
-      if (contact || (environmentId === catalog?.contact?.environmentId && threadId === catalog.contact.threadId)) {
+      if (environmentId === catalog?.contact?.environmentId && threadId === catalog.contact.threadId) {
         mode = "tet";
-        spaceId = contact?.spaceId || "personal";
+        spaceId = "personal";
       }
       originRef = catalog?.history.find(row => row.live?.environmentId === environmentId &&
         row.live.threadId === threadId)?.ref;

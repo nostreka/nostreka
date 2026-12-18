@@ -8,8 +8,8 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
 
-// A contact grant addresses a Space. Resolve its thread on the home for every
-// request, including attachment reads. Never relay an SDK projection or token.
+// A contact grant addresses the person's one Tet conversation. Resolve its
+// thread on the home for every request, including attachment reads. Never relay an SDK projection or token.
 export function createContactReader({ home, lib, conversation }) {
   const { client, environmentId } = home;
   const answering = new Set();
@@ -93,12 +93,12 @@ export function createContactReader({ home, lib, conversation }) {
 
   return async function read(method, space, params, signal) {
     const s = space.id;
-    const ref = conversation.contact(s);
+    const ref = conversation.contact();
     const generation = home.generation;
     function check() {
       signal.throwIfAborted();
       if (!granted(home) || !home.ready || home.generation !== generation) fail(503, "Reconnect to Tet.");
-      available(ref && conversation.contact(s)?.threadId === ref.threadId && lib.spaceOf(ref) === s);
+      available(ref && conversation.contact()?.threadId === ref.threadId);
     }
     // Older homes reject this separate method. A contact grant must never
     // fall through to a general thread lookup, even on a dual-role host.
@@ -110,22 +110,20 @@ export function createContactReader({ home, lib, conversation }) {
       if (source === "seszat" && env === environmentId && id === ref?.threadId) {
         check();
         const target = { ...ref, messageId, fileId };
-        available(lib.spaceOf(target) === s);
         if (messageId) await checkMessage(target, check);
         check();
-        available(lib.spaceOf(target) === s);
         return { ref: target, spaceId: s, contact: true };
       }
       const archived = { source: "tet", environmentId: env, threadId: id, messageId, fileId };
-      const entry = available(lib.page(s, archived, { limit: 1 }));
+      const entry = available(lib.page("personal", archived, { limit: 1 }));
       const live = lib.continuation(archived);
-      available(!entry.isDocument && entry.spaceId === s &&
-        (ref ? live?.environmentId === environmentId && live.threadId === ref.threadId && lib.spaceOf(ref) === s : !live));
+      available(!entry.isDocument && entry.spaceId === "personal" &&
+        (ref ? live?.environmentId === environmentId && live.threadId === ref.threadId : !live));
       if (fileId) available(entry.messages[0]?.files.some(f => f.id === fileId && !f.missing));
       return { ref: archived, spaceId: s, contact: true };
     }
     if (params.ref !== undefined || params.threadId !== undefined || params.environmentId !== undefined) {
-      fail(400, "Select a Space to open Tet.");
+      fail(400, "Invalid Tet request.");
     }
     if (method === "contactSearch") {
       const query = searchQuery(params.query);
@@ -137,11 +135,11 @@ export function createContactReader({ home, lib, conversation }) {
         check();
       }
       // Only include the same archived prefixes as the contact's history.
-      for (const entry of lib.threads(s)) {
-        if (entry.spaceId !== s || entry.ref.source !== "tet" || entry.isDocument) continue;
+      for (const entry of lib.threads("personal")) {
+        if (entry.spaceId !== "personal" || entry.ref.source !== "tet" || entry.isDocument) continue;
         const live = entry.live;
         if (ref ? live?.environmentId !== environmentId || live.threadId !== ref.threadId : live) continue;
-        for (const { message } of lib.search(s, query, { thread: entry.ref, before: 0, after: 0 })) {
+        for (const { message } of lib.search("personal", query, { thread: entry.ref, before: 0, after: 0 })) {
           const text = excerpt(message.text, query);
           if (text) hits.push({ ref: message.ref, text });
         }
@@ -204,11 +202,9 @@ export function createContactReader({ home, lib, conversation }) {
     if (method === "contactFile") {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };
-      available(lib.spaceOf(target) === s);
       const file = fileId?.startsWith("job-")
         ? await checkMessage(target, check) : await readAttachment(home, target).catch(() => null);
       check();
-      available(lib.spaceOf(target) === s);
       return available(file);
     }
     if (method === "stopTet") {

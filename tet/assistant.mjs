@@ -44,8 +44,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   function check(s, ref, signal) {
     signal.throwIfAborted();
-    const contact = conversation.contact(s);
-    if (!granted(home) || !home.ready || !contact || !same(contact, ref) || lib.spaceOf(ref) !== s ||
+    const contact = conversation.contact();
+    if (!granted(home) || !home.ready || !contact || !same(contact, ref) ||
         !lib.spaces().some(space => space.id === s && !space.archived)) {
       fail(403, "This conversation is unavailable.");
     }
@@ -127,10 +127,13 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   }
 
   async function recent(s, ownerOnly = false) {
-    const ref = conversation.contact(s);
+    const ref = conversation.contact();
+    if (!ref || !lib.spaces().some(space => space.id === s && !space.archived)) {
+      fail(404, "Conversation unavailable.");
+    }
     const { projection } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
     const { thread } = projection;
-    if (!ownsThread(home, thread) || thread.id !== ref.threadId || thread.archivedAt || thread.deletedAt || lib.spaceOf(ref) !== s) {
+    if (!ownsThread(home, thread) || thread.id !== ref.threadId || thread.archivedAt || thread.deletedAt) {
       fail(404, "Conversation unavailable.");
     }
     const messages = [];
@@ -138,8 +141,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     const observed = [];
     const rows = projection.messages.slice(-20);
     const ids = rows.filter(row => row.role === "user").map(row => row.id);
-    const requests = new Map(sql.all`SELECT messageId,length,digest FROM tet_requests
-      WHERE messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.map(row => [row.messageId, row]));
+    const requests = new Map((ownerOnly
+      ? sql.all`SELECT r.messageId,r.length,r.digest FROM tet_requests r
+          JOIN tet_posts p ON p.messageId=r.messageId
+          WHERE r.messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
+            AND p.spaceId=${s} AND p.kind='tet' AND p.threadId=${ref.threadId}`
+      : sql.all`SELECT messageId,length,digest FROM tet_requests
+          WHERE messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`)
+      .map(row => [row.messageId, row]));
     for (const row of rows) {
       if (row.threadId !== ref.threadId || row.streaming || row.notification || row.context?.guest) continue;
       let text = row.text;
@@ -164,24 +173,39 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   async function allowed(s, ref) {
     if (!lib.spaces().some(space => space.id === s && !space.archived)) return false;
     if (!ref.messageId) {
-      return same(conversation.contact(s) ?? {}, ref) && lib.canRead(s, ref) && lib.spaceOf(ref) === s;
+      return same(conversation.contact() ?? {}, ref);
+    }
+    if (conversation.isContact(ref)) {
+      if (!sql.get`SELECT 1 FROM tet_posts WHERE spaceId=${s} AND kind='tet' AND threadId=${ref.threadId} AND messageId=${ref.messageId}`) {
+        return false;
+      }
+      await catalog.message("personal", ref);
+      return true;
     }
     await catalog.message(s, ref);
     return lib.canRead(s, ref);
   }
 
-  // Search readable Tet conversations, keeping only the owner's original words.
+  // Search the owner's words in the Tet conversation accessible to Space s.
   async function lookup(s, query, signal) {
-    const visibleThreads = conversation.contacts().map(row => row.ref);
-    const { hits } = await memory.search(s, query, { visibleThreads, signal });
+    const thread = conversation.contact();
+    if (!thread) return [];
+    const reader = lib.spaces().find(space => space.id === s);
+    if (!reader || reader.archived) return [];
+    const readable = new Set(lib.spaces()
+      .filter(space => space.id === s || (reader.seesOthers && space.visibleToOthers))
+      .map(space => space.id));
+    const { hits } = await memory.search("personal", query, { thread, visibleThreads: [thread], signal });
     const found = [];
     for (const { ref, role, text } of hits) {
       if (ref.source !== "seszat" || role !== "user" || !ref.messageId || !conversation.isContact(ref)) continue;
-      const request = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
-      if (!request) continue;
-      const words = text.slice(0, request.length);
-      if (digest(words) !== request.digest) fail(409, "History changed.");
-      found.push({ sourceId: ref.threadId, id: ref.messageId, version: request.digest,
+      const post = sql.get`SELECT p.spaceId, r.length, r.digest FROM tet_requests r
+        JOIN tet_posts p ON p.messageId=r.messageId
+        WHERE r.messageId=${ref.messageId} AND p.kind='tet' AND p.threadId=${ref.threadId}`;
+      if (!post || !readable.has(post.spaceId)) continue;
+      const words = text.slice(0, post.length);
+      if (digest(words) !== post.digest) fail(409, "History changed.");
+      found.push({ sourceId: ref.threadId, id: ref.messageId, version: post.digest,
         data: { role, text: words.slice(0, 2000) } });
       if (found.length === 5) break;
     }
@@ -190,9 +214,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   async function ownerWords(s, ref) {
     const row = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
-    const message = await catalog.message(s, ref);
-    const words = message.text.slice(0, row?.length);
-    if (!row || message.role !== "user" || digest(words) !== row.digest || !same(conversation.contact(s) ?? {}, ref)) {
+    const post = sql.get`SELECT 1 FROM tet_posts WHERE spaceId=${s} AND kind='tet' AND threadId=${ref.threadId} AND messageId=${ref.messageId}`;
+    const isContact = conversation.isContact(ref);
+    if (!row || !post || (!isContact && lib.spaceOf(ref) !== s)) {
+      fail(403, "The original request is unavailable.");
+    }
+    const message = await catalog.message(isContact ? "personal" : s, ref);
+    const words = message.text.slice(0, row.length);
+    if (message.role !== "user" || digest(words) !== row.digest) {
       fail(403, "The original request is unavailable.");
     }
     return words;
@@ -232,7 +261,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         ? answerWork(home, target, response, signal)
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
-    recoverJob, control, ownerWords, jobInSpace: (s, ref) => lib.spaceOf(ref) === s,
+    recoverJob, control, ownerWords,
+    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && lib.spaces().some(space => space.id === s && !space.archived),
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
   });
@@ -372,7 +402,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return run;
   }
 
-  async function request({ threadId, runId, userMessageId, name, arguments: input, signal }) {
+  async function request({ threadId, runId, userMessageId, name, arguments: input, signal }, onSpace) {
     const original = userMessageId?.startsWith("async-answer:")
       ? await originalRequest(threadId, runId, userMessageId) : null;
     const messageId = original?.userMessageId ?? userMessageId;
@@ -381,6 +411,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       WHERE p.threadId=${threadId} AND p.messageId=${messageId} AND p.kind='tet'`;
     if (!post || !runId) fail(403, "This call needs an active Tet request.");
     const s = post.spaceId;
+    onSpace(s);
     const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
     const { target, thread } = await home.client.threads.readMessageContext({
@@ -447,9 +478,10 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   async function invoke(event) {
     try {
       const generation = home.generation;
-      const value = await request(event);
+      let spaceId;
+      const value = await request(event, s => { spaceId = s; });
       const ref = liveRef(home.environmentId, event.threadId);
-      check(lib.spaceOf(ref), ref, event.signal);
+      check(spaceId, ref, event.signal);
       if (home.generation !== generation) fail(403, "The connection changed.");
       return JSON.parse(JSON.stringify(value));
     } catch (error) {
@@ -480,7 +512,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     people, prepare, needsRefresh, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },
     sync() {
-      if (home.ready && home.client.applicationAgents && sql.get`SELECT 1 FROM tet_contacts LIMIT 1`) {
+      if (home.ready && home.client.applicationAgents && conversation.contact()) {
         void register().catch(() => {});
       }
     },

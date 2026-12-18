@@ -133,19 +133,18 @@ export function createMatters(db, {
     return { ref, title, runId, running: !changes.some(change => change.stop) };
   }
 
-  function contactJobs(s, threadId) {
-    return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status='active'
-      AND json_extract(origin,'$.threadId')=${threadId} ORDER BY rowid DESC`
+  function contactJobs() {
+    return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`
       .filter(row => {
         const data = JSON.parse(row.data);
-        return data.work && jobInSpace(s, data.work.ref) && !data.changes?.some(change => change.stop);
+        return data.work && jobInSpace(row.spaceId, data.work.ref) && !data.changes?.some(change => change.stop);
       });
   }
-  function contactWork(s, threadId) {
+  function contactWork() {
     const requests = [];
     const jobThreads = [];
     let activeJob;
-    for (const row of contactJobs(s, threadId)) {
+    for (const row of contactJobs()) {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId: jobId } = work.ref;
       jobThreads.push({ environmentId, threadId: jobId });
@@ -156,12 +155,13 @@ export function createMatters(db, {
     return { requests, activeJob, jobThreads };
   }
   const answering = new Set();
-  async function respond(s, params, signal) {
-    const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
-    const row = contactJobs(s, targetThreadId).find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
+  async function respond(params, signal) {
+    const { requestId, decision, answers, feedback, dismiss } = params;
+    const row = contactJobs().find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
     if (!requestId || !row || answering.has(requestId)) fail(409, "This job request changed.");
     answering.add(requestId);
     try {
+      const s = row.spaceId;
       const { work } = JSON.parse(row.data);
       const { key } = JSON.parse(row.checkpoint);
       if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, work.ref))
@@ -440,7 +440,7 @@ export function createMatters(db, {
     const previous = JSON.parse(row.checkpoint);
     if (heartbeat) {
       if (!spaces.get(s).heartbeat || !quietHours || quietHours.start === quietHours.end) return advance(row, "closed");
-      // One clock per person. The least recently selected contact gets this tick.
+      // One clock per person. The least recently selected Space gets this tick.
       sql.run`UPDATE tet_matters SET nextCheck=${now() + period},revision=revision+1
         WHERE kind='heartbeat' AND status='active' AND id!=${row.id}`;
       if (missed || isQuietTime(quietHours, now())) return advance(row, "active", period);

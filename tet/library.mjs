@@ -51,14 +51,30 @@ function attachment(ref, file) {
 }
 
 export function createLibrary(db, sourceThread = ref => ref) {
+  const sql = db.createTagStore();
+  atomic(() => {
+    if (sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_links'`) {
+      // Keep Spaces hidden if nobody else could read them before the upgrade.
+      db.exec(`
+        DROP VIEW IF EXISTS lib_access;
+        ALTER TABLE lib_spaces ADD COLUMN seesOthers INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE lib_spaces ADD COLUMN visibleToOthers INTEGER NOT NULL DEFAULT 1;
+        UPDATE lib_spaces SET visibleToOthers=0 WHERE NOT EXISTS (
+          SELECT 1 FROM lib_links WHERE source=lib_spaces.id AND reader<>source);
+        DROP TABLE lib_links;
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS lib_spaces(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0,
+        seesOthers INTEGER NOT NULL DEFAULT 1, visibleToOthers INTEGER NOT NULL DEFAULT 1);
+      INSERT OR IGNORE INTO lib_spaces(id,name) VALUES ('personal','Personal');
+      CREATE VIEW IF NOT EXISTS lib_access AS
+        SELECT r.id reader, s.id source FROM lib_spaces r JOIN lib_spaces s
+        ON r.id=s.id OR (r.seesOthers AND s.visibleToOthers);
+    `);
+  });
   db.exec(`
-    CREATE TABLE IF NOT EXISTS lib_spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0);
-    INSERT OR IGNORE INTO lib_spaces(id,name) VALUES ('personal','Personal');
-    CREATE TABLE IF NOT EXISTS lib_links(
-      reader TEXT REFERENCES lib_spaces ON DELETE CASCADE, source TEXT REFERENCES lib_spaces ON DELETE CASCADE,
-      PRIMARY KEY(reader,source));
-    CREATE VIEW IF NOT EXISTS lib_access AS SELECT id reader,id source FROM lib_spaces
-      UNION ALL SELECT reader,source FROM lib_links;
     CREATE TABLE IF NOT EXISTS lib_threads(
       key TEXT PRIMARY KEY, spaceId TEXT REFERENCES lib_spaces, info TEXT, continuation TEXT);
     CREATE INDEX IF NOT EXISTS lib_thread_space ON lib_threads(spaceId);
@@ -81,7 +97,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     CREATE INDEX IF NOT EXISTS lib_space_versions ON lib_revisions(spaceId,id,seq);
     CREATE INDEX IF NOT EXISTS lib_saves ON lib_revisions(spaceId,saveKey);
   `);
-  const sql = db.createTagStore();
+
   function atomic(action) {
     db.exec('SAVEPOINT library_write');
     try {
@@ -94,53 +110,41 @@ export function createLibrary(db, sourceThread = ref => ref) {
     }
   }
 
+  function spaceInfo(row) {
+    return { ...row, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
+      visibleToOthers: Boolean(row.visibleToOthers) };
+  }
+
   function spaces() {
-    const links = sql.all`SELECT * FROM lib_links`;
-    return sql.all`SELECT * FROM lib_spaces ORDER BY rowid`.map(row => ({
-      ...row, archived: Boolean(row.archived),
-      readers: links.filter(link => link.source === row.id).map(link => link.reader),
-      sources: links.filter(link => link.reader === row.id).map(link => link.source),
-    }));
+    return sql.all`SELECT * FROM lib_spaces ORDER BY rowid`.map(spaceInfo);
   }
 
   function space(id) {
     check(valid(id));
     const row = sql.get`SELECT * FROM lib_spaces WHERE id=${id}`;
     found(row);
-    return row;
+    return spaceInfo(row);
   }
 
-  function updateSpace(id, { name, archived, sources }) {
+  function updateSpace(id, changes) {
     return atomic(() => {
-      space(id);
-      if (name !== undefined) {
-        check(valid(name));
-        sql.run`UPDATE lib_spaces SET name=${name.trim()} WHERE id=${id}`;
-      }
-      if (archived !== undefined) {
-        check(typeof archived === 'boolean' && !(id === 'personal' && archived));
-        sql.run`UPDATE lib_spaces SET archived=${Number(archived)} WHERE id=${id}`;
-      }
-      if (sources !== undefined) {
-        check(Array.isArray(sources));
-        sql.run`DELETE FROM lib_links WHERE reader=${id}`;
-        for (const source of new Set(sources)) {
-          check(id !== source);
-          space(source);
-          sql.run`INSERT INTO lib_links VALUES (${id},${source})`;
-        }
-      }
-      return spaces().find(row => row.id === id);
+      const current = space(id);
+      const { name = current.name, archived = current.archived, seesOthers = current.seesOthers,
+        visibleToOthers = current.visibleToOthers } = changes;
+      check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
+      check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+      sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)},
+        seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)} WHERE id=${id}`;
+      return space(id);
     });
   }
 
-  function createSpace(name, sources = []) {
-    return atomic(() => {
-      check(valid(name));
-      const id = randomUUID();
-      sql.run`INSERT INTO lib_spaces(id,name) VALUES (${id},${name.trim()})`;
-      return updateSpace(id, { sources });
-    });
+  function createSpace({ name, seesOthers = true, visibleToOthers = true }) {
+    check(valid(name) && typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+    const id = randomUUID();
+    sql.run`INSERT INTO lib_spaces(id,name,seesOthers,visibleToOthers)
+      VALUES (${id},${name.trim()},${Number(seesOthers)},${Number(visibleToOthers)})`;
+    return space(id);
   }
 
   function deleteSpace(id) {

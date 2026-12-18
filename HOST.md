@@ -357,6 +357,8 @@ For an authenticated proxy, supply the variable named by `env_key` to Codex and 
 
 To ask another person through Tet, [connect your two homes](connect/OWNER.md#connect-two-peoples-tets). Your Tet can track an outgoing question by message ID with `person_request` and send an authorized reply with `answer_person`.
 
+A Space always reads its own history and saved items. To search another Space, turn on **Sees other Spaces** here and **Visible to other Spaces** there. Both are on for new Spaces. On upgrade, a Space that nobody else could read stays hidden. A previously shared Space becomes visible to every Space that sees others. Hiding a Space stops future lookups, including direct links. Quotes already saved elsewhere stay there.
+
 Ask Tet to remember a preference, teach it a procedure or ask what it is following. Instructions and skills stay in the current Space. Tet can consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, write helpers or verify requests for changes. That includes creating reminders, saving instructions and starting jobs from the conversation. On shared hosts a person's grant may lack access to this operation or to schedules.
 
 From a paired Nostreka desktop app or web tab, ask Tet to remember, correct or forget a personal entry in this Space. Open **Conversation actions → Memory** to see what applies to your next message and undo the latest conversation edit. The home keeps one previous version per Space for undo until the next edit. Forgetting removes the entry from future instructions, leaving the conversation history intact. Built-in procedures stay read-only. Work hosts cannot edit memory with a tools grant.
@@ -410,7 +412,7 @@ To let Tet take initiative, set `allowBackgroundInference` to `true` and list th
 }
 ```
 
-The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words in that conversation and rechecks the evidence before posting there. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
+The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words in Tet conversations that Space can read. It rechecks the evidence before posting in the original conversation. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
 
 Set `heartbeat` to `true` and configure nonempty `quietHours` for a check even without a new event. Every two hours outside quiet hours the home picks one of those Spaces in rotation. Tet skips missed checks after sleep and starts a fresh baseline for overdue observers. All Spaces and all three triggers share at most eight opportunities in any 24 hours, at least ten minutes apart. Each uses up to two temporary model calls. Ask Tet to pause or resume initiative in the current Space. Explicit reminders, monitors and work continue independently.
 

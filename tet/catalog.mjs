@@ -95,19 +95,23 @@ export function createCatalog(lib, hosts) {
         fail(409, "Wait for the conversation to finish before moving it.");
       }
     }
-    const plan = lib.move(ref, to);
+    return reviewMove(spaceId, ref, to, preview, commit);
+  }
+
+  function reviewMove(spaceId, target, to, preview, commit) {
+    const plan = lib.move(target, to);
     available(plan.from === spaceId);
-    const digest = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+    const digest = createHash("sha256").update(JSON.stringify([target, plan])).digest("hex");
     if (commit) {
       if (digest !== preview) fail(409, "Access changed. Review the move again.");
-      lib.move(ref, to, { commit: true });
+      lib.move(target, to, { commit: true });
     }
     return { readers: plan.gained.map(x => x.name), unavailable: plan.unavailable.map(x => x.name), preview: digest };
   }
 
-  function moveSaved(spaceId, { id, to }) {
+  function moveSaved(spaceId, { id, to, preview }, commit) {
     available(lib.versions(spaceId, id)[0]?.spaceId === spaceId);
-    return lib.move(id, to, { commit: true });
+    return reviewMove(spaceId, id, to, preview, commit);
   }
 
   return { checkSource, requireAccess, message, file, document, library, saveFile, saveNote, move, moveSaved };

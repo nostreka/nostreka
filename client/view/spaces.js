@@ -6,40 +6,26 @@ function names(spaces) {
   return spaces.map(s => s.name).join(", ");
 }
 
-function edit(state, space, afterCreate) {
+function searchable(state, space) {
+  return space.seesOthers ? names(state.spaces.filter(s => s.id !== space.id && s.visibleToOthers)) : "";
+}
+
+function edit(space, afterCreate) {
   const name = field("Space name", false, space?.name);
-  const choices = el("div", "stack");
-  const sources = new Set(space?.sources);
-  const reader = el("p", "muted");
-  const selected = () => state.spaces.filter(s => sources.has(s.id));
-  const explain = () => {
-    reader.textContent = sources.size
-      ? (name.value.trim() || "This Space") + " can search the full history of " + names(selected()) +
-        ", including quotes. This is read-only and one-way."
-      : "Search only this Space. Adding a source lets this Space read it.";
-  };
-  name.addEventListener("input", explain);
-  explain();
-  for (const other of state.spaces) {
-    if (other.id === space?.id || (other.archived && !sources.has(other.id))) continue;
-    const input = el("input");
-    input.type = "checkbox";
-    input.checked = sources.has(other.id);
-    input.addEventListener("change", () => {
-      if (input.checked) sources.add(other.id);
-      else sources.delete(other.id);
-      explain();
-    });
-    choices.append(el("label", "row", input, "Also search " + other.name));
-  }
   const fields = [name];
-  if (choices.childElementCount) fields.push(choices, reader);
-  if (space) {
-    const readers = state.spaces.filter(s => s.sources.includes(space.id));
-    fields.push(el("p", "muted", readers.length ? "Also searchable from " + names(readers) + "." : "No other Space searches this one."));
+  function toggle(label, detail, checked) {
+    const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
+    fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
+    return input;
   }
+  const seesOthers = toggle(t("Sees other Spaces", "Widzi inne Spaces"),
+    t("Searches here include other visible Spaces.", "Tutaj przeszukasz też inne widoczne Spaces."),
+    space?.seesOthers ?? true);
+  const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
+    t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
+    space?.visibleToOthers ?? true);
   confirm(space ? "Edit Space" : "Create a Space", fields, space ? "Save changes" : "Create", async () => {
-    const params = { name: name.value.trim(), sources: [...sources] };
+    const params = { name: name.value.trim(), seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
     if (!params.name) throw new Error("Enter a Space name.");
     if (space) await request("editSpace", { id: space.id, ...params });
     else {
@@ -62,19 +48,14 @@ export function chooseSpace(state, item, onMoved) {
       box.close();
       return;
     }
-    const warnings = [];
-    if (item) {
-      const readers = state.spaces.filter(s => s.sources.includes(space.id));
-      warnings.push(el("p", "", "Move “" + item.title + "” and all its versions?"));
-      if (readers.length) warnings.push(el("p", "", "Also searchable from " + names(readers) + "."));
-    } else {
-      const chooser = document.querySelector("dialog[open]");
-      const { readers, unavailable } = await request("previewMove", { spaceId: space.id });
-      if (!chooser?.isConnected || !chooser.open) return;
-      warnings.push(el("p", "", "The whole conversation moves with its attachments. Saved files stay in their Spaces."));
-      if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + " will be able to find the full history, including quotes."));
-      if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
-    }
+    const chooser = document.querySelector("dialog[open]");
+    const { readers, unavailable } = await request("previewMove", { spaceId: space.id, id: item?.id });
+    if (!chooser?.isConnected || !chooser.open) return;
+    const warnings = [el("p", "", item ? "Move “" + item.title + "” and all its versions?" :
+      "The whole conversation moves with its attachments. Saved files stay in their Spaces.")];
+    if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + (item ?
+      " will be able to find all versions." : " will be able to find the full history, including quotes.")));
+    if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
     confirm("Move to " + space.name + "?", warnings, "Move", async () => {
       if (item) {
         await request("moveSaved", { id: item.id, spaceId: space.id });
@@ -84,17 +65,17 @@ export function chooseSpace(state, item, onMoved) {
   };
   const choices = state.spaces.filter(s => !s.archived && s.id !== state.spaceId)
     .map(s => button(s.name, () => destination(s), "choice", "spaces"));
-  if (state.libraryAvailable) choices.push(button("Create a Space", () => edit(state, null, destination), "choice", "add"));
+  if (state.libraryAvailable) choices.push(button("Create a Space", () => edit(null, destination), "choice", "add"));
   const box = dialog(moving ? "Move to…" : "Switch Space", el("div", "choices", ...choices));
 }
 
 function settings(state) {
   const list = el("section", "", el("div", "row", el("h2", "grow", "Manage Spaces"),
-    button("Create a Space", () => edit(state), "primary", "add")));
+    button("Create a Space", () => edit(), "primary", "add")));
   for (const space of state.spaces) {
-    const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
-    const readers = names(state.spaces.filter(s => s.sources.includes(space.id)));
-    const actions = el("div", "row wrap", button("Edit", () => edit(state, space)));
+    const sources = searchable(state, space);
+    const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
+    const actions = el("div", "row wrap", button("Edit", () => edit(space)));
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
@@ -103,7 +84,7 @@ function settings(state) {
             [el("p", "", "Only empty Spaces can be deleted.")], "Delete", () => request("deleteSpace", { id }), true), "danger"));
       } else {
         actions.append(button("Archive", () => confirm("Archive " + space.name + "?",
-          [el("p", "", "This hides the Space from everyday choices. Its contents and source settings stay in place.")],
+          [el("p", "", "This hides the Space from everyday choices. Its contents and access settings stay in place.")],
           "Archive", () => request("editSpace", { id, archived: true }))));
       }
     }
@@ -265,7 +246,7 @@ function history(state) {
     if (event.key === "Enter" && !event.isComposing) search.click();
   });
   const space = currentSpace(state);
-  const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
+  const sources = searchable(state, space);
   const section = el("section", "", title, el("div", "row search", query, search),
     el("small", "", "Search " + space.name + (sources ? " and " + sources : "") + " on connected hosts."), results);
   queueMicrotask(() => query.focus());
@@ -348,7 +329,8 @@ export function spacesView(main, initial) {
     const space = currentSpace(state);
     const available = state.libraryAvailable && !state.offline && space;
     const sourceChange = previous && (previous.accessRevision !== state.accessRevision ||
-      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space));
+      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space) ||
+      previous.spaces.some(old => old.visibleToOthers && !state.spaces.some(s => s.id === old.id && s.visibleToOthers)));
     if (previous && (!available || sourceChange)) reset();
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {
@@ -364,10 +346,10 @@ export function spacesView(main, initial) {
       button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
     const current = content.querySelector("input[type=search]");
-    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length) {
+    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length &&
+        JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) {
       if (section === "history" && previous.query === state.query) return;
-      if (section === "files" && previous.libraryRevision === state.libraryRevision &&
-          JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) return;
+      if (section === "files" && previous.libraryRevision === state.libraryRevision) return;
     }
     const focused = document.activeElement === current;
     show(section);

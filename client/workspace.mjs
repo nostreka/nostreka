@@ -15,7 +15,7 @@ import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
 
-const personal = { id: "personal", name: "Personal", sources: [], archived: false };
+const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
 const direct = v => v.mode === "thread" && !v.originRef;
 const supportedProvider = p => (p.driver === "codex" || p.driver === "claudeAgent") &&
@@ -111,7 +111,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           fail(404, "Conversation unavailable.");
         result.spaceId = source.spaceId;
       }
-    } else if (messageId !== undefined) {
+    } else if (homeConfig && !homeConfig.contactOnly && !catalog?.tetOnly) {
+      const target = await library("reference", spaceId, { ref: liveRef(environmentId, threadId) }, access.signal);
+      result.spaceId = target.spaceId;
+    }
+    if (!result.parentThreadId && messageId !== undefined) {
       try {
         const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
         if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
@@ -171,7 +175,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!ref.messageId || ref.source === "library" ||
             (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
         const snippet = excerpt(text, query);
-        const contact = ref.source === "tet" || !!contactRef(ref, spaceId);
+        const contact = ref.source === "tet" || !!catalog.contacts?.some(c => same(c.ref, ref));
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
@@ -217,6 +221,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
+    if (catalog && !catalog.contactOnly && (ref.source === "chatgpt" || (!catalog.tetOnly && (contact || ref.source === "tet")))) {
+      return library("reference", spaceId, { ref }, access.signal);
+    }
     if (contact || ref.source === "tet") {
       const currentHome = home;
       const method = homeConfig?.contactOnly ? "reference" : "contactReference";
@@ -226,9 +233,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           target.ref?.source !== ref.source || !same(target.ref, ref) ||
           target.ref.messageId !== ref.messageId) fail(403, "Contact access changed.");
       return target;
-    }
-    if (ref.source === "chatgpt" && catalog && !catalog.contactOnly) {
-      return library("reference", spaceId, { ref }, access.signal);
     }
     return resolve(ref, spaceId);
   }
@@ -1568,20 +1572,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
         result = await action(method, params);
         break;
-      case "previewMove": case "move": {
+      case "previewMove": case "move": case "moveSaved": {
+        const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
-        if (!ref || v.parentThreadId || v.sending) fail(409, "This conversation is not ready to move.");
+        if (!saved && (!ref || v.parentThreadId || v.sending)) fail(409, "This conversation is not ready to move.");
         const to = params.spaceId;
-        result = await action(method, { ref, to, preview: v.movePreview });
+        const target = saved ? { id: params.id } : { ref };
+        result = await action(method, { ...target, to, preview: v.movePreview });
         if (method === "previewMove") { v.movePreview = result.preview; return result; }
+        if (saved) break;
         v.spaceId = to;
         if (v.ref) placement.set(threadKey(v.ref), to);
         await native?.("placement", { id: v.id, spaceId: to });
         break;
       }
-      case "moveSaved":
-        result = await action(method, { id: params.id, to: params.spaceId });
-        break;
       case "saveFile": case "saveNote": case "undoSave":
         result = await action(method, params);
         break;

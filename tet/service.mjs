@@ -72,7 +72,7 @@ export function createHome(path, config, changed = () => {}) {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
       if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !conversation.isContact(ref)) return false;
       await catalog.message(spaceId, ref);
-      return lib.spaceOf(ref) === spaceId;
+      return lib.canRead(spaceId, ref);
     },
   });
   assistant.attach(watches);
@@ -127,7 +127,8 @@ export function createHome(path, config, changed = () => {}) {
         if (ref?.source === "seszat" && ref.environmentId === homeEnvironmentId &&
             (!current || ref.threadId !== current.threadId)) fail(403, "Open Tet in its own Space.");
       }
-      p = { ...p, visibleThreads: current ? [current] : [] };
+      // A dedicated home can contribute Tet conversations, never worker threads.
+      p = { ...p, visibleThreads: conversation.contacts().map(row => row.ref) };
     }
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
@@ -225,7 +226,7 @@ export function createHome(path, config, changed = () => {}) {
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
-      case "createSpace": return modified(lib.createSpace(p.name, p.sources));
+      case "createSpace": return modified(lib.createSpace(p));
       case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
@@ -250,8 +251,9 @@ export function createHome(path, config, changed = () => {}) {
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
       case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
-      case "moveSaved": return modified(catalog.moveSaved(s, p));
+      case "moveSaved": return modified(catalog.moveSaved(s, p, true));
       case "move": case "previewMove": {
+        if (method === "previewMove" && p.id !== undefined) return catalog.moveSaved(s, p, false);
         if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
           fail(409, "A Tet conversation stays in its own Space.");
         }

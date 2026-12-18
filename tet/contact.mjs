@@ -8,8 +8,8 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
 
-// A contact grant addresses the person's one Tet conversation. Resolve its
-// thread on the home for every request, including attachment reads. Never relay an SDK projection or token.
+// Resolve Tet's own thread on the home for every request, including attachment reads.
+// Never relay an SDK projection or token.
 export function createContactReader({ home, lib, conversation }) {
   const { client, environmentId } = home;
   const answering = new Set();
@@ -100,8 +100,7 @@ export function createContactReader({ home, lib, conversation }) {
       if (!granted(home) || !home.ready || home.generation !== generation) fail(503, "Reconnect to Tet.");
       available(ref && conversation.contact()?.threadId === ref.threadId);
     }
-    // Older homes reject this separate method. A contact grant must never
-    // fall through to a general thread lookup, even on a dual-role host.
+    // Resolve links to Tet without opening ordinary conversations on a dual-role host.
     if (method === "contactReference") {
       const { source, environmentId: env, threadId: id, messageId, fileId } = params.ref ?? {};
       const valid = value => typeof value === "string" && value.trim() && !value.includes("\0");

@@ -104,14 +104,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       result.parentThreadId = parentThreadId;
       result.spaceId = spaceId;
       // Tet grants access to the parent. The child stream verifies lineage before locating the message.
-      if (homeConfig && !homeConfig.contactOnly) {
+      if (homeConfig && !homeConfig.remote) {
         const parent = liveRef(environmentId, parentThreadId);
         const source = await library("reference", spaceId, { ref: parent }, access.signal);
         if (source.ref?.source !== "seszat" || !same(source.ref, parent) || agentParent(host, threadId) !== parentThreadId)
           fail(404, "Conversation unavailable.");
         result.spaceId = source.spaceId;
       }
-    } else if (homeConfig && !homeConfig.contactOnly && !catalog?.tetOnly) {
+    } else if (homeConfig && !homeConfig.remote && !catalog?.tetOnly) {
       const target = await library("reference", spaceId, { ref: liveRef(environmentId, threadId) }, access.signal);
       result.spaceId = target.spaceId;
     }
@@ -138,7 +138,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (!permitted()) fail(403, "Host access is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
     if (method === "search" || method === "askMemory" || method === "sendTet" || params.askMemory) {
-      params = { ...params, visibleThreads: homeConfig.contactOnly ? [] : visibleThreads() };
+      params = { ...params, visibleThreads: homeConfig.remote ? [] : visibleThreads() };
     }
     const result = await home.call(method, space, params, signal);
     signal?.throwIfAborted();
@@ -168,8 +168,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
     const connected = home && catalog && !homeOffline;
-    if (connected && !catalog.contactOnly && !catalog.tetOnly) {
-      const { hits, gaps } = await library("search", spaceId, { query }, signal);
+    async function searchHome(stop) {
+      const { hits, gaps } = await library("search", spaceId, { query }, stop);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
       return { partial: !!gaps.length, hits: hits.flatMap(({ ref, text, title }) => {
         if (!ref.messageId || ref.source === "library" ||
@@ -179,7 +179,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
-    // Independent contact and host grants never borrow one another's access.
+    if (connected && !homeConfig.remote && !catalog.tetOnly) return searchHome(signal);
+    // Independent home and host grants never borrow one another's access.
     let partial = !!currentHome && !connected;
     const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
     const contact = connected ? home : null;
@@ -187,8 +188,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const groups = await readHosts(sources, async (source, stop) => {
       if (currentHome !== homeConfig) fail(409, "Access changed.");
       if (source === contact) {
-        const { hits, partial } = await contact.call("contactSearch", spaceId, { query }, stop);
-        return { hits, partial };
+        const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId, { query }, stop)]);
+        return { hits: [...history.hits.filter(hit => !hit.contact),
+          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))], partial: history.partial || live.partial };
       }
       return useHost(source, host => search(host, stop));
     }, signal);
@@ -208,7 +210,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
     const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
       partial ||= !!missing;
-      if (!host) return hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
+      if (!host) return hits;
       if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
           host.generation !== generation || host.catalogSynced !== synced) {
         partial = true;
@@ -221,14 +223,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
-    if (catalog && !catalog.contactOnly && (ref.source === "chatgpt" || (!catalog.tetOnly && (contact || ref.source === "tet")))) {
+    if (catalog && (ref.source === "chatgpt" || (!homeConfig.remote && !catalog.tetOnly && (contact || ref.source === "tet")))) {
       return library("reference", spaceId, { ref }, access.signal);
     }
     if (contact || ref.source === "tet") {
       const currentHome = home;
-      const method = homeConfig?.contactOnly ? "reference" : "contactReference";
       if (!home || homeOffline) fail(503, "Tet is offline.");
-      const target = await home.call(method, spaceId, { ref }, access.signal);
+      const target = await home.call("contactReference", spaceId, { ref }, access.signal);
       if (home !== currentHome || homeOffline || !target.contact || target.spaceId !== spaceId ||
           target.ref?.source !== ref.source || !same(target.ref, ref) ||
           target.ref.messageId !== ref.messageId) fail(403, "Contact access changed.");
@@ -241,7 +242,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   function readOnly(v) {
     return !!(v.live.readOnly || catalog?.spaces.find(item => item.id === currentSpace(v))?.archived ||
-      isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && !v.prefix));
+      isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && (!v.prefix || homeConfig?.remote)));
   }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
@@ -295,7 +296,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
   }
   function editorFor(v) {
-    if (!home || homeOffline || !catalog?.contactOnly || !catalog.available ||
+    if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
         v.environmentId !== catalog.homeEnvironmentId || v.contactOffline || v.originRef || readOnly(v) ||
         !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
     return [...editors.values()].find(({ guidance }) =>
@@ -330,7 +331,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     if ((!tet && v.mode !== "thread") || !localOwner(host, true) || !granted(host) || v.originRef || readOnly(v)) return;
     if (tet) {
-      const space = !homeOffline && !catalog?.contactOnly && catalog?.spaces.find(s => s.id === currentSpace(v));
+      const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
       return space && !space.archived ? [{ name: space.name }] : undefined;
     }
     if (!direct(v) || !v.ref || v.live.modelLocked || currentSpace(v) !== "personal" ||
@@ -430,10 +431,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
-      offline: (v.contactOnly ? !catalog?.available || v.contactOffline : !host?.ready) ||
+      offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
+        !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)),
-      feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !catalog.contactOnly && !homeOffline,
+      feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         if (message.eventId) return { ...message, files: messageFiles(v, message) };
@@ -497,7 +499,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.prefix.cursor = page.cursor;
     } else {
       v.prefix = page;
-      v.ref = isDocument(page) ? null : page.live;
+      // A home archive can name a continuation on a separately granted host.
+      v.ref = isDocument(page) || (homeConfig.remote && v.originRef?.source === "chatgpt") ? null : page.live;
       if (v.ref) v.environmentId = v.ref.environmentId;
     }
   }
@@ -550,7 +553,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function subscribe(v) {
     const host = hosts.get(v.environmentId);
     if (!active(v) || v.mode === "spaces" || v.mode === "space") return;
-    if (v.mode === "tet" && catalog && (catalog.contactOnly || catalog.tetOnly || !granted(host) || v.contactOnly)) {
+    if (v.mode === "tet" && catalog && (homeConfig.remote || catalog.tetOnly || !granted(host) || v.contactOnly)) {
       if (v.contactOnly && v.stream) return;
       v.stream?.stop();
       v.resume = undefined;
@@ -617,8 +620,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function refresh() {
     if (!home) return;
     const current = ++version;
-    const threads = homeConfig.contactOnly ? [] : visibleThreads();
-    const next = await library("catalog", "personal", { threads });
+    const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads: visibleThreads() });
     if (version !== current) return;
     if ((homeConfig.owner && next.owner !== homeConfig.owner) ||
         (homeConfig.homeEnvironmentId && next.homeEnvironmentId !== homeConfig.homeEnvironmentId)) {
@@ -630,12 +632,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     catalog = next;
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
-    if (homeConfig.contactOnly) catalog.contactOnly = true;
     homeOffline = false;
     placement.clear();
     for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
     const { owner, ...metadata } = next;
-    emit("catalog", { catalog: { ...metadata, account: hash([owner, next.homeEnvironmentId]) } });
+    emit("catalog", { catalog: { ...metadata, remote: homeConfig.remote, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
       if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
@@ -649,8 +650,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       panel(v).catch(() => {});
       push(v);
     }
-    const { notifications } = await library("panel", "personal", {});
-    if (version === current) emit("inbox", { unread: notifications.filter(item => visible(item) && !item.readAt).length });
+    // Navigation needs the catalog even if a work host is slow to report its jobs.
+    void library("panel", "personal", {}).then(({ notifications }) => {
+      if (version === current) emit("inbox", { unread: notifications.filter(item => visible(item) && !item.readAt).length });
+    }).catch(() => {});
   }
 
   function scheduleRefresh() {
@@ -793,7 +796,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       else await refresh().catch(() => {});
     }
     ensure(v);
-    if (catalog?.contactOnly && v.mode === "spaces") fail(403, "Contact only.");
     if (v.mode === "space") return state(v);
     if (catalog) {
       resolveContact(v);
@@ -823,18 +825,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (item) return library("openSaved", spaceId, item, signal);
     if (ref.source !== "seszat") return library("openFile", spaceId, { ref }, signal);
     if (contactRef(ref) && (ref.fileId?.startsWith("job-") ||
-        catalog.contactOnly || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
+        homeConfig.remote || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
       const { messageId, fileId } = ref;
       const result = await library("contactFile", spaceId, { messageId, fileId }, signal);
       if (!contactRef(ref)) fail(403, "Access changed.");
       return result;
     }
     const host = online(hosts, ref.environmentId);
-    if (catalog && !catalog.contactOnly) await library("reference", spaceId, { ref });
+    if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
     if (!host.threads.has(ref.threadId)) fail(404, "Conversation unavailable.");
     const result = await readAttachment(host, ref, { ...transfer, signal });
     online(hosts, ref.environmentId);
-    if (catalog && !catalog.contactOnly) await library("reference", spaceId, { ref });
+    if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
     return result;
   }
 
@@ -1525,11 +1527,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (v.mode === "tet" && ref?.source === "seszat" && !contactRef(ref) &&
             (v.contactOnly || !readable(ref))) {
           // A former contact can name a host this device never had access to.
-          // Only the contact grant (or the home's scoped lookup) may translate it.
+          // Ask the home to translate only links to Tet itself.
           if (!catalog || !home) fail(503, "Tet is offline.");
           try {
-            const method = homeConfig.contactOnly ? "reference" : "contactReference";
-            const target = await home.call(method, space, { ref }, signal);
+            const target = await home.call("contactReference", space, { ref }, signal);
             ensure(v);
             if (!target.contact || target.spaceId !== currentSpace(v) || !same(target.ref, ref) ||
                 target.ref.messageId !== ref.messageId || target.ref.fileId !== ref.fileId ||
@@ -1541,7 +1542,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             return resolve(ref);
           }
         }
-        if (catalog?.contactOnly && ref?.source === "seszat" && !contactRef(ref)) {
+        if (homeConfig?.remote && ref?.source === "seszat" && !contactRef(ref)) {
           if (!ref.fileId) return resolve(ref);
           if (!direct(v)) fail(403, "Host access is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
@@ -1616,5 +1617,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, suspendHome, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
+  return { setHome, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
 }

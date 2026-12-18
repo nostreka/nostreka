@@ -159,101 +159,44 @@ export function receiveFiles(metadata, signal) {
   };
 }
 
-// A Tet grant exposes the contact and any configured project tasks, even on a dual-role host.
-// Apply the same boundary before a native call and before creating a web view.
-export function contactGrant(tet) {
+// A home grant carries the owner's library and Tet conversation. Live host
+// sessions, work commands and the guidance editor have separate grants.
+const homeMethods = new Set([
+  "identity", "changes", "catalog", "panel", "projectTasks", "history", "search", "reference", "library", "openFile", "openSaved",
+  "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "contactWork", "respondWork",
+  "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
+  "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
+]);
+const homeDownloads = new Set(["contactFile", "openFile", "openSaved"]);
+
+export function homeGrant(tet) {
   const { owner, homeEnvironmentId } = tet;
   const post = tet.request ?? tetRequest(tet);
-  const denied = { status: 403, data: { error: "Only the Tet contact is available." } };
-
   async function request({ method, spaceId, params = {} }, signal) {
-    const call = fields => post({ method, spaceId, params: fields }, signal);
-    const { ref, origin } = params;
-    if (params.threadId !== undefined || params.environmentId !== undefined ||
-        (ref !== undefined && !["reference", "history", "openFile"].includes(method))) return denied;
-    const resolve = ref => post({ method: "contactReference", spaceId, params: { ref } }, signal);
-    const archive = async ref => {
-      if (ref?.source !== "tet") return null;
-      const { status, data } = await resolve(ref);
-      const target = data.value;
-      return status === 200 && target?.contact && target.spaceId === spaceId && target.ref?.source === "tet"
-        ? target.ref : null;
-    };
-    switch (method) {
-      case "identity": return call({});
-      case "changes": return call({ after: params.after });
-      case "panel":
-        return { status: 200, data: { value: { notifications: [], watches: [], jobs: [], helpers: [], workHosts: [] } } };
-      case "catalog": {
-        const result = await call({ threads: [] });
-        if (result.status !== 200) return result;
-        const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions, spaces } = result.data.value;
-        return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions,
-          contactOnly: true, spaces: spaces.map(({ id, name, archived, kataProject }) => ({ id, name, archived, kataProject })),
-          assignments: [], history: [], files: [], feeds: [] } } };
-      }
-      case "reference":
-        if (!["seszat", "tet"].includes(ref?.source)) return denied;
-        return resolve(ref);
-      case "history": {
-        if (!ref) return call({ before: params.before });
-        const target = await archive(ref);
-        return target ? call({ ref: target, before: params.before }) : denied;
-      }
-      case "openFile": {
-        const target = await archive(ref);
-        return target?.fileId ? call({ ref: target }) : denied;
-      }
-      case "contact": {
-        const { after, through, older } = params;
-        return call({ after, through, older });
-      }
-      case "projectTasks": return call({ issue: params.issue });
-      case "reminders": return call({});
-      case "changeReminder": return call({ id: params.id, action: params.action, reminder: params.reminder, revision: params.revision });
-      case "contactMemory": return call({ targetThreadId: params.targetThreadId, undoRevision: params.undoRevision });
-      case "contactWork": return call({ targetThreadId: params.targetThreadId, eventIds: params.eventIds });
-      case "respondWork": {
-        const { targetThreadId, requestId, decision, answers, feedback, dismiss } = params;
-        return call({ targetThreadId, requestId, decision, answers, feedback, dismiss });
-      }
-      case "contactFile": return call({ messageId: params.messageId, fileId: params.fileId });
-      case "contactSearch": return call({ query: params.query });
-      case "preparePost": case "postOutcome": {
-        if (params.kind !== "tet" || params.targetEnvironmentId !== undefined) return denied;
-        return call({ kind: "tet", commandId: params.commandId });
-      }
-      case "stopTet": return call({ targetRunId: params.targetRunId });
-      case "cancelQueuedTet": return call({ targetRunId: params.targetRunId, messageId: params.messageId });
-      case "respondTet": case "sendTet": {
-        const { text, quote, source, preview, commandId, targetRunId, queue } = params;
-        let { files } = params;
-        const reply = params.reply && typeof params.reply === "object"
-          ? { messageId: params.reply.messageId, text: params.reply.text } : params.reply;
-        if (params.askMemory || params.visibleThreads?.length || (method === "respondTet" &&
-            (origin || params.decision !== undefined || params.feedback !== undefined))) return denied;
-        const selected = origin && await archive(origin);
-        if (origin && !selected) return denied;
-        if (!tet.request && files?.some(file => file.stream instanceof ReadableStream)) {
-          const encoded = [];
-          for (const { name, mime, stream } of files) {
-            const parts = Readable.fromWeb(stream, { signal }).setEncoding("base64");
-            encoded.push({ name, mime, base64: (await parts.toArray()).join("") });
-          }
-          files = encoded;
-        }
-        if (method === "respondTet") {
-          const { targetThreadId, requestId, answers, questionIds, dismiss } = params;
-          return call({ targetThreadId, requestId, answers, files, questionIds, dismiss });
-        }
-        // Keep the contact on its own turn path, even when the relay holds the local socket.
-        return post({ method: "sendContact", spaceId, params: { text, quote, reply, source, preview, files,
-          commandId, targetRunId, queue, origin: selected, visibleThreads: [] } }, signal);
-      }
-      default: return denied;
+    if (method === "reference" && params.ref?.source === "seszat") method = "contactReference";
+    if (!homeMethods.has(method) ||
+        (method !== "contactReference" && params.ref?.source === "seszat") ||
+        params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
+        (params.origin && params.origin.source !== "tet") ||
+        (["preparePost", "postOutcome"].includes(method) && (params.kind !== "tet" || params.targetEnvironmentId !== undefined)) ||
+        (method === "respondTet" && (params.decision !== undefined || params.feedback !== undefined))) {
+      return { status: 403, data: { error: "Unavailable through the Tet home." } };
     }
+    // A caller cannot nominate live threads for the home's own SDK sessions.
+    if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
+    if (!tet.request && (method === "sendTet" || method === "respondTet") &&
+        params.files?.some(file => file.stream instanceof ReadableStream)) {
+      const files = [];
+      for (const { name, mime, stream } of params.files) {
+        const parts = Readable.fromWeb(stream, { signal }).setEncoding("base64");
+        files.push({ name, mime, base64: (await parts.toArray()).join("") });
+      }
+      params = { ...params, files };
+    }
+    return post({ method, spaceId, params }, signal);
   }
-  return { owner, homeEnvironmentId, contactOnly: true, request };
+  return { owner, homeEnvironmentId, remote: true, request };
 }
 
 export function serveRemote(channel, { host, tet, client, current }) {
@@ -270,7 +213,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
     hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, media: channel.binary === true,
       person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
-    post = contactGrant(tet).request;
+    post = homeGrant(tet).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
   }
 
@@ -517,7 +460,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
           params.files = receive(id, params.files, signal);
         }
         const { status, data } = await post({ method, spaceId, params }, signal);
-        if (binary && status === 200 && (method === "contactFile" || method === "openFile")) {
+        if (binary && status === 200 && homeDownloads.has(method)) {
           data.value = await sendFile(channel, id, data.value, signal);
         }
         reply({ status, data });
@@ -555,7 +498,7 @@ export async function remote(channel) {
       if (signal?.aborted) return reject(signal.reason);
       if (closed) return reject(new TypeError("fetch failed"));
       const id = ++next;
-      const download = ["contactFile", "openFile"].includes(message.call?.method) || message.screenshot !== undefined;
+      const download = homeDownloads.has(message.call?.method) || message.screenshot !== undefined;
       const reader = binary && body ? body.getReader() : null;
       const sending = binary && (body || files) ? new AbortController() : null;
       const parts = [];
@@ -638,7 +581,7 @@ export async function remote(channel) {
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
     }
-    return { tet: { owner, homeEnvironmentId, contactOnly: true, request } };
+    return { tet: { owner, homeEnvironmentId, remote: true, request } };
   }
 
   async function fetch(input, init) {

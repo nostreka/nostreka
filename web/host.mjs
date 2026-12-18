@@ -87,9 +87,9 @@ function viewDelta(base, { messages, ...state }) {
 }
 
 export function connect({ hosts, tet }, authorized, disconnected) {
-  const contactOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
-  if (!Array.isArray(hosts) || (!contactOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
-      (tet && !contactOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
+  const homeOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
+  if (!Array.isArray(hosts) || (!homeOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
+      (tet && !homeOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
     throw new Error("Assign unique hosts and include Tet's home.");
   }
   const views = new Map();
@@ -105,7 +105,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const { environmentId, name, url, auth, person, local, readThreadResource } of hosts) {
       pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource });
     }
-    if (tet) app.setHome(contactOnly ? { ...tet, contactOnly: true } : tet);
+    if (tet) app.setHome(tet);
   } catch {
     closeAll();
     throw new Error("Check the web host assignments and Tet connection.");
@@ -149,8 +149,9 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   function buildNavigation() {
     const threads = [];
     const environments = [];
-    if (contactOnly) return { environments, threads, home: true, homeId: primary, unread,
-      contact: catalog?.contact };
+    if (homeOnly) return { environments, threads, home: !!catalog, homeId: catalog?.homeEnvironmentId, unread,
+      contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments,
+      history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     const history = pool.hosts.get(primary)?.denied ? [] : catalog?.history ?? [];
     for (const host of pool.hosts.values()) {
       if (host.denied) continue;
@@ -214,14 +215,13 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
     focusId, section, projectId, choice, chatModes, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
-    if (contactOnly && ((mode !== "tet" && mode !== "space") || threadId || projectId || (originRef && originRef.source !== "tet") ||
-        (environmentId && environmentId !== primary))) {
-      fail(403, "Only the Tet contact is available.");
-    }
+    if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
+        (mode === "thread" && originRef?.source !== "chatgpt") || (["spaces", "space"].includes(mode) && originRef) ||
+        (mode === "tet" && originRef && originRef.source !== "tet"))) fail(403, "Host access is unavailable.");
     if (mode !== "thread" || originRef) environmentId = primary;
     environmentId ??= primary;
     const host = pool.hosts.get(environmentId);
-    if (!contactOnly && (!host || host.denied)) fail(403, "Host access ended.");
+    if (!homeOnly && (!host || host.denied)) fail(403, "Host access ended.");
     if (!host?.ready && (threadId || projectId)) fail(503, "This host is offline.");
     if (!["thread", "tet", "spaces", "space"].includes(mode) ||
         (threadId && !host.threads.has(threadId)) ||
@@ -235,7 +235,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       originRef = catalog?.history.find(row => row.live?.environmentId === environmentId &&
         row.live.threadId === threadId)?.ref;
     }
-    if (mode !== "thread" && !catalog && !contactOnly) fail(503, "Tet is offline.");
+    if (mode !== "thread" && !catalog && !homeOnly) fail(503, "Tet is offline.");
     if (originRef?.source === "tet" && mode !== "tet") fail(400, "Open this conversation with Tet.");
     if (originRef && !catalog) fail(503, "History is offline.");
     if (views.size >= 64) fail(429, "Close an unused page first.");
@@ -250,7 +250,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // A quick projection fits in the opening reply. For a slow read, let the
       // page show loading and continue with the normal long poll.
-      if (signal && v.state.loading && (contactOnly || (mode === "thread" && threadId && !originRef))) {
+      if (signal && v.state.loading && (homeOnly || (mode === "thread" && threadId && !originRef))) {
         await wait(v, signal, 250, () => !v.state.loading);
       }
       // A caller that left during open never receives the view ID to close it.
@@ -298,7 +298,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         check(v);
       }
       const result = action === "search" ? await app.searchConversations(data, signal) :
-        await app.resolveConversation({ ...data, contact: contactOnly || data.contact });
+        await app.resolveConversation(data);
       signal.throwIfAborted();
       if (v) check(v);
       if (!authorized(client)) fail(401, "Access ended.");
@@ -331,8 +331,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
         (params.tab && params.tab.kind !== "preview")))
       fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {
-      if (contactOnly && (params.method !== "send" || (method === "sendOutcome" && params.kind !== "tet"))) {
-        fail(403, "Contact only.");
+      if (homeOnly && (mode !== "tet" || params.method === "startWork" || (method === "sendOutcome" && params.kind !== "tet"))) {
+        fail(403, "Host access is unavailable.");
       }
       const scope = pending => createHash("sha256").update(JSON.stringify([client.id, host?.person?.subject,
         tet?.owner, environmentId, mode, spaceId, v.originRef, pending])).digest("hex");
@@ -347,17 +347,8 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       check(v);
       return result;
     }
-    let callParams = params;
-    if (contactOnly) {
-      if (!["send", "respond", "stop", "cancelQueued", "focusMessage", "older", "reference", "openFile", "previewFile",
-        "reminders", "changeReminder", "contactMemory"].includes(method)) fail(403, "Contact only.");
-      if (method === "send") {
-        const { text, files = [], point, reply, quote, source, targetRunId, queue } = params;
-        if (!Array.isArray(files)) fail(400, "Invalid attachments.");
-        callParams = { text, files: files.map(upload), point, reply, quote, source, targetRunId, queue };
-      }
-      if (method === "openFile" || method === "previewFile") return call("previewFile", { ref: params.ref });
-    }
+    if (homeOnly && (["project", "startWork", "steerWork", "stopWork"].includes(method) ||
+        (mode !== "tet" && ["send", "askMemory", "respond"].includes(method)))) fail(403, "Host access is unavailable.");
     switch (method) {
       case "feedback": {
         if (!host?.ready || readOnly || params.version !== v.version) fail(409, "Check the preview again.");
@@ -389,7 +380,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       // Only the conversation view's operations are reachable. A web upload
       // supplies bytes, never a native file-picker path or an executable.
       case "send": case "askMemory": {
-        await call(method, callParams);
+        await call(method, params);
         const { threadId, environmentId } = v.state;
         return { threadId, environmentId };
       }
@@ -427,7 +418,14 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   }
   return {
     open, request, hostLoad, resolve: app.resolve,
-    firstShell: firstShell.promise, navigation: () => ({ ...navigation(), revision }),
+    firstShell: firstShell.promise,
+    async ensureHome() {
+      if (!catalog) {
+        await app.refresh();
+        if (!catalog) fail(503, "Tet is offline.");
+      }
+    },
+    navigation: () => ({ ...navigation(), revision }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose() {
       clearInterval(clean);

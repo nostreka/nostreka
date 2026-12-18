@@ -1,20 +1,78 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange, jobPages, searchResults } from "../build/seszat/web/page/exchange.js";
+import { binaryExchange, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
 
 const wire = message => JSON.parse(JSON.stringify(message));
 
 function webContact(t, tet) {
-  const server = { binary: true, async send(message) { browser.onmessage(wire(message)); } };
+  const server = { binary: true, sendBinary: (id, bytes) => browser.onbinary(id, bytes),
+    async send(message) { browser.onmessage(wire(message)); } };
   const browser = { async send(message) { server.onmessage(wire(message)); } };
   serveDevice(server, "device", { tet, web: true }, () => true);
   t.after(() => server.onclose());
   return binaryExchange(browser);
 }
+
+// A home grant must expose the full library without letting a device use the home's work session.
+test("a Tet channel opens Spaces, history and saved revisions but cannot dispatch to a host", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const space = lib.createSpace({ name: "Work", seesOthers: false, visibleToOthers: false });
+  const ref = { source: "seszat", environmentId: "home", threadId: "work" };
+  lib.assign(ref, space.id);
+  const archive = { source: "chatgpt", environmentId: "import", threadId: "old" };
+  const item = { id: "note", versions: [{ id: "first" }] };
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
+      spaces: lib.spaces(), assignments: lib.assignments(), history: [{ ref: archive }], files: [item] });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "library") return ok([item]);
+    if (method === "openSaved" && params.versionId === "first") return ok({ base64: "YQ==" });
+    if (method === "history") return ok({ messages: [{ id: "old", text: "Earlier" }], live: ref });
+    if (method === "search") return ok({ hits: [{ ref: { ...archive, messageId: "old" }, text: "Earlier" }], gaps: [] });
+    if (method === "contactSearch") return ok({ hits: [] });
+    throw new Error(method);
+  } });
+  const nav = await request("navigation", {});
+  assert.deepEqual(nav.spaces[1], space);
+  assert.deepEqual(nav.assignments, [{ ref, spaceId: space.id }]);
+  assert.deepEqual(nav.threads, []);
+  const { id, state } = await request("open", { mode: "spaces" });
+  assert.equal(state.libraryAvailable, true);
+  assert.deepEqual(await request("call", { id, method: "library" }), [item]);
+  const saved = await request("call", { id, method: "openSaved", params: { id: item.id, versionId: "first" } });
+  assert.deepEqual([...saved.bytes], [97]);
+  const { hits } = await request("search", { query: "Earlier" });
+  const record = await request("open", { originRef: hits[0].ref });
+  assert.equal(record.state.messages[0].text, "Earlier");
+  assert.equal(record.state.readOnly, true);
+  await assert.rejects(request("open", ref), { status: 403 });
+  for (const method of ["send", "startWork"]) {
+    await assert.rejects(request("call", { id: record.id, method, params: { text: "Go" } }), { status: 403 });
+  }
+});
+
+// Reusing a host listing after revocation must not retain Space labels, assignments or home records.
+test("refresh without the Tet grant removes home data and keeps independently granted threads", () => {
+  const ref = { environmentId: "one", threadId: "same" };
+  const hosts = [{ route: {}, nav: { environments: [], threads: [ref, { ...ref, environmentId: "two" }] } }];
+  const home = { route: { host: "one" }, nav: { home: true, homeId: "one", spaces: [{ id: "work" }],
+    assignments: [{ ref, spaceId: "work" }], files: [{ id: "note" }], history: [{ title: "Past" }] } };
+  const before = portalNavigation(hosts, [home], new Map());
+  assert.deepEqual(before.threads.map(row => row.spaceId), ["work", "personal"]);
+  const after = portalNavigation(hosts, [], new Map());
+  assert.equal(after.home, false);
+  assert.deepEqual(after.threads, [ref, { environmentId: "two", threadId: "same" }]);
+  assert.deepEqual([after.spaces, after.assignments, after.files, after.history], [[], [], [], []]);
+});
 
 // Streaming must not resend history, lose a coalesced focus or apply edits to a missed version.
 test("portal polls replay changed fields and recover a lost reply", { timeout: 5000 }, async t => {
@@ -24,7 +82,8 @@ test("portal polls replay changed fields and recover a lost reply", { timeout: 5
   const ok = value => ({ status: 200, data: { value } });
   const tet = { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "changes") return new Promise(() => {});
-    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }] });
+    if (method === "panel") return ok({ notifications: [], watches: [], jobs: [], helpers: [] });
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }] });
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "contact") {
       if (params.after) await new Promise(resolve => { next = resolve; });
@@ -122,13 +181,14 @@ test("Tet forwards browser input only through the current job's work-host view",
   await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
 });
 
-// The web contact allowlist must not block memory or reminders, or open the general editor.
+// A home grant must allow memory and reminders without opening the guidance editor.
 test("web contact can review memory and manage reminders in the open conversation", async t => {
   const ref = { source: "seszat", environmentId: "home", threadId: "conversation" };
   const ok = value => ({ status: 200, data: { value } });
   const tet = { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "changes") return new Promise(() => {});
-    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
+    if (method === "panel") return ok({ notifications: [], watches: [], jobs: [], helpers: [] });
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true,
       spaces: [{ id: "personal" }], contact: ref, memoryRevisions: { personal: 7 } });
     if (method === "contactWork") return ok({ requests: [], files: [] });
     if (method === "contactMemory") return ok(params.undoRevision);

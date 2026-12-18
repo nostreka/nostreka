@@ -11,7 +11,7 @@ import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 
-// A contact-only device can answer one live question, but cannot resolve an approval or a replaced prompt.
+// A paired device can answer one live question, but cannot resolve an approval or a replaced prompt.
 test("contact answers keep the original question and attachment binding across the relay", async () => {
   const threadId = "contact", questionId = "choice", requestId = "pending";
   const ref = { source: "seszat", environmentId: "home", threadId };
@@ -70,7 +70,9 @@ test("contact answers keep the original question and attachment binding across t
   assert.equal((await call({ ...params, targetThreadId: "other" })).status, 409);
   assert.equal((await call({ ...params, requestId: "approval" })).status, 409);
   assert.equal((await call({ ...params, decision: "accept" })).status, 403);
-  assert.equal((await call({}, "getGuidance")).status, 403);
+  for (const method of ["getGuidance", "startWork", "continueArchive", "steerWork"]) {
+    assert.equal((await call({}, method)).status, 403);
+  }
   const file = { name: "answer.txt", mime: "text/plain", base64: Buffer.from("blue").toString("base64") };
   const submit = () => call({ ...params, files: [file], questionIds: [questionId] });
   const first = submit();
@@ -107,7 +109,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   const worker = { environmentId: "work", ready: true, threads: new Map() };
   const app = workspace({ native: true, hosts: new Map([["work", worker]]), emit(type, data) { if (type === "view") state = data.update.state; } });
   t.after(() => app.dispose());
-  app.setHome({ contactOnly: true, async request({ method, params }) {
+  app.setHome({ remote: true, async request({ method, params }) {
     const ok = value => ({ status: 200, data: { value } });
     if (method === "catalog") return ok(catalog);
     if (method === "panel") return ok({ notifications: [] });

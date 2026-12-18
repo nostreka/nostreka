@@ -352,6 +352,14 @@ export function createLibrary(db, sourceThread = ref => ref) {
     });
   }
 
+  // The home and each work host can be reached over independent channels.
+  // A device can join saved placements to its own host listings by both IDs.
+  function assignments() {
+    return sql.all`SELECT key,spaceId FROM lib_threads t WHERE spaceId!='personal' AND key->>'source'='seszat'
+      AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=t.key)`
+      .map(({ key, spaceId }) => ({ ref: JSON.parse(key), spaceId }));
+  }
+
   function threads(s) {
     return sql.all`SELECT info,spaceId,continuation,(SELECT body->>'createdAt' FROM lib_messages
       WHERE thread=key ORDER BY position DESC LIMIT 1) createdAt FROM lib_threads
@@ -610,7 +618,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return hits.slice(0, limit);
   }
 
-  return { spaces, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, versions, versionHistory, note, save, undo };
 }

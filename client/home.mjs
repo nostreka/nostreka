@@ -71,8 +71,7 @@ export function connectHome(spec, onChange) {
   };
 }
 
-// A Tet grant covers the person's one Tet conversation. Poll that contact even before
-// its first message, without opening a session on the home's engine.
+// Poll Tet even before its first message, without opening a session on the home's engine.
 export function followContact(home, spaceId, focusId, update, denied) {
   let controller, first, hasOlder;
   function stop() { controller?.abort(); }

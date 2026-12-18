@@ -80,7 +80,7 @@ async function main(path) {
     }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
       // The paired owner’s contact can change memory through a turn or undo its last edit.
-      request: (input, signal) => request(input, signal, ["catalog", "sendContact", "contactMemory"].includes(input.method)),
+      request: (input, signal) => request(input, signal, ["catalog", "sendTet", "contactMemory"].includes(input.method)),
       guidance: (input, signal) => request(input, signal, true),
     };
   }

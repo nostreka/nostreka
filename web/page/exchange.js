@@ -72,9 +72,36 @@ export function binaryExchange(channel) {
   });
 }
 
-export function searchResults(results, current, hasContact) {
-  const visible = new Set(current.threads.map(row => JSON.stringify([row.environmentId, row.threadId])));
-  let partial = results.partial || (!current.home && hasContact);
+// Build from the current grants every time. Never attach home metadata to a cached host listing.
+export function portalNavigation(executors, homes, names) {
+  const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
+  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread } = home?.nav ?? {};
+  const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
+  const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
+  const environments = [], threads = [];
+  for (const host of executors) {
+    if (!host.nav) continue;
+    for (const row of host.nav.environments) {
+      environments.push({ ...row, name: names.get(host.route.host) ?? row.name, ready: !!host.request && row.ready });
+    }
+    for (const row of host.nav.threads) {
+      if (row.environmentId === homeId && row.threadId === contact?.threadId) continue;
+      threads.push(home ? { ...row, spaceId: placement.get(key(row)) ?? "personal" } : row);
+    }
+  }
+  return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
+    spaces, assignments, history, files, feeds,
+    defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
+}
+
+export function searchResults(results, current, hasHome, spaceId = "personal") {
+  const readable = new Set([spaceId]);
+  if (current.spaces?.find(space => space.id === spaceId)?.seesOthers) {
+    for (const space of current.spaces) if (space.visibleToOthers) readable.add(space.id);
+  }
+  const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
+    .map(row => JSON.stringify([row.environmentId, row.threadId])));
+  let partial = results.partial || (!current.home && hasHome);
   const hits = [];
   for (const result of results.values) {
     if (result.host.request !== result.request || result.host.session !== result.session) {
@@ -86,7 +113,7 @@ export function searchResults(results, current, hasContact) {
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
       if (host.route.service === "tet") {
-        if (current.split === host.route.host && hit.contact) hits.push(hit);
+        if (current.split === host.route.host && (hit.contact || hit.ref.source === "chatgpt")) hits.push(hit);
       } else if (!hit.contact && hit.ref.source === "seszat" &&
           host.nav.threads.some(row => row.threadId === threadId && row.environmentId === environmentId) &&
           visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);

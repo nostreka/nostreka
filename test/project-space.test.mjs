@@ -5,14 +5,14 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { createHome } from "../build/seszat/tet/service.mjs";
-import { contactGrant } from "../build/seszat/shared/remote.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { connect } from "../build/seszat/web/host.mjs";
 
 const config = { owner: "owner", homeEnvironmentId: "home", hosts: [
   { environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } },
 ] };
 
-// A contact-only web view must read the chosen project's frontier and close messages without exposing arbitrary MCP calls.
+// A web view with only a Tet grant must read the chosen project's frontier and close messages without exposing arbitrary MCP calls.
 test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 10000 }, async t => {
   const project = { uid: "01H00000000000000000000001", name: "studio" };
   const working = { ref: "abcd", title: "Work", owner: "agent" };
@@ -58,7 +58,7 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   const { spaces } = await home.call("catalog", "personal", {}, t.signal);
   const space = spaces.find(s => s.kataProject === project.name);
   assert.ok(space?.seesOthers && space.visibleToOthers);
-  const tet = contactGrant({ homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
+  const tet = homeGrant({ homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
     if (method === "changes") return new Promise(() => {});
     return { status: 200, data: { value: await home.call(method, spaceId, params, signal) } };
   } });

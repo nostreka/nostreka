@@ -175,7 +175,7 @@ function titleHit(host, shell) {
     text: '', author: '', createdAt: iso(shell.updatedAt), files: [], before: [], after: [] };
 }
 
-export function createMemory({ lib, hosts, home }) {
+export function createMemory({ lib, hosts, home, embeddings }) {
   const unavailable = 'Tet cannot answer from memory right now. Use Search history or check access to the home host’s text generator.';
   function requireGeneration() {
     if (home.config?.environment?.capabilities?.ephemeralGeneration !== true) {
@@ -183,7 +183,7 @@ export function createMemory({ lib, hosts, home }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost }, manual = false) {
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question }, manual = false) {
     signal?.throwIfAborted();
     const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
     const terms = queries.map(fold);
@@ -191,6 +191,7 @@ export function createMemory({ lib, hosts, home }) {
     const around = manual ? { before: 1, after: 1 } : { before: 3, after: 3 };
     const gaps = new Set();
     const candidates = new Map();
+    const permittedThreads = new Set();
     const sessions = new Map();
     const posts = new Map();
     const inContact = ref => contact && ref.environmentId === contact.environmentId && ref.threadId === contact.threadId;
@@ -273,6 +274,7 @@ export function createMemory({ lib, hosts, home }) {
         if (!scoped) return findInThreads(host, visible, gap, signal);
         if (config.environment.capabilities.scopedThreadSearch !== true) return gaps.add(gap);
         const threadIds = new Set(visible.map(row => row.id));
+        for (const id of threadIds) permittedThreads.add(key(liveRef(environmentId, id)));
         const ids = [...threadIds];
         const searches = await Promise.all(queries.map(async query => {
           if (query.length < 2 || query.length > 200) {
@@ -317,7 +319,21 @@ export function createMemory({ lib, hosts, home }) {
     if (candidates.size > limit) gaps.add(`Only the top ${limit} matching Seszat messages were checked.`);
     const ranked = [...candidates.values()].filter(row => canRead(row.ref))
       .sort((a, b) => b.rank - a.rank || a.index - b.index || b.date - a.date).slice(0, limit);
+    let meaning = [];
+    if (question) {
+      const allowed = (ref, post) => permittedThreads.has(key(liveRef(ref.environmentId, ref.threadId))) &&
+        canRead(ref) && (!inContact(ref) || (post && canReadPost(post)));
+      const matches = await embeddings?.search(spaceId, question, allowed).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (!matches) gaps.add('Word matches only. Semantic search is not ready or unavailable.');
+      else {
+        meaning = matches;
+        const seen = new Set(ranked.map(row => key(row.ref)));
+        ranked.push(...meaning.filter(row => row.ref.source === 'seszat' && !seen.has(key(row.ref))));
+      }
+    }
     async function passageFor({ ref }, signal) {
+      if (!canRead(ref)) return;
       try {
         return await context(sessions.get(ref.environmentId).host, ref, canRead, around, inContact(ref) ? posts : undefined);
       } catch {
@@ -349,7 +365,15 @@ export function createMemory({ lib, hosts, home }) {
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
     }
     const local = localHits(lib, spaceId, queries, thread, around, terms);
-    const hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
+    const byKey = new Map([...results, ...local].map(hit => [key(hit.ref), hit]));
+    const semantic = [];
+    for (const { ref } of meaning) {
+      const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : localHit(lib.readHit(spaceId, ref, around), terms);
+      if (!hit) continue;
+      semantic.push(hit);
+      byKey.set(key(ref), hit);
+    }
+    const hits = [...byKey.values()].map(hit => ({ hit, rank: score(hit, terms) }))
       .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
       .slice(0, limit).map(row => row.hit);
     if (hits.some(hit => [hit, ...hit.before, ...hit.after].some(row => row.files.some(file => file.missing)))) {
@@ -368,7 +392,7 @@ export function createMemory({ lib, hosts, home }) {
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
         ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around), terms)));
     }
-    return { hits, gaps: [...gaps], terms, recheck };
+    return { hits, semantic, gaps: [...gaps], terms, recheck };
   }
 
   async function search(spaceId, query, options = {}) {
@@ -382,11 +406,19 @@ export function createMemory({ lib, hosts, home }) {
     // Both indexes already fold accents and match substrings.
     const queries = [...new Set(input.map(word => fold(checkQuery(word))
       .replace(/^(\p{L}{5,})[auiey]$/u, '$1')))];
-    const { hits, terms, gaps } = await interruptible(retrieve(spaceId, queries, options), options.signal);
+    const { hits, semantic, terms, gaps } = await interruptible(retrieve(spaceId, queries, options), options.signal);
     options.signal?.throwIfAborted();
     const prefix = new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.map(RegExp.escape).join('|')})`, 'u');
-    const matches = hits.filter(hit => [hit.text, hit.title, hit.author, ...hit.files.map(file => file.name)]
-      .some(value => prefix.test(fold(value)))).slice(0, 8);
+    const words = hits.filter(hit => [hit.text, hit.title, hit.author, ...hit.files.map(file => file.name)]
+      .some(value => prefix.test(fold(value))));
+    const fused = new Map();
+    for (const list of [words, semantic]) {
+      for (const [i, hit] of list.entries()) {
+        const id = key(hit.ref);
+        fused.set(id, { hit, rank: (fused.get(id)?.rank ?? 0) + 1 / (61 + i) });
+      }
+    }
+    const matches = [...fused.values()].sort((a, b) => b.rank - a.rank).slice(0, 8).map(row => row.hit);
     const { originals, evidence } = evidenceFor(matches, terms);
     const passages = evidence.map((row, i) => ({ ...row, ref: originals[i].ref,
       files: row.files.slice(0, 5), match: i < matches.length }));

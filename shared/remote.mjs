@@ -165,7 +165,7 @@ const homeMethods = new Set([
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal",
   "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
-  "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
+  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);

@@ -85,7 +85,7 @@ async function main(path) {
     }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
       // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, or resolve proposals.
-      request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
+      request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
       guidance: (input, signal) => request(input, signal, true),
     };
   }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { available, createCatalog } from "./catalog.mjs";
@@ -8,6 +9,7 @@ import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { createLibrary, projectDocument } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { parseCall } from "./tools.mjs";
@@ -78,7 +80,9 @@ export function createHome(path, config, changed = () => {}) {
         AND spaceId='personal' AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key);
   `);
   const catalog = createCatalog(lib, hosts);
-  const memory = createMemory({ lib, hosts, home });
+  const embeddings = createEmbeddings(db, { lib, hosts, home, config, directory: dirname(path),
+    contact: () => conversation.contact() });
+  const memory = createMemory({ lib, hosts, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
@@ -189,6 +193,9 @@ export function createHome(path, config, changed = () => {}) {
     }
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
+      case "searchSettings":
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return embeddings.settings(p);
       case "identity": return { owner, homeEnvironmentId };
       case "projectDocuments": {
         const documents = lib.documents(s);
@@ -424,11 +431,13 @@ export function createHome(path, config, changed = () => {}) {
       fail(400, "Unknown document tool.");
     },
     start() {
+      void embeddings.sync();
       assistant.sync();
       watches.start();
       if (assistant.kata) void discoverProjects();
     },
     async close() {
+      embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
       work.close();

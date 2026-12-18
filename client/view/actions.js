@@ -70,6 +70,57 @@ export function work(job, offline) {
   return row;
 }
 
+const searchTitle = t("History search", "Wyszukiwanie w historii");
+
+async function searchSettings() {
+  const { provider, managed, homeKey, ready, failed } = await request("searchSettings");
+  const key = field(t("OpenAI API key", "Klucz API OpenAI"));
+  key.type = "password";
+  const local = el("input"), openai = el("input");
+  function option(input, value, title, detail) {
+    input.type = "radio";
+    input.name = "embeddings";
+    input.checked = value === provider;
+    input.disabled = managed;
+    return el("label", "row", input, el("span", "", el("strong", "", title), el("small", "", detail)));
+  }
+  const options = el("fieldset", "stack",
+    option(local, "local", t("On Tet’s computer", "Na komputerze Teta"),
+      t("Tet downloads the model once (135 MB). Your history stays on that computer.",
+        "Tet pobiera model raz (135 MB). Historia zostaje na tym komputerze.")),
+    option(openai, "openai", "OpenAI",
+      t("Tet sends past and new messages, notes, library text and search questions to OpenAI. API charges apply.",
+        "Tet wysyła do OpenAI stare i nowe wiadomości, notatki, teksty z biblioteki i pytania. Korzystanie z API jest płatne.")));
+  const status = el("small", failed ? "warning" : "");
+  const message = failed ?
+    t("Indexing failed. Tet will retry automatically.", "Nie udało się utworzyć indeksu. Tet spróbuje ponownie.") : ready ?
+    t("Tet searches by meaning and words.", "Tet wyszukuje po znaczeniu i słowach.") :
+    t("While indexing, Tet matches words only.", "Trwa indeksowanie. Na razie Tet szuka tylko po słowach.");
+  status.textContent = message;
+  if (managed) {
+    dialog(searchTitle, options, status, el("small", "", t("Managed in the home configuration.", "Ustawienie określa konfiguracja domu Teta.")));
+    return;
+  }
+  if (provider === "openai") key.placeholder = t("Replace API key", "Zmień klucz API");
+  const save = button(t("Save", "Zapisz"), async () => {
+    await request("searchSettings", { provider: local.checked ? "local" : "openai",
+      apiKey: openai.checked && !homeKey ? key.value.trim() : undefined });
+    box.close();
+  }, "primary");
+  const box = dialog(searchTitle, options, key, status, el("div", "row end",
+    button(t("Cancel", "Anuluj"), () => box.close()), save));
+  function update() {
+    key.hidden = local.checked || homeKey;
+    if (key.hidden) key.value = "";
+    const changed = local.checked !== (provider === "local");
+    save.disabled = key.hidden ? !changed : !key.value.trim();
+    status.textContent = changed ? t("Tet will rebuild the index and match words until it’s ready.",
+      "Tet utworzy indeks od nowa. Do tego czasu będzie szukać tylko po słowach.") : message;
+  }
+  options.onchange = key.oninput = update;
+  update();
+}
+
 export function menu(state, focus) {
   const actions = el("div", "choices");
   const { spaceId } = state;
@@ -83,6 +134,7 @@ export function menu(state, focus) {
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }
+  if (tet && !state.readOnly && !state.offline && state.memoryRevision !== undefined) add(searchTitle, "search", searchSettings);
   const editor = guidanceAction(state);
   if (editor) add(editor.label, "file", editor.open);
   if (tet && !state.libraryAvailable && !state.offline) add(t("Watches", "Obserwowane"), "watch", showReminders);

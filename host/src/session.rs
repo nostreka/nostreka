@@ -227,6 +227,7 @@ impl LocalHost {
         .arg(&self.home)
         .args(["--bootstrap-fd", "0"])
         .arg(&self.project)
+        .env_remove("NOSTREKA_TET_OPENAI_KEY")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
@@ -459,6 +460,7 @@ impl LocalHost {
 
     fn auth_cli(&self, args: &[&str]) -> AppResult<Value> {
         let mut child = Command::new(&self.binary)
+            .env_remove("NOSTREKA_TET_OPENAI_KEY")
             .arg("auth")
             .args(args)
             .arg("--base-dir")

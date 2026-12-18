@@ -1405,6 +1405,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         visibleFile(v, ref);
         return result;
       }
+      case "searchSettings":
+        if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
+        return action(method, { provider: params.provider, apiKey: params.apiKey });
       case "contactMemory": {
         const targetThreadId = catalog?.contact?.threadId;
         if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||

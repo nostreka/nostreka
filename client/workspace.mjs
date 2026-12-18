@@ -650,7 +650,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     homeOffline = false;
     const { owner, ...metadata } = next;
     placement.clear();
-    for (const { ref, spaceId } of next.assignments ?? []) placement.set(threadKey(ref), spaceId);
+    for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
     // A shell snapshot can arrive before the catalog. Only a thread included in
     // this lookup can safely inherit Personal in a mixed list.
     listed = Object.fromEntries(threads.map(ref => {
@@ -665,7 +665,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return { ...space, hue: space.id === "personal" ? 215 : hue };
     });
     emit("catalog", { catalog: { ...metadata, remote: homeConfig.remote, spaces,
-      threadSpaces: next.assignments && listed, account: hash([owner, next.homeEnvironmentId]) } });
+      threadSpaces: listed, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
       if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {

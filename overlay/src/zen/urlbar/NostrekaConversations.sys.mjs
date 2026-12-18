@@ -113,7 +113,7 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, threadSpaces, entries, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -158,7 +158,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     }
     showChoices(true);
   });
-  filterButton.hidden = threadSpaces().length < 2;
+  filterButton.hidden = spaces().length < 2;
   const door = element("div", "", toggle, filterButton, button("", "plus", compose, () => start()));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
@@ -340,7 +340,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
       showChoices(false);
       filterToggle.focus();
     };
-    choicesBox.replaceChildren(all, ...threadSpaces().map(space => {
+    choicesBox.replaceChildren(all, ...spaces().map(space => {
       const check = element("input");
       check.type = "checkbox";
       check.checked = selected.has(space.id);
@@ -364,16 +364,14 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
 
   function refresh(id = select.value, preserve = false) {
     const all = spaces();
-    const choices = all.filter(s => !s.archived);
+    const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
     const byId = new Map(all.map(space => [space.id, space]));
-    const assigned = threadSpaces().length > 0;
-    if (!assigned) selected.clear();
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
     for (const b of [filterButton, filterToggle]) {
       b.replaceChildren(icon("filter"), selected.size || "");
       b.setAttribute("aria-pressed", !!selected.size);
     }
-    filterToggle.hidden = !!picking || threadSpaces().length < 2;
+    filterToggle.hidden = !!picking || all.length < 2;
     if (filterToggle.hidden) showChoices(false);
     if (select.length !== choices.length || choices.some((s, i) =>
         select.options[i].value !== s.id || select.options[i].textContent !== s.name)) {
@@ -387,7 +385,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     if (choices.some(s => s.id === id)) select.value = id;
     index = entries(picking ? select.value : undefined, select.value);
     if (picking) index = index.filter(row => row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
-    else if (assigned) index = index.filter(row => byId.has(row.spaceId) && (!selected.size || selected.has(row.spaceId)));
+    else if (all.length) index = index.filter(row => byId.has(row.spaceId) && (!selected.size || selected.has(row.spaceId)));
     index.sort((a, b) => {
       if (picking && a.tet !== b.tet) return a.tet ? -1 : 1;
       return b.time - a.time;
@@ -452,8 +450,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
       const { ref } = hit;
       const key = keyOf(ref, ref.messageId);
       if (!ref.messageId || seen.has(key)) continue;
-      // Contact-only catalogs omit the archived Tet threads. Only a scoped
-      // contact hit can use the current space’s Tet row without a local ref.
+      // Only a scoped contact hit can use the Tet row without a local ref.
       const row = byThread.get(ref.source === "tet" && hit.contact ? "tet" : keyOf(ref));
       if (!row || (hit.contact && !row.tet)) continue;
       seen.add(key);
@@ -482,7 +479,6 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
       month: new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }),
     };
     const when = calendar(formats, pl);
-    const marked = !picking && threadSpaces().length > 0;
     const items = doc.createDocumentFragment();
     const pointed = list.querySelector(".pointed")?.dataset.key;
     const focused = list.contains(doc.activeElement) && doc.activeElement.dataset.key;
@@ -516,7 +512,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
       const heading = element("span", "sheet-title clip");
       highlight(heading, name, query, hit || row.tet ? undefined : row.searchTitle);
       const line = element("span", "sheet-line", heading, element("time", "", time));
-      if (marked && row.space) heading.after(marker(row.space));
+      if (!picking && row.space) heading.after(marker(row.space));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
@@ -606,7 +602,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     hide(false);
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
-    filterButton.hidden = threadSpaces().length < 2;
+    filterButton.hidden = spaces().length < 2;
     if (shade.hidden) return;
     win.clearTimeout(update);
     update = win.setTimeout(() => {

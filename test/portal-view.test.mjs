@@ -260,16 +260,13 @@ test("web navigation lists all Spaces and redacts private live and imported thre
   assert.deepEqual(stopped, ["same"]);
 });
 
-// A missing assignment field must not label threads as Personal, while an empty full catalog means all are Personal.
-test("portal waits for the home and distinguishes unavailable assignments from an empty list", () => {
+// A host response arriving first must not flash a private title while the home is loading.
+test("portal waits for the home before defaulting unassigned threads to Personal", () => {
   const thread = { environmentId: "laptop", threadId: "task", title: "Task" };
   const hosts = [{ route: {}, nav: { environments: [], threads: [thread] } }];
   const spaces = [{ id: "personal" }, { id: "work" }];
   const read = nav => portalNavigation(hosts, [{ route: {}, nav }], new Map());
   assert.deepEqual(read(undefined).threads, []);
-  const unavailable = read({ home: true, spaces });
-  assert.deepEqual(unavailable.spaces, []);
-  assert.deepEqual(unavailable.threads, [thread]);
   const empty = read({ home: true, spaces, assignments: [] });
   assert.deepEqual(empty.spaces, spaces);
   assert.equal(empty.threads[0].spaceId, "personal");

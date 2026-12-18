@@ -90,11 +90,11 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   const threads = [], environments = [];
   const home = !!catalog && !hosts.get(primary)?.denied;
   const history = home ? catalog.history ?? [] : [];
-  const spaces = home && (catalog.threadSpaces || history.some(row => row.ref.source === "chatgpt")) ? catalog.spaces : [];
+  const spaces = home ? catalog.spaces : [];
   const byId = new Map(spaces.map(space => [space.id, space]));
   function add(row) {
     const space = byId.get(row.spaceId);
-    if (!space && (catalog?.threadSpaces || row.originRef)) return;
+    if (home && !space) return;
     if (space?.visibleToOthers === false) delete row.title;
     threads.push(row);
   }
@@ -108,7 +108,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
     for (const row of host.threads.values()) {
       if (row.nested || linked.has(row.id)) continue;
-      const spaceId = catalog?.threadSpaces?.[JSON.stringify([environmentId, row.id])];
+      const spaceId = catalog?.threadSpaces[JSON.stringify([environmentId, row.id])];
       add({ environmentId, threadId: row.id, spaceId, title: row.title, date: row.lastMessageAt,
         waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
         unread: row.unread, archived: !!row.archivedAt });

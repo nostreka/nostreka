@@ -76,7 +76,7 @@ function page(view) {
 }
 
 function spaceOf(view) {
-  return catalog?.assignments?.find(row => row.ref.environmentId === view.environmentId &&
+  return catalog?.assignments.find(row => row.ref.environmentId === view.environmentId &&
     row.ref.threadId === (view.parentThreadId || view.threadId))?.spaceId || view.spaceId || "personal";
 }
 
@@ -84,7 +84,7 @@ function needsHome(view, source = catalog) {
   const threadId = view?.parentThreadId || view?.threadId;
   return view && (view.mode === "tet" || view.mode === "spaces" || view.originRef || view.item ||
     (view.fileRef && view.fileRef.source !== "seszat") || (view.spaceId && view.spaceId !== "personal") ||
-    (threadId && source?.assignments?.some(({ ref }) => ref.threadId === threadId &&
+    (threadId && source?.assignments.some(({ ref }) => ref.threadId === threadId &&
       ref.environmentId === view.environmentId)));
 }
 
@@ -460,7 +460,7 @@ function mark(tab) {
   const hidden = !view.mode && (catalogPending || unlisted || space?.visibleToOthers === false);
   const content = tab.querySelector(".tab-content");
   let marker = content?.querySelector(".nostreka-space");
-  if (hidden || view.mode || !content || !space || !homes) marker?.remove();
+  if (hidden || view.mode || !content || !space) marker?.remove();
   else {
     if (!marker) {
       marker = tab.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "span");
@@ -2760,8 +2760,7 @@ export function initWindow(win) {
         const view = bound(browser)?.view;
         if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
       },
-      spaces: () => catalog?.spaces || [{ id: "personal", name: "Personal" }],
-      threadSpaces: () => catalog?.threadSpaces ? catalog.spaces : [],
+      spaces: () => catalog?.spaces ?? [],
       entries: (scope, contactSpace) => {
         ensureClient();
         return catalogPending ? [] : conversationRows(win, scope, contactSpace);

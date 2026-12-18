@@ -77,7 +77,7 @@ export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
   const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
-  const placement = home?.nav.assignments && new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
+  const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
   const environments = [], threads = [];
   function add(row) {
@@ -95,7 +95,7 @@ export function portalNavigation(executors, homes, names) {
     if (homes.length && !home) continue;
     for (const row of host.nav.threads) {
       if (row.environmentId === homeId && row.threadId === contact?.threadId) continue;
-      if (!placement) {
+      if (!home) {
         threads.push(row);
         continue;
       }
@@ -110,7 +110,7 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
-    spaces: placement ? spaces : [], assignments, history, files, feeds,
+    spaces, assignments, history, files, feeds,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 
@@ -119,7 +119,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
   if (current.spaces?.find(space => space.id === spaceId)?.seesOthers) {
     for (const space of current.spaces) if (space.visibleToOthers) readable.add(space.id);
   }
-  const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId ?? "personal"))
+  const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
   const hits = [];

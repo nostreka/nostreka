@@ -216,8 +216,10 @@ pub fn validate(source: &Path) -> AppResult<()> {
     const REQUIRED_FILES: &[&str] = &[
         "node",
         "nostreka-ai",
+        "ntsk",
         "seszat",
         "tet/main.mjs",
+        "tet/tasks.mjs",
         "tet/library-main.mjs",
         "shared/library-store.mjs",
         "shared/owner-library.mjs",
@@ -241,7 +243,7 @@ pub fn validate(source: &Path) -> AppResult<()> {
             ));
         }
     }
-    for name in ["node", "nostreka-ai", "seszat"] {
+    for name in ["node", "nostreka-ai", "ntsk", "seszat"] {
         if !sys::is_executable(&source.join(name)) {
             return Err(AppError::msg("Missing Nostreka AI executable"));
         }
@@ -598,6 +600,34 @@ pub fn activate(base: &Path) -> AppResult<()> {
     Err(err.into())
 }
 
+pub fn link_user_bins(base: &Path) -> AppResult<()> {
+    let bin_dir = match std::env::var_os("NOSTREKA_BIN_DIR") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => sys::home_dir()?.join(".local/bin"),
+    };
+    fs::create_dir_all(&bin_dir)?;
+    let tmp = sys::create_temp_dir(&bin_dir, ".tmp-nostreka-link-")?;
+    for name in ["nostreka-ai", "ntsk"] {
+        let target = base.join("ai").join(name);
+        if !sys::is_executable(&target) {
+            continue;
+        }
+        let dest = bin_dir.join(name);
+        let replace = match fs::symlink_metadata(&dest) {
+            Ok(meta) => meta.file_type().is_symlink(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err.into()),
+        };
+        if !replace {
+            continue;
+        }
+        let staged = tmp.path().join(name);
+        std::os::unix::fs::symlink(&target, &staged)?;
+        fs::rename(&staged, &dest)?;
+    }
+    Ok(())
+}
+
 pub fn run_install_command(exe_dir: &Path) -> AppResult<()> {
     let base = installation()?;
     if base.join("hosting.json").exists() && is_legacy_python_release(&base.join("ai")) {
@@ -606,6 +636,7 @@ pub fn run_install_command(exe_dir: &Path) -> AppResult<()> {
         ));
     }
     let _ = install(&base, InstallSource::SelfDir, exe_dir)?;
+    link_user_bins(&base)?;
     println!("{}", base.join("ai/nostreka-ai").display());
     Ok(())
 }

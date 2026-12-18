@@ -66,10 +66,13 @@ bin_dir="${NOSTREKA_BIN_DIR:-$HOME/.local/bin}"
 
 link_bin() {
   mkdir -p "$bin_dir"
-  if [ ! -e "$bin_dir/nostreka-ai" ] || [ -L "$bin_dir/nostreka-ai" ]; then
-    ln -s "$installed" "$tmp/nostreka-ai.link"
-    mv -f "$tmp/nostreka-ai.link" "$bin_dir/nostreka-ai"
-  fi
+  for name in nostreka-ai ntsk; do
+    target="$ai_dir/$name"
+    if [ -x "$target" ] && { [ ! -e "$bin_dir/$name" ] || [ -L "$bin_dir/$name" ]; }; then
+      ln -s "$target" "$tmp/$name.link"
+      mv -f "$tmp/$name.link" "$bin_dir/$name"
+    fi
+  done
 }
 
 run_cmd() {

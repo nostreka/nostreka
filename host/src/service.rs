@@ -1273,6 +1273,7 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
             ready(&base, cfg),
             "Service unavailable. Check the user service and retry setup.",
         )?;
+        install::link_user_bins(&base)?;
         println!(
             "Nostreka AI ready ({}) at http://127.0.0.1:{}",
             cfg.role, cfg.port

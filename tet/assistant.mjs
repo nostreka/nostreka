@@ -5,6 +5,7 @@ import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
+import { createKata } from "./kata.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -24,11 +25,12 @@ const same = (left, right) => left.environmentId === right.environmentId && left
 const command = id => id.slice(0, 8) + "-" + id.slice(8, 12) + "-4" + id.slice(13, 16) +
   "-a" + id.slice(17, 20) + "-" + id.slice(20, 32);
 
-export function createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control }) {
+export function createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null }) {
   const sql = db.createTagStore();
   const skills = createSkills(db, home);
   const integrations = createIntegrations(config.integrations);
-  const taskReviews = integrations.kata && createTaskReviews(db, { home, kata: integrations.kata, spaces: lib.spaces, changed });
+  const kata = tasks ? createKata(tasks) : null;
+  const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const people = createPeople(db, { home, memory, conversation, deliver, localTime,
@@ -546,7 +548,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
-    kata: integrations.kata, taskReviews,
+    kata, taskReviews,
     memoryRevision: skills.revision,
     contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {

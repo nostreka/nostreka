@@ -5,9 +5,11 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
+import { createTasksClient, isAllowedTasksRoute, proxyTasksRequest } from "../build/seszat/tet/tasks.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { connect } from "../build/seszat/web/host.mjs";
 import { portalNavigation, waitingRows } from "../build/seszat/web/page/exchange.js";
@@ -17,53 +19,53 @@ const config = { owner: "owner", homeEnvironmentId: "home", hosts: [
 ] };
 
 // A stale agent write must not overwrite the revision shown by a read-only project tab through the Tet grant.
-test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 10000 }, async t => {
-  const project = { uid: "01H00000000000000000000001", name: "studio" };
-  const working = { ref: "abcd", title: "Work", owner: "agent" };
-  const ready = { ref: "efgh", title: "Next" };
-  const closed = { ref: "wxyz", title: "Done", status: "closed", body: "Details" };
-  const token = process.env.TEST_KATA_BEARER = randomUUID();
-  const tools = new Set(["kata.load_projects", "kata.load_issue_discovery", "kata.load_issue_lifecycle"]);
-  function read(name, args) {
-    if (name === "kata.load_projects") tools.add("kata.projects");
-    if (name === "kata.load_issue_lifecycle") tools.add("kata.audit_closes");
-    if (name === "kata.load_issue_discovery") for (const n of ["list", "show", "ready"]) tools.add("kata." + n);
-    if (name.startsWith("kata.load_")) return { available: true };
-    if (name === "kata.projects") return { projects: [project] };
-    if (name === "kata.show" && args.ref === "studio#wxyz") return { project, issue: closed };
-    if (name === "kata.list" && args.status === "open" && args.labels?.join() === "needs-decision") {
-      return { projects: [project], issues: [{ ...working, qualified_ref: project.name + "#" + working.ref }] };
+test("Tasks projects open as read-only Spaces through the Tet grant", { timeout: 10000 }, async t => {
+  const project = { id: 1, uid: "01H00000000000000000000001", name: "studio" };
+  const working = { uid: "01H00000000000000000000011", project_id: 1, project_uid: project.uid, project_name: project.name, short_id: "abcd", title: "Work", owner: "agent", status: "open" };
+  const ready = { uid: "01H00000000000000000000012", project_id: 1, project_uid: project.uid, project_name: project.name, short_id: "efgh", title: "Next", status: "open" };
+  const closed = { uid: "01H00000000000000000000013", project_id: 1, project_uid: project.uid, project_name: project.name, short_id: "wxyz", title: "Done", status: "closed", body: "Details" };
+  let activeToken = randomUUID();
+  const server = createServer((req, res) => {
+    if (!activeToken || req.headers.authorization !== "Bearer " + activeToken) return res.writeHead(401).end();
+    const url = new URL(req.url, "http://127.0.0.1");
+    const json = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (req.method === "GET" && url.pathname === "/api/v1/projects") return json(200, { projects: [project] });
+    if (req.method === "GET" && url.pathname === "/api/v1/issues") {
+      if (url.searchParams.get("label") === "needs-decision") return json(200, { issues: [working] });
+      if (url.searchParams.get("meta") === "seszat.threads") return json(200, { issues: [] });
+      return json(200, { issues: [] });
     }
-    if (args.project !== project.name) return;
-    if (name === "kata.list" && args.status === "open") return { project, issues: [working, ready, { ref: "wait", title: "Blocked" }] };
-    if (name === "kata.ready" && args.unowned) return { project, issues: [ready] };
-    if (name === "kata.audit_closes") return { project, rows: [
-      { issue: "wxyz", message: "Verified " + token }, { issue: "gone", message: "Deleted" },
-    ] };
-  }
-  const server = createServer(async (req, res) => {
-    if (req.method !== "POST" || req.headers.authorization !== "Bearer " + token) return res.writeHead(405).end();
-    const { method, params, id } = JSON.parse((await req.toArray()).join(""));
-    if (id == null) return res.writeHead(202).end();
-    const result = method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
-      serverInfo: { name: "kata", version: "1" } } : method === "tools/list" ?
-      { tools: [...tools].map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) } :
-      params.name === "kata.show" && params.arguments.ref === "studio#gone" ?
-      { isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }] } :
-      { content: [], structuredContent: read(params.name, params.arguments) };
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    if (req.method === "GET" && url.pathname === "/api/v1/projects/1/issues") {
+      return json(200, { issues: [working, ready, { uid: "01H00000000000000000000014", project_id: 1, short_id: "wait", title: "Blocked", status: "open" }] });
+    }
+    if (req.method === "GET" && url.pathname === "/api/v1/projects/1/ready") {
+      return json(200, { issues: [ready] });
+    }
+    if (req.method === "GET" && url.pathname === "/api/v1/audit/closes") {
+      return json(200, { rows: [
+        { issue: "wxyz", message: "Verified " + activeToken }, { issue: "gone", message: "Deleted" },
+      ] });
+    }
+    if (req.method === "GET" && url.pathname === "/api/v1/projects/1/issues/wxyz") {
+      return json(200, { issue: closed, comments: [], links: [], labels: [] });
+    }
+    if (req.method === "GET" && url.pathname === "/api/v1/projects/1/issues/gone") {
+      return json(404, { error: "issue_not_found" });
+    }
+    res.writeHead(404).end();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => { delete process.env.TEST_KATA_BEARER; server.close(); });
+  t.after(() => server.close());
+  const tasks = createTasksClient(() => ({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: activeToken }));
   const changed = Promise.withResolvers();
-  const home = createHome(":memory:", { ...config, integrations: [{ id: "tasks", name: "Tasks", taskSource: "kata",
-    tokenEnv: "TEST_KATA_BEARER", url: "http://127.0.0.1:" + server.address().port + "/mcp" }] }, changed.resolve);
+  const home = createHome(":memory:", config, changed.resolve, tasks);
   t.after(() => home.close());
   home.start();
   await changed.promise;
   const { spaces } = await home.call("catalog", "personal", {}, t.signal);
   const space = spaces.find(s => s.kataProject === project.name);
+  assert.equal(space?.id, "kata-" + project.uid.toLowerCase());
   assert.ok(space?.seesOthers && space.visibleToOthers);
   const tet = homeGrant({ homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
     if (method === "changes") return new Promise(() => {});
@@ -74,12 +76,12 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   const client = { id: "browser" };
   const { id, state } = await web.open(client, { mode: "space", spaceId: space.id });
   assert.equal(state.spaces.find(s => s.id === space.id).kataProject, project.name);
-  assert.deepEqual(web.navigation().decisions, [{ spaceId: space.id, issue: working.ref, title: working.title }]);
+  assert.deepEqual(web.navigation().decisions, [{ spaceId: space.id, issue: working.short_id, title: working.title }]);
   const call = (method, params) => web.request(client, "call", { id, method, params }, t.signal);
-  const tasks = await call("projectTasks");
-  assert.deepEqual(tasks.inProgress, [working]);
-  assert.deepEqual(tasks.ready.map(row => row.ref), ["efgh"]);
-  assert.deepEqual(tasks.closed.map(row => row.message), ["Verified [redacted]"]);
+  const tasksView = await call("projectTasks");
+  assert.deepEqual(tasksView.inProgress, [{ ref: "abcd", title: "Work", owner: "agent" }]);
+  assert.deepEqual(tasksView.ready.map(row => row.ref), ["efgh"]);
+  assert.deepEqual(tasksView.closed.map(row => row.message), ["Verified [redacted]"]);
   assert.equal((await call("projectTasks", { issue: "wxyz" })).body, "Details");
   await assert.rejects(call("projectTasks", { issue: "other#wxyz" }), { status: 400 });
   await assert.rejects(call("projectTasks", { issue: "gone" }), { status: 404 });
@@ -100,8 +102,113 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   const hidden = await home.call("catalog", "personal", {}, t.signal);
   assert.equal(hidden.decisions.length, 1);
   assert.equal(hidden.decisions[0].title, undefined);
-  delete process.env.TEST_KATA_BEARER;
+  activeToken = "";
   await assert.rejects(call("projectTasks"), { status: 502 });
+});
+
+// Catches regressions where the /tasks/ proxy forwards privileged daemon routes or fails to strip client auth and enforce route/size bounds.
+test("tasks proxy allowlists ordinary ledger routes and rejects admin, web session and federation routes", { timeout: 10000 }, async t => {
+  const internalToken = randomUUID();
+  const seen = [];
+  const daemon = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, cookie: req.headers.cookie, body: Buffer.concat(chunks).toString() });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, leaked: internalToken }));
+  });
+  daemon.listen(0, "127.0.0.1");
+  await once(daemon, "listening");
+  t.after(() => daemon.close());
+
+  let projectMutations = 0;
+  const tasks = createTasksClient(() => ({ baseUrl: `http://127.0.0.1:${daemon.address().port}`, token: internalToken }));
+  const proxy = createServer((req, res) => {
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    void proxyTasksRequest(req, res, tasks, {
+      signal: controller.signal,
+      onProjectMutation: () => { projectMutations += 1; },
+    }).catch(err => {
+      if (!res.writableEnded) res.writeHead(err.status ?? 502, { "content-type": "application/json" }).end(JSON.stringify({ error: err.message }));
+    });
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => proxy.close());
+  const base = `http://127.0.0.1:${proxy.address().port}`;
+
+  // Privileged routes and traversal attempts must be rejected before reaching the daemon.
+  for (const [method, path] of [
+    ["GET", "/tasks/api/v1/tokens"],
+    ["POST", "/tasks/api/v1/tokens"],
+    ["POST", "/tasks/api/v1/ui/session/local"],
+    ["GET", "/tasks/api/v1/ui/daemons"],
+    ["GET", "/tasks/api/v1/federation/status"],
+    ["POST", "/tasks/api/v1/projects/1/federation/enable"],
+    ["POST", "/tasks/api/v1/projects/1/actions/purge"],
+    ["POST", "/tasks/api/v1/projects/1/imports"],
+    ["POST", "/tasks/api/v1/projects/1/actions/rewrite-author"],
+    ["GET", "/tasks/api/v1/connectors"],
+    ["POST", "/tasks/api/v1/projects/1/issue-sync/github/enable"],
+    ["GET", "/tasks/api/v1/projects/1/..%2ftokens"],
+    ["GET", "/tasks/openapi.yaml"],
+    ["GET", "/tasks/debug/pprof/"],
+  ]) {
+    const res = await fetch(base + path, { method });
+    assert.equal(res.status, 403, `${method} ${path} should be rejected`);
+  }
+  assert.equal(seen.length, 0);
+
+  // Ordinary ledger routes pass with internal bearer swapped, cookies stripped, internal secret redacted, and project mutation hook fired.
+  assert.equal(isAllowedTasksRoute("POST", "/api/v1/projects/1/issues/abcd/actions/close"), true);
+  assert.equal(isAllowedTasksRoute("GET", "/api/v1/metaprojects/alpha/issues"), true);
+  assert.equal(isAllowedTasksRoute("GET", "/api/v1/events/stream"), true);
+  const created = await fetch(base + "/tasks/api/v1/projects", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: "session=secret", authorization: "Bearer caller-token" },
+    body: JSON.stringify({ name: "demo", actor: "worker-a" }),
+  });
+  assert.equal(created.status, 200);
+  assert.deepEqual(await created.json(), { ok: true, leaked: "[redacted]" });
+  assert.equal(projectMutations, 1);
+  assert.equal(seen[0].auth, "Bearer " + internalToken);
+  assert.equal(seen[0].cookie, undefined);
+  assert.equal(JSON.parse(seen[0].body).actor, "worker-a");
+
+  // Oversized request payloads are rejected with 413.
+  const tooLarge = await fetch(base + "/tasks/api/v1/projects/1/issues", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "x".repeat(1024 * 1024 + 16),
+  });
+  assert.equal(tooLarge.status, 413);
+});
+
+// Catches regressions where the removed taskSource: "kata" MCP shim is still accepted or an empty ledger disturbs existing Spaces.
+test("legacy kata taskSource integration is rejected and an empty ledger keeps existing Spaces intact", async t => {
+  assert.throws(() => createIntegrations([{
+    id: "kata", name: "Kata", url: "http://127.0.0.1:8080/mcp", tokenEnv: "KATA_MCP_TOKEN", taskSource: "kata",
+  }]), { status: 400 });
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    res.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify(url.pathname === "/api/v1/projects" ? { projects: [] } : { issues: [] }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+
+  const tasks = createTasksClient(() => ({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: "" }));
+  const home = createHome(":memory:", config, () => {}, tasks);
+  t.after(() => home.close());
+  await home.call("createSpace", "personal", { name: "Local" }, t.signal);
+  home.start();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const { spaces } = await home.call("catalog", "personal", {}, t.signal);
+  assert.deepEqual(spaces.map(s => s.name), ["Personal", "Local"]);
+  assert.ok(spaces.every(s => !s.kataProject));
 });
 
 // A relayed question must not count twice or linger after an answer on the worker.

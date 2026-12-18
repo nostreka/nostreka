@@ -9,11 +9,11 @@ unset CDPATH
 die() { echo "$*" >&2; exit 1; }
 
 cmd=${1-}
-tag=${2:-v0.1.0-alpha.9}
+tag=${2:-v0.1.0-alpha.10}
 dir=${3:-build/archives}
 case "$cmd" in
   release|promote) ;;
-  *) echo "Usage: $0 <release|promote> [tag=v0.1.0-alpha.9] [archives-dir=build/archives]" >&2; exit 2 ;;
+  *) echo "Usage: $0 <release|promote> [tag=v0.1.0-alpha.10] [archives-dir=build/archives]" >&2; exit 2 ;;
 esac
 [[ $tag != *$'\n'* && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#tag} -le 128 ]] || {
   echo "Invalid browser tag: $tag" >&2

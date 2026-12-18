@@ -142,9 +142,9 @@ test("project document passages respect Space access, including during generatio
   lib.linkProjects([{ id, name: space }]);
   const text = "# Decisions\n\nChoose sandstone for the lobby.";
   const documents = lib.documents(id);
-  const old = documents.write(name, "Obsolete limestone plan", null);
-  const { revisionId } = documents.write(name, text, old.revisionId);
-  documents.write("preview.html", "<h1>Atrium</h1>", null);
+  const old = documents.write({ name, text: "Obsolete limestone plan", baseRevisionId: null });
+  const { revisionId } = documents.write({ name, text, baseRevisionId: old.revisionId });
+  documents.write({ name: "preview.html", text: "<h1>Atrium</h1>", baseRevisionId: null });
   let hide = false;
   const home = { environmentId: "home", ready: true,
     config: { environment: { capabilities: { ephemeralGeneration: true } } },

@@ -45,8 +45,18 @@ export function documentLink(href) {
   const [path, hash] = href.split("#");
   try {
     const name = decodeURIComponent(path).replace(/^\.\//, "");
-    if (/^[^/\\:\p{Cc}]+\.(md|html)$/iu.test(name)) return { name, anchor: hash && decodeURIComponent(hash) };
+    if (/^[^/\\:\p{Cc}]+\.(md|html|png|jpe?g|svg|pdf)$/iu.test(name)) return { name, anchor: hash && decodeURIComponent(hash) };
   } catch { return; }
+}
+
+export function documentImage(src) {
+  const position = documentLink(src);
+  if (position && /\.(png|jpe?g|svg)$/i.test(position.name)) return position;
+}
+
+export async function imageSource(position) {
+  const { mime, base64 } = await request("projectDocuments", position);
+  return "data:" + mime + ";base64," + base64;
 }
 
 function target(href, links) {
@@ -126,25 +136,26 @@ function Link({ children, href }) {
   }}><Links.Provider value={null}>{children}</Links.Provider><Icon aria-hidden="true" /></button>;
 }
 
-function Screenshot({ links, position, alt, fallback }) {
+function InlineImage({ links, position, alt, fallback }) {
   const node = useRef(null);
   const [url, show] = useState();
-  const { threadId } = links.source;
+  const threadId = links.source?.threadId;
   const revision = links.readRevision;
-  const { path } = position;
+  const { path, name } = position;
   useEffect(() => {
     let active = true;
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting || !active) return;
       observer.disconnect();
-      request("readThreadResource", { threadId, revision, kind: "image", path, inline: true })
-        .then(data => { if (active) show(hostImageUrl(data)); }, () => {});
+      const load = name ? imageSource(position) :
+        request("readThreadResource", { threadId, revision, kind: "image", path, inline: true }).then(hostImageUrl);
+      load.then(src => { if (active) show(src); }, () => {});
     }, { rootMargin: "160px" });
     observer.observe(node.current);
     return () => { active = false; observer.disconnect(); };
-  }, [threadId, revision, path]);
+  }, [threadId, revision, path, name]);
   return <span ref={node}>{url ?
-    <button className="md-screenshot" title={links.host} type="button" onClick={() => links.openCurrent(position)}>
+    <button className="md-screenshot" title={links.host} type="button" onClick={() => name ? links.openDocument(position) : links.openCurrent(position)}>
       <img src={url} alt={alt} onError={() => show(null)} />
     </button> : fallback}</span>;
 }
@@ -154,11 +165,15 @@ function ImageLink({ src, alt }) {
   const label = alt || t("Image", "Obraz");
   if (!links) return label;
   const fallback = <Link href={src}>{label}</Link>;
+  if (links.openDocument && src) {
+    const position = documentImage(src);
+    return position ? <InlineImage key={src} position={position} links={links} alt={label} fallback={fallback} /> : fallback;
+  }
   if (!links.screenshots || !links.canRead(links.source)) return fallback;
   const position = target(src, links)?.position;
   if (!position || !/^\/.*\/browser-artifacts\/browser-screenshot-[\w.-]+\.png$/.test(position.path) ||
       links.findFile(links.source, position.path)) return fallback;
-  return <Screenshot key={JSON.stringify([links.readRevision, position.path])} position={position} links={links}
+  return <InlineImage key={JSON.stringify([links.readRevision, position.path])} position={position} links={links}
     alt={label} fallback={fallback} />;
 }
 

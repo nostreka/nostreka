@@ -97,7 +97,7 @@ export async function pages() {
     const file = path === "/file.html";
     const csp = file ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; " +
       "frame-src 'self' blob:; worker-src blob:; font-src data:; media-src blob: data:;" :
-      "script-src 'self'; style-src 'self'; frame-src 'self'; font-src 'self';";
+      "script-src 'self'; style-src 'self'; frame-src 'self' blob:; font-src 'self';";
     response.setHeader("Content-Security-Policy", path === "/preview.html" ? previewPolicy :
       "default-src 'none'; img-src 'self' blob: data:; base-uri 'none'; " +
       "frame-ancestors 'none'; form-action 'none'; " + csp);

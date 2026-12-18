@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 const space = z.string().min(1).describe("Exact Kata project name.");
-const name = z.string().min(1).describe("Document name ending in .md or .html, without a path.");
+const name = z.string().min(1).describe("Document name ending in .md, .html, .png, .jpg, .jpeg, .svg or .pdf, without a path.");
 const tools = {
   list_documents: {
     description: "List documents and current revision IDs in a project Space.",
@@ -15,8 +15,8 @@ const tools = {
     inputSchema: z.strictObject({ space, name }),
   },
   write_document: {
-    description: "Save a complete Markdown note or HTML page. On conflict, read the current revision and reconcile changes.",
-    inputSchema: z.strictObject({ space, name, text: z.string(),
+    description: "Provide text for Markdown or HTML, or base64 for images and PDFs. On conflict, read the current revision and reconcile changes.",
+    inputSchema: z.strictObject({ space, name, text: z.string().optional(), base64: z.string().optional(),
       baseRevisionId: z.string().min(1).nullable().describe("Current revision ID, or null to create.") }),
   },
 };

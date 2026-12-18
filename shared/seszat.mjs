@@ -315,8 +315,9 @@ export async function checkReplyModel(host, { threadId, projectId = null, modelS
     }
     return row.runtimeMode;
   }
+  if (!thread.runtimeMode) return;
   const provider = host.config?.providers.find(p => p.instanceId === thread.modelSelection?.instanceId);
-  if (provider && thread.runtimeMode) {
+  if (provider) {
     const mode = providerMode(provider, thread.runtimeMode);
     if (!mode) fail(409, "This model does not support a permitted runtime mode.");
     return mode;

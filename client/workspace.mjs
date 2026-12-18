@@ -86,14 +86,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return catalog?.contacts?.find(c => c.spaceId === currentSpace(v) && same(c.ref, v.ref))?.memoryRevision;
   }
   const visible = row => readable(row.ref);
-  async function resolve(ref) {
+  function agentParent(host, threadId) {
+    const parentId = host?.threads.get(threadId)?.parentId;
+    const parent = parentId && host.threads.get(parentId);
+    if (parent && !parent.nested) return parentId;
+  }
+  async function resolve(ref, spaceId = "personal") {
     if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Host access is unavailable.");
     const { environmentId, threadId, messageId } = ref;
     const host = online(hosts, environmentId);
     const generation = host.generation;
-    if (host.threads.get(threadId).nested) fail(404, "Conversation unavailable.");
+    if (messageId !== undefined && (typeof messageId !== "string" || !messageId)) fail(400, "Invalid message.");
+    if (host.threads.get(threadId).nested) {
+      const parentThreadId = agentParent(host, threadId);
+      if (!parentThreadId) fail(404, "Conversation unavailable.");
+      // The child stream verifies lineage before locating the linked message.
+      return { ref: { source: "seszat", environmentId, threadId, messageId }, parentThreadId, spaceId };
+    }
     if (messageId !== undefined) {
-      if (typeof messageId !== "string" || !messageId) fail(400, "Invalid message.");
       try {
         const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
         if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
@@ -419,9 +429,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!ref) return message;
         if (!readable(ref)) return { ...message, agentRef: undefined };
         const sender = hosts.get(ref.environmentId).threads.get(ref.threadId);
-        const child = ref.environmentId === v.environmentId && agentAvailable(host, ref.threadId, v.ref?.threadId);
-        return { ...message, author: sender.title || message.author,
-          agentRef: child ? { ...ref, parentThreadId: sender.parentId } : ref };
+        return { ...message, author: sender.title || message.author };
       })),
       hasOlder: !!(live.hasOlder || v.prefix?.cursor),
       running: !!(v.pendingRun || live.running), activity: v.pendingRun ? v.activity : live.activity,
@@ -703,7 +711,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         continue;
       }
       if (gone || removed.includes(v.ref?.threadId) ||
-          (v.parentThreadId && host.ready && !agentAvailable(host, v.ref.threadId, v.parentThreadId))) {
+          (v.parentThreadId && host.ready && agentParent(host, v.ref.threadId) !== v.parentThreadId)) {
         close(v.id, true);
         continue;
       }
@@ -734,11 +742,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
   }
 
-  function agentAvailable(host, threadId, parentThreadId) {
-    const parent = host?.threads.get(parentThreadId);
-    return parent && !parent.nested && host.threads.get(threadId)?.parentId === parentThreadId;
-  }
-
   async function open(spec) {
     const previous = views.get(spec.id);
     close(spec.id);
@@ -751,7 +754,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
     if (parentThreadId) {
-      if (!direct(v) || v.threadTab || !agentAvailable(host, threadId, parentThreadId)) fail(404, "Subagent unavailable.");
+      if (!direct(v) || v.threadTab || agentParent(host, threadId) !== parentThreadId) fail(404, "Subagent unavailable.");
       // Mount the right composer with its saved draft while the first projection loads.
       v.live.readOnly = host.threads.get(threadId).providerNative;
     } else if (host?.threads.get(threadId)?.nested) fail(404, "Conversation unavailable.");
@@ -1484,6 +1487,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "search": return library("search", space, { query: params.query }, AbortSignal.any([signal, access.signal]));
       case "reference": {
         const { ref } = params;
+        if (direct(v) && ref?.source === "seszat" && ref.fileId === undefined &&
+            hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested) return resolve(ref, space);
         if (v.contactOnly && ref?.fileId && contactRef(ref, space)) {
           const file = visibleFile(v, ref);
           const { fileId, ...message } = file.ref;

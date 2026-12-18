@@ -928,12 +928,7 @@ function chooseProject() {
   });
 }
 
-function openAgent(childId, focusId) {
-  const { environmentId, threadId, spaceId } = current;
-  return open({ environmentId, threadId: childId, parentThreadId: threadId, spaceId, focusId });
-}
-
-async function openReference({ ref, spaceId, contact }, signal) {
+async function openReference({ ref, parentThreadId, spaceId, contact }, signal) {
   const focusId = ref.messageId;
   if (ref.source === "library") {
     const active = view;
@@ -946,7 +941,7 @@ async function openReference({ ref, spaceId, contact }, signal) {
     return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
   }
   if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
-  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, focusId });
+  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId });
 }
 
 bind(async (method, params) => {
@@ -973,8 +968,8 @@ bind(async (method, params) => {
       return;
     case "threads": return browse(true);
     case "openThreadTab": {
-      if (params.tab) return openAgent(params.tab.childId);
-      const { environmentId, parentThreadId, spaceId } = current;
+      const { environmentId, threadId, parentThreadId, spaceId } = current;
+      if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
       return open({ environmentId, threadId: parentThreadId, spaceId });
     }
     case "newOnComputer": return chooseComputer();
@@ -1080,14 +1075,7 @@ bind(async (method, params) => {
     case "forkThread":
       publish({ type: "flushDraft" });
       return openReference(await call(method, params));
-    case "openRef": {
-      const { ref } = params;
-      if (ref.source === "seszat" && ref.environmentId === current.environmentId &&
-          ref.parentThreadId && ref.parentThreadId === current.threadId) {
-        return openAgent(ref.threadId, ref.messageId);
-      }
-      return openReference(await call("reference", { ref }));
-    }
+    case "openRef": return openReference(await call("reference", { ref: params.ref }));
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();
     default: return call(method, params);

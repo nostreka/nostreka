@@ -90,6 +90,25 @@ test("closeThreadTab removes only the local child", async () => {
   assert.equal(removed.length, 0);
 });
 
+// A link to a child message must retain its target after the parent settles and has no visible tabs.
+test("child links resolve through the host's parent even without a tab list", async t => {
+  const parent = { id: "parent", settledAt: "2026-01-01T00:00:00Z" };
+  const ref = { source: "seszat", environmentId: "host", threadId: "child", messageId: "msg" };
+  const host = { environmentId: "host", ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
+    threads: new Map([[parent.id, parent], [ref.threadId, { id: ref.threadId, nested: true, parentId: parent.id }]]) };
+  const app = workspace({ hosts: new Map([[host.environmentId, host]]), emit() {},
+    followThread: () => ({ threadId: parent.id, stop() {}, projection: () => ({ thread: parent }) }) });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: host.environmentId, threadId: parent.id });
+  const target = { ref, parentThreadId: parent.id, spaceId: "personal" };
+  assert.deepEqual(await app.call("view", "reference", { ref }), target);
+  assert.deepEqual(await app.resolve(ref), target);
+  parent.nested = true;
+  await assert.rejects(app.resolve(ref), { status: 404 });
+  host.threads.delete(parent.id);
+  await assert.rejects(app.call("view", "reference", { ref }), { status: 404 });
+});
+
 // A child must show live work and answer its own requests only while the host confirms its parent.
 test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
   const parentThreadId = "parent", threadId = "child", environmentId = "host";

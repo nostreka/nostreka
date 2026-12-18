@@ -158,12 +158,12 @@ function tabLinks(state, open, current) {
       { ...fileTab(position), original } : fileTab(position), { beside: true }),
     openChanges: runId => open({ kind: "changes", title: changesLabel, runId }, { beside: true }),
     openThread: ref => {
+      if (!state.threadTab) return openReference(ref);
       if (ref.environmentId === state.environmentId && !ref.messageId) {
-        if (state.threadTab && ref.threadId === state.threadId) return open(null);
+        if (ref.threadId === state.threadId) return open(null);
         const tab = current.current.threadTabs?.find(t => t.kind === "agent" && t.childId === ref.threadId);
         if (tab) return open(tab, { beside: true });
       }
-      if (!state.threadTab) return openReference(ref);
       throw new Error(t("Open this link from the conversation.", "Otwórz ten link z rozmowy."));
     },
     openPreview: state.threadTabs && (tabId => {

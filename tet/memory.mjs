@@ -141,12 +141,22 @@ function evidenceFor(hits, terms) {
   return { originals, evidence };
 }
 
-async function context(host, ref, canRead, around) {
+async function context(host, ref, canRead, around, posts) {
   const { threadId, messageId } = ref;
   const result = await host.client.threads.readMessageContext({ threadId, messageId, ...around });
   const { thread, target, before, after } = result;
   if (thread.id !== threadId || !ownsThread(host, thread) || thread.deletedAt != null || target.messageId !== messageId ||
     target.streaming || !canRead(ref)) fail('Conversation unavailable.');
+  // The single Tet thread mixes Spaces. A reply is attributable only when
+  // its originating user message is in the same run in this window.
+  if (posts) {
+    const rows = [...before, target, ...after];
+    for (const row of rows) {
+      const post = row.role === 'user' ? row : rows.find(other =>
+        row.runId && other.runId === row.runId && other.role === 'user');
+      if (post) posts.set(row.messageId, post.messageId);
+    }
+  }
   function message(row) {
     const at = { ...ref, messageId: row.messageId };
     const files = (row.attachments ?? []).map(({ id, name, mimeType }) =>
@@ -173,7 +183,7 @@ export function createMemory({ lib, hosts, home }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal, visibleThreads }, manual = false) {
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost }, manual = false) {
     signal?.throwIfAborted();
     const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
     const terms = queries.map(fold);
@@ -182,11 +192,14 @@ export function createMemory({ lib, hosts, home }) {
     const gaps = new Set();
     const candidates = new Map();
     const sessions = new Map();
+    const posts = new Map();
+    const inContact = ref => contact && ref.environmentId === contact.environmentId && ref.threadId === contact.threadId;
     function canRead(ref) {
       const session = sessions.get(ref.environmentId);
       const host = hosts.get(ref.environmentId);
       return listed(host, ref.threadId) && session?.host === host && session.client === host.client &&
-        session.auth === host.auth && session.config === host.config && lib.canRead(spaceId, ref);
+        session.auth === host.auth && session.config === host.config &&
+        (inContact(ref) ? !!lib.spaceOf(ref) : lib.canRead(spaceId, ref));
     }
     function candidate(ref, rank, date, index = 0) {
       if (ref.messageId && canRead(ref) && (candidates.get(key(ref))?.rank ?? -1) < rank) {
@@ -306,7 +319,7 @@ export function createMemory({ lib, hosts, home }) {
       .sort((a, b) => b.rank - a.rank || a.index - b.index || b.date - a.date).slice(0, limit);
     async function passageFor({ ref }, signal) {
       try {
-        return await context(sessions.get(ref.environmentId).host, ref, canRead, around);
+        return await context(sessions.get(ref.environmentId).host, ref, canRead, around, inContact(ref) ? posts : undefined);
       } catch {
         signal?.throwIfAborted();
         gaps.add('Some message context is unavailable.');
@@ -323,7 +336,14 @@ export function createMemory({ lib, hosts, home }) {
     signal?.throwIfAborted();
     const visible = hit => hit && [hit, ...hit.before, ...hit.after].every(row =>
       canRead(row.ref) && row.files.every(file => canRead(file.ref)));
-    const results = live.filter(visible);
+    const readable = row => posts.has(row.ref.messageId) && canReadPost(posts.get(row.ref.messageId));
+    const results = live.filter(visible).filter(hit => {
+      if (!inContact(hit.ref)) return true;
+      if (!readable(hit)) return false;
+      hit.before = hit.before.filter(readable);
+      hit.after = hit.after.filter(readable);
+      return true;
+    });
     for (const hit of titles.filter(visible)) {
       if (!results.some(other => other.ref.environmentId === hit.ref.environmentId &&
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
@@ -355,6 +375,22 @@ export function createMemory({ lib, hosts, home }) {
     const { hits, gaps } = await interruptible(retrieve(spaceId, [checkQuery(query)], options, true), options.signal);
     options.signal?.throwIfAborted();
     return { hits, gaps };
+  }
+
+  async function history(spaceId, input, options) {
+    // Drop a final Polish case vowel on longer words (światłowodu → światłowod).
+    // Both indexes already fold accents and match substrings.
+    const queries = [...new Set(input.map(word => fold(checkQuery(word))
+      .replace(/^(\p{L}{5,})[auiey]$/u, '$1')))];
+    const { hits, terms, gaps } = await interruptible(retrieve(spaceId, queries, options), options.signal);
+    options.signal?.throwIfAborted();
+    const prefix = new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.map(RegExp.escape).join('|')})`, 'u');
+    const matches = hits.filter(hit => [hit.text, hit.title, hit.author, ...hit.files.map(file => file.name)]
+      .some(value => prefix.test(fold(value)))).slice(0, 8);
+    const { originals, evidence } = evidenceFor(matches, terms);
+    const passages = evidence.map((row, i) => ({ ...row, ref: originals[i].ref,
+      files: row.files.slice(0, 5), match: i < matches.length }));
+    return { passages, gaps };
   }
 
   async function ask(spaceId, question, options = {}) {
@@ -410,5 +446,5 @@ export function createMemory({ lib, hosts, home }) {
     return { answer: answer.trim(), citations: [...new Set(citations)].map(id => originals[id - 1]),
       gaps, modelSelection: result.modelSelection };
   }
-  return { search, ask, requireGeneration };
+  return { search, history, ask, requireGeneration };
 }

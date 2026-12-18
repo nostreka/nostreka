@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
@@ -120,4 +121,77 @@ test("legacy links determine initial visibility only once", () => {
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lib_links'").get(), undefined);
   const edited = lib.updateSpace("case", { seesOthers: false, visibleToOthers: true });
   assert.deepEqual(createLibrary(db).spaces()[1], edited);
+});
+
+// A literal battery query misses an incidental drill mention and a longer Polish form misses the nominative.
+test("direct history finds Polish stems, context and later corrections up to Space revocation", async () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const { id } = lib.createSpace({ name: "Workshop" });
+  const memory = createMemory({ lib, hosts: new Map() });
+  const search = async (...terms) => (await memory.history("personal", terms, {})).passages;
+  const messages = ["Ławka", "Do ławki użyję mojej wiertarki D-17", "Sprzedałem D-17"].map((text, i) =>
+    ({ id: String(i), text, author: "You", role: "user", createdAt: new Date(i).toISOString() }));
+  lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "bench", title: "DIY", messages },
+    { spaceId: id });
+  const [hit, before, after] = await search("akumulator", "elektronarzędzia", "wiertark");
+  assert.equal(hit.ref.messageId, "1");
+  assert.deepEqual(hit.before, [before.id]);
+  assert.deepEqual(hit.after, [after.id]);
+  assert.equal(after.text, "Sprzedałem D-17");
+  lib.updateSpace(id, { visibleToOthers: false });
+  assert.deepEqual(await search("wiertark", "D-17"), []);
+  lib.note("personal", { name: "A", text: "ŚWIATŁOWÓD" });
+  lib.note("personal", { name: "B", text: "Brak światłowodu" });
+  for (const word of ["światłowód", "światłowodu", "swiatlowod"]) {
+    assert.deepEqual((await search(word)).map(row => row.title).sort(), ["A", "B"]);
+  }
+});
+
+// A shared Tet thread must not leak a hidden matter as a hit, a reply or a neighbour.
+test("search_history applies the request Space and turn allowlist without generation", async t => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered)");
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const thread = { id: "tet", title: "Tet" };
+  const createdAt = new Date().toISOString();
+  const user = id => ({ messageId: id, runId: id, turnItemId: id, role: "user", text: "Wiertarka " + id, createdAt });
+  const reply = id => ({ ...user(id), messageId: id + "-reply", role: "assistant" });
+  let invoke;
+  const searched = [];
+  const home = { environmentId: "home", ready: true, name: "Home",
+    config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: {
+      applicationAgents: { register({ tools }, callback) {
+        assert.ok(tools.some(tool => tool.name === "search_history"));
+        invoke = callback;
+        return { bind() {}, close() {} };
+      } },
+      threads: {
+        list: () => [thread, { id: "unlisted", title: "Other" }],
+        search({ threadIds }) {
+          searched.push(threadIds);
+          return { matches: ["work", "private"].map(messageId => ({ threadId: "tet", messageId, createdAt })) };
+        },
+        readMessageContext({ messageId }) {
+          return { thread, target: user(messageId), before: [user("private"), reply("private")], after: [reply(messageId)] };
+        },
+      },
+    } };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db, r => sourceThread(hosts, r));
+  const { id } = lib.createSpace({ name: "Work", seesOthers: false });
+  lib.assign(ref, "personal");
+  const post = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?, 1)");
+  post.run(id, "work");
+  post.run("personal", "private");
+  const agent = createAssistant(db, { home, lib, memory: createMemory({ lib, hosts, home }),
+    config: {}, changed() {}, work: { list: () => [] }, conversation: { contact: () => ref } });
+  t.after(async () => { await agent.close(); db.close(); });
+  const signal = AbortSignal.timeout(5000);
+  await agent.prepare(id, { ...ref, messageId: "work" }, false, user("work").text, [], signal);
+  const { passages } = await invoke({ threadId: "tet", runId: "work", userMessageId: "work",
+    name: "search_history", arguments: { terms: ["wiertark"] }, signal });
+  assert.deepEqual(searched, [["tet"]]);
+  assert.deepEqual(passages.map(row => row.ref.messageId), ["work", "work-reply"]);
 });

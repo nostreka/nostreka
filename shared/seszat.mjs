@@ -372,8 +372,11 @@ export async function send(host, ref, message, {
     const runtimeMode = !modelSelection && (applicationAgentId || automatic) ? undefined :
       await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
+    const explicitTitle = title?.trim();
     return threads.create({
-      threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
+      threadId, commandId, projectId,
+      title: explicitTitle || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
+      ...(!explicitTitle && { generateTitle: true }),
       modelSelection, runtimeMode,
       ...(applicationAgentId && { applicationAgentId }),
       initialMessage: { ...message, messageId },

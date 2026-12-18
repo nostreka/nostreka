@@ -495,13 +495,14 @@ fn activate_pruning_and_legacy_signed_upgrade() {
         "stderr: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
+    let canonical_base = fs::canonicalize(&base).unwrap();
     assert_eq!(
         fs::read_link(bin_dir.join("nostreka-ai")).unwrap(),
-        base.join("ai/nostreka-ai")
+        canonical_base.join("ai/nostreka-ai")
     );
     assert_eq!(
         fs::read_link(bin_dir.join("ntsk")).unwrap(),
-        base.join("ai/ntsk")
+        canonical_base.join("ai/ntsk")
     );
     let cur95 = format!(
         "ai-{}",

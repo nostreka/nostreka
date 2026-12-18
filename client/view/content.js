@@ -107,7 +107,7 @@ export function addWatch(state, message) {
   fill();
   confirm("Watch the next release", [
     el("p", "snippet", message.text), feed, reminder, details,
-    el("p", "", "Tet will remind you in " + state.spaceName + " with a link to this message. If the home host sleeps, checks resume when it wakes."),
+    el("p", "", "You’ll get a reminder in your Tet conversation with a link to this message. If the home host sleeps, checks resume when it wakes."),
   ], "Start watching", async () => {
     if (!reminder.value.trim()) throw new Error("Enter the reminder text.");
     const watch = await request("watch", { ref: message.ref, feedId: feed.value, agreement: reminder.value, confirmed: true });

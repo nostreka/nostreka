@@ -113,7 +113,7 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, waitingRows, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -150,6 +150,17 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   }
   const toggle = button("", "chats", title, () => shade.hidden ? show() : hide(), true);
   const selected = new Set();
+  let waiting = false;
+  const waitingLabel = pl ? "Czeka na Ciebie · Wszystkie Spaces" : "Waiting for you · All Spaces";
+  function toggleWaiting() {
+    if (picking) hide(false);
+    waiting = !waiting;
+    input.value = "";
+    showChoices(false);
+    if (shade.hidden) show();
+    else refresh();
+  }
+  const waitingButton = button("waiting-filter", "waiting", waitingLabel, toggleWaiting);
   const filterLabel = pl ? "Filtruj wątki według Space" : "Filter threads by Space";
   const filterButton = button("", "filter", filterLabel, () => {
     if (shade.hidden || picking) {
@@ -159,7 +170,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     showChoices(true);
   });
   filterButton.hidden = spaces().length < 2;
-  const door = element("div", "", toggle, filterButton, button("", "plus", compose, () => start()));
+  const door = element("div", "", toggle, waitingButton, filterButton, button("", "plus", compose, () => start()));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
@@ -268,9 +279,10 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   const heading = element("h1", "", title);
   const choicesBox = element("div", "space-choices");
   choicesBox.hidden = true;
+  const waitingToggle = button("waiting-filter", "waiting", waitingLabel, toggleWaiting);
   const filterToggle = button("", "filter", filterLabel, () => showChoices(choicesBox.hidden));
   const newThread = button("compose", "plus", compose, () => picking ? choose() : start(), true);
-  const header = element("div", "sheet-header", heading, select, filterToggle, newThread,
+  const header = element("div", "sheet-header", heading, select, waitingToggle, filterToggle, newThread,
     button("", "close", pl ? "Zamknij" : "Close", () => hide()));
   const excerpt = element("bdi", "clip");
   const beside = element("input");
@@ -335,6 +347,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     if (!show) return choicesBox.replaceChildren();
     const all = element("button", "", pl ? "Wszystkie Spaces" : "All Spaces");
     all.onclick = () => {
+      waiting = false;
       selected.clear();
       refresh();
       showChoices(false);
@@ -345,6 +358,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
       check.type = "checkbox";
       check.checked = selected.has(space.id);
       check.onchange = () => {
+        waiting = false;
         if (check.checked) selected.add(space.id);
         else selected.delete(space.id);
         refresh();
@@ -362,14 +376,29 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     input.focus({ preventScroll: true });
   }
 
+  function updateCount() {
+    const { rows, partial } = waitingRows();
+    const count = rows.length + (partial ? "+" : "");
+    for (const b of [waitingButton, waitingToggle]) {
+      b.replaceChildren(icon("waiting"), count);
+      b.setAttribute("aria-label", waitingLabel + " · " + count);
+      b.setAttribute("tooltiptext", waitingLabel + " · " + count);
+      b.setAttribute("aria-pressed", waiting);
+    }
+    return rows;
+  }
+  updateCount();
+
   function refresh(id = select.value, preserve = false) {
+    const pending = updateCount();
+    waitingToggle.hidden = !!picking;
     const all = spaces();
     const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
     const byId = new Map(all.map(space => [space.id, space]));
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
     for (const b of [filterButton, filterToggle]) {
-      b.replaceChildren(icon("filter"), selected.size || "");
-      b.setAttribute("aria-pressed", !!selected.size);
+      b.replaceChildren(icon("filter"), !waiting && selected.size || "");
+      b.setAttribute("aria-pressed", !waiting && !!selected.size);
     }
     filterToggle.hidden = !!picking || all.length < 2;
     if (filterToggle.hidden) showChoices(false);
@@ -383,9 +412,11 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     }
     select.hidden = !picking || choices.length < 2;
     if (choices.some(s => s.id === id)) select.value = id;
-    index = entries(picking ? select.value : undefined, select.value);
-    if (picking) index = index.filter(row => row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
-    else if (all.length) index = index.filter(row => byId.has(row.spaceId) && (!selected.size || selected.has(row.spaceId)));
+    if (picking) index = entries(select.value, select.value).filter(row =>
+      row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
+    else if (waiting) index = pending;
+    else index = entries(undefined, select.value).filter(row =>
+      !all.length || byId.has(row.spaceId) && (!selected.size || selected.has(row.spaceId)));
     index.sort((a, b) => {
       if (picking && a.tet !== b.tet) return a.tet ? -1 : 1;
       return b.time - a.time;
@@ -500,7 +531,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
         b.setAttribute("tooltiptext", pl ? "Otwórz prywatny wątek" : "Open private thread");
         b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
         const line = element("div", "private-thread", b);
-        if (!row.space.archived && ["running", "waiting"].includes(row.status) && !row.tet) {
+        if (!row.space.archived && ["running", "waiting"].includes(row.status) && !row.tet && row.refs.length) {
           const cancel = element("button", "", pl ? "Zatrzymaj" : "Stop");
           cancel.onclick = () => stop(row.refs[0], row.spaceId).catch(onError);
           line.append(cancel);
@@ -603,11 +634,11 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
     filterButton.hidden = spaces().length < 2;
-    if (shade.hidden) return;
     win.clearTimeout(update);
     update = win.setTimeout(() => {
       update = null;
-      if (!shade.hidden) refresh(select.value, true);
+      if (shade.hidden) updateCount();
+      else refresh(select.value, true);
     }, 140);
   });
 

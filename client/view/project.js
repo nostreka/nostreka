@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, dialog, el, icon, request, reset, t, tool } from "./ui.js";
+import { button, dialog, el, icon, report, request, reset, t, tool } from "./ui.js";
 import { currentSpace } from "./spaces.js";
 
 const groups = {
@@ -8,20 +8,22 @@ const groups = {
   closed: t("Recently closed", "Ostatnio zamknięte"),
 };
 
+async function details(ref, message, current) {
+  const task = await request("projectTasks", { issue: ref }).catch(error => {
+    if (error.name === "AbortError") throw error;
+    throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
+  });
+  if (!current()) return;
+  const box = dialog(task.title, el("small", "", "Kata · #" + ref, task.owner && " · " + task.owner),
+    el("p", "passage", task.body), message && el("section", "stack",
+      el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
+  box.classList.add("task-details");
+}
+
 function row(group, { title, ref, owner, message }) {
-  const details = async () => {
-    const task = await request("projectTasks", { issue: ref }).catch(error => {
-      if (error.name === "AbortError") throw error;
-      throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
-    });
-    const box = dialog(task.title, el("small", "", "Kata · #" + ref, task.owner && " · " + task.owner),
-      el("p", "passage", task.body), message && el("section", "stack",
-        el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
-    box.classList.add("task-details");
-  };
   const entry = button(el("span", "grow", el("span", "task-name", title, el("small", "", "#" + ref)),
     group === "inProgress" && el("small", "accent", owner),
-    message && el("small", "", message)), details, "task-row " + group);
+    message && el("small", "", message)), () => details(ref, message, () => entry.isConnected), "task-row " + group);
   entry.prepend(icon(group));
   return entry;
 }
@@ -89,7 +91,10 @@ export function projectView(main) {
       refresh.disabled = false;
       content.replaceChildren(el("p", "muted", available ? t("Loading…", "Wczytywanie…") :
         t("Project unavailable.", "Projekt jest niedostępny.")));
-      if (available) void load();
+      if (available) {
+        void load();
+        if (state.issue) void details(state.issue, null, () => page.isConnected && revision === next).catch(report);
+      }
     },
   };
 }

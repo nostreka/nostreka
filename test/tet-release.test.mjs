@@ -72,7 +72,10 @@ test("the first release survives quiet hours, lost acknowledgement and two resta
   const [notification] = (await watches.panel(spaceId)).notifications;
   assert.deepEqual(notification.release, published);
   assert.equal(notification.eventId, saved.event.eventId);
+  // A project watch must raise the shared Tet badge until its delivered event is acknowledged.
+  assert.deepEqual(watches.unreadEvents().map(row => row.eventId), [notification.eventId]);
   assert.equal(await watches.readNotification(watch.id, spaceId), true);
+  assert.deepEqual(watches.unreadEvents(), []);
   assert.equal(scheduled, false);
 });
 

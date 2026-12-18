@@ -108,6 +108,8 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
 
+Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. Each open Kata task labeled `needs-decision` also counts once and opens its read-only details. Remove the label or close the task in Kata to clear it. The home checks up to 100 labeled tasks every minute. A **+** after the count means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
+
 Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
 
 When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.
@@ -290,7 +292,7 @@ Supply provider tools separately, for example a read-only mount with `/opt/provi
 
 ### Tet as a personal assistant
 
-The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
+The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. Every Space opens the same Tet conversation and shares one draft in the client. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
 
 The bundled host hides the private context attached to older Tet messages from conversation readers. For a separately managed Seszat host holding Tet conversations, upgrade the engine and set `SESZAT_PRIVATE_CONTEXT_KIND=tet` on the server before sharing access. This keeps the original records intact. Earlier replies and tool results may still contain private text.
 
@@ -442,11 +444,11 @@ To let Tet take initiative, set `allowBackgroundInference` to `true` and list th
 }
 ```
 
-The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words in Tet conversations that Space can read. It rechecks the evidence before posting in the original conversation. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
+The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words within that Space’s access and rechecks the evidence before posting in your Tet conversation. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
 
 Set `heartbeat` to `true` and configure nonempty `quietHours` for a check even without a new event. Every two hours outside quiet hours the home picks one of those Spaces in rotation. Tet skips missed checks after sleep and starts a fresh baseline for overdue observers. All Spaces and all three triggers share at most eight opportunities in any 24 hours, at least ten minutes apart. Each uses up to two temporary model calls. Ask Tet to pause or resume initiative in the current Space. Explicit reminders, monitors and work continue independently.
 
-To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms your Tet conversation before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
+To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms your Tet conversation before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. The Tet badge counts unread release notifications from all Spaces. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call`. The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
 

@@ -361,6 +361,9 @@ export function createWatches(db, hooks) {
 
   return {
     create, restore, check, helpers, readNotification,
+    // The badge and read buttons need only the identities of delivered events.
+    unreadEvents: () => sql.all`SELECT id, spaceId, delivery->>'$.event.eventId' AS eventId
+      FROM tet_watches WHERE status = 'delivered' AND readAt IS NULL AND eventId IS NOT NULL`,
     panel,
     list: async spaceId => (await panel(spaceId)).watches,
     pause: (id, spaceId) => manage(id, 'paused', spaceId),

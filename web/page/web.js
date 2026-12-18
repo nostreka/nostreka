@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, publish } from "./bridge.js";
-import { jobPages } from "./exchange.js";
+import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
@@ -35,6 +35,15 @@ let loginTimer;
 let lastThread;
 let search;
 const selectedSpaces = new Set();
+let waiting = false;
+const waitingLabel = t("Waiting for you · All Spaces", "Czeka na Ciebie · Wszystkie Spaces");
+const waitingFilter = tool(waitingLabel, "waiting", () => {
+  waiting = !waiting;
+  clearSearch();
+  get("recent").scrollTop = 0;
+  recent();
+});
+waitingFilter.classList.add("waiting-filter");
 const filterLabel = t("Filter threads by Space", "Filtruj wątki według Space");
 const spaceFilter = tool(filterLabel, "filter", chooseSpaces);
 let threadSignature, shortcutSignature, listSignature;
@@ -60,6 +69,7 @@ function resetView() {
   view?.controller.abort();
   view = nav = current = null;
   selectedSpaces.clear();
+  waiting = false;
   threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear" });
   reset();
@@ -166,10 +176,13 @@ async function signIn(begin) {
 }
 
 function draftKey(route) {
-  const origin = route.mode === "tet" ? undefined : route.originRef;
+  // Keep the existing Personal draft for Tet, including its pending send.
+  const tet = route.mode === "tet";
+  const origin = tet ? undefined : route.originRef;
+  const space = tet ? "personal" : route.threadId ? null : route.spaceId || "personal";
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
-    origin?.source, origin?.threadId ?? route.threadId ?? null,
-    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator, route.grant] : []),
+    origin?.source, tet ? null : origin?.threadId ?? route.threadId ?? null, space,
+    ...(portal ? [route.operator, route.grant] : []),
     ...(route.contact ? [route.contact] : [])]);
 }
 
@@ -246,6 +259,7 @@ function chooseSpaces() {
   const choices = nav.spaces.map(space => {
     const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
     check.onchange = () => {
+      waiting = false;
       if (check.checked) selectedSpaces.add(space.id);
       else selectedSpaces.delete(space.id);
       recent();
@@ -254,13 +268,14 @@ function chooseSpaces() {
   });
   const box = dialog(filterLabel, el("div", "choices", ...choices), button(t("All Spaces", "Wszystkie Spaces"), () => {
     selectedSpaces.clear();
+    waiting = false;
     recent();
     box.close();
   }, "accent"));
 }
 
 function included(row) {
-  return !selectedSpaces.size || selectedSpaces.has(row.spaceId);
+  return waiting ? row.waiting : !selectedSpaces.size || selectedSpaces.has(row.spaceId);
 }
 
 function recent() {
@@ -270,23 +285,28 @@ function recent() {
     return;
   }
   spaceFilter.hidden = nav.spaces.length < 2;
-  spaceFilter.ariaPressed = String(!!selectedSpaces.size);
-  spaceFilter.replaceChildren(icon("filter"), selectedSpaces.size || "");
+  const count = nav.waiting.length + (nav.decisionsPartial ? "+" : "");
+  waitingFilter.ariaPressed = String(waiting);
+  waitingFilter.title = waitingFilter.ariaLabel = waitingLabel + " · " + count;
+  waitingFilter.replaceChildren(icon("waiting"), count);
+  spaceFilter.ariaPressed = String(!waiting && !!selectedSpaces.size);
+  spaceFilter.replaceChildren(icon("filter"), !waiting && selectedSpaces.size || "");
   const query = get("filter").value.trim();
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const signature = JSON.stringify([[...selectedSpaces], current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = threads;
-  const rows = nav.threads.filter(included);
+  const rows = waiting ? nav.waiting : nav.threads.filter(included);
   list.replaceChildren();
   let offset = 0;
   function more() {
     for (const row of rows.slice(offset, offset + 40)) {
       const { environmentId, threadId, originRef, spaceId, space } = row;
-      const b = button("", () => open({ environmentId, threadId, originRef, spaceId }));
+      const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
+        row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : { environmentId, threadId, originRef, spaceId }));
       if ((threadId && threadId === current.threadId && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
@@ -306,7 +326,7 @@ function recent() {
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-      const source = originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
       b.append(title);
       if (row.unread) {
@@ -331,7 +351,9 @@ function recent() {
     }
   }
   more();
-  if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
+  if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
+  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
+  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
   else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
 }
 
@@ -365,7 +387,7 @@ function showSearch(query) {
     row.environmentId === current.environmentId && row.threadId === (current.parentThreadId || current.threadId));
   const spaceId = thread?.spaceId || current.spaceId || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
-  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, [...selectedSpaces],
+  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, waiting, [...selectedSpaces],
     nav.home, nav.homeId, nav.split, nav.contact?.threadId,
     nav.environments.map(host => [host.environmentId, host.ready])]);
   if (search?.query === query && search.scope === scope) return;
@@ -543,7 +565,8 @@ function renderNav(data) {
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
-  const signature = JSON.stringify([hosts, data.spaces, data.threads]);
+  const signature = JSON.stringify([hosts, data.spaces, data.threads, data.decisions, data.decisionsPartial,
+    data.contactWaiting, data.waitingJobs]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
@@ -554,7 +577,8 @@ function renderNav(data) {
       timestamp: Date.parse(row.date) || 0,
       searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
-  } else nav = { ...data, threads: nav.threads };
+    nav.waiting = waitingRows(nav).map(row => row.spaceId && !row.space ? { ...row, space: spaces.get(row.spaceId) } : row);
+  } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {
     current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
@@ -830,6 +854,7 @@ async function open(route, reconnect = false) {
   if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
+  if (value.state.mode === "tet") route.mode = "tet";
   route.environmentId = value.state.environmentId;
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
     binary: value.binary === true, checkpoint: value.checkpoint === true };
@@ -1128,10 +1153,10 @@ bind(async (method, params) => {
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "openSpace": return open({ mode: "space", spaceId: params.spaceId, section: params.document });
     case "switchSpace": {
+      if (current.mode !== "thread") return;
       publish({ type: "flushDraft" });
       const content = draft();
-      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
-        originRef: current.mode === "tet" ? undefined : view.route.originRef });
+      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined });
       if (switched && current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });
@@ -1150,7 +1175,7 @@ bind(async (method, params) => {
 
 get("filter").oninput = recent;
 get("filter").onfocus = recent;
-get("thread-head").append(spaceFilter, tool(compose, "add", () => newConversation()));
+get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),

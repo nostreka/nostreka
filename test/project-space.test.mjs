@@ -10,6 +10,7 @@ import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { connect } from "../build/seszat/web/host.mjs";
+import { portalNavigation, waitingRows } from "../build/seszat/web/page/exchange.js";
 
 const config = { owner: "owner", homeEnvironmentId: "home", hosts: [
   { environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } },
@@ -30,6 +31,9 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
     if (name.startsWith("kata.load_")) return { available: true };
     if (name === "kata.projects") return { projects: [project] };
     if (name === "kata.show" && args.ref === "studio#wxyz") return { project, issue: closed };
+    if (name === "kata.list" && args.status === "open" && args.labels?.join() === "needs-decision") {
+      return { projects: [project], issues: [{ ...working, qualified_ref: project.name + "#" + working.ref }] };
+    }
     if (args.project !== project.name) return;
     if (name === "kata.list" && args.status === "open") return { project, issues: [working, ready, { ref: "wait", title: "Blocked" }] };
     if (name === "kata.ready" && args.unowned) return { project, issues: [ready] };
@@ -70,6 +74,7 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   const client = { id: "browser" };
   const { id, state } = await web.open(client, { mode: "space", spaceId: space.id });
   assert.equal(state.spaces.find(s => s.id === space.id).kataProject, project.name);
+  assert.deepEqual(web.navigation().decisions, [{ spaceId: space.id, issue: working.ref, title: working.title }]);
   const call = (method, params) => web.request(client, "call", { id, method, params }, t.signal);
   const tasks = await call("projectTasks");
   assert.deepEqual(tasks.inProgress, [working]);
@@ -91,8 +96,31 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   assert.equal((await call("projectDocuments", first)).text, "# Decisions");
   assert.equal((await call("projectDocuments", html)).text, "<h1>Preview</h1>");
   await assert.rejects(call("write_document", latest), { status: 403 });
+  await home.call("editSpace", space.id, { ...space, visibleToOthers: false }, t.signal);
+  const hidden = await home.call("catalog", "personal", {}, t.signal);
+  assert.equal(hidden.decisions.length, 1);
+  assert.equal(hidden.decisions[0].title, undefined);
   delete process.env.TEST_KATA_BEARER;
   await assert.rejects(call("projectTasks"), { status: 502 });
+});
+
+// A relayed question must not count twice or linger after an answer on the worker.
+test("pending threads and Kata decisions share one list across Spaces", () => {
+  const ref = threadId => ({ environmentId: "host", threadId });
+  const a = { ...ref("a"), title: "Question", waiting: true };
+  const b = { ...ref("b"), title: "Private approval", waiting: true };
+  const host = { route: {}, nav: { environments: [], threads: [a, b, { ...ref("done") }] } };
+  const nav = { home: true, spaces: [{ id: "work" }, { id: "hidden", visibleToOthers: false }],
+    assignments: [{ ref: a, spaceId: "work" }, { ref: b, spaceId: "hidden" }],
+    decisions: [{ spaceId: "work", issue: "abcd", title: "Choose" }],
+    waitingJobs: [{ ...ref("a"), spaceId: "work", title: "Also relayed by Tet" }] };
+  const rows = () => waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
+  assert.deepEqual(rows().map(row => row.title), ["Question", undefined, "Choose"]);
+  a.waiting = false;
+  assert.deepEqual(rows().map(row => row.threadId ?? row.issue), ["b", "abcd"]);
+  assert.equal(rows()[0].environmentId, "host");
+  host.nav.threads = [];
+  assert.equal(rows()[0].tet, true);
 });
 
 // Ordinary Spaces must remain usable without configuring any task service.

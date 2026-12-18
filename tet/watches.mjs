@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createHelpers, maxReleases, validIds } from './helpers.mjs';
 import { isQuietTime, sourceVersions } from './watch-guidance.mjs';
 
-const timing = 'Checks run periodically while the home is awake and connected. Delivery is in this Space’s Tet conversation.';
+const timing = 'Checks run periodically while the home is awake and connected. Delivery is in your Tet conversation.';
 const skipped = { result: 'skipped' };
 const unavailable = 'Tet could not check the release source. A reminder may be delayed.';
 const unconfirmed = 'Tet could not confirm delivery. It will retry.';

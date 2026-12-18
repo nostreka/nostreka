@@ -72,7 +72,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
 });
 
 // A second Space must neither double the heartbeat and daily allowance nor change which Space requests a lookup.
-test("conversation and heartbeat checks rotate contacts within one durable allowance", async t => {
+test("conversation and heartbeat checks rotate Spaces within one durable allowance", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const signal = new AbortController().signal;
@@ -84,11 +84,11 @@ test("conversation and heartbeat checks rotate contacts within one durable allow
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" },
     initiativeSpaces: ["a", "b"].map(spaceId => ({ spaceId, heartbeat: true })),
     integrations: { list: () => [] },
-    allowed: (s, ref) => ref.threadId === s && !ref.messageId,
+    allowed: (s, ref) => ref.threadId === "tet" && !ref.messageId,
     recent: s => ({ messages: [{ id: s, role: "user", text: s }], lastAt: 0 }),
     lookup(s, query) {
       lookups.push([s, query]);
-      return [{ sourceId: s, id: "old", version: "1", data: s }];
+      return [{ sourceId: "tet", id: "old", version: "1", data: s }];
     },
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
@@ -104,7 +104,7 @@ test("conversation and heartbeat checks rotate contacts within one durable allow
   };
   let matters = createMatters(db, hooks);
   function send(s) {
-    matters.afterMessage(s, { source: "seszat", environmentId: "home", threadId: s, messageId: "latest" });
+    matters.afterMessage(s, { source: "seszat", environmentId: "home", threadId: "tet", messageId: "latest" });
   }
   async function tick(minutes) {
     now += minutes * minute;

@@ -97,8 +97,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const homes = grants("tet");
     const home = homes.length === 1 && homes[0].nav ? homes[0] : null;
     const homeId = home?.nav.homeId;
-    const contacts = home?.nav.contacts ?? [];
-    const linked = new Set(contacts.map(c => c.ref.threadId));
+    const contact = home?.nav.contact ?? null;
+    const linked = contact ? new Set([contact.threadId]) : new Set();
     const environments = [], threads = [];
     for (const host of executors) {
       if (!host.nav) continue;
@@ -108,7 +108,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       threads.push(...host.nav.threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)));
     }
-    return { environments, threads, home: !!home, homeId, contacts, split: home?.route.host, unread: home?.nav.unread,
+    return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread: home?.nav.unread,
       defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
   }
 

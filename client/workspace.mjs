@@ -78,12 +78,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(ref.environmentId);
     return granted(host) && host.threads.has(ref.threadId);
   }
-  function contactRef(ref, spaceId) {
-    return ref?.source === "seszat" && catalog?.contacts?.some(c => c.spaceId === spaceId && same(c.ref, ref));
+  function contactRef(ref) {
+    return ref?.source === "seszat" && same(catalog?.contact, ref);
   }
   function memoryRevision(v) {
-    if (v.mode !== "tet" || v.ref?.source !== "seszat") return;
-    return catalog?.contacts?.find(c => c.spaceId === currentSpace(v) && same(c.ref, v.ref))?.memoryRevision;
+    if (v.mode !== "tet" || !contactRef(v.ref)) return;
+    return catalog?.memoryRevisions?.[currentSpace(v)];
   }
   const visible = row => readable(row.ref);
   function agentParent(host, threadId) {
@@ -133,7 +133,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   async function library(method, space, params, signal) {
     if (!home) fail(503, "Connect to Tet to use your library.");
-    const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref, space))) &&
+    const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref))) &&
       readable(params.statement);
     if (!permitted()) fail(403, "Host access is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
@@ -148,6 +148,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return result;
   }
   function currentSpace(v) {
+    if (v.mode === "tet") return v.spaceId || "personal";
     const ref = v.parentThreadId ? liveRef(v.environmentId, v.parentThreadId) : v.ref;
     return ref && placement.get(threadKey(ref)) || v.spaceId || "personal";
   }
@@ -156,10 +157,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // the contact before the home has advertised it to the shell.
   function resolveContact(v) {
     if (v.mode !== "thread" || !v.ref || !catalog) return;
-    const contact = catalog.contacts?.find(row => same(row.ref, v.ref));
-    if (!contact && !same(catalog.contact, v.ref)) return;
+    if (!same(catalog.contact, v.ref)) return;
     v.mode = "tet";
-    v.spaceId = contact?.spaceId || "personal";
+    v.spaceId = "personal";
     v.choice = undefined;
   }
 
@@ -175,7 +175,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!ref.messageId || ref.source === "library" ||
             (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
         const snippet = excerpt(text, query);
-        const contact = ref.source === "tet" || !!catalog.contacts?.some(c => same(c.ref, ref));
+        const contact = ref.source === "tet" || contactRef(ref);
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
@@ -199,7 +199,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Host unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
-        return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&
+        return !row.nested && !contactRef(ref) &&
           (placement.get(threadKey(ref)) || "personal") === spaceId;
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
@@ -217,7 +217,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
     return { partial: partial || groups.partial,
-      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref, spaceId) : visible(hit)) };
+      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit)) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
@@ -353,7 +353,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // A contact can receive work via the home even when this device has no
   // worker grant. Fetch metadata only for notifications in the loaded page.
   function syncWork(v) {
-    if (v.mode !== "tet" || !v.ref || homeOffline || !contactRef(v.ref, currentSpace(v))) return;
+    if (v.mode !== "tet" || !v.ref || homeOffline || !contactRef(v.ref)) return;
     const targetThreadId = v.ref.threadId;
     const eventIds = v.live.messages.filter(m => m.eventId && same(m.ref, v.ref)).map(m => m.eventId);
     const key = JSON.stringify([libraryRevision, targetThreadId, eventIds]);
@@ -377,7 +377,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   function contactWork(v) {
     if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId &&
-        contactRef(v.ref, currentSpace(v))) return v.work;
+        contactRef(v.ref)) return v.work;
   }
   function messageFiles(v, message) {
     const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
@@ -815,11 +815,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const signal = transfer?.signal ? AbortSignal.any([access.signal, transfer.signal]) : access.signal;
     if (item) return library("openSaved", spaceId, item, signal);
     if (ref.source !== "seszat") return library("openFile", spaceId, { ref }, signal);
-    if (contactRef(ref, spaceId) && (ref.fileId?.startsWith("job-") ||
+    if (contactRef(ref) && (ref.fileId?.startsWith("job-") ||
         catalog.contactOnly || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
       const { messageId, fileId } = ref;
       const result = await library("contactFile", spaceId, { messageId, fileId }, signal);
-      if (!contactRef(ref, spaceId)) fail(403, "Access changed.");
+      if (!contactRef(ref)) fail(403, "Access changed.");
       return result;
     }
     const host = online(hosts, ref.environmentId);
@@ -836,7 +836,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
     const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches);
     const match = message && messageFiles(v, message)?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
-    if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref, currentSpace(v))))) fail(404, "This attachment is unavailable.");
+    if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref)))) fail(404, "This attachment is unavailable.");
     return { ...match, ref: match.ref ?? { ...message.ref, fileId: match.id } };
   }
 
@@ -1052,7 +1052,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       ensure(v);
       v.ref = ref;
       v.environmentId = ref.environmentId;
-      if (spaceId !== "personal") placement.set(threadKey(ref), spaceId);
+      if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.pending = null;
       subscribe(v);
@@ -1501,7 +1501,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         const { ref } = params;
         if (direct(v) && ref?.source === "seszat" && ref.fileId === undefined &&
             hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested) return resolve(ref, space);
-        if (v.contactOnly && ref?.fileId && contactRef(ref, space)) {
+        if (v.contactOnly && ref?.fileId && contactRef(ref)) {
           const file = visibleFile(v, ref);
           const { fileId, ...message } = file.ref;
           const target = await action("reference", { ref: message });
@@ -1509,7 +1509,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           if (!target.contact || target.spaceId !== currentSpace(v)) fail(403, "Contact access changed.");
           return { ...target, ref: visibleFile(v, ref).ref };
         }
-        if (v.mode === "tet" && ref?.source === "seszat" && !contactRef(ref, space) &&
+        if (v.mode === "tet" && ref?.source === "seszat" && !contactRef(ref) &&
             (v.contactOnly || !readable(ref))) {
           // A former contact can name a host this device never had access to.
           // Only the contact grant (or the home's scoped lookup) may translate it.
@@ -1520,7 +1520,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             ensure(v);
             if (!target.contact || target.spaceId !== currentSpace(v) || !same(target.ref, ref) ||
                 target.ref.messageId !== ref.messageId || target.ref.fileId !== ref.fileId ||
-                !(target.ref.source === "tet" || contactRef(target.ref, space))) fail(403, "Contact access changed.");
+                !(target.ref.source === "tet" || contactRef(target.ref))) fail(403, "Contact access changed.");
             return target;
           } catch (error) {
             if (error.status !== 404 || !readable(ref) || ref.fileId) throw error;
@@ -1528,7 +1528,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             return resolve(ref);
           }
         }
-        if (catalog?.contactOnly && ref?.source === "seszat" && !contactRef(ref, space)) {
+        if (catalog?.contactOnly && ref?.source === "seszat" && !contactRef(ref)) {
           if (!ref.fileId) return resolve(ref);
           if (!direct(v)) fail(403, "Host access is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };

@@ -317,7 +317,7 @@ function showSearch(query) {
   const spaceId = current.spaceId || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
   const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length,
-    nav.home, nav.homeId, nav.split, nav.contacts?.map(c => [c.spaceId, c.ref.threadId]),
+    nav.home, nav.homeId, nav.split, nav.contact?.threadId,
     nav.environments.map(host => [host.environmentId, host.ready])]);
   if (search?.query === query && search.scope === scope) return;
   search?.abort();

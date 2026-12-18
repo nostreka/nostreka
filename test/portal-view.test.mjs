@@ -129,7 +129,7 @@ test("web contact can review memory and manage reminders in the open conversatio
   const tet = { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "changes") return new Promise(() => {});
     if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
-      spaces: [{ id: "personal" }], contacts: [{ spaceId: "personal", ref, memoryRevision: 7 }] });
+      spaces: [{ id: "personal" }], contact: ref, memoryRevisions: { personal: 7 } });
     if (method === "contactWork") return ok({ requests: [], files: [] });
     if (method === "contactMemory") return ok(params.undoRevision);
     if (method === "reminders") return ok([{ id: "monday" }]);

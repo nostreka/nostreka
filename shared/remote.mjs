@@ -164,7 +164,7 @@ export function receiveFiles(metadata, signal) {
 const homeMethods = new Set([
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
-  "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "contactWork", "respondWork",
+  "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);

@@ -53,7 +53,7 @@ async function main(path) {
   }
 
   async function call(method, spaceId, params, signal, ownerRequest = false) {
-    if ((method === "getGuidance" || method === "editGuidance") && !ownerRequest) {
+    if (["getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
     }
     if (method === "changes") return changes(params.after, signal);
@@ -84,8 +84,8 @@ async function main(path) {
       }
     }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-      // The paired owner’s contact can change memory through a turn or undo its last edit.
-      request: (input, signal) => request(input, signal, ["catalog", "sendTet", "contactMemory"].includes(input.method)),
+      // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, or resolve proposals.
+      request: (input, signal) => request(input, signal, ["catalog", "sendTet", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
       guidance: (input, signal) => request(input, signal, true),
     };
   }

@@ -57,6 +57,8 @@ struct State {
     sequence: u32,
     channels: HashMap<u32, Slot>,
     guidance: HashMap<String, Guidance>,
+    local_host: Option<Value>,
+    confirmed_sync_routes: Option<Vec<String>>,
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
 }
@@ -156,6 +158,14 @@ impl Worker {
         });
         state.process = Some(Process { out, generation });
         let _ = state.process.as_ref().unwrap().out.send(json_frame(&self.0.init));
+        if let Some(host) = &state.local_host {
+            let message = json!({ "t": "local-host", "host": host });
+            let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
+        }
+        if let Some(active) = &state.confirmed_sync_routes {
+            let message = json!({ "t": "sync-routes", "active": active });
+            let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
+        }
         for (route, guidance) in &state.guidance {
             let message = json!({ "t": "guidance", "route": route, "grant": guidance.grant });
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
@@ -193,7 +203,10 @@ impl Worker {
             if state.process.is_none() {
                 continue;
             }
-            if !state.channels.is_empty() || !state.aborts.is_empty() {
+            let has_sync = state.guidance.values().any(|g| {
+                g.grant.pointer("/guidance/access").and_then(Value::as_str) == Some("sync")
+            });
+            if !state.channels.is_empty() || !state.aborts.is_empty() || state.local_host.is_some() || has_sync {
                 state.idle_since = None;
                 continue;
             }
@@ -403,13 +416,44 @@ impl Worker {
         });
     }
 
+    /// Provide or clear the local Seszat host session used for owner-library registration.
+    pub fn set_local_host(&self, host: Option<Value>) {
+        let mut state = self.0.state.lock().unwrap();
+        let was_running = state.process.is_some();
+        state.local_host = host.clone();
+        if host.is_some() && !was_running {
+            // ensure() replays state.local_host immediately after init; do not post twice.
+            let _ = self.ensure(&mut state);
+            return;
+        }
+        self.post(&mut state, &json!({ "t": "local-host", "host": host }));
+    }
+
+    /// Deliver the confirmed connected list of active `access: "sync"` route IDs so the
+    /// worker can retire revoked sync grants (including grants revoked while this host was off).
+    pub fn sync_routes(&self, active: Vec<String>, has_cache_file: bool) {
+        let mut state = self.0.state.lock().unwrap();
+        state.confirmed_sync_routes = Some(active.clone());
+        if state.process.is_none() && !has_cache_file {
+            return;
+        }
+        if state.process.is_none() {
+            let _ = self.ensure(&mut state);
+        }
+        self.post(&mut state, &json!({ "t": "sync-routes", "active": active }));
+    }
+
     // ---- Tet guidance this host receives as a device ---------------------
 
-    /// Hold a confirmed device-side guidance channel for tools jobs.
+    /// Hold a confirmed device-side guidance channel for tools jobs or library sync.
     pub fn add_guidance(&self, route: &Route, channel: Channel, mut events: mpsc::UnboundedReceiver<ChannelEvent>) {
+        let is_sync = route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync");
         let grant = json!({ "guidance": route.guidance, "peer": route.host });
         {
             let mut state = self.0.state.lock().unwrap();
+            if is_sync {
+                let _ = self.ensure(&mut state);
+            }
             state.guidance.insert(route.id.clone(), Guidance { channel: channel.clone(), grant: grant.clone(), next: 0, waiting: HashMap::new() });
             self.post(&mut state, &json!({ "t": "guidance", "route": route.id, "grant": grant }));
         }
@@ -440,7 +484,8 @@ impl Worker {
         });
     }
 
-    /// The guidance grant ended or its channel closed.
+    /// The guidance channel closed (transiently or on route drop).
+    /// Confirmed sync revocations are reconciled separately via `sync_routes()`.
     pub fn remove_guidance(&self, route: &str, channel: Option<&Channel>) {
         let mut state = self.0.state.lock().unwrap();
         if state.guidance.get(route).is_some_and(|g| channel.is_none_or(|c| g.channel.same(c))) {

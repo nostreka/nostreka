@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, Command};
@@ -45,9 +45,23 @@ impl Attached {
     }
 }
 
-async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOnce() + Send + 'static) -> Result<Arc<Attached>, ()> {
-    let mut child = Command::new(root.join("nostreka-ai"))
-        .args(["session", "--attach", "--host-only"])
+async fn attach_with_flags(
+    root: &Path,
+    home: &Path,
+    environment_id: &str,
+    owner_library: bool,
+    owner_session: bool,
+    timeout: Duration,
+    ended: impl FnOnce() + Send + 'static,
+) -> Result<Arc<Attached>, ()> {
+    let mut cmd = Command::new(root.join("nostreka-ai"));
+    cmd.args(["session", "--attach", "--host-only"]);
+    if owner_library {
+        cmd.arg("--owner-library");
+    } else if owner_session {
+        cmd.arg("--owner-session");
+    }
+    let mut child = cmd
         .arg(home)
         .arg(root.join("seszat"))
         .arg(root)
@@ -74,7 +88,7 @@ async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOn
         stdout.read_exact(&mut body).await.ok()?;
         serde_json::from_slice::<Value>(&body).ok()
     };
-    let frame = tokio::time::timeout(Duration::from_secs(35), read).await.ok().flatten();
+    let frame = tokio::time::timeout(timeout, read).await.ok().flatten();
     let Some(frame) = frame.filter(|frame| {
         frame.get("environmentId").and_then(Value::as_str) == Some(environment_id)
             && truthy(frame.get("access"))
@@ -93,12 +107,58 @@ async fn attach(root: &Path, home: &Path, environment_id: &str, ended: impl FnOn
     Ok(Arc::new(Attached { frame, stdin: Mutex::new(Some(stdin)) }))
 }
 
+async fn attach(root: &Path, home: &Path, environment_id: &str, owner_session: bool, ended: impl FnOnce() + Send + 'static) -> Result<Arc<Attached>, ()> {
+    attach_with_flags(root, home, environment_id, false, owner_session, Duration::from_secs(35), ended).await
+}
+
+fn synced_cache_path(home: &Path) -> PathBuf {
+    home.join("userdata/secrets/synced-library-cache.sqlite")
+}
+
+/// Check whether a valid, non-expired, non-retired opt-in offline cache exists on disk.
+fn has_valid_synced_cache(home: &Path) -> bool {
+    let path = synced_cache_path(home);
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(db) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = db.busy_timeout(Duration::from_millis(500));
+    let meta = |key: &str| -> Option<String> {
+        db.query_row("SELECT value FROM tet_guide_cache_state WHERE key = ?", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    };
+    if meta("cache_enabled").as_deref() != Some("1") {
+        return false;
+    }
+    let Some(route_id) = meta("route_id").filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let retired = db
+        .query_row("SELECT 1 FROM tet_guide_retired_routes WHERE route_id = ?", [&route_id], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    if retired {
+        return false;
+    }
+    let synced_at = meta("synced_at").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    let max_age_ms = meta("max_age_ms").and_then(|s| s.parse::<i64>().ok()).unwrap_or(7 * 24 * 60 * 60 * 1000);
+    let age_ms = (super::now_ms() - synced_at).max(0);
+    synced_at > 0 && age_ms <= max_age_ms
+}
+
 struct Listener {
     root: PathBuf,
     home: PathBuf,
     saved: Value,
     existing: Option<Arc<Existing>>,
     worker: Worker,
+    owner_library_link: Mutex<Option<Arc<Attached>>>,
 }
 
 impl Listener {
@@ -111,8 +171,70 @@ impl Listener {
             && !truthy(self.saved.get("person"))
             && route.side == "device"
             && route.service == "guidance"
-            && route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("use")
+            && matches!(
+                route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str),
+                Some("use" | "sync")
+            )
             && route.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == Some(self.environment_id())
+    }
+
+    async fn ensure_owner_library_host(self: &Arc<Self>, timeout: Duration) {
+        if self.existing.is_some() || truthy(self.saved.get("person")) {
+            return;
+        }
+        if self.owner_library_link.lock().unwrap().is_some() {
+            return;
+        }
+        let listener = self.clone();
+        let Ok(link) = attach_with_flags(&self.root, &self.home, self.environment_id(), true, false, timeout, move || {
+            listener.owner_library_link.lock().unwrap().take();
+            listener.worker.set_local_host(None);
+        })
+        .await
+        else {
+            return;
+        };
+        let host = json!({
+            "name": self.saved.pointer("/credentials/name"),
+            "environmentId": self.environment_id(),
+            "url": link.frame["origin"],
+            "auth": { "type": "bearer", "token": link.frame["access"] },
+            "personal": true,
+        });
+        let mut slot = self.owner_library_link.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(link);
+            drop(slot);
+            self.worker.set_local_host(Some(host));
+        } else {
+            link.close();
+        }
+    }
+
+    fn detach_owner_library_host(&self) {
+        if let Some(link) = self.owner_library_link.lock().unwrap().take() {
+            link.close();
+        }
+        self.worker.set_local_host(None);
+    }
+
+    fn reconcile_sync_routes(&self, wanted: &[Route]) {
+        if self.existing.is_some() || truthy(self.saved.get("person")) {
+            return;
+        }
+        let active_sync: Vec<String> = wanted
+            .iter()
+            .filter(|r| {
+                self.receives_guidance(r)
+                    && r.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync")
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        let has_cache_file = synced_cache_path(&self.home).is_file();
+        self.worker.sync_routes(active_sync.clone(), has_cache_file);
+        if active_sync.is_empty() {
+            self.detach_owner_library_host();
+        }
     }
 
     async fn serve(self: Arc<Self>, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> bool {
@@ -133,7 +255,12 @@ impl Listener {
             }
             None => {
                 let closing = channel.clone();
-                let Ok(link) = attach(&self.root, &self.home, self.environment_id(), move || closing.close()).await else {
+                // Direct owner conversation routes (`host`) carry an owner session subject so
+                // coding agents can invoke edit_guidance on the owner's direct turns.
+                // Work delegation routes (`tools`) never get an owner subject so Tet's briefs
+                // cannot count as the owner's own words.
+                let owner_session = route.service == "host";
+                let Ok(link) = attach(&self.root, &self.home, self.environment_id(), owner_session, move || closing.close()).await else {
                     channel.close();
                     return false;
                 };
@@ -201,6 +328,9 @@ impl Service for ListenerService {
                 channel.close();
                 return false;
             }
+            if route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync") {
+                listener.ensure_owner_library_host(Duration::from_secs(15)).await;
+            }
             listener.worker.add_guidance(&route, channel, events);
             true
         })
@@ -208,6 +338,8 @@ impl Service for ListenerService {
 
     fn down(&self, route: &Route, removed: bool) {
         if route.service == "guidance" {
+            // Never treat transient disconnects or directory reset() as permanent sync revocation.
+            // Confirmed connected listings retire sync routes through reconcile_sync_routes().
             self.0.worker.remove_guidance(&route.id, None);
         } else if removed && let Some(existing) = self.0.existing.clone() {
             let id = route.id.clone();
@@ -229,7 +361,7 @@ impl Observer for ListenerObserver {
                 Some(_) => None,
                 None => {
                     let ended = lifetime.clone();
-                    match attach(&listener.root, &listener.home, listener.environment_id(), move || ended.stop()).await {
+                    match attach(&listener.root, &listener.home, listener.environment_id(), false, move || ended.stop()).await {
                         Ok(link) => Some(link),
                         Err(()) => return,
                     }
@@ -322,22 +454,34 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         saved: saved.clone(),
         existing: existing.clone(),
         worker: Worker::new(root, home, &saved, external),
+        owner_library_link: Mutex::new(None),
     });
+    // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache exists on disk,
+    // attach local Seszat immediately so worker turns continue while Tet home or Connect is offline.
+    if !external && !truthy(saved.get("person")) && has_valid_synced_cache(home) {
+        listener.ensure_owner_library_host(Duration::from_secs(10)).await;
+    }
     let routes = Routes::new(Arc::new(ListenerService(listener.clone())));
     let services = vec!["host".to_owned(), "tools".to_owned()];
     let select = {
         let (listener, services) = (listener.clone(), services.clone());
         Arc::new(move |r: &Route| if r.side == "host" { services.contains(&r.service) } else { listener.receives_guidance(r) })
     };
-    let reconcile: Option<Reconcile> = existing.clone().map(|existing| -> Reconcile {
-        Arc::new(move |list: Vec<Route>| {
+    let reconcile: Option<Reconcile> = {
+        let existing = existing.clone();
+        let listener = listener.clone();
+        Some(Arc::new(move |list: Vec<Route>| {
             let existing = existing.clone();
+            let listener = listener.clone();
             Box::pin(async move {
-                existing.reconcile(&list).await;
+                listener.reconcile_sync_routes(&list);
+                if let Some(existing) = existing {
+                    existing.reconcile(&list).await;
+                }
                 Ok(())
             })
-        })
-    });
+        }))
+    };
     let directory = Directory::new(
         saved.clone(),
         &path,
@@ -373,6 +517,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     if let Err(error) = tick
                         && matches!(error.status, Some(401 | 403))
                     {
+                        listener.reconcile_sync_routes(&[]);
                         return Ok(());
                     }
                 }
@@ -386,6 +531,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     }
     .await;
     directory.close();
+    listener.detach_owner_library_host();
     if let Some(existing) = &existing {
         existing.reconcile(&[]).await;
     }

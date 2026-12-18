@@ -153,6 +153,17 @@ fn guidance_scope(value: Option<&Value>, access: Option<&Value>) -> Result<Value
     if access == Some("edit") {
         return Ok(json!({ "access": "edit", "homeEnvironmentId": home, "spaceId": space }));
     }
+    if access == Some("sync") {
+        let cache = value.get("cache");
+        require(valid(text("environmentId")) && cache.is_none_or(Value::is_boolean), 403)?;
+        return Ok(json!({
+            "access": "sync",
+            "homeEnvironmentId": home,
+            "spaceId": space,
+            "environmentId": text("environmentId"),
+            "cache": cache.and_then(Value::as_bool).unwrap_or(false),
+        }));
+    }
     let entries = value.get("entryIds").and_then(Value::as_array);
     let mut seen = HashSet::new();
     require(
@@ -469,9 +480,14 @@ impl ConnectClient {
             }
             let mut guidance = None;
             if service == "guidance" {
-                let device_access = json!("use");
+                let device_use = json!("use");
+                let device_sync = json!("sync");
                 let access = if side == "device" {
-                    Some(&device_access)
+                    if field("guidance").and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync") {
+                        Some(&device_sync)
+                    } else {
+                        Some(&device_use)
+                    }
                 } else {
                     field("guidance").and_then(|g| g.get("access"))
                 };
@@ -589,5 +605,48 @@ mod tests {
         assert_eq!((routes[0].side.as_str(), routes[0].token.as_str()), ("host", "t".repeat(43).as_str()));
         sealed[20] ^= 1;
         assert_eq!(client.routes(&status(&sealed), &owner_id).await.unwrap_err().status, None);
+    }
+
+    // Catches drift between Rust and JS guidance sync envelope validation (cache opt-in and required IDs).
+    #[test]
+    fn guidance_scope_accepts_sync_with_optional_cache_and_rejects_malformed() {
+        let sync = guidance_scope(
+            Some(&json!({
+                "access": "sync",
+                "homeEnvironmentId": "home-1",
+                "spaceId": "personal",
+                "environmentId": "worker-1",
+                "cache": true,
+            })),
+            Some(&json!("sync")),
+        )
+        .unwrap();
+        assert_eq!(sync["access"], "sync");
+        assert_eq!(sync["cache"], true);
+        assert_eq!(sync["environmentId"], "worker-1");
+
+        let default_cache = guidance_scope(
+            Some(&json!({
+                "access": "sync",
+                "homeEnvironmentId": "home-1",
+                "spaceId": "personal",
+                "environmentId": "worker-1",
+            })),
+            Some(&json!("sync")),
+        )
+        .unwrap();
+        assert_eq!(default_cache["cache"], false);
+
+        assert!(guidance_scope(
+            Some(&json!({ "access": "sync", "homeEnvironmentId": "home-1", "spaceId": "personal" })),
+            Some(&json!("sync")),
+        ).is_err());
+        assert!(guidance_scope(
+            Some(&json!({
+                "access": "sync", "homeEnvironmentId": "home-1", "spaceId": "personal",
+                "environmentId": "worker-1", "cache": "yes",
+            })),
+            Some(&json!("sync")),
+        ).is_err());
     }
 }

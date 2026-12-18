@@ -7,7 +7,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.13
+release=1.2.14
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -270,7 +270,7 @@ if [[ $mode == --client ]]; then
 else
   test -x "$stage/nostreka-ai"
   for file in web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
-      shared/host-grant.mjs tet/{main,devices}.mjs node_modules/@seszat/server/dist/bin.mjs; do
+      shared/{host-grant,library-store,owner-library}.mjs tet/{main,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done
 fi

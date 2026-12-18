@@ -90,10 +90,10 @@ export function serveWork(channel, path, grant, host) {
   const uploads = new Map();
   async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    if (action === "hello") return { name, environmentId, result: 2, prepare: true };
+    if (action === "hello") return { name, environmentId, result: 2, prepare: true, guidanceSync: true };
     if (action === "guidanceProviders" && host.guidance) {
       const config = await client.getConfig();
-      if (signal.aborted || !config.environment.capabilities.scopedGuidance) return [];
+      if (signal.aborted || typeof config.environment.capabilities.scopedGuidance !== "boolean") return [];
       return config.providers.filter(p => p.enabled && p.installed && !p.applicationOnly && p.availability !== "unavailable" &&
         (p.driver === "claudeAgent" || p.driver === "codex")).map(({ instanceId, driver, displayName }) =>
         ({ instanceId, driver, displayName }));

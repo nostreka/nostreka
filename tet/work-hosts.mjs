@@ -55,14 +55,16 @@ export function workHosts(file, home, changed, tet, people) {
       return serveContact(channel, route, home, tet, current);
     }
     const request = workClient(channel);
-    const { environmentId, name, result, prepare } = await request("hello");
+    const { environmentId, name, result, prepare, guidanceSync } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
-    const refresh = !target.ready || target.name !== name || target.result !== (result === 2);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare });
+    const refresh = !target.ready || target.name !== name || target.result !== (result === 2) ||
+      target.guidanceSync !== (guidanceSync === true);
+    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare,
+      guidanceSync: guidanceSync === true });
     targets.set(route.id, target);
     if (refresh) changed();
     idle(target);
@@ -163,7 +165,10 @@ export function workHosts(file, home, changed, tet, people) {
       if (current !== directory || JSON.stringify(scope) !== JSON.stringify(current.guidanceFor(spaceId))) {
         fail(409, "Sharing changed. Reopen this list.");
       }
-      return { ...scope, recipients };
+      const syncHosts = [...targets.values()]
+        .filter(t => t.ready && t.guidanceSync === true)
+        .map(({ device, environmentId, name }) => ({ device, environmentId, name }));
+      return { ...scope, recipients, syncHosts };
     },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result }) =>

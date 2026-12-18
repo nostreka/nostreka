@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomBytes } from "node:crypto";
+import { createSeszatClient } from "@seszat/sdk";
 import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
@@ -8,7 +9,11 @@ import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createPeople } from "./people.mjs";
 import { createMatters } from "./matters.mjs";
-import { authorize, createSkills, role } from "./skills.mjs";
+import {
+  createOwnerLibraryController,
+  migrateLegacyLocalGuidance,
+} from "../shared/owner-library.mjs";
+import { authorize, createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -28,8 +33,41 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   const turns = new Map();
   const pending = new Map();
   let registration;
+  let ownerLibraryGeneration;
+  let ownerLibraryAttaching;
+  let ownerLibraryClient;
+  let ownerLibraryMigrationPending;
   let offersWork;
   let watches;
+  const ownerLibrary = createOwnerLibraryController({
+    store: skills,
+    environmentId: home.environmentId,
+    hostName: home.name ?? "",
+    mode: "local",
+    async onLocalEditGuidance(input) {
+      const result = await evaluateAgentGuidanceEdit(home, skills, {
+        spaceId: "personal",
+        role: "work",
+        filter: { environmentId: home.environmentId, hostName: home.name },
+        threadId: input.threadId,
+        runId: input.runId,
+        messageId: input.userMessageId ?? input.runId,
+        userMessageText: input.userMessageText,
+        args: {
+          action: input.action,
+          kind: input.kind,
+          name: input.name,
+          purpose: input.purpose,
+          instructions: input.instructions,
+          reason: input.reason,
+        },
+        signal: input.signal,
+      });
+      if (result.status !== "list" && result.status !== "read_only") changed?.();
+      return result;
+    },
+    onChanged: () => changed?.(),
+  });
   db.exec(`CREATE TABLE IF NOT EXISTS tet_installation (
     id INTEGER PRIMARY KEY CHECK(id=1), installationKey TEXT NOT NULL
   );
@@ -340,6 +378,26 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     if (!subject && ["change_matter", "start_work", "steer_work", "stop_work", "watch_release"].includes(name)) {
       fail(404, "Target unavailable here.");
     }
+    if (name === "edit_guidance") {
+      const result = await evaluateAgentGuidanceEdit(home, skills, {
+        spaceId: s,
+        threadId: ref.threadId,
+        runId: turns.get(ref.messageId)?.runId ?? ref.messageId,
+        messageId: ref.messageId,
+        userMessageText: words,
+        args,
+        signal,
+        baseRevision: turns.get(ref.messageId)?.guidance?.revision,
+        beforeCommit() {
+          check(s, ref, signal);
+          const later = sql.get`SELECT 1 FROM tet_posts WHERE kind='tet' AND threadId=${ref.threadId}
+            AND delivered=1 AND rowid > (SELECT rowid FROM tet_posts WHERE messageId=${ref.messageId}) LIMIT 1`;
+          if (later) fail(409, "Check the person's latest message before acting.");
+        },
+      });
+      if (result.status !== "list" && result.status !== "read_only") changed?.();
+      return result;
+    }
     await authorize(home, words, { name, args, subject, timeZone, now: localTime.format(Date.now()) }, signal);
     if (name === "ask_person" || name === "answer_person") await subject.check(signal);
     check(s, ref, signal);
@@ -355,11 +413,6 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     if (later) fail(409, "Check the person's latest message before acting.");
     switch (name) {
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
-      case "edit_guidance": {
-        const result = skills.edit(s, ref.messageId, args, turns.get(ref.messageId)?.guidance?.revision);
-        changed();
-        return result;
-      }
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: feed.id, agreement: words, confirmed: true });
       case "change_matter":
@@ -435,8 +488,13 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       return JSON.stringify(context(s, current.guidance.context, true));
     }
     const { args, change } = parseCall(name, input);
-    if (name === "edit_guidance" && (target.context?.guest || !turn?.ownerRequest || turn.space !== s || turn.runId !== runId)) {
-      fail(403, "Only the owner’s current request can change guidance in conversation.");
+    if (name === "edit_guidance") {
+      if (target.context?.guest || !turn?.ownerRequest || turn.space !== s || turn.runId !== runId) {
+        fail(403, "Only the owner’s current request can change guidance in conversation.");
+      }
+      if (args.action === "list") {
+        return evaluateAgentGuidanceEdit(home, skills, { spaceId: s, role: "tet", args, signal });
+      }
     }
     if (change) {
       const id = digest([ref, name, args]);
@@ -468,7 +526,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined }));
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
       case "read_integration": return integrations.read(s, args.integration, args.tool, args.args, signal);
-      case "read_skill": return guidance.lookup(args.name);
+      case "read_skill": return guidance.lookup(args.name, args.path);
       case "run_skill": return skills.run(guidance.lookup(args.name), args, signal);
       case "find_helper": return watches.helpers.search(s, args.query);
       case "call_helper": return watches.helpers.call(s, args.name, args.args);
@@ -500,25 +558,161 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         changed();
       }
       const { context, revision } = skills.snapshot(s);
-      return { preview: JSON.stringify(context), revision, change: skills.lastChange(s) };
+      return {
+        preview: JSON.stringify(context),
+        revision,
+        change: skills.lastChange(s),
+        proposals: skills.listProposals(s),
+      };
     },
-    guidance(s, edit) {
+    guidance(s, edit, viewContext) {
+      let lastEdit;
       if (edit !== undefined) {
-        const { baseRevision, ...fields } = edit;
-        skills.edit(s, null, parseCall("edit_guidance", fields).args, baseRevision);
+        const { baseRevision, context: _ctx, ...fields } = edit;
+        lastEdit = skills.edit(s, null, fields, baseRevision);
       }
       const { entries, context, revision } = skills.snapshot(s);
-      return { entries, revision, preview: JSON.stringify(context, null, 2) };
+      const workCompiled = skills.compileForWork({
+        spaceId: s,
+        driver: viewContext?.driver,
+        host: viewContext?.host ?? home.name,
+        environmentId: viewContext?.environmentId ?? home.environmentId,
+      });
+      return {
+        entries,
+        revision,
+        preview: JSON.stringify(context, null, 2),
+        workPreview: {
+          rules: workCompiled.rules,
+          skills: workCompiled.skills,
+          activeIds: workCompiled.entries.map(e => e.id),
+        },
+        lastChange: skills.lastChange(s),
+        proposals: skills.listProposals(s),
+        ...(lastEdit ? { change: lastEdit } : {}),
+      };
+    },
+    syncSnapshot(s, { afterRevision, environmentId, hostName } = {}) {
+      const currentRev = skills.revision(s);
+      if (Number.isSafeInteger(afterRevision) && afterRevision === currentRev) {
+        return { unchanged: true, revision: currentRev };
+      }
+      // Filter strictly on Tet home: send only enabled work-eligible entries matching the
+      // target host. Never send disabled entries, Tet-only rows, other hosts' rows, proposals
+      // or lastChange over the operator sync channel.
+      const entries = skills.entriesForWorkHost(s, { environmentId, hostName });
+      return {
+        revision: currentRev,
+        homeEnvironmentId: home.environmentId,
+        spaceId: s,
+        syncedAt: Date.now(),
+        entries,
+      };
+    },
+    async agentEditGuidance(s, input, signal) {
+      const result = await evaluateAgentGuidanceEdit(home, skills, {
+        spaceId: s,
+        role: "work",
+        filter: {
+          environmentId: input?.environmentId,
+          hostName: input?.hostName,
+        },
+        threadId: input?.threadId ?? null,
+        runId: input?.runId ?? null,
+        messageId: input?.userMessageId ?? input?.runId ?? null,
+        userMessageText: input?.userMessageText ?? "",
+        args: {
+          action: input?.action,
+          kind: input?.kind,
+          name: input?.name,
+          purpose: input?.purpose,
+          instructions: input?.instructions,
+          files: input?.files,
+          reason: input?.reason,
+        },
+        signal,
+      });
+      if (result.status !== "list" && result.status !== "read_only") changed?.();
+      return result;
+    },
+    undoGuidance(s, expectedRevision) {
+      skills.undo(s, expectedRevision);
+      changed?.();
+      return this.guidance(s);
+    },
+    resolveGuidanceProposal(s, proposalId, approve) {
+      const result = skills.resolveProposal(s, proposalId, approve);
+      changed?.();
+      return { result, ...this.guidance(s) };
     },
     people, prepare, needsRefresh, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },
     sync() {
-      if (home.ready && home.client.applicationAgents && conversation.contact()) {
+      if (home.ready && home.client?.applicationAgents && conversation.contact()) {
         void register().catch(() => {});
+      }
+      if (home.ready && !home.tetOnly) {
+        const libSpec = config.ownerLibrary;
+        const canAttach = Boolean(libSpec?.auth?.token || home.client?.ownerLibrary);
+        if (canAttach && ownerLibraryGeneration !== home.generation && !ownerLibraryAttaching) {
+          const gen = home.generation;
+          ownerLibraryAttaching = (async () => {
+            let client = home.client;
+            if (libSpec?.auth?.token) {
+              await ownerLibraryClient?.close().catch(() => {});
+              ownerLibraryClient = null;
+              const dedicated = createSeszatClient({
+                url: home.url ?? libSpec.url,
+                auth: libSpec.auth,
+                expectedEnvironmentId: home.environmentId,
+              });
+              await dedicated.connect();
+              if (!home.ready || home.generation !== gen) {
+                await dedicated.close().catch(() => {});
+                return;
+              }
+              ownerLibraryClient = dedicated;
+              client = dedicated;
+            }
+            const contactId = conversation?.contact?.()?.threadId;
+            const personalThreadIds = sql.all`SELECT thread_id FROM seszat_personal_threads WHERE environment_id=${home.environmentId}`
+              .map(r => r.thread_id)
+              .filter(id => id && id !== contactId);
+            await migrateLegacyLocalGuidance({
+              client,
+              store: skills,
+              environmentId: home.environmentId,
+              personalThreadIds,
+            }).catch(() => {});
+            if (home.ready && home.generation === gen) {
+              await ownerLibrary.attach(client);
+              ownerLibraryGeneration = gen;
+            }
+          })().catch(() => {}).finally(() => { ownerLibraryAttaching = null; });
+        } else if (ownerLibraryGeneration === home.generation && !ownerLibraryMigrationPending) {
+          // Retry legacy local_guidance migration once a non-application personal thread exists
+          // or an unavailable provider comes back online.
+          const client = ownerLibraryClient ?? home.client;
+          const contactId = conversation?.contact?.()?.threadId;
+          const personalThreadIds = sql.all`SELECT thread_id FROM seszat_personal_threads WHERE environment_id=${home.environmentId}`
+            .map(r => r.thread_id)
+            .filter(id => id && id !== contactId);
+          if (client && personalThreadIds.length) {
+            ownerLibraryMigrationPending = migrateLegacyLocalGuidance({
+              client,
+              store: skills,
+              environmentId: home.environmentId,
+              personalThreadIds,
+            }).catch(() => {}).finally(() => { ownerLibraryMigrationPending = null; });
+          }
+        }
       }
     },
     async close() {
       await people.close();
+      await ownerLibrary.detach();
+      await ownerLibraryClient?.close().catch(() => {});
+      ownerLibraryClient = null;
       const agent = await registration?.catch(() => null);
       await agent?.close();
       await Promise.allSettled(pending.values());

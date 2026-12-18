@@ -296,7 +296,14 @@ export function operator(saved, client, update, { file, services, select, reconc
       const shares = allowed.filter(r => r.side === "host" && r.service === "guidance" &&
         r.guidance?.access === "use" && r.guidance.spaceId === spaceId &&
         r.guidance.homeEnvironmentId === saved.environmentId);
-      return { host: client.id, grants: shares.map(({ id, device, guidance }) => ({ id, device, ...guidance })) };
+      const syncs = allowed.filter(r => r.side === "host" && r.service === "guidance" &&
+        r.guidance?.access === "sync" && r.guidance.spaceId === "personal" &&
+        r.guidance.homeEnvironmentId === saved.environmentId);
+      return {
+        host: client.id,
+        grants: shares.map(({ id, device, guidance }) => ({ id, device, ...guidance })),
+        syncGrants: syncs.map(({ id, device, guidance }) => ({ id, device, ...guidance })),
+      };
     },
     close() {
       if (lifetime.signal.aborted) return;

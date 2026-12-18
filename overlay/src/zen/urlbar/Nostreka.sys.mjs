@@ -931,12 +931,13 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "visit":
       if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
       return;
-    case "getGuidance": case "editGuidance":
+    case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
       if (managed || (owner !== host || !host.ready) &&
-          !(view.mode === "tet" && owner === contactOwner && guidanceAccess(view)?.grant)) break;
+          !(owner === contactOwner && (method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
       if (params.sharing) break;
       return call(method, params);
     case "allowGuidance": case "revokeGuidance": case "guidanceOptions": case "shareGuidance": case "unshareGuidance":
+    case "syncGuidance": case "unsyncGuidance":
       return manageGuidance(entry, method, params, call, current);
     case "localProviders":
       if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;

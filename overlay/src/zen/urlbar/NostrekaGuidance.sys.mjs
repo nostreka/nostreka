@@ -75,7 +75,41 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
   };
   const recipients = sharing.recipients.map(target).filter(Boolean);
   const grants = sharing.grants.map(target).filter(Boolean);
-  if (method === "guidanceOptions") return { recipients, grants };
+  const syncTarget = row => {
+    const device = fleet.hosts.find(h => h.id === row.device && h.services.includes("tools"));
+    if (!device) return;
+    return { ...row, label: computer(device) };
+  };
+  const syncGrants = (sharing.syncGrants ?? []).map(syncTarget).filter(Boolean);
+  // Gate Rules & Skills sync minting strictly on hosts advertising guidanceSync: true.
+  // Older listeners reject access: "sync" with 403 and exit their directory loop.
+  const syncHosts = (sharing.syncHosts ?? []).map(syncTarget).filter(Boolean);
+  if (method === "guidanceOptions") return { recipients, grants, syncGrants, syncHosts };
+  if (method === "syncGuidance" || method === "unsyncGuidance") {
+    const unsync = method === "unsyncGuidance";
+    const row = unsync
+      ? syncGrants.find(g => g.id === params.id)
+      : syncHosts.find(h => h.device === params.target?.device && h.environmentId === params.target?.environmentId);
+    if (!row || (!unsync && syncGrants.some(g => g.device === row.device && g.environmentId === row.environmentId))) {
+      denied();
+    }
+    const cache = params.cache === true;
+    const message = unsync
+      ? t("Stop syncing Rules & Skills to this computer? Its cached copy will be cleared on reconnect.",
+          "Zatrzymać synchronizację Zasad i umiejętności z tym komputerem? Lokalna kopia zostanie usunięta po połączeniu.")
+      : cache
+        ? t("Sync your Rules & Skills to this computer and keep a dated offline copy when your home is offline?",
+            "Synchronizować Zasady i umiejętności na ten komputer i trzymać datowaną kopię offline, gdy dom jest niedostępny?")
+        : t("Sync your Rules & Skills to this computer while your home is online?",
+            "Synchronizować Zasady i umiejętności na ten komputer, gdy dom jest online?");
+    if (!confirm(t("Rules & Skills · Sync", "Zasady i umiejętności · Synchronizacja"),
+      [message, "", computer(source) + " → " + row.label].join("\n"))) return false;
+    if (unsync) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
+    else await sync.syncGuidance({ fleet, host: source.id, recipient: row.device, guidance: {
+      access: "sync", homeEnvironmentId, spaceId: "personal", environmentId: row.environmentId, cache,
+    } });
+    return true;
+  }
   const removing = method === "unshareGuidance";
   const row = removing ? grants.find(g => g.id === params.id) :
     recipients.find(r => ["device", "environmentId", "driver", "instanceId"].every(key => params.target?.[key] === r[key]));

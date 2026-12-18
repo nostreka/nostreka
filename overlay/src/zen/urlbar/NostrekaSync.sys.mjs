@@ -781,6 +781,15 @@ class SidebarSync {
     });
   }
 
+  syncGuidance(selection) {
+    return this.#run(async () => {
+      if (selection.fleet !== this.fleet) throw new Error("Access changed.");
+      const id = await this.#client.syncGuidance(selection);
+      await this.#members(await this.#client.status());
+      return id;
+    });
+  }
+
   revokeGuidance(fleet, { id, host, device }) {
     return this.#run(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");

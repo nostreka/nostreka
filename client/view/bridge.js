@@ -1,4 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
+export const guidanceDrafts = {
+  getItem(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
+  setItem(key, value) { sessionStorage.setItem(key, value); },
+  removeItem(key) { sessionStorage.removeItem(key); },
+};
+
+// A missing editor can mean a temporary disconnect. Only Zen confirms revocation or lock.
+function forgetGuidance(grant) {
+  const prefix = "nostreka.guidance.";
+  for (const key of Object.keys(sessionStorage)) {
+    if (!key.startsWith(prefix + "[")) continue;
+    const editor = JSON.parse(key.slice(prefix.length))[2];
+    if (editor !== "local" && (grant === null || editor === grant)) guidanceDrafts.removeItem(key);
+  }
+}
+
 const waiting = new Map();
 const observers = new Set();
 let generation = 0;
@@ -37,6 +53,7 @@ window.addEventListener("WebChannelMessageToContent", event => {
     if (error) pending?.reject(Object.assign(new Error(error), { status: envelope.message.status }));
     else pending?.resolve(value);
   } else if (update) {
+    if (update.type === "guidanceAccess" && update.revoked !== undefined) forgetGuidance(update.revoked);
     if (update.type === "clear" || update.type === "open") generation++;
     if (update.type === "clear") {
       for (const pending of waiting.values()) pending.reject(new Error("Access ended."));

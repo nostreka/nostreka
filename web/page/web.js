@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { applyViewDelta, bind, publish } from "./bridge.js";
+import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
@@ -91,7 +91,9 @@ function clear(message = "") {
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
   sessionStorage.removeItem(slot);
   sessionStorage.removeItem(slot + ".route");
-  for (const name of sessionKeys()) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
+  for (const name of sessionKeys()) {
+    if (name.startsWith(slot + ".draft.") || name.startsWith("nostreka.guidance.")) sessionStorage.removeItem(name);
+  }
   key = null;
   drafts.clear();
   const start = button("Request access", () => signIn(true), "primary");
@@ -727,12 +729,16 @@ async function submit(active, method, params, call) {
 }
 
 function guidanceState(state) {
-  const access = portal?.guidanceAccess(state);
-  return { ...state, guidanceAccess: access, guidanceTargets: access?.ready ? [{ name: access.space }] : undefined };
+  if (!portal) return state;
+  const access = portal.guidanceAccess(state);
+  return { ...state, guidanceAccess: access, guidanceOffline: !!access?.offline,
+    memoryRevision: access ? state.memoryRevision : undefined,
+    guidanceHome: access ? { environmentId: access.homeId, threadId: access.threadId, remote: true } : undefined,
+    guidanceTargets: access?.ready ? [{ name: access.space, unified: true }] : undefined };
 }
 
 function guidanceChanged() {
-  if (!current || !view || current.mode !== "tet") return;
+  if (!current || !view) return;
   const next = guidanceState(current);
   if (JSON.stringify(next.guidanceAccess) === JSON.stringify(current.guidanceAccess)) return;
   current = next;
@@ -746,9 +752,9 @@ function manageGuidance(active, grant) {
   const label = t("Encryption passphrase", "Fraza szyfrująca");
   const input = !grant && Object.assign(el("input"), { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
   const title = grant ? t("End editing access?", "Cofnąć dostęp do edycji?") :
-    t("Edit Tet’s instructions and skills", "Edycja instrukcji i skilli Teta");
+    t("Rules & Skills", "Zasady i umiejętności");
   const accept = button(grant ? t("End editing access", "Cofnij dostęp do edycji") : t("Allow editing", "Zezwól na edycję"), async () => {
-    if (active !== view || state.spaceId !== current.spaceId || !box.open) return;
+    if (active !== view || access.spaceId !== current.guidanceAccess?.spaceId || !box.open) return;
     if (input && !input.value) return input.focus();
     const pending = portal.changeGuidance(active, state, input?.value);
     if (input) input.value = "";
@@ -782,6 +788,7 @@ function update(data, opening) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
+      ...(portal && { guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
@@ -1043,13 +1050,14 @@ bind(async (method, params) => {
   switch (method) {
     case "ready": return current;
     case "allowGuidance": case "revokeGuidance":
-      if (params.spaceId === current.spaceId) manageGuidance(active, params.grant);
+      if (params.spaceId === current.guidanceAccess?.spaceId) manageGuidance(active, params.grant);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance":
+      if (portal) return portal.guidance(active, current, method, params);
       if (!current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
-      if (!portal) return call(method, params);
-      return portal.guidance(active, current, method, params);
-    case "resolveGuidanceProposal":
+      return call(method, params);
+    case "contactMemory": case "resolveGuidanceProposal":
+      if (portal && current.mode === "thread") return portal.contactGuidance(active, current, method, params);
       return call(method, params);
     case "visit":
       if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
@@ -1171,13 +1179,19 @@ bind(async (method, params) => {
     case "chooseProject": return chooseProject();
     default: return call(method, params);
   }
-});
+}, sessionStorage);
 
 get("filter").oninput = recent;
 get("filter").onfocus = recent;
 get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
+  (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
+    if (nav.home && (!current?.guidanceTargets && !current?.guidanceHome || current?.readOnly))
+      await open({ mode: "tet" });
+    browse(false);
+    publish({ type: "guidanceSettings" });
+  }, "secondary", "file"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),
@@ -1242,6 +1256,7 @@ if (isPortal) {
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
+      forgetGuidance(sessionStorage, sessionKeys(), grant);
       clearSearch();
       if (!grant) {
         for (const name of sessionKeys()) delete memory[name];

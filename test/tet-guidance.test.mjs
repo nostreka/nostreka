@@ -6,6 +6,9 @@ import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 import { createOwnerLibraryController } from "../build/seszat/shared/owner-library.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
+import { checkedGuidanceContext } from "../build/seszat/tet/service.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { contactSnapshot, activeEntries } from "../client/view/guidance-data.js";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
 // A queued turn must take the latest private context without letting an unverified turn edit it.
@@ -65,14 +68,19 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   assert.equal(savedEdit.status, "saved");
   // A stale undo must not overwrite a later correction or leak forgotten steps to the next turn.
   const saved = agent.contactMemory("work");
-  assert.equal(saved.change.before.instructions, "Updated while queued");
-  assert.equal(saved.change.after.instructions, "Check VAT");
+  const { lastChange } = agent.guidance("work");
+  assert.equal(lastChange.before.instructions, "Updated while queued");
+  assert.equal(lastChange.after.instructions, "Check VAT");
   await send("forget", true);
   await invoke({ threadId: "tet", runId: "forget", userMessageId: "forget",
     name: "edit_guidance", arguments: { action: "remove", kind: "skill", name: "offer" }, signal });
   assert.throws(() => agent.contactMemory("work", saved.revision), { status: 409 });
   assert.ok(!(await send("third")).skills.some(row => row.name === "offer"));
   await assert.rejects(read("third"), /Skill unavailable/);
+  // Private tool output must survive reopening its thread without appearing beside unrelated messages.
+  const receipts = agent.contactMemory("work", undefined, { environmentId: "home", threadId: "tet", messageIds: ["owner", "forget"] });
+  assert.deepEqual(receipts.writes.map(row => [row.messageId, row.status]), [["owner", "saved"], ["forget", "removed"]]);
+  assert.deepEqual(agent.guidance("work", undefined, { environmentId: "home", threadId: "tet", messageIds: ["third"] }).writes, []);
   const removed = agent.contactMemory("work");
   assert.equal(agent.contactMemory("work", removed.revision).change, undefined);
   assert.equal(agent.guidance("work").entries.find(row => row.name === "offer").instructions, "Check VAT");
@@ -373,6 +381,27 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
   assert.ok(saved.undoRevision);
   assert.equal(agent.contactMemory("personal").change.name, "tests");
 
+  // A second distinct entry in the same run requires approval even when authorization succeeds.
+  const second = await worker.editGuidance({
+    threadId: "t1", runId: "r1", userMessageId: "m1",
+    action: "save", kind: "instruction", name: "format", instructions: "Run cargo fmt.",
+    userMessageText: "Remember the build steps.", signal: controller.signal,
+  });
+  assert.equal(second.status, "proposal_required");
+  assert.equal(agent.guidance("personal").entries.some(row => row.name === "format"), false);
+
+  // Equal thread and message IDs on different machines must not share receipts or pending approvals.
+  const turn = { environmentId: "draugr", threadId: "t1", messageIds: ["m1"] };
+  const other = { ...turn, environmentId: "laptop" };
+  const local = agent.contactMemory("personal", undefined, turn);
+  assert.deepEqual(local.writes.map(row => row.name), ["tests"]);
+  assert.deepEqual(local.proposals.map(row => row.id), [second.proposalId]);
+  const foreign = agent.contactMemory("personal", undefined, other);
+  assert.deepEqual(foreign.writes, []);
+  assert.deepEqual(foreign.proposals, []);
+  assert.throws(() => agent.resolveGuidanceProposal("personal", second.proposalId, false, other), { status: 404 });
+  agent.resolveGuidanceProposal("personal", second.proposalId, false, turn);
+
   // Sibling files passed to agentEditGuidance must be inspected by authorizeCheck.
   await agent.agentEditGuidance("personal", {
     environmentId: "draugr", hostName: "draugr",
@@ -468,4 +497,51 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
     { status: 403 },
   );
   controller.abort();
+});
+
+// A dismissed proposal used to carry the complete editor response over a contact-only connection.
+test("the Tet grant returns only the proposal decision", async () => {
+  const result = { dismissed: "p" };
+  const home = homeGrant({ request: async () => ({ status: 200, data: { value: {
+    result, entries: [{ enabled: false, instructions: "private" }], lastChange: { before: "private" },
+  } } }) });
+  const reply = await home.request({ method: "resolveGuidanceProposal", spaceId: "personal",
+    params: { proposalId: "p", approve: false } });
+  assert.deepEqual(reply, { status: 200, data: { value: { result } } });
+});
+
+// A valid Tet contact cannot turn a guessed work thread ID into a preview in another Space.
+test("work previews require a confirmed machine and thread in the requested Space", () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const contact = { environmentId: "home", threadId: "tet" };
+  const work = { environmentId: "office", threadId: "one" };
+  const space = lib.createSpace({ name: "Work" });
+  lib.assign({ source: "seszat", ...work }, space.id);
+  const check = (spaceId, preview) => checkedGuidanceContext(lib, spaceId, contact, preview);
+  assert.deepEqual(check("personal"), contact);
+  assert.deepEqual(check(space.id, work), work);
+  assert.throws(() => check("personal", work), { status: 403 });
+  assert.throws(() => check("personal", { ...work, environmentId: "unknown" }), { status: 403 });
+  assert.throws(() => check(space.id, { threadId: work.threadId }), { status: 403 });
+});
+
+// Read-only Settings needs the whole list without disclosing disabled bodies, sibling files or private undo data.
+test("the contact lists inactive metadata and previews only applicable content", async t => {
+  const db = new DatabaseSync(":memory:");
+  const agent = createAssistant(db, { home: {}, lib: {}, config: {}, work: { list: () => [] } });
+  t.after(async () => { await agent.close(); db.close(); });
+  const edit = changes => agent.guidance("personal", { action: "save", kind: "instruction",
+    baseRevision: agent.guidance("personal").revision, ...changes });
+  edit({ name: "active", instructions: "Use PLN" });
+  edit({ name: "coding", instructions: "private work", forRoles: "work" });
+  edit({ name: "disabled", enabled: false, kind: "skill", instructions: "private steps",
+    purpose: "private summary", files: { "notes.md": "private file" } });
+  const wire = agent.contactMemory("personal");
+  assert.doesNotMatch(JSON.stringify(wire), /private/);
+  const data = contactSnapshot(wire);
+  assert.deepEqual(data.entries.map(row => row.name), ["active", "coding", "disabled"]);
+  assert.deepEqual(activeEntries(data, true).map(row => row.instructions), ["Use PLN"]);
+  assert.equal(data.entries[2].enabled, false);
+  assert.equal(data.entries[2].editable, true);
 });

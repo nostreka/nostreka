@@ -29,7 +29,7 @@ import { installConversations, keepSectionOrder } from "./NostrekaConversations.
 export { sortSidebarRows } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { statusTopic, sync } from "./NostrekaSync.sys.mjs";
+import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess, manageGuidance } from "./NostrekaGuidance.sys.mjs";
 import {
   initBrowser,
@@ -83,7 +83,7 @@ function needsHome(view, source = catalog) {
   const threadId = view?.parentThreadId || view?.threadId;
   return view && (view.mode === "tet" || view.mode === "spaces" || view.originRef || view.item ||
     (view.fileRef && view.fileRef.source !== "seszat") || (view.spaceId && view.spaceId !== "personal") ||
-    (threadId && source?.assignments.some(({ ref }) => ref.threadId === threadId &&
+    (threadId && source?.assignments.some(({ ref, spaceId }) => spaceId !== "personal" && ref.threadId === threadId &&
       ref.environmentId === view.environmentId)));
 }
 
@@ -575,12 +575,15 @@ Services.obs.addObserver(() => {
   }
 }, hostsTopic);
 
-Services.obs.addObserver(() => {
+function updateGuidanceAccess(_subject, topic, grant) {
+  const revoked = topic === guidanceRevokedTopic ? grant || null : undefined;
   for (const entry of sessions.values()) {
-    if (entry.ready && entry.view.mode === "tet")
-      push(entry, { type: "guidanceAccess", access: guidanceAccess(entry.view) });
+    if (entry.ready && (entry.view.mode === "tet" || !entry.view.mode))
+      push(entry, { type: "guidanceAccess", access: guidanceAccess(entry.view), revoked });
   }
-}, statusTopic);
+}
+Services.obs.addObserver(updateGuidanceAccess, statusTopic);
+Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
 // Keep the existing Personal draft and its pending send for the one conversation.
 function key(view) {
@@ -933,10 +936,17 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
       if (managed || (owner !== host || !host.ready) &&
-          !(owner === contactOwner && (method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
+          !(owner && (homeHost() === host && host.ready || method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
       if (params.sharing) break;
       return call(method, params);
-    case "allowGuidance": case "revokeGuidance": case "guidanceOptions": case "shareGuidance": case "unshareGuidance":
+    case "allowGuidance":
+      if (!managed && catalog?.remote && !sync.fleet) {
+        await openConnect(win);
+        if (!current() || !sync.fleet) return false;
+        if (guidanceAccess(view)?.grant) return true;
+      }
+      return manageGuidance(entry, method, params, call, current);
+    case "revokeGuidance": case "guidanceOptions": case "shareGuidance": case "unshareGuidance":
     case "syncGuidance": case "unsyncGuidance":
       return manageGuidance(entry, method, params, call, current);
     case "localProviders":
@@ -1105,6 +1115,10 @@ function receive(_, message, context) {
     reply({ value });
     if (method === "ready") {
       entry.ready = true;
+      if (view.guidanceSettings) {
+        delete view.guidanceSettings;
+        push(entry, { type: "guidanceSettings" });
+      }
       if (view.pendingComment) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
@@ -1182,6 +1196,20 @@ function openTet(win, spaceId = "personal", ref) {
   if (!previous || previous.spaceId !== spaceId || ref || previous.environmentId !== homeHost()?.environmentId) {
     mountTet(win, browser, spaceId, ref);
   }
+}
+
+export function openGuidanceSettings(win) {
+  if (!windows.has(win)) return;
+  if (!homeHost()) {
+    if (!host.ready || managed) return openConnect(win, true);
+    return openView(win, { environmentId: host.environmentId, spaceId: "personal", guidanceSettings: true });
+  }
+  openTet(win);
+  const view = panelViews.get(panels.get(win)?.browser);
+  if (!view) return;
+  const entry = sessions.get(view.id);
+  if (entry?.ready) push(entry, { type: "guidanceSettings" });
+  else view.guidanceSettings = true;
 }
 
 function installPanel(win) {

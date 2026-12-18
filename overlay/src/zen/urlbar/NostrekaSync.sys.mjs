@@ -16,6 +16,7 @@ import { applyPlaces, collectPlaces, mergePlaces, observePlaces } from "./Nostre
 import { canonicalJSON } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
 
 export const statusTopic = "nostreka-connect-changed";
+export const guidanceRevokedTopic = "nostreka-guidance-revoked";
 const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 // Lock can delete this immediately, even during a queued profile write or shutdown.
@@ -370,6 +371,13 @@ class SidebarSync {
     const routes = (result.routes ?? []).map(({ id, host, device, service, pending }) =>
       ({ id, host, device, service, pending })).sort((a, b) => a.id.localeCompare(b.id));
     if (!same(routes, this.#routes)) this.#verified = null;
+    // A detached broker can lose all its editors without losing any directory grants.
+    if (Array.isArray(result.routes)) {
+      for (const route of this.#routes) {
+        if (route.service === "guidance" && route.device === this.#client.id && !route.pending &&
+            !routes.some(r => r.id === route.id)) this.#editorRevoked(route.id);
+      }
+    }
     this.#routes = routes;
     this.#editors = [];
     const local = this.#local;
@@ -748,6 +756,7 @@ class SidebarSync {
     this.#client?.lock();
     this.#fleet = null;
     this.#editors = [];
+    Services.obs.notifyObservers(null, guidanceRevokedTopic);
     for (const d of this.#roster) d.name = d.id.slice(0, 12);
     this.#attached = false;
     this.#verified = null;
@@ -790,12 +799,20 @@ class SidebarSync {
     });
   }
 
+  #editorRevoked(id) {
+    this.#verified = null;
+    this.#routes = this.#routes.filter(route => route.id !== id);
+    this.#editors = this.#editors.filter(editor => editor.id !== id);
+    Services.obs.notifyObservers(null, guidanceRevokedTopic, id);
+  }
+
   revokeGuidance(fleet, { id, host, device }) {
     return this.#run(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
-      if (device === fleet.recipient && this.#editors.some(r => r.id === id && r.host === host))
+      if (device === fleet.recipient && this.#editors.some(r => r.id === id && r.host === host)) {
         await this.#client.revoke(id);
-      else await this.#client.revokeSharedGuidance({ id, host, device });
+        this.#editorRevoked(id);
+      } else await this.#client.revokeSharedGuidance({ id, host, device });
       await this.#members(await this.#client.status());
       this.#status(this.status);
     });
@@ -817,6 +834,7 @@ class SidebarSync {
       if (!this.canApprove || !route) throw new Error("Check this grant.");
       try {
         await this.#client.revoke(id);
+        if (route.service === "guidance" && route.device === this.#client.id) this.#editorRevoked(id);
       } finally {
         await this.#members(await this.#client.status());
       }
@@ -878,6 +896,7 @@ class SidebarSync {
     this.#latest = null;
     this.#roster = [];
     for (const entry of Object.values(this.#local.issued)) entry.pending = true;
+    Services.obs.notifyObservers(null, guidanceRevokedTopic);
     this.#status("denied");
     await this.#forgetUnlock();
     await this.#save();

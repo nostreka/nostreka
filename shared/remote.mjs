@@ -166,7 +166,7 @@ const homeMethods = new Set([
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
-  "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
+  "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);
 const homeDownloads = new Set(["contactFile", "openFile", "openSaved"]);
 
@@ -184,6 +184,7 @@ export function homeGrant(tet) {
       return { status: 403, data: { error: "Unavailable through the Tet home." } };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
+    if (method === "reserve") params = { environmentId: params.environmentId };
     if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if (!tet.request && (method === "sendTet" || method === "respondTet") &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {
@@ -194,7 +195,11 @@ export function homeGrant(tet) {
       }
       params = { ...params, files };
     }
-    return post({ method, spaceId, params }, signal);
+    const reply = await post({ method, spaceId, params }, signal);
+    // The local editor also gets a fresh library. A contact can only receive the decision.
+    if (method !== "resolveGuidanceProposal") return reply;
+    if (reply.status !== 200) return { status: reply.status, data: { error: reply.data.error } };
+    return { status: 200, data: { value: { result: reply.data.value.result } } };
   }
   return { owner, homeEnvironmentId, remote: true, request };
 }

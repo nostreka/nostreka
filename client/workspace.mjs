@@ -52,8 +52,12 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
 }
 
 export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary }) {
-  const standalonePost = standaloneLibrary?.request ??
-    (standaloneLibrary?.socket && standaloneLibrary?.token ? tetRequest(standaloneLibrary) : null);
+  let standalonePost;
+  function setStandalone(spec) {
+    standaloneLibrary = spec;
+    standalonePost = spec?.request ?? (spec?.socket && spec?.token ? tetRequest(spec) : null);
+  }
+  setStandalone(standaloneLibrary);
   const views = new Map();
   const warmed = new Map();
   const editors = new Map();
@@ -84,8 +88,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function contactRef(ref) {
     return ref?.source === "seszat" && same(catalog?.contact, ref);
   }
+  function guidanceHome(v) {
+    if (!catalog || v.originRef || readOnly(v) || v.parentThreadId) return;
+    if (v.mode === "tet") {
+      if (v.ref && !contactRef(v.ref)) return;
+    } else if (v.mode !== "thread" || currentSpace(v) !== "personal" || v.live.modelLocked) return;
+    return { environmentId: catalog.homeEnvironmentId, threadId: catalog.contact?.threadId, remote: !!homeConfig?.remote };
+  }
   function memoryRevision(v) {
-    if (v.mode !== "tet" || !contactRef(v.ref)) return;
+    if (!guidanceHome(v)) return;
     return catalog?.memoryRevisions?.[currentSpace(v)];
   }
   const visible = row => readable(row.ref);
@@ -298,25 +309,28 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return picker(host, v, creating, choice);
   }
   // The operator verifies and unlocks this route independently of the Tet contact.
-  function setGuidance(routeId, grant) {
+  function setGuidance(routeId, grant, disconnected = false) {
     const old = editors.get(routeId);
-    old?.stop.abort();
+    old?.stop.abort(disconnected || grant ? Object.assign(new Error("Tet is offline."), { status: 503 }) :
+      Object.assign(new Error("Editing access ended."), { status: 403 }));
     editors.delete(routeId);
     if (grant?.guidance.access === "edit") editors.set(routeId, { ...grant, stop: new AbortController() });
-    if (old) accessRevision++;
+    // A disconnected channel may resume the same grant. Revocation ends access immediately.
+    if (old && disconnected) editors.set(routeId, { guidance: old.guidance, stop: old.stop, offline: true });
+    if (old && !grant && !disconnected) accessRevision++;
     for (const v of views.values()) {
-      if (v.mode !== "tet" || !v.contactOnly) continue;
+      if (!guidanceHome(v)?.remote) continue;
       if (old && v.guidance?.editor === old) delete v.guidance;
-      if ([old, grant].some(row => row?.guidance.homeEnvironmentId === v.environmentId &&
+      if ([old, grant].some(row => row?.guidance.homeEnvironmentId === catalog.homeEnvironmentId &&
           row.guidance.spaceId === currentSpace(v))) push(v);
     }
   }
   function editorFor(v) {
     if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
-        v.environmentId !== catalog.homeEnvironmentId || v.contactOffline || v.originRef || readOnly(v) ||
+        !guidanceHome(v)?.remote || v.contactOffline || v.originRef || readOnly(v) ||
         !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
     return [...editors.values()].find(({ guidance }) =>
-      guidance.homeEnvironmentId === v.environmentId && guidance.spaceId === currentSpace(v));
+      guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === currentSpace(v));
   }
   async function remoteGuidance(v, method, params) {
     const { environmentId, spaceId, instanceId, ...fields } = params;
@@ -325,16 +339,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const edit = method === "editGuidance";
     function check() {
       ensure(v);
-      if (!editor || editor !== editorFor(v) || editorHome !== home || instanceId !== undefined ||
+      const current = editorFor(v);
+      if (homeOffline || editor?.offline || current?.offline) fail(503, "Tet is offline.");
+      if (!editor || editor !== current || editorHome !== home || instanceId !== undefined ||
           v.environmentId !== environmentId || currentSpace(v) !== spaceId) fail(403, "Guidance access unavailable.");
     }
     check();
     if (edit && (v.guidance?.editor !== editor || v.guidance.home !== home ||
-        fields.baseRevision !== v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
+        !Number.isSafeInteger(fields.baseRevision) || fields.baseRevision > v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
     const signal = AbortSignal.any([v.cancel.signal, editor.stop.signal]);
     const passthrough = edit || method === "undoGuidance" || method === "resolveGuidanceProposal";
     const { status, data } = await editor.request({ method, spaceId, params: passthrough ? fields :
-      fields.sharing === true ? { sharing: true } : {} }, signal);
+      fields.sharing === true ? { sharing: true } : { context: fields.context } }, signal);
     check();
     if (status !== 200) fail(status, data.error);
     v.guidance = { home, editor, revision: data.value.revision };
@@ -349,43 +365,23 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (status !== 200) fail(status, data?.error || "Guidance access unavailable.");
     return data.value;
   }
-  function formatWorkPreviewText(workPreview) {
-    if (!workPreview) return "";
-    const parts = [];
-    if (workPreview.rules?.trim()) parts.push(workPreview.rules.trim());
-    if (workPreview.skills?.length) {
-      parts.push(workPreview.skills.map(s => `- ${s.name} — ${s.purpose}`).join("\n"));
-    }
-    return parts.join("\n\n");
-  }
   function guidanceTargets(v, host) {
     const tet = v.mode === "tet";
-    if (v.contactOnly) {
-      if (tet && editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
+    if (homeConfig?.remote) {
+      if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
       return;
     }
-    if ((!tet && v.mode !== "thread") || !localOwner(host, true) || !granted(host) || v.originRef || readOnly(v)) return;
+    if ((!tet && v.mode !== "thread") || !granted(host) || v.originRef || readOnly(v)) return;
+    const owner = home ? hosts.get(catalog?.homeEnvironmentId) : host;
+    if (!localOwner(owner, !!home)) return;
     if (tet) {
       const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
       return space && !space.archived ? [{ name: space.name, unified: true }] : undefined;
     }
-    if (!direct(v) || !v.ref || v.live.modelLocked || currentSpace(v) !== "personal") return;
-    const personalSpace = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === "personal" && !s.archived);
-    if (home && personalSpace) {
-      // Supply a string instanceId matching name so the pre-jpy8 guidance.js dialog renders
-      // cleanly without throwing on instanceId.toLowerCase().
-      return [{ instanceId: personalSpace.name, name: personalSpace.name, unified: true }];
-    }
-    if (hasStandaloneLibrary(host)) {
-      const label = host.name || "This computer";
-      return [{ instanceId: label, name: label, unified: true, standalone: true }];
-    }
-    if (!host.config.environment.capabilities.scopedGuidance) return;
-    return host.config.providers.filter(p => p.enabled && !p.applicationOnly).map(p => {
-      const name = p.driver === "claudeAgent" && (!p.displayName || p.displayName === "Claude")
-        ? "Claude Code" : p.displayName || (p.driver === "codex" ? "Codex" : p.driver);
-      return { instanceId: p.instanceId, name, unavailable: !supportedProvider(p) };
-    });
+    if (v.parentThreadId || v.live.modelLocked || currentSpace(v) !== "personal") return;
+    if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal" && !s.archived))
+      return [{ name: host.name, unified: true }];
+    if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
   }
   function ownsConversation(v, host) {
     const thread = direct(v) && v.stream?.projection()?.thread;
@@ -464,7 +460,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       activeJob: contactWork(v)?.activeJob,
-      memoryRevision: memoryRevision(v),
+      memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
@@ -481,7 +477,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
-      homeOffline: !!(homeOffline && needsHome(v)),
+      homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
@@ -929,32 +925,39 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal, { fork = false } = {}) {
+  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
-    const reserve = spaceId !== "personal" || (home && !homeOffline && localOwner(host, true) &&
-      host.config.environment.capabilities.scopedGuidance);
-    const ref = !fork && v.ref ? v.ref : (reserve ? await library("reserve", spaceId, { environmentId }, signal) :
-      liveRef(environmentId));
-    return { ref, create: fork || !v.ref };
+    if (!fork && v.ref) return { ref: v.ref, create: false };
+    // A split portal reserves on its Tet channel before preparing the host's create.
+    if (reservedThreadId !== undefined) {
+      if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || host.threads.has(reservedThreadId))
+        fail(409, "Invalid thread reservation.");
+      return { ref: liveRef(environmentId, reservedThreadId), create: true };
+    }
+    const reserve = spaceId !== "personal" || (home && !homeOffline);
+    const ref = reserve ? await library("reserve", spaceId, { environmentId }, signal) : liveRef(environmentId);
+    return { ref, create: true };
   }
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId }) {
     if (v.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
-    const pending = await reserveSend(v, method, targetEnvironmentId);
+    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
     v.prepared = { operationId, ...pending };
     return v.prepared;
   }
 
-  async function reserveSend(v, method, targetEnvironmentId, commandId = randomUUID()) {
+  async function reserveSend(v, method, targetEnvironmentId, { commandId = randomUUID(), reservedThreadId } = {}) {
     const spaceId = currentSpace(v);
     const kind = method === "startWork" ? "work" : v.mode === "tet" ? "tet" : v.originRef ? "archive" : "thread";
     const { signal } = v.cancel;
-    const { ref, messageId, create } = kind === "thread" ? { ...await reserveThread(v, spaceId, signal), messageId: randomUUID() } :
+    const { ref, messageId, create } = kind === "thread" ?
+      { ...await reserveThread(v, spaceId, signal, { reservedThreadId }), messageId: randomUUID() } :
       await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The conversation changed.");
@@ -1075,7 +1078,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     try {
       if (native && !pending.ref && (direct(v) || catalog?.postCheckpoints)) {
-        Object.assign(pending, await reserveSend(v, asking ? "askMemory" : "send", undefined, pending.commandId));
+        Object.assign(pending, await reserveSend(v, asking ? "askMemory" : "send", undefined, { commandId: pending.commandId }));
       } else if (!contact && !archive && !pending.ref) {
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
@@ -1401,14 +1404,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return result;
       }
       case "contactMemory": {
-        if (memoryRevision(v) === undefined ||
-            readOnly(v) || params.targetThreadId !== v.ref.threadId) fail(403, "Use your own Tet conversation.");
-        return action(method, { targetThreadId: v.ref.threadId, undoRevision: params.undoRevision });
+        const targetThreadId = catalog?.contact?.threadId;
+        if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||
+            (!targetThreadId && params.undoRevision !== undefined)) fail(403, "Use your own Tet conversation.");
+        return action(method, { targetThreadId, undoRevision: params.undoRevision,
+          messageIds: params.messageIds, workPreview: params.workPreview });
       }
       case "undoGuidance": {
-        if (v.mode === "tet" && v.contactOnly) return remoteGuidance(v, method, params);
-        if (readOnly(v)) fail(403, "Guidance access unavailable.");
+        if (homeConfig?.remote) return remoteGuidance(v, method, params);
         const host = hosts.get(v.environmentId);
+        if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
         if (!home && hasStandaloneLibrary(host)) {
           const snapshot = await standaloneCall("undoGuidance", { expectedRevision: params.expectedRevision }, signal);
           v.guidance = { home: standaloneLibrary, space: "personal", revision: snapshot.revision };
@@ -1421,11 +1426,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return snapshot;
       }
       case "resolveGuidanceProposal": {
-        if (readOnly(v)) fail(403, "Guidance access unavailable.");
         const host = hosts.get(v.environmentId);
+        if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
         if (!home && hasStandaloneLibrary(host)) {
           const snapshot = await standaloneCall("resolveGuidanceProposal", {
-            proposalId: params.proposalId,
+            threadId: v.ref?.threadId, proposalId: params.proposalId,
             approve: params.approve === true,
           }, signal);
           v.guidance = { home: standaloneLibrary, space: "personal", revision: snapshot.revision };
@@ -1434,14 +1439,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!home || homeOffline) fail(403, "Guidance access unavailable.");
         const targetSpace = v.mode === "tet" ? currentSpace(v) : "personal";
         const snapshot = await library("resolveGuidanceProposal", targetSpace, {
+          workPreview: v.mode === "thread" ? { environmentId: v.environmentId, threadId: v.ref?.threadId } : params.workPreview,
           proposalId: params.proposalId,
           approve: params.approve === true,
         }, signal);
+        if (homeConfig?.remote) return snapshot;
         v.guidance = { home, space: targetSpace, revision: snapshot.revision };
         return snapshot;
       }
       case "getGuidance": case "editGuidance": {
-        if (v.mode === "tet" && v.contactOnly) return remoteGuidance(v, method, params);
+        if (homeConfig?.remote) return remoteGuidance(v, method, params);
         const { environmentId, instanceId, spaceId, action: editAction, kind, name, purpose, instructions, files } = params;
         const host = online(hosts, v.environmentId);
         const { generation } = host;
@@ -1454,21 +1461,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           ensure(v);
           matchedTarget = guidanceTargets(v, host)?.find(target => !target.unavailable && target.instanceId === instanceId);
           if (v.environmentId !== environmentId || v.ref?.threadId !== threadId || host.generation !== generation ||
-              currentSpace(v) !== spaceId || ((v.mode === "tet" || matchedTarget?.unified) && !matchedTarget?.standalone && editorHome !== home) ||
+              currentSpace(v) !== spaceId || (!matchedTarget?.standalone && editorHome !== home) ||
               !matchedTarget)
             fail(403, "Local recipient unavailable.");
         }
         check();
         const standalone = matchedTarget?.standalone === true;
-        const unified = v.mode === "tet" || matchedTarget?.unified === true;
         const edit = method === "editGuidance";
         const targetSpace = v.mode === "tet" ? space : "personal";
         const provider = v.mode === "thread"
-          ? host.config?.providers?.find(p => p.instanceId === v.live?.modelSelection?.instanceId)
+          ? host.config?.providers?.find(p => p.instanceId === (v.live.activeModel ?? v.live.modelSelection)?.instanceId)
           : undefined;
         const viewContext = {
-          mode: v.mode,
-          driver: provider?.driver,
+          mode: v.mode, threadId, messageIds: params.context?.messageIds,
+          driver: provider?.driver ?? choiceFor(v, host).view.currentModel?.driver,
           host: host.name,
           environmentId: host.environmentId,
         };
@@ -1489,28 +1495,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           if (params.invocation !== undefined) data.invocation = params.invocation;
           if (params.enabled !== undefined) data.enabled = params.enabled;
         }
-        if (edit && unified) {
+        if (edit) {
           const expectedOwner = standalone ? standaloneLibrary : home;
-          // Legacy pre-jpy8 guidance.js omits baseRevision on non-Tet views; default to the
-          // revision opened in this view while still enforcing explicit baseRevision when provided.
-          const effectiveBase = params.baseRevision === undefined && v.mode === "thread"
-            ? v.guidance?.revision
-            : params.baseRevision;
-          if (v.guidance?.home !== expectedOwner || v.guidance?.space !== targetSpace || effectiveBase !== v.guidance.revision)
-            fail(409, "Reopen the guidance editor.");
-          data.baseRevision = effectiveBase;
+          if (v.guidance?.home !== expectedOwner || v.guidance?.space !== targetSpace ||
+              !Number.isSafeInteger(params.baseRevision) || params.baseRevision > v.guidance.revision) fail(409, "Reopen the guidance editor.");
+          data.baseRevision = params.baseRevision;
           data.context = viewContext;
         }
         const rawSnapshot = standalone
           ? await standaloneCall(method, data, scope)
-          : unified
-            ? await library(method, targetSpace, data, scope)
-            : await host.client.rpc(edit ? WS_METHODS.guidanceEdit : WS_METHODS.guidanceGet, { threadId, instanceId, ...data }, scope);
+          : await library(method, targetSpace, data, scope);
         check();
-        if (unified) v.guidance = { home: standalone ? standaloneLibrary : home, space: targetSpace, revision: rawSnapshot.revision };
-        if (unified && v.mode === "thread" && rawSnapshot.workPreview) {
-          return { ...rawSnapshot, preview: formatWorkPreviewText(rawSnapshot.workPreview) };
-        }
+        v.guidance = { home: standalone ? standaloneLibrary : home, space: targetSpace, revision: rawSnapshot.revision };
         return rawSnapshot;
       }
       case "checkProviders": {
@@ -1573,7 +1569,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (v.fork || !valid()) fail(409, "This reply is unavailable.");
         const fork = v.fork = Promise.withResolvers();
         try {
-          const { ref } = await reserveThread(v, space, signal, { fork: true });
+          const { ref } = await reserveThread(v, space, signal, { fork: true, reservedThreadId: params.reservedThreadId });
           if (!valid()) fail(409, "This reply is unavailable.");
           fork.threadId = ref.threadId;
           await thread().fork(v.ref.threadId, { targetThreadId: ref.threadId, sourcePoint: { type: "run", runId } });
@@ -1757,5 +1753,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
+  return { setHome, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
 }

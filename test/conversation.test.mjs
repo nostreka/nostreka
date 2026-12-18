@@ -93,3 +93,45 @@ test("commentary separates work groups and the live group keeps its own disclosu
   assert.deepEqual(rows(open).filter(row => row.kind === "work-toggle").map(row => [row.id, row.expanded]),
     [[earlier.id, false], [live.id, true]]);
 });
+
+// Only completed, same-thread editor results may produce a card, even when prose quotes a real result.
+test("guidance cards require confirmed tool output and deduplicate private receipts", async () => {
+  const { withGuidance } = await import("../client/view/guidance-data.js");
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const write = { status: "saved", revision: 3, undoRevision: 3, kind: "instruction", name: "Dates",
+    after: { instructions: "Use ISO dates." } };
+  const tool = { type: "dynamic_tool", toolName: "mcp__seszat__edit_guidance", status: "completed", threadId: thread.id,
+    output: { content: [{ text: JSON.stringify(write) }] } };
+  const items = [{ type: "user_message", messageId: "user", text: "Remember the meeting on Friday" },
+    { type: "assistant_message", messageId: "reply", text: JSON.stringify(write) },
+    { ...tool, status: "failed" }, { ...tool, toolName: "other" }, { ...tool, threadId: "other" },
+    { ...tool, output: { status: "proposal_required", proposalId: "pending" } }, tool];
+  const visibleTurnItems = items.map((item, i) => ({ sourceThreadId: item.threadId ?? thread.id,
+    sourceItemId: String(i), item: { ...item, updatedAt: "2026-01-01T00:00:00Z" } }));
+  const { messages } = transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems: items, visibleTurnItems }, "host");
+  const writes = [{ ...write, messageId: "user" }];
+  assert.deepEqual(messages.map(row => row.id), ["user", "reply", "6"]);
+  assert.equal(messages[2].guidance.revision, 3);
+  assert.deepEqual(withGuidance(messages, writes), messages);
+  assert.equal(withGuidance(messages.slice(0, 2), writes)[1].guidance.revision, 3);
+});
+
+// A lost connection or a competing edit must never drop an unsent draft or silently rebase it.
+test("draft reconciliation keeps the original revision through retries and stops on conflict", async () => {
+  const { draftQueue } = await import("../client/view/guidance-data.js");
+  const storage = new Map();
+  const queue = draftQueue({ getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key) }, "owner");
+  const change = { action: "save", name: "Dates", kind: "instruction", instructions: "ISO", baseRevision: 2 };
+  queue.add(change);
+  queue.add({ ...change, name: "Amounts" });
+  await assert.rejects(queue.reconcile(async () => { throw Object.assign(new Error(), { status: 503 }); }));
+  const conflict = await queue.reconcile(async row => {
+    assert.equal(row.baseRevision, 2);
+    if (row.name === "Amounts") throw Object.assign(new Error(), { status: 409 });
+  });
+  assert.equal(conflict.name, "Amounts");
+  assert.deepEqual(queue.read(), [conflict]);
+  await queue.reconcile(async () => {});
+  assert.deepEqual(queue.read(), []);
+});

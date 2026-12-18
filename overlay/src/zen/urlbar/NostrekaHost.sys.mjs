@@ -763,7 +763,7 @@ export async function connect(owner) {
     });
     const length = await monitor.stdout.readUint32();
     if (!length || length > 65536) throw new Error("Unexpected host");
-    const { access, origin, environmentId, browserProof, tet } = await monitor.stdout.readJSON(length);
+    const { access, origin, environmentId, browserProof, tet, standaloneLibrary } = await monitor.stdout.readJSON(length);
     if (!access || !environmentId || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid local session");
     if (pinned(environmentId) || remotes.has(environmentId)) {
       host.setup = "This host is already connected remotely.";
@@ -772,7 +772,7 @@ export async function connect(owner) {
     host.origin = origin;
     host.environmentId = environmentId;
     await broker("register", {
-      host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, home, root,
+      host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, standaloneLibrary, home, root,
     });
     connectedAt = Date.now();
     await monitor.stdout.readString();

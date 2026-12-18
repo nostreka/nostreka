@@ -360,7 +360,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
   // The home and each work host can be reached over independent channels.
   // A device can join saved placements to its own host listings by both IDs.
   function assignments() {
-    return sql.all`SELECT key,spaceId FROM lib_threads t WHERE spaceId!='personal' AND key->>'source'='seszat'
+    return sql.all`SELECT key,spaceId FROM lib_threads t WHERE key->>'source'='seszat'
       AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=t.key)`
       .map(({ key, spaceId }) => ({ ref: JSON.parse(key), spaceId }));
   }

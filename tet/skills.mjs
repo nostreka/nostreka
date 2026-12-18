@@ -191,14 +191,11 @@ export async function evaluateAgentGuidanceEdit(
     },
     signal,
   );
-  if (beforeCommit) await beforeCommit();
-  if (allowed) {
-    const result = skills.edit(spaceId, messageId ?? runId ?? "agent-edit", args, capturedBaseRevision);
-    return {
-      status: action === "remove" ? "removed" : action === "disable" ? "disabled" : action === "enable" ? "enabled" : "saved",
-      ...result,
-      undoRevision: result.revision,
-    };
+  beforeCommit?.();
+  const turn = { environmentId: filter.environmentId ?? home.environmentId, threadId, runId: runId ?? messageId };
+  // No await between checking the turn and recording its write, even for concurrent tool calls.
+  if (allowed && !skills.wroteAnotherEntry(spaceId, turn, kind, name)) {
+    return skills.edit(spaceId, messageId ?? runId ?? "agent-edit", args, capturedBaseRevision, turn);
   }
   const before = subject
     ? { purpose: subject.purpose, instructions: subject.instructions, files: subject.files, enabled: subject.enabled }
@@ -212,8 +209,8 @@ export async function evaluateAgentGuidanceEdit(
     : undefined;
   const proposalId = skills.createProposal({
     spaceId,
-    threadId,
-    runId,
+    ...turn,
+    messageId,
     kind,
     name,
     action,

@@ -27,15 +27,23 @@ async function keys(route, link, peerNonce) {
 // through the contact or give a workspace the underlying transport keys.
 export function guidanceSession(channel, route, current) {
   const waiting = new Map();
-  let next = 0;
+  let next = 0, closeCode;
   channel.onmessage = reply => waiting.get(reply?.id)?.(reply);
-  channel.onclose = () => { for (const finish of waiting.values()) finish(); };
+  function failure() {
+    const revoked = closeCode === 4003 || route.expires <= Date.now() || channel.active && !current();
+    return revoked ? Object.assign(new Error("Editing access ended."), { status: 403 }) :
+      Object.assign(disconnected(), { status: 503 });
+  }
+  channel.onclose = code => {
+    closeCode = code;
+    for (const finish of waiting.values()) finish();
+  };
   return {
     guidance: route.guidance,
     request(call, signal) {
       return new Promise((resolve, reject) => {
         signal?.throwIfAborted();
-        if (!channel.active || !current() || waiting.size >= 16) return reject(disconnected());
+        if (!channel.active || !current() || waiting.size >= 16) return reject(failure());
         const id = ++next;
         const timer = setTimeout(cancel, 30_000);
         function finish(reply) {
@@ -43,7 +51,7 @@ export function guidanceSession(channel, route, current) {
           clearTimeout(timer);
           signal?.removeEventListener("abort", cancel);
           if (reply && current() && channel.active) resolve({ status: reply.status, data: reply.data });
-          else reject(disconnected());
+          else reject(signal?.aborted ? signal.reason : failure());
         }
         function cancel() {
           finish();
@@ -402,7 +410,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     }
     barriers.clear();
     parts = [];
-    try { channel.onclose?.(); } finally { onclose?.(code, reason, retryAt); }
+    try { channel.onclose?.(code); } finally { onclose?.(code, reason, retryAt); }
   };
   return channel;
 }

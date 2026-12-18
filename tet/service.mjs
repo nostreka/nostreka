@@ -35,6 +35,20 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
   return db;
 }
 
+// The contact authenticates the reader. A work preview additionally needs a saved
+// assignment for the exact machine and thread, even in Personal.
+export function checkedGuidanceContext(lib, spaceId, contact, work) {
+  if (!work) {
+    if (!contact) fail(403, "Conversation unavailable.");
+    return { environmentId: contact.environmentId, threadId: contact.threadId };
+  }
+  const { environmentId, threadId } = work;
+  if (!environmentId || !threadId ||
+      lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true }) !== spaceId)
+    fail(403, "Work unavailable here.");
+  return { environmentId, threadId };
+}
+
 export function createHome(path, config, changed = () => {}) {
   const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
@@ -117,9 +131,26 @@ export function createHome(path, config, changed = () => {}) {
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
-      if (method === "agentEditGuidance") return modified(await assistant.agentEditGuidance(s, p, signal));
+      if (method === "agentEditGuidance") {
+        const check = () => {
+          signal.throwIfAborted();
+          if (!granted(home) || !lib.spaces().some(row => row.id === s && !row.archived))
+            fail(403, "Guidance access unavailable.");
+          checkedGuidanceContext(lib, s, null, p);
+        };
+        check();
+        return modified(await assistant.agentEditGuidance(s, p, signal, check));
+      }
       if (method === "undoGuidance") return modified(assistant.undoGuidance(s, p?.expectedRevision));
-      if (method === "resolveGuidanceProposal") return modified(assistant.resolveGuidanceProposal(s, p?.proposalId, p?.approve === true));
+      if (method === "resolveGuidanceProposal") {
+        const context = checkedGuidanceContext(lib, s, conversation.contact(), p?.workPreview);
+        return modified(assistant.resolveGuidanceProposal(s, p?.proposalId, p?.approve === true, context));
+      }
+      if (p?.context?.threadId) {
+        const contact = conversation.contact();
+        const isTet = contact?.threadId === p.context.threadId && contact.environmentId === p.context.environmentId;
+        if (!isTet) checkedGuidanceContext(lib, s, contact, p.context);
+      }
       if (method === "getGuidance" && p?.sharing === true) {
         const sharing = await work.sharing(s);
         signal.throwIfAborted();
@@ -211,7 +242,8 @@ export function createHome(path, config, changed = () => {}) {
           // Older local conversations were implicitly personal. Bind only roots seen by the home itself.
           const spaceId = lib.spaceOf(ref, { bindPersonal: environmentId === homeEnvironmentId &&
             owner === `local:${homeEnvironmentId}` && listed(home, threadId) });
-          if (spaceId !== "personal") assignments.push({ ref, spaceId });
+          if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal")
+            assignments.push({ ref, spaceId });
         }
         const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
@@ -225,7 +257,7 @@ export function createHome(path, config, changed = () => {}) {
           contactWaiting = !!thread?.pendingRuntimeRequest;
           contactLastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
         }
-        const memoryRevisions = ownerRequest && contact
+        const memoryRevisions = ownerRequest
           ? Object.fromEntries(spaces.map(row => [row.id, assistant.memoryRevision(row.id)]))
           : undefined;
         const waitingJobs = assistant.background.waitingJobs();
@@ -238,6 +270,7 @@ export function createHome(path, config, changed = () => {}) {
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined }];
         });
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
+          guidanceSync: ownerRequest ? work.syncOptions() : undefined,
           waitingJobs, decisions: tasks, decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
@@ -290,7 +323,10 @@ export function createHome(path, config, changed = () => {}) {
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.
         if (p.environmentId === homeEnvironmentId) requireWorker();
-        online(hosts, p.environmentId);
+        if (typeof p.environmentId !== "string" || !p.environmentId || p.environmentId.length > 256)
+          fail(400, "Invalid destination.");
+        // Connect has its own work channel. Only the owner may reserve a fresh ID there.
+        if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
         const ref = liveRef(p.environmentId, randomUUID());
         lib.assign(ref, s);
         return modified(ref);
@@ -319,15 +355,25 @@ export function createHome(path, config, changed = () => {}) {
       }
       case "respondTet": return modified(await readContact(method, space, p, signal));
       case "contactMemory": {
-        const ref = available(conversation.contact());
-        if (!ownerRequest || ref.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");
+        const ref = conversation.contact();
+        if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");
+        if (!ref) {
+          if (p.undoRevision !== undefined) fail(403, "Use your own Tet conversation.");
+          const context = p.workPreview && checkedGuidanceContext(lib, s, null, p.workPreview);
+          const { entries, preview, revision, writes, proposals } = assistant.contactMemory(s, undefined, {
+            ...context, messageIds: p.messageIds, workPreview: p.workPreview,
+          });
+          return { entries, preview, revision, ...(context && { writes, proposals }) };
+        }
         const generation = home.generation;
         const { projection: { thread } } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
         signal.throwIfAborted();
         if (!granted(home) || !home.ready || home.generation !== generation || thread.id !== ref.threadId || !ownsThread(home, thread) ||
             thread.archivedAt || thread.deletedAt || conversation.contact()?.threadId !== ref.threadId ||
             !lib.spaces().some(row => row.id === s && !row.archived)) fail(403, "Conversation unavailable.");
-        return assistant.contactMemory(s, p.undoRevision);
+        return assistant.contactMemory(s, p.undoRevision, {
+          ...checkedGuidanceContext(lib, s, ref, p.workPreview), messageIds: p.messageIds, workPreview: p.workPreview,
+        });
       }
       case "sendTet":
         return conversation.submit(s, "tet", p, signal, assistant, ownerRequest);

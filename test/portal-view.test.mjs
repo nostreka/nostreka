@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { createHome } from "../build/seszat/tet/service.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
-import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
+import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
+import { binaryExchange, guidanceSpace, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
 
 const wire = message => JSON.parse(JSON.stringify(message));
 
@@ -270,4 +272,106 @@ test("portal waits for the home before defaulting unassigned threads to Personal
   const empty = read({ home: true, spaces, assignments: [] });
   assert.deepEqual(empty.spaces, spaces);
   assert.equal(empty.threads[0].spaceId, "personal");
+});
+
+// A work host's Personal default must never select the library for an unassigned or differently placed thread.
+test("Connect guidance requires the exact home placement including explicit Personal", () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const space = lib.createSpace({ name: "Work" });
+  const ref = { source: "seszat", environmentId: "office", threadId: "one" };
+  lib.assign(ref, space.id);
+  lib.assign({ ...ref, environmentId: "laptop" }, "personal");
+  const nav = { spaces: lib.spaces(), assignments: lib.assignments() };
+  const host = { ...ref, mode: "thread", spaceId: "personal" };
+  assert.equal(guidanceSpace(nav, host).id, space.id);
+  assert.equal(guidanceSpace(nav, { ...host, environmentId: "laptop" }).id, "personal");
+  assert.equal(guidanceSpace(nav, { ...host, environmentId: "unassigned" }), undefined);
+  nav.spaces.find(row => row.id === space.id).archived = true;
+  assert.equal(guidanceSpace(nav, host), undefined);
+});
+
+// Revoking a single editor or contact must preserve unrelated drafts until sign-out.
+test("Connect removes drafts by grant", () => {
+  const key = (editor, contact) => "nostreka.guidance." + JSON.stringify(["home", "personal", editor, contact]);
+  const keys = new Set([key("a", "tet"), key("b", "tet"), key("c", "other"), "composer"]);
+  const storage = { removeItem: name => keys.delete(name) };
+  forgetGuidance(storage, keys, "a");
+  assert.deepEqual([...keys], [key("b", "tet"), key("c", "other"), "composer"]);
+  forgetGuidance(storage, keys, "tet");
+  assert.deepEqual([...keys], [key("c", "other"), "composer"]);
+  forgetGuidance(storage, keys);
+  assert.deepEqual([...keys], ["composer"]);
+});
+
+function guidanceHome(t) {
+  const home = createHome(":memory:", { owner: "owner", homeEnvironmentId: "home", tetOnly: true,
+    hosts: [{ name: "Home", environmentId: "home", url: "http://127.0.0.1:1",
+      auth: { type: "bearer", token: crypto.randomUUID() } }] });
+  t.after(() => home.close());
+  const tet = { owner: "owner", homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
+    if (method === "changes" || method === "contact" && params.after) return new Promise(() => {});
+    if (method === "contact") return { status: 200, data: { value: { version: 1, ref: null, messages: [], requests: [] } } };
+    const value = await home.call(method, spaceId, params, signal, true);
+    return { status: 200, data: { value } };
+  } };
+  return { home, tet };
+}
+
+// A sync route must not save or propose from an unassigned thread, including a namesake on another machine.
+test("only a thread reserved in its Space can propose edits over Connect", async t => {
+  const { home, tet } = guidanceHome(t);
+  const environmentId = "laptop";
+  const host = { environmentId, ready: true, projects: [], threads: new Map(),
+    config: { providers: [], settings: {}, environment: { capabilities: {} } } };
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit() {} });
+  t.after(() => app.dispose());
+  app.setHome(homeGrant(tet));
+  await app.open({ id: "desktop", environmentId });
+  const operation = { method: "send", operationId: crypto.randomUUID() };
+  const { ref } = await app.call("desktop", "prepareSend", operation);
+  const propose = (context, space = "personal") => home.call("agentEditGuidance", space, {
+    ...context, action: "save", kind: "instruction", name: "language", instructions: "Use Polish.",
+    userMessageId: "m", runId: "r",
+  }, t.signal, true);
+  const other = await home.call("createSpace", "personal", { name: "Other" }, t.signal);
+  await assert.rejects(propose({ ...ref, threadId: "unknown" }), { status: 403 });
+  await assert.rejects(propose({ ...ref, environmentId: "office" }), { status: 403 });
+  await assert.rejects(propose(ref, other.id), { status: 403 });
+  assert.equal(home.db.prepare("SELECT count(*) AS n FROM tet_guide_proposals").get().n, 0);
+  assert.equal((await propose(ref)).status, "proposal_required");
+
+  const request = webContact(t, tet);
+  const reserved = await request("reserve", { spaceId: "personal", environmentId, threadId: ref.threadId });
+  assert.notEqual(reserved.threadId, ref.threadId);
+  const split = workspace({ hosts: new Map([[environmentId, host]]), emit() {} });
+  t.after(() => split.dispose());
+  await split.open({ id: "web", environmentId });
+  const prepared = await split.call("web", "prepareSend", { ...operation, reservedThreadId: reserved.threadId });
+  assert.deepEqual(prepared.ref, reserved);
+  const proposed = await propose(prepared.ref);
+  assert.equal(proposed.status, "proposal_required");
+  const work = await home.call("contactMemory", "personal", { workPreview: prepared.ref }, t.signal, true);
+  assert.deepEqual(work.proposals.map(row => row.id), [proposed.proposalId]);
+});
+
+// A remote owner with no Tet conversation can list existing entries but cannot undo or read the editor through Settings.
+test("pre-conversation Settings is read-only and bound to the selected Space", async t => {
+  const { home, tet } = guidanceHome(t);
+  const entry = { action: "save", kind: "skill", name: "plan", purpose: "Private summary",
+    instructions: "Private steps", enabled: false, baseRevision: 0 };
+  await home.call("editGuidance", "personal", entry, t.signal, true);
+  const other = await home.call("createSpace", "personal", { name: "Other" }, t.signal);
+  await home.call("editGuidance", other.id, { ...entry, name: "hidden" }, t.signal, true);
+  await assert.rejects(home.call("contactMemory", "personal", {}, t.signal), { status: 403 });
+  const request = webContact(t, tet);
+  const { id } = await request("open", { mode: "tet", spaceId: "personal" });
+  const call = (method, params = {}) => request("call", { id, method, params });
+  const snapshot = await call("contactMemory");
+  assert.deepEqual(snapshot.entries.map(row => row.name), ["plan"]);
+  assert.doesNotMatch(JSON.stringify(snapshot), /Private|hidden/);
+  await assert.rejects(call("getGuidance"), { status: 403 });
+  await assert.rejects(call("contactMemory", { undoRevision: snapshot.revision }), { status: 403 });
+  await assert.rejects(call("contactMemory", { targetThreadId: "guessed" }), { status: 403 });
+  await assert.rejects(call("contactMemory", { workPreview: { environmentId: "laptop", threadId: "guessed" } }), { status: 403 });
 });

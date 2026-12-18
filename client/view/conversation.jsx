@@ -30,7 +30,7 @@ import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
-  const webThread = !tet && state.platform === "web";
+  const web = state.platform === "web";
   const chat = t("Chat", "Czat");
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
@@ -48,7 +48,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
       !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
-      <h1 className="truncate" title={name}>{webThread ?
+      <h1 className="truncate" title={name}>{web && (!tet || panel) ?
         <button className="thread-title" title={t("Browse threads", "Pokaż wątki")} onClick={() => request("threads")}>
           <span className="truncate">{name}</span><ChevronDown />
         </button> : name}</h1>
@@ -74,7 +74,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
-        {!tet && details && !recordKind && (!state.readOnly || state.projectId) &&
+        {!tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
           <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
@@ -228,6 +228,7 @@ function Conversation({ ref, state }) {
   const panelOpen = (tet ? canInspect : state.inspectable) && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
   const tab = panel?.tab;
   const panelOrigin = useRef(null);
+  const lastPreview = useRef(null);
   const native = state.nativeTabs === true && !!state.threadTabs;
   const openTab = useCallback((tab, options) => {
     if (tab && (tab.kind === "agent" ? tab.childId : native)) {
@@ -243,6 +244,7 @@ function Conversation({ ref, state }) {
   useLayoutEffect(() => {
     setPanel(null);
     setFull(false);
+    lastPreview.current = null;
     panelOrigin.current = null;
   }, [state.threadId, state.accessRevision]);
   useLayoutEffect(() => {
@@ -292,6 +294,7 @@ function Conversation({ ref, state }) {
   }, [overlay, panel]);
   function closePanel(restore = true) {
     const origin = panelOrigin.current;
+    lastPreview.current = state.platform === "web" && tab?.kind === "preview" ? tab.tabId : null;
     panelOrigin.current = null;
     setPanel(null);
     setFull(false);
@@ -454,8 +457,15 @@ function Conversation({ ref, state }) {
     addFiles: files => composer.current?.add(files),
     addFolders: () => report(new Error(t("Choose individual files to attach.", "Wybierz pojedyncze pliki do załączenia."))),
   });
+  function togglePanel() {
+    if (panelOpen) return closePanel();
+    const previous = lastPreview.current;
+    const page = previous && state.threadTabs?.find(t => t.kind === "preview" && t.tabId === previous);
+    openTab(page || null);
+  }
+  const fresh = state.platform === "web" && empty && !tet && !state.threadId && !recordKind && !state.loading && !readOnly;
   const scene = preview ? " previewing" : showWork ? " detailed" : "";
-  return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "")}
+  return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "") + (fresh ? " new-thread" : "")}
     onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
     onDragOver={e => {
       if (e.target.closest(".pro-panel") || container.current.querySelector("footer .answering")) {
@@ -498,7 +508,7 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
-      panel={panelOpen} togglePanel={canInspect ? () => panelOpen ? closePanel() : openTeam() : null}
+      panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>

@@ -7,6 +7,8 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
+const archived = t("Archived", "Archiwum");
+const groupVisibility = new Map();
 let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isPortal = !!document.querySelector('meta[name="portal"]');
@@ -75,6 +77,7 @@ function resetView() {
   reset();
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
+  groupVisibility.clear();
   get("shortcuts").replaceChildren();
   get("account").querySelector("small").textContent = "";
   get("actions").replaceChildren();
@@ -219,14 +222,14 @@ function edit(next) {
 }
 
 function browse(show) {
-  const drawer = show && narrow.matches;
+  const drawer = show && (narrow.matches || get("desk").classList.contains("browse") || !get("side").offsetWidth);
   get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
     if (nav && current) recent();
   }
   document.querySelector("main").inert = drawer;
-  get("shortcuts").inert = drawer;
+  get("shortcuts").inert = drawer && narrow.matches;
   if (show) {
     compact(false);
     get("filter").focus();
@@ -316,8 +319,35 @@ function recent() {
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = threads;
-  const rows = waiting ? nav.waiting : nav.threads.filter(included);
   list.replaceChildren();
+  if (waiting) {
+    appendThreads(list, nav.waiting);
+  } else {
+    const pending = t("Waiting for you", "Czekają na Ciebie");
+    const running = t("In progress", "W toku");
+    const latest = t("Recent", "Ostatnie");
+    const groups = new Map([pending, running, latest, archived].map(label => [label, []]));
+    for (const row of nav.threads.filter(included)) {
+      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : latest).push(row);
+    }
+    for (const [label, rows] of groups) {
+      if (!rows.length) continue;
+      const group = el("details", "", el("summary", "", icon("down"), label));
+      appendThreads(group, rows);
+      group.open = groupVisibility.get(label) ?? (label !== archived || !!group.querySelector("[aria-current=page]"));
+      group.ontoggle = () => {
+        if (group.isConnected) groupVisibility.set(label, group.open);
+      };
+      list.append(group);
+    }
+  }
+  if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
+  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
+  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
+  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+}
+
+function appendThreads(list, rows) {
   let offset = 0;
   function more() {
     for (const row of rows.slice(offset, offset + 40)) {
@@ -354,7 +384,7 @@ function recent() {
       else if (row.running) b.append(el("span", "working-ring"));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
       const info = [(row.waiting || row.running) && status, row.unread && t("Unread", "Nieprzeczytane"),
-        row.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
+        row.archived && archived].filter(Boolean).join(" · ");
       if (info) {
         b.title += " · " + info;
         b.ariaLabel = b.title;
@@ -379,10 +409,6 @@ function recent() {
     }
   }
   more();
-  if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
-  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
-  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
-  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
 }
 
 function clearSearch() {

@@ -79,6 +79,36 @@ export function DevicePicker({ threadId, open, disabled }) {
 
 const icons = { changes: FileDiff, preview: Globe, file: FileText, device: Smartphone, agent: GitBranch };
 
+function tabKey(tab) {
+  return JSON.stringify([tab.kind, tab.hostId, tab.deviceId, tab.tabId, tab.childId || tab.id, tab.position?.path]);
+}
+
+// The full roster also owns pending answers, finished agents, the plan and host tools.
+export function PanelTabs({ tabs, active, open }) {
+  const selected = useRef(null);
+  useLayoutEffect(() => {
+    const button = selected.current;
+    const observer = new ResizeObserver(() => button.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    observer.observe(button.parentElement);
+    return () => observer.disconnect();
+  }, [active, tabs.length]);
+  const activeKey = tabKey(active);
+  const tools = tabs.filter(tab => tab.kind !== "agent");
+  if (!tools.some(tab => tabKey(tab) === activeKey)) tools.unshift(active);
+  return <div className="panel-tabs row grow" role="group" aria-label={tabsLabel}>
+    {tools.map(tab => {
+      const current = tabKey(tab) === activeKey;
+      const Icon = icons[tab.kind];
+      const title = tabTitle(tab);
+      return <button key={tabKey(tab)} ref={current ? selected : null} aria-pressed={current}
+        title={tab.position?.path || title} onClick={() => { if (!current) open(tab); }}>
+        <Icon /><span className="truncate">{title}</span>
+        {tab.attention && <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
+      </button>;
+    })}
+  </div>;
+}
+
 function TabRow({ tab, native, open, remove, status }) {
   const Icon = icons[tab.kind];
   const title = tabTitle(tab);
@@ -99,11 +129,16 @@ function TabRow({ tab, native, open, remove, status }) {
 }
 
 export function ThreadTabs({ state, tabs, open, remove, status }) {
-  const finished = tabs.filter(tab => tab.kind === "agent" && !tab.live);
-  const row = tab => <TabRow key={JSON.stringify([tab.kind, tab.hostId, tab.deviceId, tab.tabId, tab.childId || tab.id, tab.position?.path])}
+  const agents = tabs.filter(tab => tab.kind === "agent");
+  const finished = agents.filter(tab => !tab.live);
+  const row = tab => <TabRow key={tabKey(tab)}
     tab={tab} open={open} remove={remove} status={status} native={state.nativeTabs === true && !!state.threadTabs} />;
   return <>
-    {tabs.filter(tab => tab.kind !== "agent" || tab.live).map(row)}
+    {state.platform === "web" && agents.length ? <>
+      {tabs.filter(tab => tab.kind !== "agent").map(row)}
+      <h3>{t("Subagents", "Subagenci")} · {agents.length}</h3>
+      {agents.filter(tab => tab.live).map(row)}
+    </> : tabs.filter(tab => tab.kind !== "agent" || tab.live).map(row)}
     {!!finished.length && <details><summary>{t("Finished", "Zakończone")} · {finished.length}<ChevronDown /></summary>
       {finished.map(row)}</details>}
   </>;

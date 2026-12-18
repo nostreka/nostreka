@@ -574,7 +574,7 @@ function refreshSelection() {
   recent();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
-  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, nav.split, working]);
+  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
   if (shortcutSignature === shortcuts && actions.childElementCount) return;
   shortcutSignature = shortcuts;
   actions.replaceChildren();
@@ -597,7 +597,7 @@ function refreshSelection() {
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
-  if (nav.home && !nav.split) {
+  if (nav.home) {
     const library = button(t("History and files", "Historia i pliki"), () => open({ mode: "spaces" }), "", "folder");
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);

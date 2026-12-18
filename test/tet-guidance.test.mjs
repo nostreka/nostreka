@@ -23,6 +23,8 @@ test("Tet previews the next instruction and reads the selected skill only on dem
       assert.equal(options.turnContext, "application");
       assert.equal(options.webSearch, true);
       assert.equal(options.requestUserInput, true);
+      // A warm session keeps its tools, so start_work stays registered without a ready work host.
+      assert.ok(options.tools.some(tool => tool.name === "start_work"));
       invoke = callback;
       return { bind() {}, close() {} };
     } },
@@ -37,7 +39,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   t.after(async () => { await agent.close(); db.close(); });
   async function send(messageId, owner = false, beforeStart = () => {}) {
     db.prepare("INSERT INTO tet_posts VALUES ('work','tet','tet',?,1)").run(messageId);
-    assert.equal(await agent.prepare("work", { ...ref, messageId }, false, "Compare", [], signal, [], owner), "tet");
+    assert.equal(await agent.prepare("work", { ...ref, messageId }, false, "Compare", [], signal, owner), "tet");
     beforeStart();
     return JSON.parse(await invoke({ threadId: "tet", runId: messageId, userMessageId: messageId,
       name: "seszat_turn_context", arguments: {}, signal }));

@@ -492,6 +492,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
+    kata: integrations.kata,
     memoryRevision: skills.revision,
     contactMemory(s, undoRevision) {
       if (undoRevision !== undefined) {

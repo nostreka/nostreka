@@ -387,6 +387,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
+    if (v.mode === "space") return {
+      mode: v.mode, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
+    };
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
     const inspectable = direct(v) && !!v.stream;
@@ -472,7 +476,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (clear) emit("view", { id, update: { type: "clear" } });
   }
   async function panel(v) {
-    if (!catalog || v.mode === "thread") return;
+    if (!catalog || v.mode === "thread" || v.mode === "space") return;
     const s = currentSpace(v);
     const data = await library("panel", s, {}, v.cancel.signal);
     if (!active(v) || s !== currentSpace(v)) return;
@@ -545,7 +549,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   function subscribe(v) {
     const host = hosts.get(v.environmentId);
-    if (!active(v) || v.mode === "spaces") return;
+    if (!active(v) || v.mode === "spaces" || v.mode === "space") return;
     if (v.mode === "tet" && catalog && (catalog.contactOnly || catalog.tetOnly || !granted(host) || v.contactOnly)) {
       if (v.contactOnly && v.stream) return;
       v.stream?.stop();
@@ -634,7 +638,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     emit("catalog", { catalog: { ...metadata, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
-      if (!next.spaces.some(space => space.id === currentSpace(v))) {
+      if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
         close(v.id, true);
         continue;
       }
@@ -718,7 +722,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const v of views.values()) {
       if (native && contactWork(v)?.jobThreads?.some(job => job.environmentId === host.environmentId &&
           (!updates?.length || removed.length || updates.some(row => row.id === job.threadId)))) push(v);
-      if (v.contactOnly || v.environmentId !== host.environmentId) {
+      if (v.contactOnly || v.mode === "space" || v.environmentId !== host.environmentId) {
         if ((gone || removed.length) && v.mode !== "thread") push(v);
         continue;
       }
@@ -759,7 +763,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     close(spec.id);
     const { id, environmentId, threadId, parentThreadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
     const host = hosts.get(environmentId);
-    if (spec.mode !== "tet" && host && !granted(host)) fail(403, "Host access is unavailable.");
+    if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Host access is unavailable.");
+    if (spec.mode === "space" && (threadId || parentThreadId || originRef || projectId || pending || spec.threadTab))
+      fail(400, "Invalid Space view.");
     const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
       focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
@@ -788,6 +794,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     ensure(v);
     if (catalog?.contactOnly && v.mode === "spaces") fail(403, "Contact only.");
+    if (v.mode === "space") return state(v);
     if (catalog) {
       resolveContact(v);
       if (v.mode === "tet" || originRef) await history(v);
@@ -1208,6 +1215,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
+    if (v.mode === "space") {
+      if (method !== "projectTasks" || homeOffline ||
+          !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
+        fail(403, "Project unavailable.");
+      return library(method, v.spaceId, { issue: params.issue }, v.cancel.signal);
+    }
     if (v.parentThreadId && method !== "sendOutcome" && (!v.live.modelSelection || !v.stream?.projection()))
       fail(409, "Wait for the conversation to load.");
     if (v.threadTab && method === "reference" && params.ref?.fileId)

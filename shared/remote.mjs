@@ -159,7 +159,7 @@ export function receiveFiles(metadata, signal) {
   };
 }
 
-// A Tet grant exposes the person's Tet conversation, even on a dual-role host.
+// A Tet grant exposes the contact and any configured project tasks, even on a dual-role host.
 // Apply the same boundary before a native call and before creating a web view.
 export function contactGrant(tet) {
   const { owner, homeEnvironmentId } = tet;
@@ -189,7 +189,7 @@ export function contactGrant(tet) {
         if (result.status !== 200) return result;
         const { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions, spaces } = result.data.value;
         return { status: 200, data: { value: { owner, homeEnvironmentId, tetOnly, postCheckpoints, tetQuestions, available, contact, contactLastMessageAt, memoryRevisions,
-          contactOnly: true, spaces: spaces.map(({ id, name, archived }) => ({ id, name, archived })),
+          contactOnly: true, spaces: spaces.map(({ id, name, archived, kataProject }) => ({ id, name, archived, kataProject })),
           assignments: [], history: [], files: [], feeds: [] } } };
       }
       case "reference":
@@ -208,6 +208,7 @@ export function contactGrant(tet) {
         const { after, through, older } = params;
         return call({ after, through, older });
       }
+      case "projectTasks": return call({ issue: params.issue });
       case "reminders": return call({});
       case "changeReminder": return call({ id: params.id, action: params.action, reminder: params.reminder, revision: params.revision });
       case "contactMemory": return call({ targetThreadId: params.targetThreadId, undoRevision: params.undoRevision });

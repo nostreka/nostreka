@@ -10,6 +10,7 @@ import { button, t } from "./ui.js";
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
 const ended = () => failure(410, "Reopen this conversation.");
+const serviceFor = route => route.mode === "tet" || route.mode === "space" ? "tet" : "host";
 
 export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
   const hosts = new Map();
@@ -124,7 +125,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (route.mode === "spaces" || (route.originRef && (route.mode !== "tet" || route.originRef.source !== "tet"))) {
       throw failure(403, "Only the Tet contact is available.");
     }
-    if (route.mode === "tet") {
+    if (serviceFor(route) === "tet") {
       if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
       route.environmentId = nav.homeId;
@@ -178,7 +179,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
-    const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
+    const host = action === "open" ? grants(serviceFor(body)).find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
     if (action === "open") body.seen = host.nav?.revision;
     if (view) body.id = view.id;
@@ -265,7 +266,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return;
       }
       const initial = nav.home ? { mode: "tet" } : {};
-      const request = opening = open(saved.operator ? saved : initial).catch(() => {
+      const request = opening = open(saved.operator || (nav.home && saved.mode === "space") ? saved : initial).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
         gate(t("Conversation unavailable", "Rozmowa niedostępna"),
           t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
@@ -282,7 +283,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function selected(host, route = active()?.route) {
     return route?.operator === host.route.host && route.grant === host.route.grant &&
-      (route.mode === "tet" ? "tet" : "host") === host.route.service;
+      serviceFor(route) === host.route.service;
   }
 
   function revoke(host, notify = true) {

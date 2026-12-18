@@ -111,13 +111,35 @@ export function createLibrary(db, sourceThread = ref => ref) {
     }
   }
 
+  // Only Space identity and local settings persist. A disconnected project with
+  // local work remains an ordinary Space so its threads never lose their home.
+  let projects = new Map();
+  function linkProjects(rows) {
+    if (projects.size === rows.length && rows.every(({ id, name }) => projects.get(id) === name)) return false;
+    atomic(() => {
+      for (const { id, name } of rows) {
+        sql.run`INSERT INTO lib_spaces(id,name) VALUES (${id},${name})
+          ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`;
+      }
+    });
+    projects = new Map(rows.map(({ id, name }) => [id, name]));
+    return true;
+  }
+
   function spaceInfo(row) {
     return { ...row, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
+      ...(projects.has(row.id) && { kataProject: projects.get(row.id) }),
       visibleToOthers: Boolean(row.visibleToOthers) };
   }
 
+  function hasContents(id) {
+    return sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}
+      UNION ALL SELECT 1 FROM lib_revisions WHERE spaceId=${id} LIMIT 1`;
+  }
+
   function spaces() {
-    return sql.all`SELECT * FROM lib_spaces ORDER BY rowid`.map(spaceInfo);
+    return sql.all`SELECT * FROM lib_spaces ORDER BY rowid`
+      .filter(({ id }) => !id.startsWith('kata-') || projects.has(id) || hasContents(id)).map(spaceInfo);
   }
 
   function space(id) {
@@ -133,6 +155,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
       const { name = current.name, archived = current.archived, seesOthers = current.seesOthers,
         visibleToOthers = current.visibleToOthers } = changes;
       check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
+      check(!current.kataProject || name === current.name);
       check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
       sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)},
         seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)} WHERE id=${id}`;
@@ -152,8 +175,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return atomic(() => {
       space(id);
       check(id !== 'personal');
-      conflict(!sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}
-        UNION ALL SELECT 1 FROM lib_revisions WHERE spaceId=${id} LIMIT 1`, 'Space is not empty');
+      conflict(!projects.has(id) && !hasContents(id), 'Space is not empty');
       sql.run`DELETE FROM lib_spaces WHERE id=${id}`;
       return true;
     });
@@ -588,7 +610,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return hits.slice(0, limit);
   }
 
-  return { spaces, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, versions, versionHistory, note, save, undo };
 }

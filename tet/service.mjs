@@ -81,6 +81,15 @@ export function createHome(path, config, changed = () => {}) {
     },
   });
   assistant.attach(watches);
+  let projectTimer;
+  const projectSync = new AbortController();
+  async function discoverProjects() {
+    const { signal } = projectSync;
+    const rows = await assistant.kata.projects(signal).catch(() => []);
+    if (signal.aborted) return;
+    if (lib.linkProjects(rows)) changed();
+    projectTimer = setTimeout(discoverProjects, 60_000).unref();
+  }
   const readContact = createContactReader({ home, lib, conversation });
   function requireWorker() {
     if (home.tetOnly) fail(403, "This computer serves Tet only. Choose a work host.");
@@ -138,6 +147,17 @@ export function createHome(path, config, changed = () => {}) {
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
+      case "projectTasks": {
+        available(space.kataProject && !space.archived);
+        const tasks = await assistant.kata.tasks(space, p.issue, signal).catch(error => {
+          // A rejected integration token must not revoke the browser's Tet grant.
+          if (error.status === 401) fail(502, "Kata needs sign-in.");
+          throw error;
+        });
+        signal.throwIfAborted();
+        available(granted(home) && lib.spaces().some(row => row.id === s && !row.archived && row.kataProject === space.kataProject));
+        return tasks;
+      }
       case "preparePost": case "postOutcome": {
         const { kind, commandId, targetEnvironmentId } = p;
         if (!["tet", "archive", "work"].includes(kind) || typeof commandId !== "string" ||
@@ -310,8 +330,14 @@ export function createHome(path, config, changed = () => {}) {
   }
 
   return {
-    db, call, start() { assistant.sync(); watches.start(); },
+    db, call, start() {
+      assistant.sync();
+      watches.start();
+      if (assistant.kata) void discoverProjects();
+    },
     async close() {
+      projectSync.abort();
+      clearTimeout(projectTimer);
       work.close();
       await watches.close();
       await assistant.close();

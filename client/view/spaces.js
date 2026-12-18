@@ -12,6 +12,7 @@ function searchable(state, space) {
 
 function edit(space, afterCreate) {
   const name = field("Space name", false, space?.name);
+  name.readOnly = !!space?.kataProject;
   const fields = [name];
   function toggle(label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
@@ -63,10 +64,24 @@ export function chooseSpace(state, item, onMoved) {
       } else await request("move", { spaceId: space.id });
     });
   };
-  const choices = state.spaces.filter(s => !s.archived && s.id !== state.spaceId)
-    .map(s => button(s.name, () => destination(s), "choice", "spaces"));
-  if (state.libraryAvailable) choices.push(button("Create a Space", () => edit(null, destination), "choice", "add"));
-  const box = dialog(moving ? "Move to…" : "Switch Space", el("div", "choices", ...choices));
+  const choices = el("div", "choices");
+  for (const space of state.spaces) {
+    if (space.archived || (space.id === state.spaceId && !space.kataProject)) continue;
+    const choice = button(space.name, () => destination(space), "choice grow", "spaces");
+    if (!space.kataProject) {
+      choices.append(choice);
+      continue;
+    }
+    choice.disabled = space.id === state.spaceId;
+    const open = button(t("Tasks", "Zadania"), async () => {
+      await request("openSpace", { spaceId: space.id });
+      box.close();
+    }, "accent", "open");
+    open.ariaLabel = open.textContent + " · " + space.name;
+    choices.append(el("div", "row", choice, open));
+  }
+  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(null, destination), "choice", "add"));
+  const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
 }
 
 function settings(state) {
@@ -79,8 +94,8 @@ function settings(state) {
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
-        actions.append(button("Restore", () => request("editSpace", { id, archived: false })),
-          button("Delete", () => confirm("Delete " + space.name + "?",
+        actions.append(button("Restore", () => request("editSpace", { id, archived: false })));
+        if (!space.kataProject) actions.append(button("Delete", () => confirm("Delete " + space.name + "?",
             [el("p", "", "Only empty Spaces can be deleted.")], "Delete", () => request("deleteSpace", { id }), true), "danger"));
       } else {
         actions.append(button("Archive", () => confirm("Archive " + space.name + "?",

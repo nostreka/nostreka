@@ -111,6 +111,16 @@ async function leave() {
   clear("Disconnected");
 }
 
+// Keep project names and the authenticated route out of the URL.
+function spaceRoute() {
+  const match = /^#space\/(kata-[a-z0-9]{26})$/.exec(location.hash);
+  if (match) return { mode: "space", spaceId: match[1] };
+}
+
+function savedRoute() {
+  return spaceRoute() ?? JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+}
+
 async function signIn(begin) {
   clearTimeout(loginTimer);
   try {
@@ -119,7 +129,7 @@ async function signIn(begin) {
     const session = await post(begin ? "begin" : "session");
     if (session.approved) {
       login = session.id;
-      const route = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+      const route = savedRoute();
       try { return await open(route); }
       catch (error) {
         if (![403, 404].includes(error.status)) throw error;
@@ -738,7 +748,7 @@ async function open(route, reconnect = false) {
     route.environmentId = environmentId;
   }
   if (portal) portal.target(route);
-  else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
+  else route.environmentId ??= route.mode === "tet" || route.mode === "space" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
@@ -787,6 +797,9 @@ async function open(route, reconnect = false) {
     if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   }
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
+  if (route.mode === "space" || location.hash.startsWith("#space/")) {
+    history.replaceState(null, "", location.pathname + location.search + (route.mode === "space" ? "#space/" + route.spaceId : ""));
+  }
   get("gate").hidden = true;
   get("desk").hidden = false;
   browse(false);
@@ -1061,6 +1074,7 @@ bind(async (method, params) => {
     }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
+    case "openSpace": return open({ mode: "space", spaceId: params.spaceId });
     case "switchSpace": {
       publish({ type: "flushDraft" });
       const content = draft();
@@ -1130,6 +1144,12 @@ window.addEventListener("keydown", event => {
     }
   }
 });
+window.addEventListener("hashchange", () => {
+  if (!view) return;
+  const route = spaceRoute();
+  if (route) open(route).catch(report);
+  else if (view.route.mode === "space") open({ mode: "tet" }).catch(report);
+});
 window.addEventListener("pagehide", () => {
   clearSearch();
   if (portal) drafts.clear();
@@ -1158,7 +1178,7 @@ if (isPortal) {
     restore(id) {
       login = id;
       slot = "nostreka.portal." + id;
-      return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+      return savedRoute();
     },
   });
   portal.start();

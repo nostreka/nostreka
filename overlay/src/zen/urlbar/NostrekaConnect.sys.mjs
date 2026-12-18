@@ -376,6 +376,8 @@ export class Connect {
     const here = result.devices.find(d => d.id === this.id && !d.pending);
     requireValid(!here?.blocked, 401);
     requireValid(here && !here.blocked && here.publicKey === this.#credentials.publicKey && here.sidebar === !!result.key && here.manager === result.manager);
+    if (this.#credentials.mobile) requireValid(!here.manager && !here.sidebar && !here.operator &&
+      here.approvedBy === this.#credentials.owner, 403);
     if (result.key) await this.#unlock(result);
     this.#directory = result;
     return { ...result, sidebar: here.sidebar };
@@ -432,6 +434,7 @@ export class Connect {
   }
 
   async #openVault(passphrase, signal, { remembered, remember } = {}) {
+    requireValid(!this.#credentials.mobile, 403);
     const { box } = await this.#request("vault", {}, signal);
     requireValid(typeof box === "string" && box.length <= 65536, 403);
     const bytes = decode(box);
@@ -553,18 +556,21 @@ export class Connect {
 
   // This method can only enroll this client's locally generated public key.
   // A directory entry, callback URL or substituted pending key is insufficient.
-  async allowFleet({ recipient, services = [], sidebar = false, temporary = false, web = temporary }) {
+  async allowFleet({ recipient, services = [], sidebar = false, temporary = false, web = temporary, mobile = false }) {
+    const scoped = web || mobile;
     const fleet = this.#fleet;
     requireValid(fleet && recipient === this.id && (services.length || sidebar) &&
       typeof sidebar === "boolean" && typeof temporary === "boolean" && typeof web === "boolean" &&
-      (!temporary || web) && !(web && sidebar), 403);
+      typeof mobile === "boolean" && !(web && mobile) && (!temporary || web) &&
+      (!scoped || !sidebar && !this.#credentials.syncOwner), 403);
     const { manager, hosts } = fleet;
-    requireValid(manager, 403);
+    // A mobile enrollment must use a fresh unlock without the desktop remember callback.
+    requireValid(manager && (!mobile || !fleet.key.extractable), 403);
     const status = await manager.status();
     const target = status.devices.find(d => d.id === this.id);
     requireValid(status.manager && target && !target.operator && !target.blocked &&
       target.publicKey === this.#credentials.publicKey &&
-      (!web || target.pending && !target.manager && !target.sidebar && manager.id !== this.id), 403);
+      (!scoped || target.pending && !target.manager && !target.sidebar && manager.id !== this.id), 403);
     if (sidebar) {
       requireValid(status.sidebar && !target.sidebar &&
         (target.pending || (target.approvedBy === manager.id && !services.length)), 403);
@@ -572,7 +578,7 @@ export class Connect {
     const expires = temporary ? Date.now() + 30 * 60_000 : undefined;
     const selected = services.map(({ host, service, allowTools, guidance }) => {
       if (service === "guidance") {
-        requireValid(!web && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
+        requireValid(!scoped && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
         return { host, service, expires, guidance: guidanceScope(guidance, "edit") };
       }
       requireValid(["host", "tet"].includes(service) && hosts.some(h => h.id === host && h.services.includes(service)) &&
@@ -592,11 +598,12 @@ export class Connect {
     }
     check();
     if (sidebar) this.#credentials.syncOwner = manager.id;
-    if (web) {
+    if (scoped) {
       // Retain only the chosen services and the receiver's own credential.
       const pins = hosts.map(({ id, name }) => ({ id, name,
         services: selected.filter(s => s.host === id).map(s => s.service) })).filter(h => h.services.length);
-      this.#fleet = { owner: manager.id, hosts: pins, web: true, expires, edits: new Map() };
+      if (mobile) this.#credentials.mobile = true;
+      this.#fleet = { owner: manager.id, hosts: pins, web, expires, edits: web ? new Map() : undefined };
     }
     return this.status();
   }
@@ -607,18 +614,34 @@ export class Connect {
     return { credentials: this.credentials(), hosts: structuredClone(fleet.hosts) };
   }
 
-  async resumeWeb(hosts, signal) {
+  mobileProfile() {
+    const fleet = this.#fleet;
+    requireValid(this.#credentials.mobile && fleet && !fleet.manager && !this.#credentials.syncOwner, 403);
+    return { credentials: this.credentials(), hosts: structuredClone(fleet.hosts) };
+  }
+
+  resumeWeb(hosts, signal) {
+    return this.#resumeProfile(hosts, signal, "web");
+  }
+
+  resumeMobile(hosts, signal) {
+    return this.#resumeProfile(hosts, signal, "mobile");
+  }
+
+  async #resumeProfile(hosts, signal, kind) {
     this.lock();
     const generation = this.#generation;
-    const { owner, sealed, syncOwner, instance } = this.#credentials;
-    requireValid(sealed && !syncOwner && instance && validId(owner) && owner !== this.id &&
-      hosts?.length && hosts.every(h => validId(h.id) && h.services.length &&
-        h.services.every(s => s === "host" || s === "tet")), 403);
+    const { owner, sealed, syncOwner, instance, mobile = false } = this.#credentials;
+    const web = kind === "web";
+    hosts = structuredClone(hosts);
+    requireValid(mobile === (kind === "mobile") && sealed && !syncOwner && instance && validId(owner) && owner !== this.id &&
+      Array.isArray(hosts) && hosts.length && hosts.every(h => validId(h?.id) && Array.isArray(h.services) &&
+        h.services.length && h.services.every(s => s === "host" || s === "tet")), 403);
     const status = await this.status(signal);
     const self = status.devices?.find(d => d.id === this.id);
     requireValid(generation === this.#generation && status.status === "connected" && self &&
       self.approvedBy === owner && !self.operator && !self.manager && !self.sidebar, 403);
-    this.#fleet = { owner, hosts: structuredClone(hosts), web: true, edits: new Map() };
+    this.#fleet = { owner, hosts, web, edits: web ? new Map() : undefined };
     return status;
   }
 
@@ -769,7 +792,7 @@ export class Connect {
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
         ["tet", "tools", "host", "guidance"].includes(service) &&
         (operatorPin ? side === "host" || service === "tools" || service === "guidance" :
-          side === "device" && service !== "tools" &&
+          side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
           fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;

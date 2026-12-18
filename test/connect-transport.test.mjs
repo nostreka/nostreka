@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import test from "node:test";
 import { encryptedChannel } from "../shared/channel.mjs";
 
@@ -225,4 +225,74 @@ test("a stalled HTTP reader releases the direct path for other requests", { time
   tick(8000);
   assert.equal(device.channel.path, "direct");
   assert.equal(await read(), "ok");
+});
+
+// A broader relay must preserve signed byte ranges without forwarding credentials or unbounded mutations.
+test("remote scopes signed assets, uploads and bounded project and diff requests", async t => {
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const { host, device } = await pair(t);
+  const token = random(), key = randomBytes(32);
+  const sign = claims => {
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    return payload + "." + createHmac("sha256", key).update(payload).digest("base64url");
+  };
+  const target = "https://example.invalid";
+  serveRemote(host.channel, { host: { name: "One", environmentId: "one", url: target, auth: { type: "bearer", token } } });
+  const { host: peer } = await remote(device.channel);
+  const request = (path, init) => peer.fetch(peer.url + path, init);
+  const calls = [];
+  const responseHeaders = { "content-type": "video/mp4", "content-length": "2", "content-range": "bytes 1-2/4",
+    "accept-ranges": "bytes", etag: '"v1"', "content-disposition": "inline" };
+  t.mock.method(globalThis, "fetch", async (url, { method, headers, body, redirect }) => {
+    calls.push({ url: url.href, method, headers: new Headers(headers), body: body && await new Response(body).text(), redirect });
+    if (method === "HEAD") return new Response(null, { headers: responseHeaders });
+    if (headers["if-none-match"]) return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+    if (headers.range) return new Response(Uint8Array.of(0, 255), { status: 206,
+      headers: { ...responseHeaders, "set-cookie": "private" } });
+    return new Response(null, { status: 204 });
+  });
+  const asset = kind => `/api/assets/${sign({ kind })}/clip.mp4`;
+  const path = asset("media-file-exact") + "?fullscreen=1&v=abc-2";
+  const partial = await request(path, { headers: { range: "bytes=1-2", "if-range": '"v1"', authorization: "untrusted" } });
+  assert.equal(partial.status, 206);
+  assert.deepEqual(Object.fromEntries(partial.headers), responseHeaders);
+  assert.deepEqual(await partial.bytes(), Uint8Array.of(0, 255));
+  assert.equal(calls[0].url, target + path);
+  assert.equal(calls[0].redirect, "error");
+  assert.equal(calls[0].headers.get("range"), "bytes=1-2");
+  assert.equal(calls[0].headers.get("if-range"), '"v1"');
+  assert.ok(!calls[0].headers.has("authorization"));
+  const head = await request(asset("workspace-file-exact"), { method: "HEAD" });
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get("content-length"), "2");
+  const cached = await request(asset("github-media"), { headers: { "if-none-match": '"v1"' } });
+  assert.equal(cached.status, 304);
+  assert.equal(cached.body, null);
+  await request("/api/attachments/upload/" + sign({ kind: "attachment-upload", sizeBytes: 2 }),
+    { method: "POST", headers: { "content-type": "image/png" }, body: "ok" });
+  assert.equal(calls.at(-1).headers.get("content-type"), "image/png");
+  assert.ok(!calls.at(-1).headers.has("authorization"));
+  await request("/api/projects");
+  assert.equal(calls.at(-1).headers.get("authorization"), "Bearer " + token);
+  const post = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Żółć" }) };
+  for (const route of ["/api/projects/mutate", "/api/pull-requests/diff"]) {
+    await request(route, post);
+    const call = calls.at(-1);
+    assert.equal(call.url, target + route);
+    assert.equal(call.headers.get("authorization"), "Bearer " + token);
+    assert.equal(call.headers.get("content-type"), "application/json");
+    assert.equal(call.body, post.body);
+  }
+  const count = calls.length;
+  for (const bad of [asset("unknown"), asset(undefined), path + "&url=other", asset("attachment") + "%2Fextra"]) {
+    await assert.rejects(request(bad), /fetch failed/);
+  }
+  const oversized = { ...post, path: "/api/projects/mutate", body: JSON.stringify("ą".repeat(1024 * 1024)) };
+  await assert.rejects(request(oversized.path, oversized), /fetch failed/);
+  // A raw peer can bypass the client-side byte limit.
+  const reply = Promise.withResolvers();
+  device.channel.onmessage = reply.resolve;
+  await device.channel.send({ id: 100, fetch: oversized });
+  assert.deepEqual(await reply.promise, { id: 100, error: true });
+  assert.equal(calls.length, count);
 });

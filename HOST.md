@@ -248,7 +248,7 @@ export NOSTREKA_HOME=/path/to/host
 
 `serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `approval-required` with automatic settlement after inactivity or a merge disabled. Existing settings stay unchanged.
 
-Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the contact with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. The contact grants access to your Tet conversation and its files. Ordinary threads require a separate worker grant. When a worker disconnects, its jobs stay there.
+Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the contact with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. The contact grants access to your Tet conversation and its files, plus read-only project tasks if configured. Ordinary threads require a separate worker grant. When a worker disconnects, its jobs stay there.
 
 A dedicated home normally listens on a private socket. For a native client behind a private HTTPS proxy, set `NOSTREKA_TET_LISTEN=127.0.0.1:4823` when starting `serve --tet-only`. This adds the same Tet service on HTTP alongside the socket. Only use `0.0.0.0:4823` inside a network restricted to the proxy. Forward only `POST /call`. Each device needs its own Tet grant for this home. Keep `GET /healthz` internal and leave the Seszat SDK port private.
 
@@ -400,6 +400,28 @@ Optional `integrations` are personal read-only MCP connections. For example, add
 Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named service environment variable if required. The default Space is `personal` and the default tool list is empty. A read also requires the server's `readOnlyHint`. A successful tool listing alone cannot verify account access. Use a distinct integration ID for each account.
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
+
+To show project tasks, start [Kata](https://katatracker.com/) with the person's daemon credentials. Set a separate random bearer in `KATA_MCP_TOKEN` for both the listener and the home service. Keep it out of the configuration file and browser.
+
+```sh
+kata mcp serve --all-projects --http 127.0.0.1:8080 --http-token-env KATA_MCP_TOKEN
+```
+
+Add one entry with `"taskSource": "kata"` to `integrations` in the private Tet configuration (`$NOSTREKA_HOME/userdata/secrets/tet/config.json` for a local home). Use an HTTPS URL for a remote listener.
+
+```json
+{
+  "id": "kata",
+  "name": "Kata",
+  "url": "http://127.0.0.1:8080/mcp",
+  "tokenEnv": "KATA_MCP_TOKEN",
+  "taskSource": "kata"
+}
+```
+
+On startup and every minute the home discovers active projects. Each becomes a Space with both visibility switches on initially. To limit which projects appear, use Kata's `--projects` instead of `--all-projects`. The task source authorizes fixed read-only calls for the owner's devices, including those with Tet access through Connect. It does not add interactive `readTools` for agents.
+
+In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Only Space identities and settings persist in the home. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
 
 To let Tet take initiative, set `allowBackgroundInference` to `true` and list the Spaces you choose in the home configuration. Use the actual Space IDs. The default list is empty.
 

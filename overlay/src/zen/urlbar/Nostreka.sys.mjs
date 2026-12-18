@@ -63,7 +63,7 @@ const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 function ownerOf(view) {
   if (!view || view.shared) return;
   if (contactOwner && view.environmentId === contactOwner.environmentId && view.account === contactOwner.account &&
-      (view.mode === "tet" || view.mode === "spaces" || view.item || view.fileRef)) return contactOwner;
+      (view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.item || view.fileRef)) return contactOwner;
   // A local draft made before the first handshake cannot move to a remote host.
   const owner = view.environmentId ? hostFor(view.environmentId) : host.enabled && host;
   if (owner && view.account === owner.account) return owner;
@@ -404,7 +404,7 @@ function mark(tab) {
     if (owner?.ready) scheduleThreadTabs(tab);
   }
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
-  tab.toggleAttribute("nostreka-thread", !view.attachmentId && view.mode !== "spaces");
+  tab.toggleAttribute("nostreka-thread", !view.attachmentId && view.mode !== "spaces" && view.mode !== "space");
   tab.toggleAttribute("nostreka-unread", unread);
   if (view.attachmentId) {
     const file = owner?.byVersion.get(view.attachmentId);
@@ -455,7 +455,7 @@ function mark(tab) {
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
-    let title = thread?.title || (view.mode === "spaces" ? "Spaces" :
+    let title = thread?.title || (view.mode === "space" ? projectSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
       source ? archive?.title || "History" : "New conversation");
     if (!thread && view.sealedDraft) title = "Draft · " + hostName;
     else if (state === "offline") title = hostName + " offline" + (thread?.title ? " · " + thread.title : "");
@@ -495,6 +495,7 @@ export function hostLabel(browser, uri) {
   const current = browser.browsingContext?.currentWindowGlobal;
   if (!current || !uri?.equals(current.documentURI) ||
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
+  if (view.mode === "space") return spaceAddress(view.spaceId);
   return view.attachmentId ? "Files · " + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
 
@@ -855,6 +856,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
+  if (view.mode === "space") {
+    if (method === "projectTasks") return call(method, params);
+    throw new Error("Read-only project view");
+  }
   if (view.attachmentId) throw new Error("Inactive file view");
   if (view.threadTab) {
     if (method === "closeThreadTab") {
@@ -990,6 +995,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
+    case "openSpace": return openSpace(win, params.spaceId);
     case "newThread": await openDraft(win, "", {}, params.spaceId || spaceOf(view)); return;
     case "openTet": return openTet(win, spaceOf(view));
     case "openLink": {
@@ -1100,14 +1106,14 @@ function listening() {
   }
 }
 
-// A contact can own a panel and its attachments, never a project or a new
-// thread. Keep it outside the registry of computers with a Seszat session.
+// Contact access includes read-only project Spaces, but never a worker session.
 let contactOwner;
 function homeHost() {
   return contactOwner || hostFor(catalog?.homeEnvironmentId);
 }
 
 function catalogChanged() {
+  const previous = contactOwner;
   const executor = hostFor(catalog?.homeEnvironmentId);
   if (catalog && (catalog.contactOnly || catalog.tetOnly || !executor || executor.denied)) {
     if (contactOwner?.account !== catalog.account) {
@@ -1119,6 +1125,10 @@ function catalogChanged() {
   const owner = homeHost();
   const thread = owner?.threads.get(catalog?.contact?.threadId);
   for (const win of windows) {
+    // Restored tabs can predate the first catalog from a contact-only home.
+    if (contactOwner && contactOwner !== previous) {
+      for (const tab of tabs(win)) if (viewFor(tab)?.mode === "space") restore(tab, contactOwner);
+    }
     const tet = panels.get(win);
     if (tet?.browser && owner && ownerOf(panelViews.get(tet.browser)) !== owner) mountTet(win, tet.browser);
     tet?.status({ offline: !owner?.ready || !catalog?.available,
@@ -1339,6 +1349,15 @@ function openSpaces(win, spaceId = "personal", section = "history", query) {
   const owner = homeHost();
   if (!owner) return openConnect(win, true);
   openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query });
+}
+
+const spaceAddress = id => "nostreka://space/" + id;
+const projectSpace = id => catalog?.spaces.find(s => s.id === id && s.kataProject && !s.archived);
+
+function openSpace(win, spaceId) {
+  const owner = homeHost();
+  if (!owner || !projectSpace(spaceId)) throw new Error("Project unavailable");
+  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId });
 }
 
 function viewFile(win, owner, values) {
@@ -2767,8 +2786,7 @@ function addDraftShortcuts(win) {
     (event) => {
       if (
         event.key !== "Enter" ||
-        !editing(event) ||
-        (!allHosts().length && !bar.value.startsWith(threadsFilter)) ||
+        (!editing(event) && !(bar.value.startsWith(spaceAddress("")) && event.composedPath().includes(bar.inputField))) ||
         event.isComposing ||
         event.altKey ||
         event.metaKey ||
@@ -2779,7 +2797,17 @@ function addDraftShortcuts(win) {
         return;
       }
       const text = bar.value.trim();
+      if (text.startsWith(spaceAddress(""))) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBar(win);
+        const id = text.slice(spaceAddress("").length);
+        if (projectSpace(id)) openSpace(win, id);
+        else unavailable();
+        return;
+      }
       if (!allHosts().length) {
+        if (!text.startsWith(threadsFilter)) return;
         event.preventDefault();
         event.stopPropagation();
         return;

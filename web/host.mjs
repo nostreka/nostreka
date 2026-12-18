@@ -214,7 +214,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
   async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
     focusId, section, projectId, choice, chatModes, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
-    if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
+    if (contactOnly && ((mode !== "tet" && mode !== "space") || threadId || projectId || (originRef && originRef.source !== "tet") ||
         (environmentId && environmentId !== primary))) {
       fail(403, "Only the Tet contact is available.");
     }
@@ -223,7 +223,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const host = pool.hosts.get(environmentId);
     if (!contactOnly && (!host || host.denied)) fail(403, "Host access ended.");
     if (!host?.ready && (threadId || projectId)) fail(503, "This host is offline.");
-    if (!["thread", "tet", "spaces"].includes(mode) ||
+    if (!["thread", "tet", "spaces", "space"].includes(mode) ||
         (threadId && !host.threads.has(threadId)) ||
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
         (originRef && !["tet", "chatgpt"].includes(originRef.source))) fail(404, "Conversation unavailable.");
@@ -321,6 +321,12 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (mode === "space") {
+      if (method !== "projectTasks") fail(403, "Read-only project view.");
+      const tasks = await call(method, { issue: params.issue });
+      check(v);
+      return tasks;
+    }
     if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose"].includes(method) ||
         (params.tab && params.tab.kind !== "preview")))
       fail(403, "Only job pages are available.");

@@ -12,6 +12,7 @@
 @import "./thread-media.css";
 @import "./replies.css";
 @import "./messages.css";
+@import "./project.css";
 
 :root {
   color-scheme: light dark;

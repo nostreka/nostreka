@@ -120,10 +120,12 @@ test("a mobile recipient retains only selected native services, while web reject
   const { origin, owner, host, phrase, devices, grant } = await fleet(t, ["host", "tet"]);
   const phone = await Connect.begin(origin, "Phone");
   const own = phone.credentials();
-  await phone.unlockFleet(phrase);
   const services = [{ host: host.id, service: "host" }];
   const selection = { recipient: phone.id, mobile: true, services };
   const denied = { status: 403 };
+  await phone.unlockFleet(phrase, undefined, { remember() {} });
+  await assert.rejects(phone.allowFleet(selection), denied);
+  await phone.unlockFleet(phrase);
   await assert.rejects(phone.allowFleet({ ...selection, sidebar: true }), denied);
   await assert.rejects(phone.allowFleet({ ...selection, web: true }), denied);
   await assert.rejects(phone.allowFleet({ ...selection, services: [{ host: host.id, service: "tet" }] }), denied);

@@ -243,7 +243,7 @@ test("remote scopes signed assets, uploads and bounded project and diff requests
   const calls = [];
   const responseHeaders = { "content-type": "video/mp4", "content-length": "2", "content-range": "bytes 1-2/4",
     "accept-ranges": "bytes", etag: '"v1"', "content-disposition": "inline" };
-  t.mock.method(globalThis, "fetch", async (url, { method, headers, body, redirect }) => {
+  const upstream = t.mock.method(globalThis, "fetch", async (url, { method, headers, body, redirect }) => {
     calls.push({ url: url.href, method, headers: new Headers(headers), body: body && await new Response(body).text(), redirect });
     if (method === "HEAD") return new Response(null, { headers: responseHeaders });
     if (headers["if-none-match"]) return new Response(null, { status: 304, headers: { etag: '"v1"' } });
@@ -268,10 +268,13 @@ test("remote scopes signed assets, uploads and bounded project and diff requests
   const cached = await request(asset("github-media"), { headers: { "if-none-match": '"v1"' } });
   assert.equal(cached.status, 304);
   assert.equal(cached.body, null);
-  await request("/api/attachments/upload/" + sign({ kind: "attachment-upload", sizeBytes: 2 }),
-    { method: "POST", headers: { "content-type": "image/png" }, body: "ok" });
-  assert.equal(calls.at(-1).headers.get("content-type"), "image/png");
-  assert.ok(!calls.at(-1).headers.has("authorization"));
+  const upload = "/api/attachments/upload/" + sign({ kind: "attachment-upload", sizeBytes: 2 });
+  for (const type of ["image/png", "audio/webm;codecs=opus", 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+    "text/plain; charset=iso-8859-1", ""]) {
+    await request(upload, { method: "POST", headers: { "content-type": type }, body: "ok" });
+    assert.equal(calls.at(-1).headers.get("content-type"), type || null);
+    assert.ok(!calls.at(-1).headers.has("authorization"));
+  }
   await request("/api/projects");
   assert.equal(calls.at(-1).headers.get("authorization"), "Bearer " + token);
   const post = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Żółć" }) };
@@ -289,10 +292,18 @@ test("remote scopes signed assets, uploads and bounded project and diff requests
   }
   const oversized = { ...post, path: "/api/projects/mutate", body: JSON.stringify("ą".repeat(1024 * 1024)) };
   await assert.rejects(request(oversized.path, oversized), /fetch failed/);
-  // A raw peer can bypass the client-side byte limit.
-  const reply = Promise.withResolvers();
-  device.channel.onmessage = reply.resolve;
-  await device.channel.send({ id: 100, fetch: oversized });
-  assert.deepEqual(await reply.promise, { id: 100, error: true });
-  assert.equal(calls.length, count);
+  // A raw peer can bypass Request's header validation and the client-side byte limit.
+  let id = 100;
+  async function rejectRaw(fetch) {
+    const reply = Promise.withResolvers();
+    device.channel.onmessage = reply.resolve;
+    await device.channel.send({ id, fetch });
+    assert.deepEqual(await reply.promise, { id, error: true });
+    id++;
+  }
+  await rejectRaw(oversized);
+  for (const type of ["audio/webm;codecs", 'audio/webm;codecs="a\r\nb"', "text/plain;v=".padEnd(257, "x")]) {
+    await rejectRaw({ method: "POST", path: upload, headers: { "content-type": type } });
+  }
+  assert.equal(upstream.mock.callCount(), count);
 });

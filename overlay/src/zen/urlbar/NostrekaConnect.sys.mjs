@@ -616,7 +616,8 @@ export class Connect {
 
   mobileProfile() {
     const fleet = this.#fleet;
-    requireValid(this.#credentials.mobile && fleet && !fleet.manager && !this.#credentials.syncOwner, 403);
+    requireValid(this.#credentials.mobile === true && fleet && !fleet.manager && !fleet.web &&
+      !fleet.expires && !this.#credentials.syncOwner, 403);
     return { credentials: this.credentials(), hosts: structuredClone(fleet.hosts) };
   }
 

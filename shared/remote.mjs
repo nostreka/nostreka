@@ -327,8 +327,9 @@ export function serveRemote(channel, { host, tet, client, current }) {
     } else if (access === "attachment-upload") {
       const grant = claims(pattern.exec(url.pathname)[1]);
       if (grant?.kind !== access) throw new Error();
-      if (type !== undefined) {
-        if (typeof type !== "string" || !/^[\w.+-]+\/[\w.+-]+(?:; *charset=utf-8)?$/i.test(type)) throw new Error();
+      if (type !== undefined && type !== "") {
+        if (typeof type !== "string" || type.length > 256 ||
+            !/^[\w.+-]+\/[\w.+-]+(?:; *[\w.-]+=(?:[\w.+-]+|"[\w.+, -]*"))*$/.test(type)) throw new Error();
         outgoing["content-type"] = type;
       }
       body = binary ? receive(id, [{ size: grant.sizeBytes }], signal)[0].stream :

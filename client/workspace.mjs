@@ -419,7 +419,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!ref) return message;
         if (!readable(ref)) return { ...message, agentRef: undefined };
         const sender = hosts.get(ref.environmentId).threads.get(ref.threadId);
-        return { ...message, author: sender.title || message.author };
+        const child = ref.environmentId === v.environmentId && agentAvailable(host, ref.threadId, v.ref?.threadId);
+        return { ...message, author: sender.title || message.author,
+          agentRef: child ? { ...ref, parentThreadId: sender.parentId } : ref };
       })),
       hasOlder: !!(live.hasOlder || v.prefix?.cursor),
       running: !!(v.pendingRun || live.running), activity: v.pendingRun ? v.activity : live.activity,

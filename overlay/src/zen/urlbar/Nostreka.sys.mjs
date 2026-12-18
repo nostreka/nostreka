@@ -1013,7 +1013,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "openRef": {
       if (params.ref?.source === "seszat" && params.ref.environmentId === view.environmentId) {
-        const agent = threadFor(view)?.tabs?.find(t => t.kind === "agent" && t.childId === params.ref.threadId);
+        const agent = threadTabDescriptor(view, { kind: "agent", childId: params.ref.threadId });
         if (agent) return openThreadTab(entry, { tab: agent, beside: true });
       }
       const target = await call("reference", { ref: params.ref });
@@ -1382,7 +1382,13 @@ function threadTabKey(tab) {
 
 function threadTabDescriptor(view, ref = view.threadTab) {
   const thread = threadFor(view);
-  if (!thread || thread.nested || !ownerOf(view)?.ready || (!catalog && needsHome(view))) return;
+  const owner = ownerOf(view);
+  if (!thread || thread.nested || !owner?.ready || (!catalog && needsHome(view))) return;
+  if (ref.kind === "agent") {
+    const child = owner.threads.get(ref.childId);
+    if (!child || child.parentId !== thread.id) return;
+    return { kind: "agent", childId: child.id, title: child.title || "Subagent", live: child.live, status: child.status };
+  }
   if (ref.kind === "preview" && (thread.settledAt || thread.archivedAt)) return;
   if (ref.kind === "file") {
     if (!ref.position) {

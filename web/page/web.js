@@ -1083,7 +1083,7 @@ bind(async (method, params) => {
     case "openRef": {
       const { ref } = params;
       if (ref.source === "seszat" && ref.environmentId === current.environmentId &&
-          current.threadTabs?.some(tab => tab.kind === "agent" && tab.childId === ref.threadId)) {
+          ref.parentThreadId && ref.parentThreadId === current.threadId) {
         return openAgent(ref.threadId, ref.messageId);
       }
       return openReference(await call("reference", { ref }));

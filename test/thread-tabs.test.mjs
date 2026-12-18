@@ -42,6 +42,10 @@ test("host updates only the owning thread and reconciles events arriving during 
   await setImmediate();
   assert.deepEqual(parent.tabs.map(tab => tab.kind), ["device", "agent"]);
   assert.equal(parent.tabs[0].sessionThreadId, "child");
+  // Settling the parent must leave the child's tab reachable without keeping the device open.
+  parent.settledAt = new Date().toISOString();
+  tabs.refresh([]);
+  assert.deepEqual(parent.tabs.map(tab => tab.kind), ["agent"]);
   assert.ok(changed.every(row => row === parent));
 });
 

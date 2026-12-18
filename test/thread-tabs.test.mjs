@@ -132,6 +132,7 @@ test("Space A cannot follow a link to the child of a private thread in Space B",
   await app.open({ id: "view", environmentId, threadId: "A", spaceId: "A" });
   await assert.rejects(app.call("view", "reference", { ref: parent }), { status: 404 });
   await assert.rejects(app.call("view", "reference", { ref }), { status: 404 });
+  await assert.rejects(app.resolveConversation({ ref: { ...parent, messageId: "msg" }, spaceId: "A" }), { status: 404 });
   assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
 });
 

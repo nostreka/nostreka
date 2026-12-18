@@ -167,16 +167,16 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       return same(conversation.contact(s) ?? {}, ref) && lib.canRead(s, ref) && lib.spaceOf(ref) === s;
     }
     await catalog.message(s, ref);
-    return lib.spaceOf(ref) === s;
+    return lib.canRead(s, ref);
   }
 
-  // An optional check can search only this contact. Keep attachment context,
-  // quoted material and messages from other people out of the result.
-  async function lookup(s, thread, query, signal) {
-    const { hits } = await memory.search(s, query, { thread, visibleThreads: [thread], signal });
+  // Search readable Tet conversations, keeping only the owner's original words.
+  async function lookup(s, query, signal) {
+    const visibleThreads = conversation.contacts().map(row => row.ref);
+    const { hits } = await memory.search(s, query, { visibleThreads, signal });
     const found = [];
     for (const { ref, role, text } of hits) {
-      if (ref.source !== "seszat" || !same(ref, thread) || role !== "user" || !ref.messageId) continue;
+      if (ref.source !== "seszat" || role !== "user" || !ref.messageId || !conversation.isContact(ref)) continue;
       const request = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
       if (!request) continue;
       const words = text.slice(0, request.length);

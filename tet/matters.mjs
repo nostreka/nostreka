@@ -610,7 +610,7 @@ export function createMatters(db, {
       };
       const read = async ({ historyQuery, checkSource }) => {
         if (!await unchanged()) throw new Error("Conversation changed.");
-        const extra = historyQuery.trim() ? await lookup(s, origin, historyQuery.trim(), signal) : [];
+        const extra = historyQuery.trim() ? await lookup(s, historyQuery.trim(), signal) : [];
         if (checkSource && configured) {
           if (!active() || revision !== readRevision(s)) throw new Error("Read access changed.");
           const { integration, tool, args } = configured;

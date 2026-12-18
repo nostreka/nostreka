@@ -22,9 +22,9 @@ test("Tet lists, quotes and searches only the current person's threads", async (
       person: { subject: own.id, expiresAt: new Date(Date.now() + 60000).toISOString() },
       config: { environment: { capabilities: { scopedThreadSearch: true, ephemeralGeneration: true } } },
       client: {
-        rpc(_, { prompt }) {
+        rpc(_, { prompt, outputSchema }) {
           prompts.push(prompt);
-          return { output: prompts.length === 1 ? { queries: [] } : { answer: "Found", citations: [1] } };
+          return { output: outputSchema.properties.queries ? { queries: [] } : { answer: "Found", citations: [1] } };
         },
         threads: {
           list: () => rows,
@@ -59,5 +59,65 @@ test("Tet lists, quotes and searches only the current person's threads", async (
     assert.deepEqual(searched, [[own.id], [own.id]]);
     assert.ok(reads.every(id => id === own.id));
     assert.ok(prompts[1].includes(own.title) && !prompts[1].includes(other.title));
+
+    const { id } = lib.createSpace({ name: "Case", visibleToOthers: false });
+    assert.equal((await memory.search(id, "job", { visibleThreads })).hits.length, 1);
+    lib.updateSpace("personal", { visibleToOthers: false });
+    await assert.rejects(catalog.message(id, ref(own.id)), /unavailable/);
+    assert.deepEqual((await memory.ask(id, "job", { visibleThreads })).citations, []);
   }
+});
+
+// A quote can remain searchable without exposing the original through a third Space.
+test("Space switches control searches, links and who gains access after a move", async () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const catalog = createCatalog(lib, new Map());
+  const { id: dispute } = lib.createSpace({ name: "Case" });
+  const { id: work } = lib.createSpace({ name: "Work" });
+  const lease = lib.note("personal", { name: "Lease", text: "Deposit" });
+  const { ref } = lib.importConversation({
+    source: "chatgpt", environmentId: "home", threadId: "case", title: "Dispute",
+    messages: [{ id: "letter", role: "user", author: "You", text: "Court date", createdAt: new Date().toISOString() }],
+  }, { spaceId: dispute });
+  lib.note("personal", { name: "Quote", text: "See the letter", refs: [ref] });
+  lib.updateSpace(dispute, { visibleToOthers: false });
+  assert.equal(lib.search(dispute, "lease")[0].item.id, lease.id);
+  assert.deepEqual(lib.search("personal", "court"), []);
+  assert.equal(lib.search(work, "letter")[0].item.name, "Quote");
+  assert.equal(lib.open(work, ref), null);
+  assert.deepEqual((await catalog.move(dispute, { ref, to: "personal" }, false)).readers.sort(), ["Personal", "Work"]);
+  lib.updateSpace(work, { seesOthers: false });
+  lib.updateSpace(dispute, { seesOthers: false });
+  assert.deepEqual(lib.search(dispute, "lease"), []);
+  assert.equal(lib.search(dispute, "court")[0].message.id, "letter");
+  assert.deepEqual((await catalog.move(dispute, { ref, to: "personal" }, false)).readers, ["Personal"]);
+});
+
+// A lone Personal must stay visible, but a missing reader must never gain access on upgrade.
+test("legacy links determine initial visibility only once", () => {
+  const schema = `
+    CREATE TABLE lib_spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0);
+    INSERT INTO lib_spaces VALUES ('personal','Personal',0);
+    CREATE TABLE lib_links(reader TEXT, source TEXT, PRIMARY KEY(reader,source));
+    CREATE VIEW lib_access AS SELECT id reader,id source FROM lib_spaces UNION ALL SELECT reader,source FROM lib_links;
+  `;
+  using single = new DatabaseSync(":memory:");
+  single.exec(schema);
+  const home = createLibrary(single);
+  assert.equal(home.spaces()[0].visibleToOthers, true);
+  const lease = home.note("personal", { name: "Lease", text: "Deposit" });
+  const project = home.createSpace({ name: "Project" });
+  assert.equal(home.item(project.id, lease.id).name, "Lease");
+
+  using db = new DatabaseSync(":memory:");
+  db.exec(schema + `
+    INSERT INTO lib_spaces VALUES ('case','Case',0), ('travel','Travel',0);
+    INSERT INTO lib_links VALUES ('case','personal'), ('personal','travel'), ('case','travel');
+  `);
+  const lib = createLibrary(db);
+  assert.deepEqual(lib.spaces().map(s => [s.seesOthers, s.visibleToOthers]), [[true, false], [true, false], [true, true]]);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lib_links'").get(), undefined);
+  const edited = lib.updateSpace("case", { seesOthers: false, visibleToOthers: true });
+  assert.deepEqual(createLibrary(db).spaces()[1], edited);
 });

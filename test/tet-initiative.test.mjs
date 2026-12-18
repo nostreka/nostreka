@@ -29,8 +29,8 @@ test("the private check stays in its opted-in contact and rechecks the read befo
     updateWake: async () => new Date(now + 60000).toISOString(),
     allowed: (s, thread) => { assert.deepEqual(thread, ref); return s === "home"; },
     recent: () => ({ messages: [{ id: "original", role: "user", text: "Birds" }], lastAt: 0 }),
-    lookup(s, thread, query) {
-      assert.deepEqual([s, thread, query], ["home", ref, "boards"]);
+    lookup(s, query) {
+      assert.deepEqual([s, query], ["home", "boards"]);
       return [{ sourceId: "tet", id: "bench", version: "1", data: "Leftover boards" }];
     },
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
@@ -71,7 +71,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
   assert.equal(checks, 2);
 });
 
-// A second Space must neither double the heartbeat and daily allowance nor borrow the first Space's history.
+// A second Space must neither double the heartbeat and daily allowance nor change which Space requests a lookup.
 test("conversation and heartbeat checks rotate contacts within one durable allowance", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -86,8 +86,8 @@ test("conversation and heartbeat checks rotate contacts within one durable allow
     integrations: { list: () => [] },
     allowed: (s, ref) => ref.threadId === s && !ref.messageId,
     recent: s => ({ messages: [{ id: s, role: "user", text: s }], lastAt: 0 }),
-    lookup(s, ref, query) {
-      lookups.push([s, ref.threadId, query]);
+    lookup(s, query) {
+      lookups.push([s, query]);
       return [{ sourceId: s, id: "old", version: "1", data: s }];
     },
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
@@ -117,7 +117,7 @@ test("conversation and heartbeat checks rotate contacts within one durable allow
   await tick(100);
   await tick(120);
   assert.deepEqual(checks, [["conversation", "a"], ["conversation", "b"], ["heartbeat", "a"], ["heartbeat", "b"]]);
-  assert.ok(lookups.every(([space, thread, query]) => space === thread && thread === query));
+  assert.ok(lookups.every(([space, query]) => space === query));
   matters = createMatters(db, hooks);
   for (const space of ["b", "a", "b", "a", "b"]) {
     send(space);

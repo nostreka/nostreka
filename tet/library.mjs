@@ -215,6 +215,22 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return s;
   }
 
+  function place(ref, s) {
+    return atomic(() => {
+      const thread = threadRef(ref);
+      check(thread.source === 'seszat' && sourceThread(thread) === thread);
+      check(!space(s).archived && s !== 'personal');
+      found(!removed(thread));
+      const key = json(thread);
+      if (sql.get`SELECT 1 FROM lib_threads WHERE continuation=${key}`) return spaceOf(thread);
+      const current = sql.get`SELECT spaceId FROM lib_threads WHERE key=${key}`;
+      if (current && current.spaceId !== 'personal') return current.spaceId;
+      sql.run`INSERT INTO lib_threads(key,spaceId) VALUES (${key},${s})
+        ON CONFLICT(key) DO UPDATE SET spaceId=excluded.spaceId WHERE spaceId='personal'`;
+      return s;
+    });
+  }
+
   function continuation(ref) {
     const row = sql.get`SELECT continuation FROM lib_threads WHERE key=${json(threadRef(ref))}`;
     return row?.continuation ? JSON.parse(row.continuation) : null;
@@ -618,7 +634,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return hits.slice(0, limit);
   }
 
-  return { spaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, place, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, versions, versionHistory, note, save, undo };
 }

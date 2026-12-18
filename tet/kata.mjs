@@ -1,8 +1,48 @@
 // SPDX-License-Identifier: MPL-2.0
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fail } from "../shared/seszat.mjs";
 
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
 const spaceId = uid => "kata-" + uid.toLowerCase();
+
+export function parseKataBinding(text) {
+  if (typeof text !== "string") return null;
+  let inProject = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const section = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
+    if (section) {
+      inProject = section[1].trim() === "project";
+      continue;
+    }
+    if (!inProject) continue;
+    const match = /^name\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    if (!match) continue;
+    let name;
+    if (match[1] !== undefined) {
+      try { name = JSON.parse(`"${match[1]}"`); } catch { return null; }
+    } else {
+      name = match[2];
+    }
+    name = name.trim();
+    return name || null;
+  }
+  return null;
+}
+
+export async function readKataProject(cwd) {
+  if (typeof cwd !== "string" || !cwd || cwd.includes("\0")) return null;
+  const file = join(cwd, ".kata.toml");
+  try {
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 64 * 1024) return null;
+    return parseKataBinding(await readFile(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
 
 function task({ ref, title, owner }) {
   if (!validRef(ref) || typeof title !== "string" || (owner != null && typeof owner !== "string"))

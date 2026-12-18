@@ -6,8 +6,9 @@ import { available, createCatalog } from "./catalog.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
+import { readKataProject } from "./kata.mjs";
 import { createLibrary } from "./library.mjs";
-import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { hasWork, listed, listThreads, loadThreads, markWork, ownsThread, sourceThread, threadShell } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { parseCall } from "./tools.mjs";
@@ -35,7 +36,30 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
   return db;
 }
 
-export function createHome(path, config, changed = () => {}) {
+function isLocalHost(host) {
+  const { hostname } = URL.parse(host.url) ?? {};
+  return host.local === true || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "localhost";
+}
+
+function shellHasEarlierWork(row) {
+  if (!row || row.archivedAt || row.deletedAt || row.forkedFrom) return true;
+  if (row.latestRunCompletedAt) return true;
+  if (row.latestVisibleMessage?.role === "assistant") return true;
+  return !row.activeRunId && !!(row.latestVisibleMessage || row.latestUserMessageAt);
+}
+
+function hasEarlierWork(projection, historyCursor) {
+  if (historyCursor) return true;
+  const { thread, runs = [], messages = [] } = projection ?? {};
+  if (!thread || thread.archivedAt || thread.deletedAt || thread.forkedFrom) return true;
+  if (runs.some(r => r.completedAt || ["completed", "failed", "cancelled"].includes(r.status))) return true;
+  if (messages.some(m => m.role === "assistant")) return true;
+  if (messages.filter(m => m.role === "user").length > 1) return true;
+  const activeRun = runs.some(r => ["preparing", "starting", "running", "waiting"].includes(r.status));
+  return messages.length > 0 && !activeRun;
+}
+
+export function createHome(path, config, changed = () => {}, openHost = connectHost) {
   const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
@@ -50,7 +74,7 @@ export function createHome(path, config, changed = () => {}) {
     }
     changed();
   };
-  const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
+  const hosts = new Map(config.hosts.map(spec => [spec.environmentId, openHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
   const work = workHosts(config.connectFile, home, changed, config.connectTet, (...args) => assistant?.people.sync(...args));
@@ -193,6 +217,45 @@ export function createHome(path, config, changed = () => {}) {
         const refs = home.tetOnly ? [] : p.threads ?? [];
         const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
+        const projectSpaces = new Map(spaces.filter(row => row.kataProject && !row.archived).map(row => [row.kataProject, row.id]));
+        if (projectSpaces.size) {
+          let placed = false;
+          for (const { environmentId, threadId } of refs) {
+            const host = hosts.get(environmentId);
+            if (!host?.ready || !granted(host) || !isLocalHost(host) || !host.client.locations?.read) continue;
+            const ref = liveRef(environmentId, threadId);
+            if (conversation.isContact(ref) || conversation.isWork(ref) || sourceThread(hosts, ref) !== ref) continue;
+            if (lib.spaceOf(ref) !== "personal" || hasWork(host, threadId)) continue;
+            const shell = threadShell(host, threadId);
+            if (shellHasEarlierWork(shell)) {
+              markWork(host, threadId);
+              continue;
+            }
+            const attached = await host.client.locations.read(threadId).catch(() => null);
+            signal.throwIfAborted();
+            if (attached?.threadId !== threadId || !Array.isArray(attached.attachments)) continue;
+            let match;
+            for (const entry of attached.attachments) {
+              if (entry?.attachment?.detachedAt || entry?.attachment?.threadId !== threadId) continue;
+              const name = await readKataProject(entry.location?.cwd);
+              signal.throwIfAborted();
+              const target = name && projectSpaces.get(name);
+              if (target) { match = { name, spaceId: target }; break; }
+            }
+            if (!match || !host.ready || !granted(host)) continue;
+            const snapshot = await host.client.threads.getSnapshot(threadId, { bounded: true }).catch(() => null);
+            signal.throwIfAborted();
+            if (!snapshot) continue;
+            if (hasEarlierWork(snapshot.projection, snapshot.historyCursor)) {
+              markWork(host, threadId);
+              continue;
+            }
+            if (!granted(home) || !host.ready || !granted(host) || lib.spaceOf(ref) !== "personal") continue;
+            if (!lib.spaces().some(row => row.id === match.spaceId && !row.archived && row.kataProject === match.name)) continue;
+            if (lib.place(ref, match.spaceId) === match.spaceId) placed = true;
+          }
+          if (placed) changed();
+        }
         for (const { environmentId, threadId } of refs) {
           if (!hosts.has(environmentId)) continue;
           const ref = liveRef(environmentId, threadId);

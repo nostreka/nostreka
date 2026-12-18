@@ -32,7 +32,9 @@ export async function listThreads(host) {
       parents.set(id, false);
     }
   }
-  host.lineage = { config, parents };
+  const shells = new Map(owned.map(row => [row.id, row]));
+  const hasWork = host.lineage && host.lineage.config === config ? host.lineage.hasWork : new Set();
+  host.lineage = { config, parents, shells, hasWork };
   return owned;
 }
 
@@ -67,4 +69,16 @@ export function sourceThread(hosts, ref) {
 
 export function listed(host, threadId) {
   return !!known(host, threadId) && host.lineage.parents.get(threadId) !== null;
+}
+
+export function threadShell(host, threadId) {
+  return known(host, threadId) ? host.lineage.shells.get(threadId) : undefined;
+}
+
+export function hasWork(host, threadId) {
+  return known(host, threadId) && host.lineage.hasWork.has(threadId);
+}
+
+export function markWork(host, threadId) {
+  if (known(host, threadId)) host.lineage.hasWork.add(threadId);
 }

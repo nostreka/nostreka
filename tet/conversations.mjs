@@ -99,6 +99,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return ref?.environmentId === home.environmentId &&
       contact()?.threadId === ref.threadId;
   }
+  function isWork(ref) {
+    return ref?.source === "seszat" &&
+      !!sql.get`SELECT 1 FROM tet_work WHERE environmentId=${ref.environmentId} AND threadId=${ref.threadId}`;
+  }
   function legacy() {
     return lib.threads("personal").filter(entry => entry.spaceId === "personal" && entry.ref.source === "tet");
   }
@@ -384,5 +388,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, isContact, isWork, history, prepare, outcome, submit, deliver, job, jobs, control };
 }

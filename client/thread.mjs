@@ -188,6 +188,10 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       try {
         for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeThread, input, { signal })) {
           if (signal.aborted) return;
+          if (item.kind === "locations-changed") {
+            update({ locationsChanged: true });
+            continue;
+          }
           const next = applyThreadStreamItem(base, item);
           if (item.kind === "text-delta" && item.sequence > base.sequence && next === base) {
             // A bad offset invalidates this entire tail, including its completion marker.

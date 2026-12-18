@@ -543,7 +543,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         dropWarm(key);
         return;
       }
-      const { files, ...rest } = data;
+      const { files, locationsChanged, ...rest } = data;
       if (files) entry.files = files;
       Object.assign(entry.live, rest);
     });
@@ -580,7 +580,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const handle = data => {
       if (!active(v) || v.ref?.threadId !== id) return;
       if (data.removed) return close(v.id, true);
-      const { files, ...rest } = data;
+      const { files, locationsChanged, ...rest } = data;
+      if (locationsChanged) {
+        scheduleRefresh();
+        if (!files && !Object.keys(rest).length) return;
+      }
       if (files && (files.length || v.documents)) {
         const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
         const documents = { environmentId: v.environmentId, threadId: id, files, refs };

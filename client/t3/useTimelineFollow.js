@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/useTimelineFollow.ts.
-// See seszat/T3-LICENSE.
+// Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/
+// useTimelineFollow.ts and MessagesTimeline.tsx. See seszat/T3-LICENSE.
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CHAT_TIMELINE_ANCHOR_OFFSET, observeTimelineRun, readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
@@ -22,6 +22,21 @@ export function useTimelineFollow(scroll, state, isDocument) {
   const [initial] = useState(() => key && readTimelinePosition(key));
   const [details, setDetails] = useState(initial?.details ?? false);
   const [open, setOpen] = useState(() => initial?.disclosures ?? new Set());
+  const run = state.latestRun;
+  const [previous, setPrevious] = useState(run);
+  if (run && (previous?.id !== run.id || previous.status !== run.status)) {
+    setPrevious(run);
+    if (previous && details) {
+      const id = "turn-" + previous.id;
+      if (previous.id !== run.id && open.has(id)) {
+        const next = new Set(open);
+        next.delete(id);
+        setOpen(next);
+      } else if (previous.id === run.id && previous.status === "running" && run.status === "interrupted") {
+        setOpen(new Set(open).add(id));
+      }
+    }
+  }
   const restore = useRef(initial && !initial.atEnd && !state.focusId ? initial : null);
   const following = useRef(!restore.current && !isDocument);
   const [latest, setLatest] = useState(following.current);

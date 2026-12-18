@@ -4,9 +4,11 @@
 // See seszat/T3-LICENSE.
 
 import { useEffect, useRef } from "react";
-import { ChevronRight } from "lucide-react";
+import { Brain, ChevronRight, Wrench } from "lucide-react";
+import { activityLabel, icons } from "../view/work.jsx";
 import { t } from "../view/ui.js";
 import { WorkLogLine } from "./WorkLog.jsx";
+import { liveThoughtLine, summarizeToolGroup } from "./presentation.js";
 
 function formatDuration(seconds) {
   const hours = Math.floor(seconds / 3600);
@@ -37,19 +39,37 @@ export function WorkingTimelineRow({ row }) {
   </div>;
 }
 
-// Keep one button mounted while a live turn becomes a completed turn.
-export function TurnFoldTimelineRow({ row, expanded, toggle, activity, children }) {
-  const label = row.seconds == null ? t("Work details", "Szczegóły pracy") :
-    row.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca");
+function foldLabel(row) {
+  if (row.superseded) return t("Superseded attempt", "Zastąpiona próba");
+  if (row.stopped) {
+    if (row.seconds == null) return t("You stopped this response", "Odpowiedź zatrzymana");
+    const duration = formatDuration(row.seconds);
+    return t(`You stopped after ${duration}`, `Zatrzymano po ${duration}`);
+  }
+  if (row.seconds == null) return t("Work details", "Szczegóły pracy");
+  const label = row.continued ? t("Continued", "Dalsza praca") : t("Worked", "Praca");
+  return row.seconds > 0 ? label + t(" for ", " · ") + formatDuration(row.seconds) : label;
+}
+
+export function TurnFoldTimelineRow({ row, expanded, toggle }) {
   const action = expanded ? t("Hide work", "Ukryj przebieg pracy") : t("Show work", "Pokaż przebieg pracy");
-  const chevron = <ChevronRight aria-hidden="true" />;
-  return <section className={activity ? "work-log live-work" : "turn-fold"} aria-label={t("Activity", "Aktywność")}>
-    {children}
+  return <section className="turn-fold" aria-label={t("Activity", "Aktywność")}>
     <button type="button" aria-expanded={expanded} data-fold={row.id} data-scroll-anchor-ignore=""
-      title={action + " · " + row.steps} onClick={() => toggle(row.id)}
-      className={activity ? "work-log-row" : "turn-divider"}>
-      {activity ? <WorkLogLine {...activity} trailing={chevron} /> :
-        <><span>{label}{row.seconds > 0 && t(" for ", " · ") + formatDuration(row.seconds)}</span>{chevron}</>}
+      title={action + " · " + row.steps} onClick={() => toggle(row.id)} className="turn-divider">
+      <span>{foldLabel(row)}</span><ChevronRight aria-hidden="true" />
+    </button>
+  </section>;
+}
+
+export function WorkGroupTimelineRow({ row, toggle }) {
+  const { type, label } = row.entry ? { type: row.entry.type, label: activityLabel(row.entry) } : summarizeToolGroup(row.entries, t);
+  const Icon = type === "reasoning" ? Brain : icons[type] ?? Wrench;
+  return <section className="work-log" aria-label={t("Activity", "Aktywność")}>
+    <button type="button" className="work-log-row work-group" aria-expanded={row.expanded} data-fold={row.id}
+      data-scroll-anchor-ignore="" onClick={() => toggle(row.id)} title={label}>
+      {!row.expanded && row.thought && <WorkLogLine icon={<Brain />} wrapLabel
+        label={<span className="live-summary">{liveThoughtLine(row.thought.label)}</span>} />}
+      <WorkLogLine icon={<Icon />} label={label} trailing={<ChevronRight aria-hidden="true" />} />
     </button>
   </section>;
 }

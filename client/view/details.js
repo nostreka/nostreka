@@ -14,20 +14,21 @@ export function withWorkLog(messages, groups) {
   return rows;
 }
 
-export function foldWork(rows, open) {
+export function foldWork(rows, open, includeAttempts = false) {
   const shown = new Map();
   const result = [];
-  for (const row of rows) {
-    const fold = row.fold;
-    if (fold) {
-      if (!shown.has(fold.id)) {
-        const divider = { ...fold, steps: 0 };
-        shown.set(fold.id, divider);
-        result.push({ divider, id: fold.id });
-      }
-      if (row.entries) shown.get(fold.id).steps += row.entries.length;
-      if (!open.has(fold.id)) continue;
+  function collapsed(fold, entries) {
+    if (!fold) return false;
+    if (!shown.has(fold.id)) {
+      const divider = { ...fold, steps: 0 };
+      shown.set(fold.id, divider);
+      result.push({ divider, id: fold.id });
     }
+    shown.get(fold.id).steps += entries?.length ?? 0;
+    return !open.has(fold.id);
+  }
+  for (const row of rows) {
+    if (collapsed(row.fold, row.entries) || (includeAttempts && collapsed(row.attempt, row.entries))) continue;
     result.push(row);
   }
   return result;

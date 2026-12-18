@@ -5,7 +5,6 @@ import { Brain, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleChe
 import { request, t } from "./ui.js";
 import { CopyText } from "./controls.jsx";
 import { WorkLogButton, WorkLogRow } from "../t3/WorkLog.jsx";
-import { TurnFoldTimelineRow } from "../t3/TimelineWorkGroupRows.jsx";
 
 function failure(entry) {
   return entry.status === "failed" || !!entry.exitCode;
@@ -61,13 +60,13 @@ export const Output = memo(function Output({ id, comment }) {
   </>;
 });
 
-const icons = { command_execution: Terminal, dynamic_tool: Wrench, file_change: FileDiff,
+export const icons = { command_execution: Terminal, dynamic_tool: Wrench, file_change: FileDiff,
   todo_list: ListChecks, file_search: Search, web_search: Search, checkpoint: Files };
 const labels = new Map(Object.entries({
   Command: "Polecenie", "File change": "Zmiana pliku", "Tool call": "Wywołanie narzędzia",
   "File search": "Wyszukiwanie plików", "Web search": "Wyszukiwanie w sieci", Checkpoint: "Punkt kontrolny",
   Subagent: "Podagent", "Task list": "Lista zadań", "Context compaction": "Skracanie kontekstu",
-  Handoff: "Przekazanie", Fork: "Odgałęzienie", "New thread": "Nowy wątek", "Stop requested": "Żądanie zatrzymania",
+  Handoff: "Przekazanie", Fork: "Odgałęzienie", "New thread": "Nowy wątek",
   "Background command": "Polecenie w tle", "Delegated task": "Zlecone zadanie", Notification: "Powiadomienie",
   "System notification": "Powiadomienie systemowe", "Background task": "Zadanie w tle",
   add: "Dodano", delete: "Usunięto", update: "Zmieniono", rename: "Przeniesiono",
@@ -155,8 +154,8 @@ function summary(text) {
   return text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
 }
 
-function activityLabel(item) {
-  if (!item) return t("Work details", "Szczegóły pracy");
+export function activityLabel(item) {
+  if (item.type === "reasoning") return t("Thinking", "Myślę");
   const name = translated(item.label);
   const running = item.status === "running";
   if (item.type === "command_execution") return (running ? t("Running ", "Uruchamiam ") : t("Ran ", "Wykonano ")) + name;
@@ -164,23 +163,6 @@ function activityLabel(item) {
   if (item.type === "file_change" && item.files?.length === 1)
     return (running ? t("Editing ", "Edytuję ") : t("Edited ", "Zmieniono ")) + filePath(item.files[0].path).split(/[\\/]/).at(-1);
   return name;
-}
-
-export function TurnWork({ row, plan, toggle, expanded }) {
-  const live = row.kind === "work-live";
-  const Icon = icons[row.entry?.type] || (row.summary ? Brain : Wrench);
-  const label = expanded ? t("Hide work", "Ukryj przebieg pracy") :
-    row.summary && !row.entry ? summary(row.summary.label) : activityLabel(row.entry);
-  return <TurnFoldTimelineRow row={row} expanded={expanded} toggle={toggle}
-    activity={live && { icon: <Icon />, label }}>
-    {live && !expanded && <>
-      {row.beforePlan && <WorkLogButton icon={<Brain />} label={summary(row.beforePlan.label)}
-        trailing={<ChevronRight />} onClick={() => toggle(row.id)} />}
-      {row.hasPlan && <Plan steps={plan} inline />}
-      {row.entry && row.summary && <WorkLogRow icon={<Brain />} wrapLabel
-        label={<span className="live-summary">{summary(row.summary.label)}</span>} />}
-    </>}
-  </TurnFoldTimelineRow>;
 }
 
 export const WorkLog = memo(function WorkLog({ group, offline, open, toggle, team }) {

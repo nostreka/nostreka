@@ -238,6 +238,8 @@ cp LICENSE TRADEMARK.md seszat/T3-LICENSE "$stage/"
 # The npm tarball includes the libwebrtc notices but omits werift’s own license.
 cp seszat/werift-LICENSE "$stage/node_modules/werift/LICENSE"
 cp client/*.mjs "$stage/client/"
+mkdir -p "$stage/client/t3"
+cp client/t3/*.mjs "$stage/client/t3/"
 client_lock_sum=$("${sha[@]}" client/package-lock.json | awk '{print $1}')
 if [[ ! -d client/node_modules || "$(cat client/node_modules/.ci-lock.sha256 2>/dev/null || true)" != "$client_lock_sum" ]]; then
   npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline

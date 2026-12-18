@@ -5,11 +5,11 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES, sessionGrantsScope, WS_METHODS,
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
+import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
 import { commandLabel, expandable, sensitive, stepId } from "./work-detail.mjs";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
-const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const iso = date => typeof date === "string" ? date : date.toJSON();
 const isMessage = item => item.type === "user_message" || item.type === "assistant_message";
 
@@ -234,7 +234,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
 const activities = new Map([
   ["subagent", "Subagent"], ["todo_list", "Task list"], ["proposed_plan", "Plan"],
   ["compaction", "Context compaction"], ["handoff", "Handoff"], ["fork", "Fork"],
-  ["thread_created", "New thread"], ["run_interrupt_request", "Stop requested"],
+  ["thread_created", "New thread"],
 ]);
 
 const notices = new Map([
@@ -279,38 +279,6 @@ function activity(item, checkpoints) {
   }
   const label = activities.get(item.type);
   if (label) return { label, status };
-}
-
-// Use the same fold from the first tool through the final answer. Only hide
-// interim messages once we know which answer ended the turn.
-function turnFolds({ thread, runs, visibleTurnItems }, byId) {
-  const local = new Map(runs.filter(r => r.threadId === thread.id).map(r => [r.id, r]));
-  const items = visibleTurnItems.filter(row => row.sourceThreadId === thread.id && local.has(row.item.runId));
-  const folds = new Map();
-  for (const [id, rows] of Map.groupBy(items, row => row.item.runId)) {
-    const run = local.get(id);
-    const finish = run.status === "completed" && run.startedAt && run.completedAt
-      ? Date.parse(iso(run.completedAt)) : null;
-    const end = finish == null || rows.some(({ item }) => item.streaming) ? -1 :
-      rows.findLastIndex(({ item }) => item.type === "assistant_message" &&
-        item.delivery !== "async" && item.phase !== "commentary" && item.status === "completed" &&
-        (byId.get(item.messageId)?.text ?? item.text)?.trim());
-    const segment = (key, start, continued) => ({ id: "turn-" + key, runId: run.id, continued,
-      seconds: finish == null ? undefined : Math.max(0, Math.round((finish - Date.parse(iso(start))) / 1000)) });
-    let fold = segment(id, run.startedAt, false);
-    for (const [index, { item }] of rows.entries()) {
-      if (item.type === "user_message") {
-        if (item.messageId !== run.userMessageId) fold = segment(item.id, item.startedAt ?? item.updatedAt, true);
-        continue;
-      }
-      if (item.type === "assistant_message" && (index >= end || item.status !== "completed")) continue;
-      if (!["completed", "running", "pending"].includes(item.status) || item.exitCode ||
-          item.type === "notification" || item.type === "subagent" || item.delivery === "async" ||
-          item.phase === "final_answer" || item.phase === "partial_answer" || item.reaction) continue;
-      folds.set(item, fold);
-    }
-  }
-  return folds;
 }
 
 export function ownQueuedMessage(run, message, subject) {
@@ -380,7 +348,10 @@ export function transcript(projection, environmentId, subject) {
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
-  const folds = turnFolds(projection, byId);
+  const latest = runs.findLast(r => r.threadId === thread.id && r.status !== "queued" &&
+    (r.status !== "cancelled" || r.startedAt));
+  const folds = turnFolds(projection, byId, latest);
+  const attempts = supersededWork(projection);
   const forks = forkableRuns(projection);
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
   const documents = new Map();
@@ -414,7 +385,10 @@ export function transcript(projection, environmentId, subject) {
         role: item.type === "user_message" ? "user" : "assistant",
         text, attachments, streaming, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
       }, environmentId, item, thread.id);
-      if (!attachments?.length && !streaming && folds.has(item)) visible.fold = folds.get(item);
+      if (!attachments?.length && !streaming) {
+        if (folds.has(item)) visible.fold = folds.get(item);
+        if (attempts.has(item)) visible.attempt = attempts.get(item);
+      }
       if (item.runId && forks.get(item.runId) === item.messageId) visible.forkRunId = item.runId;
       timeline.push(visible);
       continue;
@@ -430,7 +404,8 @@ export function transcript(projection, environmentId, subject) {
       step.type = item.type;
       if (item.type === "file_change" && sourceThreadId === thread.id) step.runId = item.runId;
       step.expandable = expandable(row, thread.id);
-      timeline.push({ step, fold: folds.get(item), createdAt: iso(item.startedAt ?? item.updatedAt) });
+      timeline.push({ step, fold: folds.get(item), attempt: attempts.get(item), runId: item.runId, sourceThreadId,
+        createdAt: iso(item.startedAt ?? item.updatedAt) });
     }
     let result = publication(item, sourceThreadId, documents);
     if (item.type === "system_notice" || item.type === "run_interrupt_result")
@@ -478,15 +453,19 @@ export function transcript(projection, environmentId, subject) {
   const failed = new Set(runs.filter(r => r.threadId === thread.id && r.status === "failed").map(r => r.userMessageId));
   const workLog = [];
   let groups = [];
+  let previous;
   for (const row of timeline) {
     if (row.step) {
       let group = groups.at(-1);
-      if (!group || row.fold !== group.fold) {
-        group = { id: row.step.id, entries: [], ...(row.fold && { fold: row.fold }) };
+      if (!group || row.fold !== group.fold || row.attempt !== group.attempt ||
+          previous.runId !== row.runId || previous.sourceThreadId !== row.sourceThreadId) {
+        group = { id: row.step.id, entries: [], ...(row.fold && { fold: row.fold }),
+          ...(row.attempt && { attempt: row.attempt }), ...(row.sourceThreadId === thread.id && { runId: row.runId }) };
         groups.push(group);
         workLog.push(group);
       }
       group.entries.push(row.step);
+      previous = row;
     } else {
       const queued = row.ref.threadId === thread.id && pending.get(row.id);
       if (queued?.status === "cancelled") continue;
@@ -498,7 +477,7 @@ export function transcript(projection, environmentId, subject) {
     }
   }
 
-  const run = runs.findLast(r => r.threadId === thread.id && active.has(r.status) && r.status !== "queued") ??
+  const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
   const archived = thread.archivedAt != null;
   const start = run?.workStartedAt ?? run?.startedAt;
@@ -506,6 +485,7 @@ export function transcript(projection, environmentId, subject) {
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    latestRun: latest && { id: latest.id, status: latest.status },
     activeTurn: run && { id: run.id, messageId: run.userMessageId, startedAt: start && iso(start) },
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,
     workspace: { root: thread.workspaceRoot, branch: thread.branch, runtimeMode: thread.runtimeMode,

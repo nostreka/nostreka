@@ -227,6 +227,7 @@ impl LocalHost {
         .arg(&self.home)
         .args(["--bootstrap-fd", "0"])
         .arg(&self.project)
+        .env_remove("NOSTREKA_TET_OPENAI_KEY")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
@@ -459,6 +460,7 @@ impl LocalHost {
 
     fn auth_cli(&self, args: &[&str]) -> AppResult<Value> {
         let mut child = Command::new(&self.binary)
+            .env_remove("NOSTREKA_TET_OPENAI_KEY")
             .arg("auth")
             .args(args)
             .arg("--base-dir")
@@ -1277,7 +1279,9 @@ fn serve_headless(
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
                     sys::terminate_child(&mut standalone_library);
                     let mut cmd = Command::new(root.join("nostreka-ai"));
-                    cmd.arg("listen").arg(operator);
+                    cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+                        .arg("listen")
+                        .arg(operator);
                     if *external {
                         cmd.arg("--seszat");
                     }
@@ -1293,7 +1297,8 @@ fn serve_headless(
                     };
                     if lib_dead {
                         let mut cmd = Command::new(root.join("node"));
-                        cmd.arg(root.join("tet/library-main.mjs"))
+                        cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+                            .arg(root.join("tet/library-main.mjs"))
                             .arg(operator)
                             .arg(&host.environment_id)
                             .stdin(Stdio::null())
@@ -1602,7 +1607,8 @@ pub fn run_session(
         && let Some(root) = binary.parent()
     {
         let mut cmd = Command::new(root.join("nostreka-ai"));
-        cmd.arg("listen")
+        cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+            .arg("listen")
             .arg(&home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

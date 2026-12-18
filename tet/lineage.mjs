@@ -49,7 +49,7 @@ export async function loadThreads(hosts, refs) {
   await Promise.all([...needed].map(listThreads));
 }
 
-export function sourceThread(hosts, ref) {
+export function sourceThread(hosts, ref, removed) {
   if (ref.source !== "seszat") return ref;
   let current = ref;
   const seen = new Set();
@@ -59,7 +59,7 @@ export function sourceThread(hosts, ref) {
     if (!known(host, current.threadId)) return current === ref ? undefined : null;
     const parent = host.lineage.parents.get(current.threadId);
     if (parent === false) return current;
-    if (!parent || seen.has(parent)) return null;
+    if (!parent || seen.has(parent) || removed?.(parent)) return null;
     seen.add(parent);
     current = parent;
   }

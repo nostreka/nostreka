@@ -427,7 +427,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal":
-      case "contactMemory": case "reminders": case "changeReminder":
+      case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":

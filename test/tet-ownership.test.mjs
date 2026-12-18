@@ -7,6 +7,7 @@ import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
+import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
 
 // Operator visibility, explicit sharing and a stale Personal binding must not put another person's job into a prompt.
 test("Tet lists, quotes and searches only the current person's threads", async () => {
@@ -193,7 +194,100 @@ test("search_history applies the request Space and turn allowlist without genera
   await agent.prepare(id, { ...ref, messageId: "work" }, false, user("work").text, [], signal);
   await invoke({ threadId: "tet", runId: "work", userMessageId: "work", name: "seszat_turn_context", arguments: {}, signal });
   const { passages } = await invoke({ threadId: "tet", runId: "work", userMessageId: "work",
-    name: "search_history", arguments: { terms: ["wiertark"] }, signal });
+    name: "search_history", arguments: { question: "Gdzie jest wiertarka?", terms: ["wiertark"] }, signal });
   assert.deepEqual(searched, [["tet"]]);
   assert.deepEqual(passages.map(row => row.ref.messageId), ["work", "work-reply"]);
+});
+
+// Hidden posts must not crowd a visible meaning hit out of the shortlist or leak through its context.
+test("semantic history filters the shared Tet thread before ranking and after the SDK read", async t => {
+  using db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId)");
+  const contact = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const thread = { id: "tet", title: "Tet" };
+  const ids = [...Array.from({ length: 32 }, (_, i) => String(i)), "bench"];
+  const insert = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?)");
+  const read = [];
+  let revoked = false, unavailable = true;
+  const createdAt = new Date().toISOString();
+  const message = id => ({ role: "user", messageId: id, turnItemId: id, runId: id, createdAt, text: id });
+  const home = { ready: true, environmentId: "home", config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: { threads: {
+      list: () => [thread], search: () => ({ matches: [] }),
+      async getSnapshot() {
+        if (unavailable) throw new Error("offline");
+        return { projection: { thread, messages: [], runs: [],
+          visibleTurnItems: ids.map(id => ({ sourceThreadId: "tet", item: { ...message(id), type: "user_message" } })) } };
+      },
+      readMessageContext({ messageId }) {
+        read.push(messageId);
+        if (read.length === 2) revoked = true;
+        return { thread, target: message(messageId), before: [message("0")], after: [] };
+      },
+    } } };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  for (const id of ids) insert.run(id === "bench" ? "personal" : "private", id);
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
+    data: JSON.parse(body).input.map((text, index) => {
+      const embedding = Array(1024).fill(0);
+      embedding[text === "bench" ? 1 : 0] = 1;
+      return { index, embedding };
+    }),
+  }) }));
+  const embeddings = createEmbeddings(db, { lib, hosts, home, contact: () => contact, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  const memory = createMemory({ lib, hosts, home, embeddings });
+  const search = () => memory.history("personal", ["akumulator"], { question: "Jakie akumulatory?", contact,
+    visibleThreads: [contact], canReadPost: id => id === "bench" && !revoked });
+  await embeddings.sync();
+  assert.match((await search()).gaps[0], /Word matches only/);
+  unavailable = false;
+  await embeddings.sync();
+  assert.deepEqual((await search()).passages.map(row => row.text), ["bench"]);
+  assert.deepEqual(read, ["bench"]);
+  assert.deepEqual((await search()).passages, []);
+  lib.remove(contact);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_vectors").get().n, 0);
+});
+
+// A deleted source or a provider change must never leave the old vector searchable.
+test("library vectors follow deletion and provider selection without returning the key", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const note = lib.note("personal", { name: "DIY", text: "Deski" });
+  const ref = { source: "chatgpt", environmentId: "home", threadId: "birds" };
+  lib.importConversation({ ...ref, title: "Birds", messages: ["user", "assistant", "system"].map(role =>
+    ({ id: role, role, author: role, text: role, createdAt: new Date().toISOString() })) });
+  const start = () => createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  let embeddings = start();
+  t.after(() => embeddings.close());
+  assert.equal(embeddings.settings().provider, "local");
+  let valid = false;
+  t.mock.method(globalThis, "fetch", async (url, { body, redirect }) => {
+    assert.equal(url, "https://api.openai.com/v1/embeddings");
+    assert.equal(redirect, "error");
+    const embedding = valid ? Array(1024).fill(0) : [1];
+    return { ok: true, json: async () => ({ data: JSON.parse(body).input.map((_, index) => ({ index, embedding })) }) };
+  });
+  const count = () => db.prepare("SELECT count(*) n FROM tet_vectors").get().n;
+  const select = () => embeddings.settings({ provider: "openai", apiKey: "test-key" });
+  await assert.rejects(select(), /Invalid OpenAI embedding/);
+  assert.equal(embeddings.settings().provider, "local");
+  valid = true;
+  assert.equal(JSON.stringify(await select()).includes("test-key"), false);
+  await embeddings.sync();
+  assert.equal(count(), 3);
+  await embeddings.close();
+  embeddings = start();
+  assert.equal(embeddings.settings().ready, true);
+  assert.equal((await embeddings.search("personal", "birds")).length, 3);
+  lib.remove({ ...ref, messageId: "user" });
+  assert.equal(count(), 2);
+  lib.undo("personal", note.id, note.revisionId);
+  assert.equal(count(), 1);
+  assert.equal((await embeddings.search("personal", "birds")).length, 1);
+  assert.equal((await embeddings.settings({ provider: "local" })).ready, false);
+  assert.equal(count(), 0);
 });

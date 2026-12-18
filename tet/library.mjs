@@ -207,7 +207,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     const at = original(ref);
     if (removed(thread) || (at.messageId && removed({ ...thread, messageId: at.messageId }))
       || (at.fileId && removed(at))) return null;
-    const source = sourceThread(thread);
+    const source = sourceThread(thread, removed);
     // A reserved ID may not be listed yet. Only a verified root can
     // inherit Personal, and a known foreign thread cannot use an old binding.
     if (source === undefined) return sql.get`SELECT spaceId FROM lib_threads WHERE key=${json(thread)}`?.spaceId ?? null;
@@ -407,6 +407,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
 
   function passage(key, position, before, after) {
     check([before, after].every(n => Number.isSafeInteger(n) && n >= 0));
+    if (!before && !after) return { before: [], after: [] };
     return {
       before: sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position<${position}
         ORDER BY position DESC LIMIT ${before}`.reverse().map(row => JSON.parse(row.body)),

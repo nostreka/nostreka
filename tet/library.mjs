@@ -31,9 +31,20 @@ function original(ref) {
   return result;
 }
 
+const documentTypes = new Map([
+  ['md', 'text/markdown'], ['html', 'text/html'], ['png', 'image/png'], ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'], ['svg', 'image/svg+xml'], ['pdf', 'application/pdf'],
+]);
+
+function documentType(name) {
+  const match = /^[^/\\:\p{Cc}]+\.([a-z]+)$/iu.exec(name);
+  return match && documentTypes.get(match[1].toLowerCase());
+}
+
 export function projectDocument(item) {
-  return item.kind === 'note' ? /\.md$/i.test(item.name) :
-    /\.html$/i.test(item.name) && /^text\/html(?:;|$)/i.test(item.mime);
+  const mime = documentType(item.name);
+  return mime === 'text/markdown' ? item.kind === 'note' :
+    !!mime && item.kind === 'document' && item.mime.split(';')[0].toLowerCase() === mime;
 }
 
 function messageFields(message) {
@@ -454,7 +465,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     }
     const info = ({ name, revisionId }) => ({ name, revisionId });
     function lookup(name) {
-      check(valid(name) && /^[^/\\:\p{Cc}]+\.(md|html)$/iu.test(name));
+      check(valid(name) && documentType(name));
       const matches = rows().filter(row => row.name === name);
       conflict(matches.length <= 1, 'Multiple documents have this name.');
       return matches[0];
@@ -469,17 +480,23 @@ export function createLibrary(db, sourceThread = ref => ref) {
         found(current);
         const entry = item(s, current.id, revisionId);
         found(entry && entry.name === name && projectDocument(entry));
+        const mime = documentType(name);
+        if (!mime.startsWith('text/')) return { ...info(entry), mime, base64: entry.base64 };
         return { ...info(entry), text: entry.text ?? Buffer.from(entry.base64, 'base64').toString('utf8') };
       },
-      write(name, text, baseRevisionId) {
-        check(typeof text === 'string');
+      write({ name, text, base64, baseRevisionId }) {
         const current = lookup(name);
+        const mime = documentType(name);
+        const binary = !mime.startsWith('text/');
+        check(binary ? typeof base64 === 'string' && text === undefined : typeof text === 'string' && base64 === undefined,
+          400, binary ? 'Provide base64 only for this file.' : 'Provide text only for this document.');
         conflict((current?.revisionId ?? null) === baseRevisionId, 'Revision changed. Read the document again.');
         const input = current ? { id: current.id, baseRevisionId } : {};
-        if (/\.md$/i.test(name)) return info(note(s, { ...input, name, text }));
-        const bytes = Buffer.from(text);
-        return info(append(s, input, { kind: 'document', name, mime: 'text/html',
-          sha256: createHash('sha256').update(bytes).digest('hex'), searchable: 'text' }, text, bytes));
+        if (mime === 'text/markdown') return info(note(s, { ...input, name, text }));
+        const bytes = binary ? Buffer.from(base64, 'base64') : Buffer.from(text);
+        if (binary) check(bytes.toString('base64') === base64, 400, 'Invalid base64.');
+        return info(append(s, input, { kind: 'document', name, mime,
+          sha256: createHash('sha256').update(bytes).digest('hex'), searchable: binary ? 'name' : 'text' }, text, bytes));
       },
     };
   }
@@ -608,6 +625,7 @@ export function createLibrary(db, sourceThread = ref => ref) {
     // Keep old revisions available by their exact citation, never as current decisions.
     if (sql.get`SELECT 1 FROM lib_revisions WHERE id=${item.id} AND seq>${row.seq}`) return;
     if (item.kind === 'document') {
+      if (item.searchable !== 'text') return { item };
       const { bytes } = sql.get`SELECT bytes FROM lib_revisions WHERE seq=${row.seq}`;
       item.text = Buffer.from(bytes).toString('utf8');
     }

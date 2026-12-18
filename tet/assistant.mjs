@@ -512,6 +512,10 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
           watches: panel.watches.filter(permitted), jobs, assignments };
       }
       case "person_request": return people.request(s, threadId, args.messageId);
+      case "search_history": return memory.history(s, args.terms, { signal, visibleThreads,
+        contact: ref, canReadPost: id => !!sql.get`SELECT 1 FROM tet_posts p
+          JOIN lib_access a ON a.source=p.spaceId WHERE a.reader=${s}
+          AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}` });
       case "ask_memory": return memoryContext(await memory.ask(s, args.question, { signal, visibleThreads,
         thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined }));
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);

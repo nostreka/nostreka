@@ -414,12 +414,13 @@ export function createHome(path, config, changed = () => {}) {
 
   return {
     db, call,
-    documentTool(tool, { space, name, text, baseRevisionId }) {
+    documentTool(tool, args) {
+      const { space, name } = args;
       const project = available(lib.spaces().find(row => row.kataProject === space));
       const documents = lib.documents(project.id);
       if (tool === "list_documents") return documents.list();
       if (tool === "read_document") return documents.read(name);
-      if (tool === "write_document") return modified(documents.write(name, text, baseRevisionId));
+      if (tool === "write_document") return modified(documents.write(args));
       fail(400, "Unknown document tool.");
     },
     start() {

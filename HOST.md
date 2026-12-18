@@ -421,7 +421,15 @@ Add one entry with `"taskSource": "kata"` to `integrations` in the private Tet c
 
 On startup and every minute the home discovers active projects. Each becomes a Space with both visibility switches on initially. To limit which projects appear, use Kata's `--projects` instead of `--all-projects`. The task source authorizes fixed read-only calls for the owner's devices, including those with Tet access through Connect. It does not add interactive `readTools` for agents.
 
-In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Only Space identities and settings persist in the home. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
+In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Tasks stay in Kata. The home keeps Space settings and library contents. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
+
+The same tab lists the Space's Markdown notes (`.md`) and HTML pages (`.html`), with `decisions.md` first. They open read-only. Link to another document in the same Space with a relative link such as `[Plan](plan.md)`. Search and `ask_memory` use the current revisions and respect both Space switches. Back up the home database with its library before making it the only copy.
+
+To give trusted workers access, set `NOSTREKA_DOCUMENTS_MCP_TOKEN` on the Tet home to a separate random bearer (32–128 URL-safe letters, digits, underscores or hyphens). Configure the worker's MCP client for Streamable HTTP at `/mcp` on the same private home listener with that bearer. Use HTTPS beyond loopback. Leave the variable unset to disable this endpoint. The token grants direct read and write access to documents in **all active project Spaces**, including those hidden from cross-Space search. Give it only to agents authorized for all those projects. Device grants cannot use the endpoint.
+
+- `list_documents({ space })` lists names and revision IDs. Use the exact Kata project name for `space`.
+- `read_document({ space, name })` returns the name, text and current `revisionId`.
+- `write_document({ space, name, text, baseRevisionId })` saves the full text and returns the name and new `revisionId`. Pass `null` to create a document or the revision ID you read to update it. After a conflict, read again and reconcile the edits before retrying.
 
 To let Tet take initiative, set `allowBackgroundInference` to `true` and list the Spaces you choose in the home configuration. Use the actual Space IDs. The default list is empty.
 

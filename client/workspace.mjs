@@ -389,7 +389,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      mode: v.mode, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      mode: v.mode, document: v.section, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
     };
     const archive = v.originRef?.source === "chatgpt";
@@ -1218,10 +1218,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      if (method !== "projectTasks" || homeOffline ||
+      if (!["projectTasks", "projectDocuments"].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
-      return library(method, v.spaceId, { issue: params.issue }, v.cancel.signal);
+      const { issue, name, revisionId } = params;
+      return library(method, v.spaceId, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
     }
     if (v.parentThreadId && method !== "sendOutcome" && (!v.live.modelSelection || !v.stream?.projection()))
       fail(409, "Wait for the conversation to load.");

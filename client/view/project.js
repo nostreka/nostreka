@@ -33,16 +33,27 @@ function section(group, tasks) {
 
 export function projectView(main) {
   const content = el("div", "");
+  const documents = el("div", "project-documents");
   const title = el("h1", "grow");
-  const refresh = tool(t("Refresh tasks", "Odśwież zadania"), "refresh", load);
-  const page = el("div", "project-page", el("header", "row", title, refresh), content);
+  const refresh = tool(t("Refresh Space", "Odśwież Space"), "refresh", load);
+  const page = el("div", "project-page", el("header", "row", title, refresh), el("div", "project-columns", content, documents));
   main.append(el("div", "scroll", page));
-  let revision, active;
+  let revision, active, spaceId;
 
   async function load() {
     if (!active || refresh.disabled) return;
     refresh.disabled = true;
     const before = revision;
+    const files = request("projectDocuments").then(names => {
+      if (before !== revision) return;
+      documents.replaceChildren();
+      if (names.length) documents.append(el("section", "", el("h2", "row", t("Documents", "Dokumenty"),
+        el("small", "", names.length)), ...names.map(({ name }) => button(name,
+        () => request("openSpace", { spaceId, document: { name } }), "project-file", "file"))));
+    }).catch(error => {
+      if (before === revision && error.name !== "AbortError")
+        documents.replaceChildren(el("p", "warning", t("Couldn’t load documents.", "Nie udało się pobrać dokumentów.")));
+    });
     try {
       const tasks = await request("projectTasks");
       if (before !== revision) return;
@@ -54,6 +65,7 @@ export function projectView(main) {
       if (before === revision && error.name !== "AbortError")
         content.replaceChildren(el("p", "warning", t("Couldn’t load tasks from Kata.", "Nie udało się pobrać zadań z Kata.")));
     } finally {
+      await files;
       if (before === revision) refresh.disabled = false;
     }
   }
@@ -69,6 +81,8 @@ export function projectView(main) {
       if (revision === next) return;
       revision = next;
       active = available;
+      spaceId = state.spaceId;
+      documents.replaceChildren();
       reset();
       title.textContent = space?.name || "Space";
       refresh.hidden = !available;

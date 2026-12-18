@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { connect } from "../build/seszat/web/host.mjs";
@@ -12,7 +15,7 @@ const config = { owner: "owner", homeEnvironmentId: "home", hosts: [
   { environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } },
 ] };
 
-// A web view with only a Tet grant must read the chosen project's frontier and close messages without exposing arbitrary MCP calls.
+// A stale agent write must not overwrite the revision shown by a read-only project tab through the Tet grant.
 test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 10000 }, async t => {
   const project = { uid: "01H00000000000000000000001", name: "studio" };
   const working = { ref: "abcd", title: "Work", owner: "agent" };
@@ -76,6 +79,18 @@ test("Kata projects open as read-only Spaces through the Tet grant", { timeout: 
   await assert.rejects(call("projectTasks", { issue: "other#wxyz" }), { status: 400 });
   await assert.rejects(call("projectTasks", { issue: "gone" }), { status: 404 });
   await assert.rejects(call("library"), { status: 403 });
+  const write = (name, text, baseRevisionId = null) =>
+    home.documentTool("write_document", { space: project.name, name, text, baseRevisionId });
+  const html = write("brief.html", "<h1>Preview</h1>");
+  const first = write("decisions.md", "# Decisions");
+  const latest = write("decisions.md", "# Decisions\n\n[Brief](brief.html)", first.revisionId);
+  assert.throws(() => write("decisions.md", "Stale", first.revisionId), { status: 409 });
+  assert.throws(() => write("decisions.md", "Duplicate"), { status: 409 });
+  assert.deepEqual(await call("projectDocuments"), [latest, html]);
+  assert.equal((await call("projectDocuments", { name: latest.name })).revisionId, latest.revisionId);
+  assert.equal((await call("projectDocuments", first)).text, "# Decisions");
+  assert.equal((await call("projectDocuments", html)).text, "<h1>Preview</h1>");
+  await assert.rejects(call("write_document", latest), { status: 403 });
   delete process.env.TEST_KATA_BEARER;
   await assert.rejects(call("projectTasks"), { status: 502 });
 });
@@ -89,4 +104,46 @@ test("a home without Kata keeps only its own Spaces", async t => {
   const { spaces } = await home.call("catalog", "personal", {}, t.signal);
   assert.deepEqual(spaces.map(s => s.name), ["Personal", "Local"]);
   assert.ok(spaces.every(s => !s.kataProject));
+});
+
+// Neither a direct search nor a memory answer may include a project after its visibility changes.
+test("project document passages respect Space access, including during generation", async () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const id = "kata-studio", space = "studio", name = "decisions.md";
+  lib.linkProjects([{ id, name: space }]);
+  const text = "# Decisions\n\nChoose sandstone for the lobby.";
+  const documents = lib.documents(id);
+  const old = documents.write(name, "Obsolete limestone plan", null);
+  const { revisionId } = documents.write(name, text, old.revisionId);
+  documents.write("preview.html", "<h1>Atrium</h1>", null);
+  let hide = false;
+  const home = { environmentId: "home", ready: true,
+    config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    client: { rpc(_, { prompt, outputSchema }) {
+      if (outputSchema.properties.queries) return { output: { queries: ["sandstone"] } };
+      assert.ok(prompt.includes("sandstone for the lobby"));
+      if (hide) lib.updateSpace(id, { visibleToOthers: false });
+      return { output: { answer: "Sandstone", citations: [1] } };
+    } } };
+  const memory = createMemory({ lib, home, hosts: new Map([["home", home]]) });
+  const search = reader => memory.search(reader, "sandstone", { visibleThreads: [] });
+  const ask = () => memory.ask("personal", "Which material?", { visibleThreads: [] });
+  assert.deepEqual((await memory.search("personal", "limestone", { visibleThreads: [] })).hits, []);
+  const [hit] = (await search("personal")).hits;
+  assert.equal(hit.title, "decisions.md:3");
+  assert.equal(hit.ref.messageId, revisionId);
+  assert.deepEqual((await ask()).citations, [hit]);
+  hide = true;
+  await assert.rejects(ask(), /sources changed/);
+  assert.deepEqual((await search("personal")).hits, []);
+  assert.deepEqual((await ask()).citations, []);
+  assert.deepEqual((await memory.search("personal", "atrium", { visibleThreads: [] })).hits, []);
+  const [html] = (await memory.search(id, "atrium", { visibleThreads: [] })).hits;
+  assert.equal(html.title, "preview.html:1");
+  assert.match(html.text, /Atrium/);
+  assert.deepEqual((await search(id)).hits, [hit]);
+  lib.updateSpace(id, { visibleToOthers: true });
+  lib.updateSpace("personal", { seesOthers: false });
+  assert.deepEqual((await search("personal")).hits, []);
 });

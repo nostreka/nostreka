@@ -41,11 +41,24 @@ function MissingFile({ position, links, close }) {
   </div>;
 }
 
+export function documentLink(href) {
+  const [path, hash] = href.split("#");
+  try {
+    const name = decodeURIComponent(path).replace(/^\.\//, "");
+    if (/^[^/\\:\p{Cc}]+\.(md|html)$/iu.test(name)) return { name, anchor: hash && decodeURIComponent(hash) };
+  } catch { return; }
+}
+
 function target(href, links) {
   if (!href || !links) return;
   if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
     const url = new URL(href);
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
+  }
+  if (links.openDocument && !href.startsWith("#")) {
+    const position = documentLink(href);
+    if (position) return { icon: FileText, action: () => links.openDocument(position) };
+    return;
   }
   const preview = /^nostreka-preview:([^/?#\s]+)$/.exec(href);
   if (preview) return links.openPreview && { icon: Globe, action: () => links.openPreview(preview[1]) };

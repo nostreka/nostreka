@@ -31,6 +31,11 @@ function original(ref) {
   return result;
 }
 
+export function projectDocument(item) {
+  return item.kind === 'note' ? /\.md$/i.test(item.name) :
+    /\.html$/i.test(item.name) && /^text\/html(?:;|$)/i.test(item.mime);
+}
+
 function messageFields(message) {
   const { id, role, author, createdAt, text } = message ?? {};
   check(valid(id) && ['user', 'assistant', 'system'].includes(role) && valid(author)
@@ -435,10 +440,48 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return item;
   }
 
-  function items(s) {
+  function items(s, project = null) {
     return sql.all`SELECT data,spaceId FROM lib_revisions WHERE seq IN (
       SELECT max(seq) FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
-      GROUP BY id) ORDER BY seq DESC`.map(revision);
+        AND (${project} IS NULL OR spaceId=${project}) GROUP BY id) ORDER BY seq DESC`.map(revision);
+  }
+
+  // The Space tab and the agent tools address the same current revision by name.
+  function documents(s) {
+    function rows() {
+      found(projects.has(s) && !space(s).archived);
+      return items(s, s).filter(projectDocument);
+    }
+    const info = ({ name, revisionId }) => ({ name, revisionId });
+    function lookup(name) {
+      check(valid(name) && /^[^/\\:\p{Cc}]+\.(md|html)$/iu.test(name));
+      const matches = rows().filter(row => row.name === name);
+      conflict(matches.length <= 1, 'Multiple documents have this name.');
+      return matches[0];
+    }
+    return {
+      list() {
+        return rows().map(info).sort((a, b) => Number(b.name === 'decisions.md') - Number(a.name === 'decisions.md')
+          || a.name.localeCompare(b.name));
+      },
+      read(name, revisionId) {
+        const current = lookup(name);
+        found(current);
+        const entry = item(s, current.id, revisionId);
+        found(entry && entry.name === name && projectDocument(entry));
+        return { ...info(entry), text: entry.text ?? Buffer.from(entry.base64, 'base64').toString('utf8') };
+      },
+      write(name, text, baseRevisionId) {
+        check(typeof text === 'string');
+        const current = lookup(name);
+        conflict((current?.revisionId ?? null) === baseRevisionId, 'Revision changed. Read the document again.');
+        const input = current ? { id: current.id, baseRevisionId } : {};
+        if (/\.md$/i.test(name)) return info(note(s, { ...input, name, text }));
+        const bytes = Buffer.from(text);
+        return info(append(s, input, { kind: 'document', name, mime: 'text/html',
+          sha256: createHash('sha256').update(bytes).digest('hex'), searchable: 'text' }, text, bytes));
+      },
+    };
   }
 
   function versionHistory(s) {
@@ -558,11 +601,24 @@ export function createLibrary(db, sourceThread = ref => ref) {
     });
   }
 
+  function searchItem(row) {
+    const item = revision(row);
+    const project = projects.get(item.spaceId);
+    if (!project || !projectDocument(item)) return { item };
+    // Keep old revisions available by their exact citation, never as current decisions.
+    if (sql.get`SELECT 1 FROM lib_revisions WHERE id=${item.id} AND seq>${row.seq}`) return;
+    if (item.kind === 'document') {
+      const { bytes } = sql.get`SELECT bytes FROM lib_revisions WHERE seq=${row.seq}`;
+      item.text = Buffer.from(bytes).toString('utf8');
+    }
+    return { item, project };
+  }
+
   function readHit(s, ref, { before, after }) {
     if (ref.source === 'library') {
-      const row = sql.get`SELECT data,spaceId FROM lib_revisions WHERE id=${ref.threadId} AND revisionId=${ref.messageId}
+      const row = sql.get`SELECT seq,data,spaceId FROM lib_revisions WHERE id=${ref.threadId} AND revisionId=${ref.messageId}
         AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})`;
-      return row && { item: revision(row) };
+      return row && searchItem(row);
     }
     const entry = open(s, ref, { before, after });
     if (!entry) return null;
@@ -597,10 +653,16 @@ export function createLibrary(db, sourceThread = ref => ref) {
         createdAt: message.createdAt, ...passage(row.thread, row.position, before, after) });
     }
     if (!key) {
-      for (const row of sql.all`SELECT spaceId,data FROM lib_revisions
+      let remaining = limit;
+      for (const row of sql.iterate`SELECT seq,spaceId,data FROM lib_revisions
         WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) AND instr(words,${phrase})
         AND (${itemId} IS NULL OR id=${itemId})
-        ORDER BY seq DESC LIMIT ${limit}`) hits.push({ item: revision(row) });
+        ORDER BY seq DESC`) {
+        const hit = searchItem(row);
+        if (!hit) continue;
+        hits.push(hit);
+        if (!--remaining) break;
+      }
     }
     const date = hit => hit.item?.createdAt ?? hit.createdAt;
     hits.sort((a, b) => Date.parse(date(b)) - Date.parse(date(a)));
@@ -620,5 +682,5 @@ export function createLibrary(db, sourceThread = ref => ref) {
 
   return { spaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
-    search, readHit, items, item, versions, versionHistory, note, save, undo };
+    search, readHit, items, item, documents, versions, versionHistory, note, save, undo };
 }

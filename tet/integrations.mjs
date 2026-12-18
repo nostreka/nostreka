@@ -227,7 +227,7 @@ export function createIntegrations(config = []) {
   }
 
   return {
-    // The owner's task source authorizes these fixed reads independently of Tet's interactive tools.
+    // Only the owner's proposal handler gets a close operation. Interactive tools still require readOnlyHint.
     kata: sources.length ? createKata((signal, work) => session(sources[0], signal, async ({ tools, call }) => {
       let listed = await tools();
       return work(async (name, args = {}) => {
@@ -237,6 +237,10 @@ export function createIntegrations(config = []) {
         if (name === "kata.show" && result.isError && result.content?.[0]?.text?.startsWith("404 issue_not_found")) return null;
         if (result.isError || !result.structuredContent) fail(502, "Kata could not complete the read.");
         if (name.startsWith("kata.load_")) listed = await tools();
+        return result.structuredContent;
+      }, async args => {
+        const result = await call("kata.close", args);
+        if (result.isError || !result.structuredContent) fail(502, "Kata could not close this task.");
         return result.structuredContent;
       });
     })) : null,

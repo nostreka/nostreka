@@ -104,6 +104,8 @@ export function createHome(path, config, changed = () => {}) {
     const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions);
     decisions = result.decisions;
     if (lib.linkProjects(result.rows) || updated) changed();
+    await assistant.taskReviews.refresh(signal).catch(() => {});
+    if (signal.aborted) return;
     projectTimer = setTimeout(discoverProjects, 60_000).unref();
   }
   const readContact = createContactReader({ home, lib, conversation });
@@ -190,9 +192,12 @@ export function createHome(path, config, changed = () => {}) {
         const documents = lib.documents(s);
         return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
       }
-      case "projectTasks": {
+      case "projectTasks":
+      case "resolveTaskProposal": {
         available(space.kataProject && !space.archived);
-        const tasks = await assistant.kata.tasks(space, p.issue, signal).catch(error => {
+        const request = method === "projectTasks" ? assistant.taskReviews.tasks(space, p.issue, signal)
+          : assistant.taskReviews.resolve(space, p, signal);
+        const tasks = await request.catch(error => {
           // A rejected integration token must not revoke the browser's Tet grant.
           if (error.status === 401) fail(502, "Kata needs sign-in.");
           throw error;
@@ -264,7 +269,11 @@ export function createHome(path, config, changed = () => {}) {
         for (const job of waitingJobs) {
           if (!spaces.find(space => space.id === job.spaceId)?.visibleToOthers) delete job.title;
         }
-        const tasks = decisions?.tasks.flatMap(({ spaceId, title, ref }) => {
+        const waiting = [...(decisions?.tasks ?? [])];
+        for (const task of assistant.taskReviews?.waiting() ?? []) {
+          if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
+        }
+        const tasks = waiting.flatMap(({ spaceId, title, ref }) => {
           const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
           if (!project) return [];
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined }];

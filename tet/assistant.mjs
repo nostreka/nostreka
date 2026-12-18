@@ -9,6 +9,7 @@ import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createPeople } from "./people.mjs";
 import { createMatters } from "./matters.mjs";
+import { createTaskReviews } from "./task-reviews.mjs";
 import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
@@ -26,6 +27,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   const sql = db.createTagStore();
   const skills = createSkills(db, home);
   const integrations = createIntegrations(config.integrations);
+  const taskReviews = integrations.kata && createTaskReviews(db, { home, kata: integrations.kata, spaces: lib.spaces, changed });
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const people = createPeople(db, { home, memory, conversation, deliver, localTime,
@@ -292,7 +294,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, allowed, jobResult, recent, quietHours: config.quietHours,
-    lookup, initiativeSpaces: config.initiativeSpaces,
+    lookup, initiativeSpaces: config.initiativeSpaces, taskReviews,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };
       return ref.environmentId === home.environmentId
@@ -550,7 +552,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
   return {
-    kata: integrations.kata,
+    kata: integrations.kata, taskReviews,
     memoryRevision: skills.revision,
     contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {

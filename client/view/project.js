@@ -8,29 +8,54 @@ const groups = {
   closed: t("Recently closed", "Ostatnio zamknięte"),
 };
 
-async function details(ref, message, current) {
+function proposal({ id, reason, evidence, duplicate }, reload) {
+  const heading = duplicate ? t("Close as a duplicate of #", "Zamknąć jako duplikat #") + duplicate + "?" :
+    reason === "done" ? t("Close as completed?", "Zamknąć jako wykonane?") :
+      t("Close as obsolete?", "Zamknąć jako nieaktualne?");
+  const keep = button(t("Keep open", "Zostaw otwarte"), () => resolve("keep"));
+  const close = button(t("Close task", "Zamknij zadanie"), () => resolve("close"), "primary");
+  async function resolve(action) {
+    keep.disabled = close.disabled = true;
+    try {
+      await request("resolveTaskProposal", { id, action });
+      keep.closest("dialog")?.close();
+      await reload();
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      keep.disabled = close.disabled = error.status === 409;
+      throw new Error(error.status === 409 ?
+        t("This proposal is out of date. Reopen the task.", "Propozycja jest nieaktualna. Otwórz zadanie ponownie.") :
+        t("Couldn’t save your decision. Check the task in Kata.", "Nie udało się zapisać decyzji. Sprawdź zadanie w Kata."));
+    }
+  }
+  return el("section", "stack task-proposal", el("h3", "", heading), el("p", "passage", evidence),
+    el("div", "row end", keep, close));
+}
+
+async function details(ref, message, current, reload) {
   const task = await request("projectTasks", { issue: ref }).catch(error => {
     if (error.name === "AbortError") throw error;
     throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
   });
   if (!current()) return;
   const box = dialog(task.title, el("small", "", "Kata · #" + ref, task.owner && " · " + task.owner),
+    task.proposal && proposal(task.proposal, reload),
     el("p", "passage", task.body), message && el("section", "stack",
       el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
   box.classList.add("task-details");
 }
 
-function row(group, { title, ref, owner, message }) {
+function row(group, { title, ref, owner, message }, reload) {
   const entry = button(el("span", "grow", el("span", "task-name", title, el("small", "", "#" + ref)),
     group === "inProgress" && el("small", "accent", owner),
-    message && el("small", "", message)), () => details(ref, message, () => entry.isConnected), "task-row " + group);
+    message && el("small", "", message)), () => details(ref, message, () => entry.isConnected, reload), "task-row " + group);
   entry.prepend(icon(group));
   return entry;
 }
 
-function section(group, tasks) {
+function section(group, tasks, reload) {
   return el("section", "", el("h2", "row", groups[group], el("small", "", tasks.length)),
-    ...tasks.map(task => row(group, task)));
+    ...tasks.map(task => row(group, task, reload)));
 }
 
 export function projectView(main) {
@@ -59,7 +84,7 @@ export function projectView(main) {
     try {
       const tasks = await request("projectTasks");
       if (before !== revision) return;
-      const sections = Object.keys(groups).filter(key => tasks[key].length).map(key => section(key, tasks[key]));
+      const sections = Object.keys(groups).filter(key => tasks[key].length).map(key => section(key, tasks[key], load));
       content.replaceChildren(...sections);
       if (!sections.length) content.append(el("p", "muted", t("No tasks to show.", "Brak zadań do wyświetlenia.")));
       if (tasks.truncated) content.append(el("p", "muted", t("Kata returned a partial list.", "Kata zwróciła niepełną listę.")));
@@ -93,7 +118,7 @@ export function projectView(main) {
         t("Project unavailable.", "Projekt jest niedostępny.")));
       if (available) {
         void load();
-        if (state.issue) void details(state.issue, null, () => page.isConnected && revision === next).catch(report);
+        if (state.issue) void details(state.issue, null, () => page.isConnected && revision === next, load).catch(report);
       }
     },
   };

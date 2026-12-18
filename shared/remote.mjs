@@ -162,7 +162,8 @@ export function receiveFiles(metadata, signal) {
 // A home grant carries the owner's library and Tet conversation. Live host
 // sessions, work commands and the guidance editor have separate grants.
 const homeMethods = new Set([
-  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "history", "search", "reference", "library", "openFile", "openSaved",
+  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal",
+  "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "contact", "contactReference", "contactSearch", "contactFile", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",

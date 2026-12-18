@@ -1281,9 +1281,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      if (!["projectTasks", "projectDocuments"].includes(method) || homeOffline ||
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
+      if (method === "resolveTaskProposal")
+        return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;
       return library(method, v.spaceId, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
     }

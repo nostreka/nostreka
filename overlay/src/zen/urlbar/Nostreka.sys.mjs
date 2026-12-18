@@ -883,9 +883,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
   if (view.mode === "space") {
-    if (method === "projectTasks" || method === "projectDocuments") return call(method, params);
+    if (["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method)) return call(method, params);
     if (method === "openSpace") return openSpace(win, view.spaceId, params.document);
-    if (method !== "openLink") throw new Error("Read-only project view");
+    if (method !== "openLink") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
   if (view.threadTab) {

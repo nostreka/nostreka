@@ -110,7 +110,7 @@ export function createHome(path, config, changed = () => {}) {
     if (signal.aborted) return;
     projectTimer = setTimeout(discoverProjects, 60_000).unref();
   }
-  const readContact = createContactReader({ home, lib, conversation });
+  const readContact = createContactReader({ home, lib, conversation, assistant });
   function requireWorker() {
     if (home.tetOnly) fail(403, "This computer serves Tet only. Choose a work host.");
   }
@@ -365,7 +365,7 @@ export function createHome(path, config, changed = () => {}) {
         available(home.ready && ref.threadId === p.targetThreadId);
         return modified(await assistant.background.respond(p, signal));
       }
-      case "respondTet": return modified(await readContact(method, space, p, signal));
+      case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "contactMemory": {
         const ref = conversation.contact();
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");

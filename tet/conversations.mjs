@@ -226,7 +226,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let { text = "" } = params;
     if (typeof text !== "string" || !(text.trim() || files.length || quote || reply)) fail(400, "Your message is empty.");
     if (kind === "tet") text = text.trim();
-    const targetRunId = kind === "work" ? undefined : params.targetRunId;
+    const targetRunId = kind === "archive" ? params.targetRunId : undefined;
     const asking = params.askMemory;
     if (asking) memory.requireGeneration();
     const receipt = reserve(s, kind, commandId, origin);
@@ -247,6 +247,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = list !== null && !list.some(row => row.id === threadId);
     const automatic = kind === "tet" || kind === "work";
+    const queue = kind === "tet" ? !create : params.queue;
     const modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
     check();
     const context = [];
@@ -281,7 +282,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     check();
     try {
       await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-        delivery: targetRunId ? "steer" : params.queue ? "queue" : "auto", targetRunId, signal });
+        delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;
@@ -313,6 +314,28 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
 
   function submit(s, kind, params, signal, assistant, ownerRequest = false) {
     return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest));
+  }
+
+  // A message-mode choice is dispatched by Seszat, with a deterministic message ID.
+  // It belongs to the question's Space even if the person has switched Spaces since.
+  function answer(ref, question, response, signal, assistant, ownerRequest) {
+    return enqueue(null, "tet", null, async () => {
+      const { threadId } = ref;
+      const source = sql.get`SELECT p.spaceId FROM tet_runs r JOIN tet_posts p USING(messageId)
+        WHERE r.runId=${question.runId} AND p.threadId=${threadId}`;
+      if (!source) fail(409, "This question is no longer available.");
+      const messageId = "async-answer:" + response.requestId;
+      sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
+        VALUES (${messageId},${source.spaceId},'tet',${threadId},${messageId})`;
+      await assistant.prepare(source.spaceId, { ...ref, messageId }, false, null, [], signal, ownerRequest, "answer");
+      await home.client.threads.respondToRequest(threadId, response);
+      sql.run`UPDATE tet_posts SET delivered=1 WHERE messageId=${messageId}`;
+      assistant.afterMessage(source.spaceId, { ...ref, messageId });
+    });
+  }
+
+  function withdraw(messageId) {
+    sql.run`DELETE FROM tet_runs WHERE messageId=${messageId} AND runId IS NULL`;
   }
 
   function deliver(s, applicationAgentId, signal, notify) {
@@ -384,5 +407,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

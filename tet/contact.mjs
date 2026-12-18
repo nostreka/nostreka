@@ -10,7 +10,7 @@ import { available } from "./catalog.mjs";
 
 // Resolve Tet's own thread on the home for every request, including attachment reads.
 // Never relay an SDK projection or token.
-export function createContactReader({ home, lib, conversation }) {
+export function createContactReader({ home, lib, conversation, assistant }) {
   const { client, environmentId } = home;
   const answering = new Set();
 
@@ -25,7 +25,7 @@ export function createContactReader({ home, lib, conversation }) {
       const item = projection.turnItems.find(item => item.threadId === projection.thread.id &&
         item.type === "user_input_request" && item.requestId === request.id);
       if (item?.questions?.length && !item.questionAnswer) {
-        result.push({ id: request.id, kind: "question", prompt: item.title || "Question",
+        result.push({ id: request.id, runId: item.runId, kind: "question", prompt: item.title || "Question",
           questions: item.questions, dismissible: mode === "message" });
       }
     }
@@ -91,7 +91,7 @@ export function createContactReader({ home, lib, conversation }) {
       running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor };
   }
 
-  return async function read(method, space, params, signal) {
+  return async function read(method, space, params, signal, ownerRequest) {
     const s = space.id;
     const ref = conversation.contact();
     const generation = home.generation;
@@ -189,7 +189,8 @@ export function createContactReader({ home, lib, conversation }) {
             response.attachmentsByQuestionId = Object.groupBy(uploads, (_, index) => questionIds[index]);
           }
           check();
-          await client.threads.respondToRequest(threadId, response);
+          if (question.dismissible) await conversation.answer(ref, question, response, signal, assistant, ownerRequest);
+          else await client.threads.respondToRequest(threadId, response);
         }
         return { answered: true };
       } catch (error) {
@@ -235,6 +236,7 @@ export function createContactReader({ home, lib, conversation }) {
         fail(409, "This message is no longer queued.");
       }
       await client.threads.cancelQueuedRun(threadId, targetRunId);
+      conversation.withdraw(messageId);
       return { cancelled: true };
     }
 

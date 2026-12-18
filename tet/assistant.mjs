@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createSeszatClient } from "@seszat/sdk";
 import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
+import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { readAttachment } from "../client/transcript.mjs";
@@ -74,6 +75,9 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   );
   CREATE TABLE IF NOT EXISTS tet_requests (
     messageId TEXT PRIMARY KEY, digest TEXT, length INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS tet_runs (
+    messageId TEXT PRIMARY KEY, kind TEXT NOT NULL, runId TEXT UNIQUE, deferred INTEGER DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS tet_receipts (id TEXT PRIMARY KEY, result TEXT)`);
   // The private database already pins a single person and environment.
@@ -310,7 +314,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return data;
   }
 
-  async function prepare(s, ref, create, text, visibleThreads, signal, ownerRequest = false) {
+  async function prepare(s, ref, create, text, visibleThreads, signal, ownerRequest = false, kind = "person") {
     check(s, ref, signal);
     const agent = await register();
     if (!create) await agent.bind(ref.threadId);
@@ -318,15 +322,32 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     // Keep only a signature of the owner's words. Attached material and prior
     // history follow the text on the wire and cannot authorize a change.
     const { messageId } = ref;
-    sql.run`INSERT OR IGNORE INTO tet_requests VALUES (${messageId},${digest(text)},${text.length})`;
-    if (sql.get`SELECT digest FROM tet_requests WHERE messageId=${messageId}`.digest !== digest(text)) {
-      fail(409, "Retry the original message.");
-    }
+    if (kind === "person") signRequest(messageId, text);
+    // The post owns the Space. Seszat first tells us the run ID at dequeue.
+    sql.run`INSERT OR IGNORE INTO tet_runs(messageId,kind) VALUES (${messageId},${kind})`;
     // A restart drops conversational edit authority. It is never reconstructed from a message.
     turns.set(messageId, { space: s, ownerRequest,
       visible: [liveRef(home.environmentId, ref.threadId), ...(visibleThreads ?? [])] });
     if (turns.size > 32) turns.delete(turns.keys().next().value);
     return agentId;
+  }
+
+  function signRequest(messageId, text) {
+    sql.run`INSERT OR IGNORE INTO tet_requests VALUES (${messageId},${digest(text)},${text.length})`;
+    if (sql.get`SELECT digest FROM tet_requests WHERE messageId=${messageId}`.digest !== digest(text)) {
+      fail(409, "Retry the original message.");
+    }
+  }
+
+  function checkLatest(ref) {
+    // Order by dispatch, not by draft reservation. Withdrawn posts leave the registry.
+    const newer = sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+      WHERE p.threadId=${ref.threadId} AND p.delivered=1 AND r.rowid >
+        (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) LIMIT 1`;
+    if (newer) {
+      sql.run`UPDATE tet_runs SET deferred=1 WHERE messageId=${ref.messageId}`;
+      fail(409, "A newer message is waiting. Stop here and handle both messages together on the next turn.");
+    }
   }
 
   function visible(s, ref, item, open = matters.list(s)) {
@@ -341,8 +362,6 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     let subject;
     if (name === "ask_person" || name === "answer_person") {
       subject = people.target(s, args);
-    } else if (name === "edit_guidance") {
-      subject = turns.get(ref.messageId)?.guidance?.entries.find(row => row.kind === args.kind && row.name === args.name);
     } else if (name === "change_matter") {
       subject = matters.list(s).find(row => row.id === args.id) ??
         (await watches.list(s)).find(row => row.id === args.id && visible(s, ref, row.ref));
@@ -378,9 +397,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         baseRevision: turns.get(ref.messageId)?.guidance?.revision,
         beforeCommit() {
           check(s, ref, signal);
-          const later = sql.get`SELECT 1 FROM tet_posts WHERE kind='tet' AND threadId=${ref.threadId}
-            AND delivered=1 AND rowid > (SELECT rowid FROM tet_posts WHERE messageId=${ref.messageId}) LIMIT 1`;
-          if (later) fail(409, "Check the person's latest message before acting.");
+          checkLatest(ref);
         },
       });
       if (result.status !== "list" && result.status !== "read_only") changed?.();
@@ -394,11 +411,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       files.push(await readAttachment(home, { ...ref, fileId: file.id }, { signal }));
       check(s, ref, signal);
     }
-    // A correction can arrive while the tool runs. Do not act on a superseded
-    // request, even if the host keeps the original run ID.
-    const later = sql.get`SELECT 1 FROM tet_posts WHERE kind='tet' AND threadId=${ref.threadId}
-      AND delivered=1 AND rowid > (SELECT rowid FROM tet_posts WHERE messageId=${ref.messageId}) LIMIT 1`;
-    if (later) fail(409, "Check the person's latest message before acting.");
+    checkLatest(ref);
     switch (name) {
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
       case "initiative": return matters.setInitiative(s, ref, args.action);
@@ -423,57 +436,45 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
 
-  // A message-mode answer starts a new application turn without going through
-  // prepare(). Follow answered questions back to the verified request. The
-  // model's question and option labels never become authorization for a tool.
-  async function originalRequest(threadId, runId, messageId, bounded = true) {
-    const { projection, historyCursor } = await home.client.threads.getSnapshot(threadId, { bounded });
-    const { thread, runs, turnItems } = projection;
-    if (thread.id !== threadId || !ownsThread(home, thread)) fail(403, "Conversation unavailable.");
-    let run = runs.find(r => r.threadId === threadId && r.id === runId && r.userMessageId === messageId);
-    while (run?.userMessageId?.startsWith("async-answer:")) {
-      const question = turnItems.find(item => item.threadId === threadId && item.type === "user_input_request" &&
-        item.questionAnswer?.requestId === item.requestId && run.userMessageId === "async-answer:" + item.requestId);
-      run = question && runs.find(r => r.threadId === threadId && r.id === question.runId && r.ordinal < run.ordinal);
-    }
-    // Pending cards survive outside the recent window. Once answered, an
-    // older question can move back into history before the new turn starts.
-    if (!run && bounded && historyCursor) return originalRequest(threadId, runId, messageId, false);
-    if (!run?.userMessageId) fail(403, "The original request is unavailable.");
-    return run;
-  }
-
-  async function request({ threadId, runId, userMessageId, name, arguments: input, signal }, onSpace) {
-    const original = userMessageId?.startsWith("async-answer:")
-      ? await originalRequest(threadId, runId, userMessageId) : null;
-    const messageId = original?.userMessageId ?? userMessageId;
-    const post = sql.get`SELECT p.spaceId, r.length, r.digest FROM tet_posts p
-      JOIN tet_requests r ON p.messageId=r.messageId
+  async function request({ threadId, runId, userMessageId: messageId, name, arguments: input, signal }, onSpace) {
+    const starting = name === "seszat_turn_context";
+    if (!messageId || !runId) fail(403, "Unknown Tet run.");
+    const post = sql.get`SELECT p.spaceId, r.kind, r.runId, q.length, q.digest FROM tet_runs r
+      JOIN tet_posts p USING(messageId) LEFT JOIN tet_requests q USING(messageId)
       WHERE p.threadId=${threadId} AND p.messageId=${messageId} AND p.kind='tet'`;
-    if (!post || !runId) fail(403, "This call needs an active Tet request.");
+    if (!post || (post.runId === null ? !starting : post.runId !== runId)) {
+      fail(403, "Unknown Tet run.");
+    }
     const s = post.spaceId;
     onSpace(s);
     const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
-    const { target, thread } = await home.client.threads.readMessageContext({
-      threadId, messageId, before: 0, after: 0,
-    });
-    const words = target.text.slice(0, post.length);
+    const { target, thread } = await messageContext(home, ref);
+    const words = post.kind === "answer" ? target.text : target.text.slice(0, post.length);
     if (!ownsThread(home, thread) || thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
-        target.runId !== (original?.id ?? runId) || target.messageId !== messageId || target.role !== "user" ||
-        digest(words) !== post.digest) fail(403, "Message provenance changed.");
+        target.runId !== runId || target.messageId !== messageId || target.role !== "user" ||
+        (post.digest !== null && digest(words) !== post.digest)) {
+      fail(403, "Message provenance changed.");
+    }
     check(s, ref, signal);
-    const turn = turns.get(userMessageId);
-    if (name === "seszat_turn_context") {
-      // Only the engine calls this, after routing and dequeue. No private payload in message history.
+    const turn = turns.get(messageId);
+    if (starting) {
+      // Only the engine calls this. It formats the person's choice as a new user message.
+      if (post.kind === "answer") signRequest(messageId, target.text);
+      if (!sql.run`UPDATE OR IGNORE tet_runs SET runId=${runId} WHERE messageId=${messageId}
+          AND (runId IS NULL OR runId=${runId})`.changes) fail(403, "Unknown Tet run.");
       const current = turn ?? { space: s, ownerRequest: false, visible: [] };
       if (current.space !== s) fail(403, "The Space changed.");
-      if (current.runId && current.runId !== runId) current.ownerRequest = false;
       current.guidance = skills.snapshot(s);
       current.runId = runId;
-      turns.set(userMessageId, current);
+      turns.set(messageId, current);
       if (turns.size > 32) turns.delete(turns.keys().next().value);
-      return JSON.stringify(context(s, current.guidance.context, true));
+      const data = context(s, current.guidance.context, true);
+      const previous = sql.get`SELECT deferred FROM tet_runs r JOIN tet_posts p USING(messageId)
+        WHERE p.threadId=${threadId} AND r.runId IS NOT NULL AND r.rowid <
+          (SELECT rowid FROM tet_runs WHERE messageId=${messageId}) ORDER BY r.rowid DESC LIMIT 1`;
+      if (previous?.deferred) data.followUp = "The previous action waited for this message. Handle both requests together, applying any correction.";
+      return JSON.stringify(data);
     }
     const { args, change } = parseCall(name, input);
     if (name === "edit_guidance") {
@@ -489,6 +490,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       const done = sql.get`SELECT result FROM tet_receipts WHERE id=${id}`;
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
+      checkLatest(ref);
       const action = perform(s, ref, words, name, args, id, signal, target.attachments).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;

@@ -145,7 +145,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
   const tet = state.mode === "tet";
   const busy = state.running;
   const canQueue = busy && !!state.threadId;
-  const steer = !state.queueNext && state.steerRunId || undefined;
+  const steer = !tet && !state.queueNext && state.steerRunId || undefined;
   const next = canQueue && !steer;
   const blocked = state.offline || sending || state.readOnly;
   const unavailable = state.modelRequired && !state.currentModel?.available;
@@ -389,10 +389,10 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
     }}
     onChooseModel={showModels ? () => models.current?.open() : undefined}
     controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
-    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!steer)}
+    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!state.steerRunId)}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
-      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: steer })} />}>
+      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} />}>
     {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}
   </ComposerFrame>;
 }

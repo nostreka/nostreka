@@ -118,7 +118,14 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   </>;
 
   let row;
-  if (active && message.guidance) {
+  if (active && /^sent-(ask|answer):/.test(message.eventId)) {
+    const split = text.indexOf("\n");
+    const question = message.eventId.startsWith("sent-ask:");
+    row = <section className="person-receipt">
+      <small>{question ? t("Question", "Pytanie") : t("Reply", "Odpowiedź")} → <bdi>{text.slice(0, split)}</bdi></small>
+      <div dir="auto">{text.slice(split + 1)}</div>
+    </section>;
+  } else if (active && message.guidance) {
     row = <GuidanceCard change={message.guidance} state={links.guidanceState()} />;
   } else if (active && kind === "assistant" && page?.publishedHeight && !page.missing) {
     row = <InlinePage file={page} links={links} save={save} writable={writable} />;

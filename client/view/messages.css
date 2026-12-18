@@ -9,6 +9,9 @@
 .messages .body { grid-template-columns: minmax(0, 1fr); }
 .messages article:not(.participant) .body { gap: 12px; }
 .messages article:is(.assistant, .user, .peer) { font-size: 14px; line-height: 1.625; }
+.person-receipt { border-inline-start: 2px solid var(--line); padding-inline-start: 12px; overflow-wrap: anywhere; }
+.person-receipt small { font-weight: 550; color: var(--muted); }
+.person-receipt div { white-space: pre-wrap; }
 .messages article.assistant { padding: 2px 4px; }
 .messages article:is(.user, .peer) { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .messages.chat-content-lane { container: message-lane / inline-size; }

@@ -82,6 +82,9 @@ test("person questions survive offline delivery and actions wait for a local rep
   await sender.start();
   await receiver.start();
   const next = async list => { for (let i = 0; i < 100 && !list.length; i++) await delay(10); return list.shift(); };
+  // Offline retries and automatic answers must each show the actual packet text exactly once.
+  assert.deepEqual(await next(sender.events), { space: "work", id: "sent-ask:1", text: "Bob\nWhen?" });
+  assert.equal((await next(receiver.events)).text, "Alice\nAt noon");
   const answer = await next(sender.events);
   assert.equal(answer.space, "work");
   assert.equal(answer.text, `Bob · ${question.messageId}\nAt noon`);
@@ -89,9 +92,10 @@ test("person questions survive offline delivery and actions wait for a local rep
   assert.throws(() => sender.app.request("personal", "original", question.messageId), { status: 404 });
   const { messageId } = await sender.send({ question: "Book it" });
   assert.ok((await next(receiver.events)).text.includes(messageId));
-  assert.equal(sender.events.length, 0);
+  assert.equal((await next(sender.events)).text, "Bob\nBook it");
   await receiver.send({ messageId, answer: "Declined" });
   assert.equal((await next(sender.events)).text, `Bob · ${messageId}\nDeclined`);
+  assert.equal((await next(receiver.events)).text, "Alice\nDeclined");
   assert.doesNotMatch(Buffer.concat(frames).toString(), /When\?|At noon|Declined|secret citation/);
   a.status = async () => ({ people: [] });
   await assert.rejects(sender.send({ question: "Again?" }), { status: 403 });

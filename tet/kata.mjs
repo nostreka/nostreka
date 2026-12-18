@@ -33,22 +33,23 @@ async function recent(read, show) {
   return issues.filter(Boolean);
 }
 
-async function projectTasks(call, space, issue) {
+function projectReader(call, space) {
   const project = space.kataProject;
-  async function read(name, args) {
+  return async (name, args) => {
     const data = await call(name, name === "kata.show" ? args : { project, ...args });
     if (data === null) return null;
     // The name might have been reused between project discovery and this read.
     if (spaceId(data.project.uid) !== space.id) fail(404, "Kata project unavailable.");
     return data;
-  }
+  };
+}
+
+async function projectTasks(call, space, issue) {
+  const project = space.kataProject;
+  const read = projectReader(call, space);
   const show = async ref => (await read("kata.show", { ref: project + "#" + ref }))?.issue;
   await call("kata.load_issue_discovery");
-  if (issue !== undefined) {
-    const detail = await show(issue);
-    if (!detail) return null;
-    return { ...task(detail), body: detail.body };
-  }
+  if (issue !== undefined) return show(issue);
   await call("kata.load_issue_lifecycle");
   const [open, ready, closed] = await Promise.all([
     read("kata.list", { status: "open", limit: 100 }),
@@ -85,11 +86,46 @@ export function createKata(session) {
       return { rows, decisions: await decisions(call).catch(() => ({ tasks: [], partial: true })) };
     }),
 
-    async tasks(space, issue, signal) {
+    async tasks(space, issue, signal, proposal) {
       if (issue !== undefined && !validRef(issue)) fail(400, "Invalid task reference.");
       const result = await session(signal, call => projectTasks(call, space, issue));
+      if (issue === undefined) return result;
+      const pending = proposal(result);
       if (!result) fail(404, "Task unavailable.");
-      return result;
+      return { ...task(result), body: result.body, proposal: pending };
+    },
+
+    candidates(space, select, signal) {
+      return session(signal, async call => {
+        const read = projectReader(call, space);
+        await call("kata.load_issue_discovery");
+        const { issues } = await read("kata.list", { status: "open", limit: 100 });
+        const selected = select(issues);
+        if (!selected.length) return;
+        const details = await Promise.all(selected.map(async ({ ref }) =>
+          (await read("kata.show", { ref: space.kataProject + "#" + ref, comment_limit: 5 }))?.issue));
+        return { issues, details };
+      });
+    },
+
+    resolve(space, proposal, action, current, signal) {
+      return session(signal, async (call, close) => {
+        if (action === "close") await call("kata.load_issue_lifecycle");
+        const { ref, reason, evidence, duplicate } = proposal;
+        const project = space.kataProject + "#";
+        if (action === "close" && duplicate) {
+          const target = await projectTasks(call, space, duplicate);
+          if (target?.status !== "open" || target.uid !== proposal.duplicateUid) return false;
+        }
+        const issue = await projectTasks(call, space, ref);
+        if (!current(issue)) return false;
+        if (action !== "close") return true;
+        const result = await close({ ref: project + ref, reason, message: evidence,
+          evidence: reason === "done" ? [{ type: "external", account: evidence }] :
+            reason === "duplicate" ? [{ type: "duplicate-of", issue_ref: project + duplicate }] : [] });
+        if (result.issue.uid !== issue.uid || result.issue.status !== "closed") fail(502, "Unconfirmed Kata close.");
+        return true;
+      });
     },
   };
 }

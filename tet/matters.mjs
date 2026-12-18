@@ -65,7 +65,7 @@ function statusMessage(data, result) {
 }
 
 export function createMatters(db, {
-  home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup,
+  home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
   recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
 }) {
   const sql = db.createTagStore();
@@ -608,6 +608,7 @@ export function createMatters(db, {
         const latest = await recent(s, true);
         return !latest.busy && hash(latest.messages) === hash(history.messages) && active() && revision === readRevision(s);
       };
+      if (heartbeat && taskReviews && await taskReviews.review(s, observed, unchanged, signal)) return finish();
       const read = async ({ historyQuery, checkSource }) => {
         if (!await unchanged()) throw new Error("Conversation changed.");
         const extra = historyQuery.trim() ? await lookup(s, historyQuery.trim(), signal) : [];

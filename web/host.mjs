@@ -348,7 +348,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
-      if (!["projectTasks", "projectDocuments"].includes(method)) fail(403, "Read-only project view.");
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method)) fail(403, "Unavailable in project view.");
       const result = await call(method, params);
       check(v);
       return result;

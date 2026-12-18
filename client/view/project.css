@@ -38,6 +38,8 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .task-details header { align-items: start; }
 .task-details h2 { font-size: 22px; }
 .task-details p { line-height: 1.65; }
+.task-proposal { background: var(--fog); padding: 16px; border-radius: 12px; }
+.task-proposal .row { flex-wrap: wrap; }
 
 .project-documents:empty { display: none; }
 .project-columns { display: grid; gap: 32px; }

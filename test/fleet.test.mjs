@@ -32,6 +32,7 @@ async function fleet(t, services = ["host"]) {
   const origin = "https://connect.example.org";
   const info = { fleet: 1, wire: 2, salt: origin, instance: "test" };
   const devices = [];
+  const routes = [];
   let box, route;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const body = JSON.parse(options.body);
@@ -47,7 +48,7 @@ async function fleet(t, services = ["host"]) {
       }
       case "/v1/status":
         return Response.json({ ...info, status: here.pending ? "pending" : "connected",
-          manager: here.manager, devices: devices.map(({ auth, ...d }) => d) });
+          manager: here.manager, devices: devices.map(({ auth, ...d }) => d), routes });
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
         box = body.box;
@@ -55,6 +56,11 @@ async function fleet(t, services = ["host"]) {
       case "/v1/approve":
         devices.find(d => d.id === body.id).pending = false;
         route = body.routes?.[0];
+        if (route) routes.push(route);
+        break;
+      case "/v1/grant":
+        route = body;
+        routes.push(body);
         break;
       default: assert.fail("Unexpected directory request");
     }
@@ -160,4 +166,25 @@ test("a mobile recipient retains only selected native services, while web reject
   assert.equal(hello(await served()), "closed");
   devices.find(d => d.id === phone.id).manager = true;
   await assert.rejects(reopened.resumeMobile(profile.hosts), denied);
+});
+
+// Catches regressions where Connect.syncGuidance rejects operator-to-operator sync routes in #route.
+test("syncGuidance mints an operator-to-operator sync route decrypted by both Tet home and work host", async t => {
+  const { origin, owner, host: homeOp, phrase, grant } = await fleet(t, ["host", "tet"]);
+  const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
+  await owner.unlockFleet(phrase);
+  await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
+  await owner.allowTools({ host: workOp.id, recipient: homeOp.id });
+  const routeId = await owner.syncGuidance({
+    host: homeOp.id,
+    recipient: workOp.id,
+    guidance: { access: "sync", homeEnvironmentId: "home-env", spaceId: "personal", environmentId: "work-env", cache: true },
+  });
+  const [homeRoute] = await homeOp.routes({ ...await homeOp.status(), routes: [grant("host")] }, owner.id);
+  const [workRoute] = await workOp.routes({ ...await workOp.status(), routes: [grant("device")] }, owner.id);
+  assert.equal(homeRoute.id, routeId);
+  assert.equal(workRoute.id, routeId);
+  assert.equal(homeRoute.guidance.access, "sync");
+  assert.equal(workRoute.guidance.access, "sync");
+  assert.equal(workRoute.guidance.cache, true);
 });

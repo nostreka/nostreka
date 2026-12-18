@@ -776,7 +776,7 @@ export class Connect {
   async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
-    const peerService = service === "tools" ? "tet" : guidance?.access === "use" ? "tools" : null;
+    const peerService = service === "tools" ? "tet" : ["use", "sync"].includes(guidance?.access) ? "tools" : null;
     const target = peerService ? devices.find(d => d.id === device && !d.blocked && !d.pending &&
       d.operator && d.id !== host && d.approvedBy === this.id && d.services.includes(peerService)) : recipient;
     requireValid(target && (peerService || !target.operator), 403);

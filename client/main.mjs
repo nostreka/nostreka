@@ -189,6 +189,7 @@ async function command(method, args) {
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
+    case "stopListedThread": return app.stopListedThread(args);
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);
     case "resolve": return app.resolveConversation(args);
     case "warm": return app.warm(args);

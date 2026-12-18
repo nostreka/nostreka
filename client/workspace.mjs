@@ -4,7 +4,7 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { readHosts } from "../shared/transport.mjs";
-import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
+import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { connectHome, followContact } from "./home.mjs";
@@ -56,6 +56,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   const warmed = new Map();
   const editors = new Map();
   const placement = new Map();
+  let listed = {};
   let home;
   let homeConfig;
   let catalog;
@@ -236,6 +237,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return target;
     }
     return resolve(ref, spaceId);
+  }
+  function stopListedThread({ environmentId, threadId, spaceId }) {
+    const host = online(hosts, environmentId);
+    const row = host.threads.get(threadId);
+    if (!row || row.nested || (!busy(row) && !row.runningSubagentCount)) fail(409, "This thread changed.");
+    // A standalone host grant only knows its own live threads. The portal checks placement.
+    if (homeConfig || spaceId !== undefined) {
+      const ref = liveRef(environmentId, threadId);
+      const space = catalog?.spaces.find(s => s.id === spaceId);
+      if (!space || space.archived || space.visibleToOthers !== false || homeOffline ||
+          listed[threadKey(ref)] !== spaceId || contactRef(ref)) fail(409, "This thread changed.");
+    }
+    return host.client.threads.stop(threadId);
   }
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
@@ -620,7 +634,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function refresh() {
     if (!home) return;
     const current = ++version;
-    const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads: visibleThreads() });
+    const threads = visibleThreads();
+    const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads });
     if (version !== current) return;
     if ((homeConfig.owner && next.owner !== homeConfig.owner) ||
         (homeConfig.homeEnvironmentId && next.homeEnvironmentId !== homeConfig.homeEnvironmentId)) {
@@ -633,10 +648,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
     homeOffline = false;
-    placement.clear();
-    for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
     const { owner, ...metadata } = next;
-    emit("catalog", { catalog: { ...metadata, remote: homeConfig.remote, account: hash([owner, next.homeEnvironmentId]) } });
+    placement.clear();
+    for (const { ref, spaceId } of next.assignments ?? []) placement.set(threadKey(ref), spaceId);
+    // A shell snapshot can arrive before the catalog. Only a thread included in
+    // this lookup can safely inherit Personal in a mixed list.
+    listed = Object.fromEntries(threads.map(ref => {
+      const key = threadKey(ref);
+      // An explicit null means the home could not verify this thread.
+      return [key, placement.has(key) ? placement.get(key) : "personal"];
+    }));
+    // Identical markers in the web list and the browser, even after a rename.
+    const spaces = next.spaces.map(space => {
+      let hue = 0;
+      for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+      return { ...space, hue: space.id === "personal" ? 215 : hue };
+    });
+    emit("catalog", { catalog: { ...metadata, remote: homeConfig.remote, spaces,
+      threadSpaces: next.assignments && listed, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
       if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
@@ -693,8 +722,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       emit("inbox", { unread: 0 });
     }
     placement.clear();
+    listed = {};
     if (!spec) return;
     homeConfig = spec;
+    if (native) emit("catalogPending");
     home = connectHome(spec, status => {
       if (spec !== homeConfig) return;
       if (status.denied) return setHome(null);
@@ -751,7 +782,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
-    if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
+    if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
+        !Object.hasOwn(listed, threadKey(liveRef(host.environmentId, row.id))))) scheduleRefresh();
     if (updates?.length && catalog) {
       for (const v of views.values()) {
         if (v.panel?.jobs?.some(job => updates.some(row => row.id === job.ref.threadId))) {
@@ -1618,5 +1650,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
+  return { setHome, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
 }

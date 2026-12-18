@@ -86,6 +86,47 @@ function viewDelta(base, { messages, ...state }) {
   return delta;
 }
 
+export function threadNavigation(hosts, primary, catalog, hasHome) {
+  const threads = [], environments = [];
+  const home = !!catalog && !hosts.get(primary)?.denied;
+  const history = home ? catalog.history ?? [] : [];
+  const spaces = home && (catalog.threadSpaces || history.some(row => row.ref.source === "chatgpt")) ? catalog.spaces : [];
+  const byId = new Map(spaces.map(space => [space.id, space]));
+  function add(row) {
+    const space = byId.get(row.spaceId);
+    if (!space && (catalog?.threadSpaces || row.originRef)) return;
+    if (space?.visibleToOthers === false) delete row.title;
+    threads.push(row);
+  }
+  for (const host of hosts.values()) {
+    if (host.denied) continue;
+    const { name, environmentId, ready } = host;
+    const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
+    environments.push({ name, environmentId, ready, projects });
+    if (hasHome && !home) continue;
+    const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
+    if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
+    for (const row of host.threads.values()) {
+      if (row.nested || linked.has(row.id)) continue;
+      const spaceId = catalog?.threadSpaces?.[JSON.stringify([environmentId, row.id])];
+      add({ environmentId, threadId: row.id, spaceId, title: row.title, date: row.lastMessageAt,
+        waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
+        unread: row.unread, archived: !!row.archivedAt });
+    }
+  }
+  for (const row of history) {
+    if (row.ref.source !== "chatgpt" || row.isDocument) continue;
+    const environmentId = row.live?.environmentId ?? primary;
+    const host = hosts.get(environmentId);
+    if (!host || host.denied) continue;
+    const live = host.threads.get(row.live?.threadId);
+    add({ environmentId, originRef: row.ref, liveThreadId: live?.id, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
+      waiting: live?.pendingRuntimeRequest, running: live && (busy(live) || !!live.runningSubagentCount),
+      unread: live?.unread, spaceId: row.spaceId, archived: true });
+  }
+  return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
+}
+
 export function connect({ hosts, tet }, authorized, disconnected) {
   const homeOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
   if (!Array.isArray(hosts) || (!homeOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
@@ -147,38 +188,10 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     return cachedNavigation ??= buildNavigation();
   }
   function buildNavigation() {
-    const threads = [];
-    const environments = [];
-    if (homeOnly) return { environments, threads, home: !!catalog, homeId: catalog?.homeEnvironmentId, unread,
+    if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, unread,
       contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
-    const history = pool.hosts.get(primary)?.denied ? [] : catalog?.history ?? [];
-    for (const host of pool.hosts.values()) {
-      if (host.denied) continue;
-      const { name, environmentId, ready } = host;
-      const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
-      environments.push({ name, environmentId, ready, projects });
-      const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
-      if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
-      for (const row of host.threads.values()) {
-        if (row.nested || linked.has(row.id)) continue;
-        threads.push({ environmentId, threadId: row.id, title: row.title, date: row.lastMessageAt,
-          waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
-          unread: row.unread, archived: !!row.archivedAt });
-      }
-    }
-    for (const row of history) {
-      if (row.ref.source !== "chatgpt") continue;
-      const environmentId = row.live?.environmentId ?? primary;
-      const host = pool.hosts.get(environmentId);
-      if (!host || host.denied) continue;
-      const live = host.threads.get(row.live?.threadId);
-      threads.push({ environmentId, originRef: row.ref, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
-        waiting: live?.pendingRuntimeRequest, running: live && (busy(live) || !!live.runningSubagentCount),
-        unread: live?.unread, spaceId: row.spaceId, archived: true });
-    }
-    const home = !!catalog && !pool.hosts.get(primary)?.denied;
-    return { environments, threads, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary, unread };
+    return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), unread };
   }
   function check(v) {
     if (!authorized(v.client)) {
@@ -321,6 +334,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
       if (!["projectTasks", "projectDocuments"].includes(method)) fail(403, "Read-only project view.");
       const result = await call(method, params);
@@ -417,7 +431,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     for (const id of [...pool.hosts.keys()]) pool.detach(id);
   }
   return {
-    open, request, hostLoad, resolve: app.resolve,
+    open, request, hostLoad, resolve: app.resolve, stopListedThread: app.stopListedThread,
     firstShell: firstShell.promise,
     async ensureHome() {
       if (!catalog) {

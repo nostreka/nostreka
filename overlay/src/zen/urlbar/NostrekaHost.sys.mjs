@@ -89,6 +89,7 @@ export const host = {
 const remotes = new Map();
 export let viewOrigin = "";
 export let catalog;
+export let catalogPending = false;
 export let unread = 0;
 const credentials = new WeakMap();
 let selectedHome;
@@ -521,7 +522,12 @@ function receive(frame) {
       if (managed || routeId) remotes.delete(environmentId);
       notify();
       break;
+    case "catalogPending":
+      catalogPending = true;
+      callbacks.catalog();
+      break;
     case "catalog": {
+      catalogPending = false;
       const previous = catalog;
       catalog = frame.catalog;
       if (!catalog) callbacks.homeRemoved(previous);

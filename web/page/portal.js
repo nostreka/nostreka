@@ -147,6 +147,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && body.method === "stopListedThread") {
+      const { environmentId, threadId, spaceId } = body.params;
+      const nav = navigation();
+      if (!view || !nav.spaces.some(s => s.id === spaceId && !s.archived && s.visibleToOthers === false) ||
+          !nav.threads.some(t => t.environmentId === environmentId && t.threadId === threadId && t.spaceId === spaceId && t.running)) throw ended();
+      const host = executor(environmentId);
+      await host.request("stopListedThread", { threadId }, signal);
+      readNavigation(host);
+      return {};
+    }
     if (action === "search" || action === "resolve") {
       if (!view) throw ended();
       let value;

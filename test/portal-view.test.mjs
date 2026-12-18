@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
 import { binaryExchange, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
@@ -32,7 +34,7 @@ test("a Tet channel opens Spaces, history and saved revisions but cannot dispatc
     const ok = value => ({ status: 200, data: { value } });
     if (method === "changes") return new Promise(() => {});
     if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
-      spaces: lib.spaces(), assignments: lib.assignments(), history: [{ ref: archive }], files: [item] });
+      spaces: lib.spaces(), assignments: lib.assignments(), history: [{ ref: archive, title: "Archive", spaceId: "personal" }], files: [item] });
     if (method === "panel") return ok({ notifications: [] });
     if (method === "library") return ok([item]);
     if (method === "openSaved" && params.versionId === "first") return ok({ base64: "YQ==" });
@@ -42,9 +44,20 @@ test("a Tet channel opens Spaces, history and saved revisions but cannot dispatc
     throw new Error(method);
   } });
   const nav = await request("navigation", {});
-  assert.deepEqual(nav.spaces[1], space);
+  const { hue, ...details } = nav.spaces[1];
+  assert.deepEqual(details, space);
+  assert.ok(Number.isInteger(hue));
   assert.deepEqual(nav.assignments, [{ ref, spaceId: space.id }]);
   assert.deepEqual(nav.threads, []);
+  const host = { route: {}, nav: { environments: [], threads: [
+    { ...ref, running: true, title: "Hidden" }, { ...ref, environmentId: "other", title: "Visible" },
+  ] } };
+  const joined = portalNavigation([host], [{ nav, route: {} }], new Map());
+  assert.deepEqual(joined.threads.map(row => [row.spaceId, row.title, row.running]),
+    [[space.id, undefined, true], ["personal", "Visible", undefined], ["personal", "Archive", undefined]]);
+  assert.deepEqual(joined.spaces, nav.spaces);
+  assert.deepEqual(portalNavigation([], [{ nav, route: {} }], new Map()).threads.map(t => t.originRef), [archive]);
+  await assert.rejects(request("stopListedThread", { threadId: ref.threadId }));
   const { id, state } = await request("open", { mode: "spaces" });
   assert.equal(state.libraryAvailable, true);
   assert.deepEqual(await request("call", { id, method: "library" }), [item]);
@@ -64,7 +77,7 @@ test("a Tet channel opens Spaces, history and saved revisions but cannot dispatc
 test("refresh without the Tet grant removes home data and keeps independently granted threads", () => {
   const ref = { environmentId: "one", threadId: "same" };
   const hosts = [{ route: {}, nav: { environments: [], threads: [ref, { ...ref, environmentId: "two" }] } }];
-  const home = { route: { host: "one" }, nav: { home: true, homeId: "one", spaces: [{ id: "work" }],
+  const home = { route: { host: "one" }, nav: { home: true, homeId: "one", spaces: [{ id: "personal" }, { id: "work" }],
     assignments: [{ ref, spaceId: "work" }], files: [{ id: "note" }], history: [{ title: "Past" }] } };
   const before = portalNavigation(hosts, [home], new Map());
   assert.deepEqual(before.threads.map(row => row.spaceId), ["work", "personal"]);
@@ -210,4 +223,54 @@ test("web contact can review memory and manage reminders in the open conversatio
   await assert.rejects(call("editGuidance", {}));
   const [reminder] = await call("reminders", {});
   assert.equal(await call("changeReminder", { id: reminder.id, action: "edit", revision: 3 }), 3);
+});
+
+// A mixed list must keep host-qualified assignments and never send a private title to the sidebar.
+test("web navigation lists all Spaces and redacts private live and imported threads", { timeout: 5000 }, async t => {
+  const hosts = new Map(["home", "other"].map(environmentId => [environmentId, { environmentId, projects: [],
+    threads: new Map([["same", { id: "same", title: environmentId, activeRunId: "run" }]]) }]));
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Work", visibleToOthers: false }];
+  hosts.get("home").threads.set("unknown", { id: "unknown", title: "Unknown owner" });
+  const catalog = { spaces, assignments: [
+    { ref: { environmentId: "other", threadId: "same" }, spaceId: "work" },
+    { ref: { environmentId: "home", threadId: "unknown" }, spaceId: null },
+  ],
+    history: [{ ref: { source: "chatgpt", threadId: "archive" }, title: "private archive", spaceId: "work" }] };
+  const ready = Promise.withResolvers();
+  const app = workspace({ hosts, emit(type, data) {
+    if (type === "catalog") ready.resolve(data.catalog);
+  } });
+  t.after(() => app.dispose());
+  app.setHome({ async request({ method, params }) {
+    if (method === "changes") return params.after ? new Promise(() => {}) : { status: 200, data: { revision: 1 } };
+    return { status: 200, data: { value: method === "catalog" ? catalog : { notifications: [] } } };
+  } });
+  const result = await ready.promise;
+  hosts.get("other").threads.set("late", { id: "late", title: "Not yet classified" });
+  const nav = threadNavigation(hosts, "home", result, true);
+  assert.deepEqual(nav.spaces.map(space => space.name), ["Personal", "Work"]);
+  assert.deepEqual(nav.threads.map(row => [row.spaceId, row.title, row.running]),
+    [["personal", "home", true], ["work", undefined, true], ["work", undefined, undefined]]);
+  assert.deepEqual(threadNavigation(hosts, "home", null, true).threads, []);
+  const stopped = [];
+  Object.assign(hosts.get("other"), { ready: true, client: { threads: { stop: id => stopped.push(id) } } });
+  const target = { environmentId: "other", threadId: "same", spaceId: "work" };
+  await app.stopListedThread(target);
+  assert.throws(() => app.stopListedThread({ ...target, spaceId: "personal" }), { status: 409 });
+  assert.deepEqual(stopped, ["same"]);
+});
+
+// A missing assignment field must not label threads as Personal, while an empty full catalog means all are Personal.
+test("portal waits for the home and distinguishes unavailable assignments from an empty list", () => {
+  const thread = { environmentId: "laptop", threadId: "task", title: "Task" };
+  const hosts = [{ route: {}, nav: { environments: [], threads: [thread] } }];
+  const spaces = [{ id: "personal" }, { id: "work" }];
+  const read = nav => portalNavigation(hosts, [{ route: {}, nav }], new Map());
+  assert.deepEqual(read(undefined).threads, []);
+  const unavailable = read({ home: true, spaces });
+  assert.deepEqual(unavailable.spaces, []);
+  assert.deepEqual(unavailable.threads, [thread]);
+  const empty = read({ home: true, spaces, assignments: [] });
+  assert.deepEqual(empty.spaces, spaces);
+  assert.equal(empty.threads[0].spaceId, "personal");
 });

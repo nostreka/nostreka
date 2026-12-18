@@ -3,8 +3,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -23,6 +22,19 @@ use crate::sys;
 pub struct ReleaseMetadata {
     pub build: u64,
     pub key: String,
+}
+
+pub enum InstallSource<'a> {
+    SelfDir,
+    SignedLatest { update_only: bool },
+    Update(Option<&'a str>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InstallOutcome {
+    UpToDate,
+    Installed(PathBuf),
+    Staged(PathBuf),
 }
 
 pub fn installation() -> AppResult<PathBuf> {
@@ -206,6 +218,9 @@ pub fn validate(source: &Path) -> AppResult<()> {
         "nostreka-ai",
         "seszat",
         "tet/main.mjs",
+        "tet/library-main.mjs",
+        "shared/library-store.mjs",
+        "shared/owner-library.mjs",
         "ai-release.mjs",
         "connect/listener.mjs",
         "connect/worker.mjs",
@@ -235,69 +250,17 @@ pub fn validate(source: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn unpack(archive: &Path, destination: &Path, exe_dir: &Path) -> AppResult<PathBuf> {
-    // Only the browser supplies a path. Verify a private copy against its bundled pin.
-    let pin_text = fs::read_to_string(exe_dir.join("nostreka-ai.sha256"))?;
-    let pin = pin_text
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| AppError::internal("Empty pin file"))?;
-    let package = destination.join("host.tar.gz");
-    let mut src = File::open(archive)?;
-    let mut copy = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&package)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        copy.write_all(&buf[..n])?;
-    }
-    copy.flush()?;
-    drop(copy);
-    if sys::hex_encode(&hasher.finalize()) != pin {
-        return Err(AppError::ExitCode(2));
-    }
-    let status = Command::new("/usr/bin/tar")
-        .arg("-xzf")
-        .arg(&package)
-        .arg("-C")
-        .arg(destination)
-        .status()?;
-    if !status.success() {
-        return Err(AppError::internal("tar extraction failed"));
-    }
-    Ok(destination.join("nostreka-ai"))
+enum FetchResult {
+    UpToDate,
+    Ready(PathBuf),
 }
 
-fn update(current: &Path, tag: &str, tmp: &Path, exe_dir: &Path) -> AppResult<PathBuf> {
-    let root = fs::canonicalize(current)?;
-    let current_meta = metadata(&root)?;
-    if exe_dir != root || current_meta.is_none() {
-        return Err(AppError::msg(
-            "Run update using the installed command from a trusted release",
-        ));
-    }
-    let current_meta = current_meta.unwrap();
-    let output = Command::new(root.join("node"))
-        .arg(root.join("ai-release.mjs"))
-        .arg("download")
-        .arg(tag)
-        .arg(tmp)
-        .output()?;
-    if !output.status.success() {
-        return Err(AppError::internal("Release download failed"));
-    }
-    let number: u64 = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .map_err(|_| AppError::internal("Invalid release build number"))?;
+fn extract_verified(
+    root: &Path,
+    tmp: &Path,
+    expected_build: u64,
+    expected_key: String,
+) -> AppResult<PathBuf> {
     let platform = fs::read_to_string(root.join("platform"))?;
     let status = Command::new("/usr/bin/tar")
         .arg("-xzf")
@@ -310,8 +273,8 @@ fn update(current: &Path, tag: &str, tmp: &Path, exe_dir: &Path) -> AppResult<Pa
     }
     let source = tmp.join("nostreka-ai");
     let expected = Some(ReleaseMetadata {
-        build: number,
-        key: current_meta.key,
+        build: expected_build,
+        key: expected_key,
     });
     if metadata(&source)? != expected {
         return Err(AppError::msg("Mismatched update"));
@@ -319,12 +282,81 @@ fn update(current: &Path, tag: &str, tmp: &Path, exe_dir: &Path) -> AppResult<Pa
     Ok(source)
 }
 
+fn fetch_signed(
+    exe_dir: &Path,
+    tmp: &Path,
+    min_build: Option<u64>,
+    expected_key: &str,
+) -> AppResult<FetchResult> {
+    let mut cmd = Command::new(exe_dir.join("node"));
+    cmd.arg(exe_dir.join("ai-release.mjs"))
+        .arg("fetch")
+        .arg(tmp);
+    if let Some(min) = min_build {
+        cmd.arg(min.to_string());
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(AppError::internal("Release download failed"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let trimmed = stdout.trim();
+    if min_build.is_some() && trimmed == "up-to-date" {
+        return Ok(FetchResult::UpToDate);
+    }
+    let number: u64 = trimmed
+        .parse()
+        .map_err(|_| AppError::internal("Invalid release build number"))?;
+    if number == 0 || min_build.is_some_and(|min| number <= min) {
+        return Err(AppError::msg("Mismatched update"));
+    }
+    let source = extract_verified(exe_dir, tmp, number, expected_key.to_string())?;
+    Ok(FetchResult::Ready(source))
+}
+
+fn update(
+    current: &Path,
+    tag: Option<&str>,
+    tmp: &Path,
+    exe_dir: &Path,
+) -> AppResult<FetchResult> {
+    let root = fs::canonicalize(current)?;
+    let current_meta = metadata(&root)?;
+    if exe_dir != root || current_meta.is_none() {
+        return Err(AppError::msg(
+            "Run update using the installed command from a trusted release",
+        ));
+    }
+    let current_meta = current_meta.unwrap();
+    let output = Command::new(root.join("node"))
+        .arg(root.join("ai-release.mjs"))
+        .arg("download")
+        .arg(tag.unwrap_or("--latest"))
+        .arg(tmp)
+        .output()?;
+    if !output.status.success() {
+        return Err(AppError::internal("Release download failed"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let trimmed = stdout.trim();
+    if tag.is_none() && trimmed == "up-to-date" {
+        return Ok(FetchResult::UpToDate);
+    }
+    let number: u64 = trimmed
+        .parse()
+        .map_err(|_| AppError::internal("Invalid release build number"))?;
+    if number <= current_meta.build {
+        return Err(AppError::msg("Mismatched update"));
+    }
+    let source = extract_verified(&root, tmp, number, current_meta.key)?;
+    Ok(FetchResult::Ready(source))
+}
+
 pub fn install(
     base: &Path,
-    archive: Option<&Path>,
-    tag: Option<&str>,
+    source_mode: InstallSource<'_>,
     exe_dir: &Path,
-) -> AppResult<PathBuf> {
+) -> AppResult<InstallOutcome> {
     let current = base.join("ai");
     if let Ok(meta) = fs::symlink_metadata(&current)
         && !meta.file_type().is_symlink()
@@ -341,12 +373,64 @@ pub fn install(
     sys::flock_ex(lock.as_raw_fd())?;
     let tmp = sys::create_temp_dir(base, ".tmp-install-")?;
 
-    let mut source = if let Some(tag) = tag {
-        update(&current, tag, tmp.path(), exe_dir)?
-    } else if let Some(archive) = archive {
-        unpack(archive, tmp.path(), exe_dir)?
-    } else {
-        exe_dir.to_path_buf()
+    let is_signed_upgrade = !matches!(source_mode, InstallSource::SelfDir);
+    let mut source = match source_mode {
+        InstallSource::SelfDir => exe_dir.to_path_buf(),
+        InstallSource::Update(tag) => match update(&current, tag, tmp.path(), exe_dir)? {
+            FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
+            FetchResult::Ready(dir) => dir,
+        },
+        InstallSource::SignedLatest { update_only } => {
+            let key = fs::read_to_string(exe_dir.join("nostreka-ai.pub.pem"))?;
+            if !key.starts_with("-----BEGIN PUBLIC KEY-----") {
+                return Err(AppError::internal("Invalid public update key"));
+            }
+            if current.exists() {
+                if is_legacy_python_release(&current) {
+                    if update_only {
+                        return Ok(InstallOutcome::UpToDate);
+                    }
+                    return Err(AppError::msg(
+                        "Update the local Nostreka AI host once from the terminal",
+                    ));
+                }
+                let Some(cur_meta) = metadata(&current)? else {
+                    return Ok(if update_only {
+                        InstallOutcome::UpToDate
+                    } else {
+                        InstallOutcome::Installed(current)
+                    });
+                };
+                if cur_meta.key != key {
+                    if update_only {
+                        return Ok(InstallOutcome::UpToDate);
+                    }
+                    return Err(AppError::msg(
+                        "Installed Nostreka AI uses a different signing key",
+                    ));
+                }
+                let mut min_build = cur_meta.build;
+                let pending = base.join("ai-next");
+                if pending.exists()
+                    && let Ok(Some(next_meta)) = metadata(&pending)
+                    && next_meta.key == key
+                {
+                    min_build = min_build.max(next_meta.build);
+                }
+                match fetch_signed(exe_dir, tmp.path(), Some(min_build), &key)? {
+                    FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
+                    FetchResult::Ready(dir) => dir,
+                }
+            } else {
+                if update_only {
+                    return Ok(InstallOutcome::UpToDate);
+                }
+                match fetch_signed(exe_dir, tmp.path(), None, &key)? {
+                    FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
+                    FetchResult::Ready(dir) => dir,
+                }
+            }
+        }
     };
 
     validate(&source)?;
@@ -366,13 +450,13 @@ pub fn install(
     };
     let source_meta = metadata(&source)?;
     if let Some(ref cur_meta) = current_meta
-        && tag.is_none()
+        && !is_signed_upgrade
         && fs::canonicalize(&current).ok().as_deref() != Some(target.as_path())
     {
         // Legacy Python releases (0.1a5/0.1a6) validate local-session.py and service.py
         // inside their own update path, so allow a one-time direct upgrade from a newer
         // release signed with the same key.
-        let legacy = archive.is_none() && is_legacy_python_release(&current);
+        let legacy = is_legacy_python_release(&current);
         let legacy_signed_upgrade = legacy
             && source_meta
                 .as_ref()
@@ -384,7 +468,7 @@ pub fn install(
                 ));
             }
             return Err(AppError::msg(
-                "Use the installed nostreka-ai update TAG for signed upgrades",
+                "Use the installed nostreka-ai update for signed upgrades",
             ));
         }
     }
@@ -418,12 +502,17 @@ pub fn install(
     }
 
     if fs::canonicalize(&current).ok().as_deref() == Some(target.as_path()) {
-        return Ok(current);
+        return Ok(if matches!(source_mode, InstallSource::SelfDir) {
+            InstallOutcome::Installed(current)
+        } else {
+            InstallOutcome::UpToDate
+        });
     }
 
     // A managed host's clients and pairing command must also keep using
     // the running release. Only its next cold start consumes this link.
-    let destination = if tag.is_some() && base.join("hosting.json").exists() {
+    let stage_next = is_signed_upgrade && current.exists() && base.join("hosting.json").exists();
+    let destination = if stage_next {
         let next = base.join("ai-next");
         if next.exists() {
             let existing_build = metadata(&next)?.map(|m| m.build).unwrap_or(0);
@@ -448,10 +537,12 @@ pub fn install(
         .ok_or_else(|| AppError::internal("Invalid target name"))?;
     std::os::unix::fs::symlink(target_name, &link)?;
     fs::rename(&link, &destination)?;
-    if destination == current {
+    if stage_next {
+        Ok(InstallOutcome::Staged(destination))
+    } else {
         prune(base, 1, previous.as_deref());
+        Ok(InstallOutcome::Installed(current))
     }
-    Ok(current)
 }
 
 pub fn activate(base: &Path) -> AppResult<()> {
@@ -514,15 +605,19 @@ pub fn run_install_command(exe_dir: &Path) -> AppResult<()> {
             "This installation uses a managed user service. Let active work finish, stop the service, and run ./nostreka-ai setup to upgrade.",
         ));
     }
-    let current = install(&base, None, None, exe_dir)?;
-    println!("{}", current.join("nostreka-ai").display());
+    let _ = install(&base, InstallSource::SelfDir, exe_dir)?;
+    println!("{}", base.join("ai/nostreka-ai").display());
     Ok(())
 }
 
-pub fn run_update_command(exe_dir: &Path, tag: &str) -> AppResult<()> {
+pub fn run_update_command(exe_dir: &Path, tag: Option<&str>) -> AppResult<()> {
     let base = installation()?;
-    match install(&base, None, Some(tag), exe_dir) {
-        Ok(_) => {
+    match install(&base, InstallSource::Update(tag), exe_dir) {
+        Ok(InstallOutcome::UpToDate) => {
+            println!("Already up to date.");
+            Ok(())
+        }
+        Ok(InstallOutcome::Installed(_) | InstallOutcome::Staged(_)) => {
             println!(
                 "Update verified. Running work continues on the current version until the next service start."
             );
@@ -536,10 +631,18 @@ pub fn run_update_command(exe_dir: &Path, tag: &str) -> AppResult<()> {
     }
 }
 
-pub fn run_archive_install(exe_dir: &Path, archive: &Path) -> AppResult<()> {
+pub fn run_browser_install(exe_dir: &Path, update_only: bool) -> AppResult<()> {
     let base = installation()?;
-    let current = install(&base, Some(archive), None, exe_dir)?;
-    println!("{}", current.join("nostreka-ai").display());
+    let outcome = install(&base, InstallSource::SignedLatest { update_only }, exe_dir)?;
+    if update_only {
+        match outcome {
+            InstallOutcome::UpToDate => println!("up-to-date"),
+            InstallOutcome::Installed(_) => println!("updated"),
+            InstallOutcome::Staged(_) => println!("staged"),
+        }
+    } else {
+        println!("{}", base.join("ai/nostreka-ai").display());
+    }
     Ok(())
 }
 

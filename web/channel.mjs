@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./host.mjs";
 import { serveGuidance } from "../connect/guidance.mjs";
-import { contactGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
+import { homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
 
 export async function serveContact(channel, route, home, tet, active) {
@@ -41,22 +41,31 @@ function servePage(channel, device, host, tet, current) {
   const client = { id: device };
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
-  const app = connect({ hosts: host ? [host] : [], tet: tet && contactGrant(tet) }, authorized, channel.close);
+  const home = tet && homeGrant(tet);
+  const app = connect({ hosts: host ? [host] : [], tet: home }, authorized, channel.close);
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
-    if (host && ["navigation", "open", "search", "resolve", "hostLoad"].includes(action)) {
+    if (host && ["navigation", "open", "search", "resolve", "hostLoad", "stopListedThread"].includes(action)) {
       const ready = await Promise.race([app.firstShell, delay(12_000, false, { signal })]);
       signal.throwIfAborted();
       if (!ready) fail(503, "This host is offline.");
     }
+    if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
+    if (action === "reserve" && home) {
+      const { status, data: reply } = await home.request({ method: "reserve", spaceId: data.spaceId,
+        params: { environmentId: data.environmentId } }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if (action === "hostLoad") {
       if (!host || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
         fail(403, "Host access unavailable.");
       }
       return app.hostLoad(client, signal);
     }
+    if (action === "stopListedThread" && host) return app.stopListedThread({ environmentId: host.environmentId, threadId: data.threadId });
     if (action === "navigation") return app.navigation();
     if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);

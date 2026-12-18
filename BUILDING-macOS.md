@@ -6,9 +6,9 @@ The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 wit
 
 ## Package the browser and service
 
-Prepare the [Seszat release inputs](BUILDING.md#seszat-release-inputs) and run `./build-seszat.sh --client` to stage the [conversation client](BUILDING.md#browser-package). To enable installation of the [optional host](BUILDING.md#nostreka-ai-service) from the browser, also run `./build-seszat.sh --package`. Run `./package.sh` on the Mac to sign the nested executables and app and verify the disk image.
+Prepare the [Seszat release inputs](BUILDING.md#seszat-release-inputs) and run `./build-seszat.sh --client` to stage the [conversation client](BUILDING.md#browser-package). Run `./package.sh` on the Mac to sign the nested executables and app and verify the disk image.
 
-For cross-staging, run `cargo build --release --locked --manifest-path host/Cargo.toml` and `python3 host/notices.py host/target/release` with `rust-docs` installed on the Mac. On Linux x64, set `SESZAT_TARGET=darwin-arm64` and `NOSTREKA_HOST_BIN_DIR` (pointing to `nostreka-ai`, `nostreka-install` and `rust-notices/` built on Apple silicon) for each `./build-seszat.sh` command to cross-stage under `build/packlab/darwin-arm64/`. Copy `nostreka-client-darwin-arm64.tar.gz` and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision. Include `nostreka-ai-darwin-arm64.tar.gz` and its sidecar there if you want to pin that archive for installation. The service runs on its own outside the disk image.
+For cross-staging, run `cargo build --release --locked --manifest-path host/Cargo.toml` and `python3 host/notices.py host/target/release` with `rust-docs` installed on the Mac. On Linux x64, set `SESZAT_TARGET=darwin-arm64` and `NOSTREKA_HOST_BIN_DIR` (pointing to `nostreka-ai`, `nostreka-install` and `rust-notices/` built on Apple silicon) for each `./build-seszat.sh` command to cross-stage under `build/packlab/darwin-arm64/`. Copy `nostreka-client-darwin-arm64.tar.gz` and its `.sha256` sidecar into `build/archives/` on the Mac at the same revision. The browser downloads and updates Nostreka AI automatically from the signed release feed; the service runs on its own outside the disk image.
 
 ## Run with a separate profile
 

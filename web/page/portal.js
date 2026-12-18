@@ -3,13 +3,14 @@ import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
 import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, searchResults } from "./exchange.js";
+import { binaryExchange, guidanceSpace, portalNavigation, searchResults } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
 const ended = () => failure(410, "Reopen this conversation.");
+const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
 export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
   const hosts = new Map();
@@ -93,23 +94,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function navigation() {
-    const executors = grants("host");
-    const homes = grants("tet");
-    const home = homes.length === 1 && homes[0].nav ? homes[0] : null;
-    const homeId = home?.nav.homeId;
-    const contacts = home?.nav.contacts ?? [];
-    const linked = new Set(contacts.map(c => c.ref.threadId));
-    const environments = [], threads = [];
-    for (const host of executors) {
-      if (!host.nav) continue;
-      for (const row of host.nav.environments) {
-        environments.push({ ...row, name: names.get(host.route.host) ?? row.name,
-          ready: !!host.request && row.ready });
-      }
-      threads.push(...host.nav.threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)));
-    }
-    return { environments, threads, home: !!home, homeId, contacts, split: home?.route.host, unread: home?.nav.unread,
-      defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
+    return portalNavigation(grants("host"), grants("tet"), names);
   }
 
   function executor(environmentId) {
@@ -121,10 +106,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function target(route) {
     const nav = navigation();
-    if (route.mode === "spaces" || (route.originRef && (route.mode !== "tet" || route.originRef.source !== "tet"))) {
-      throw failure(403, "Only the Tet contact is available.");
-    }
-    if (route.mode === "tet") {
+    if (serviceFor(route) === "tet") {
       if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
       route.environmentId = nav.homeId;
@@ -140,7 +122,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     route.grant = host.route.grant;
   }
 
-  // The host and the contact can live on different computers. Ask each
+  // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
   async function search({ query, spaceId }, signal) {
     const nav = navigation();
@@ -149,7 +131,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const request = host.request;
       if (!request || !host.nav) throw offline();
       try {
-        const { session, value } = await limited(() => request("search", { query, spaceId }, deadline));
+        const scope = host.route.service === "tet" ? { query, spaceId } : { query };
+        const { session, value } = await limited(() => request("search", scope, deadline));
         return { host, request, session, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
@@ -158,18 +141,43 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal);
     signal?.throwIfAborted();
     const current = navigation();
-    return searchResults(results, current, !!grants("tet").length);
+    return searchResults(results, current, !!grants("tet").length, spaceId);
+  }
+
+  // Only Tet chooses the new ID. The work channel receives no Space or Tet credentials.
+  async function reserveThread(route, fork, signal) {
+    const [home, other] = grants("tet");
+    if (!home?.request || other) return;
+    const { environmentId, threadId } = route;
+    const spaceId = fork ? guidanceSpace(navigation(), { mode: "thread", environmentId, threadId })?.id :
+      route.spaceId || "personal";
+    if (!spaceId) return;
+    const request = home.request;
+    const ref = await request("reserve", { environmentId, spaceId }, signal);
+    if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
+    return ref.threadId;
   }
 
   async function post(action, data, signal) {
     const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && body.method === "stopListedThread") {
+      const { environmentId, threadId, spaceId } = body.params;
+      const nav = navigation();
+      if (!view || !nav.spaces.some(s => s.id === spaceId && !s.archived && s.visibleToOthers === false) ||
+          !nav.threads.some(t => t.environmentId === environmentId && t.threadId === threadId && t.spaceId === spaceId && t.running)) throw ended();
+      const host = executor(environmentId);
+      await host.request("stopListedThread", { threadId }, signal);
+      readNavigation(host);
+      return {};
+    }
     if (action === "search" || action === "resolve") {
       if (!view) throw ended();
       let value;
       if (action === "search") value = await search(body, signal);
       else {
-        const source = contact ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
+        const source = contact || body.ref.source === "chatgpt"
+          ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
         if (!source?.request) throw ended();
         const request = source.request;
         value = await request("resolve", { ref: body.ref, spaceId: body.spaceId, contact }, signal);
@@ -178,12 +186,24 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
-    const host = action === "open" ? grants(body.mode === "tet" ? "tet" : "host").find(h => h.route.host === operator) : view?.host;
+    const host = action === "open" ? grants(serviceFor(body)).find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
-    if (action === "open") body.seen = host.nav?.revision;
+    if (action === "open") {
+      body.seen = host.nav?.revision;
+      // A host channel has no home. Sending the placement would make its view wait for Tet.
+      if (host.route.service === "host") delete body.spaceId;
+    }
     if (view) body.id = view.id;
     if (action === "close") views.delete(data.id);
     const request = host.request;
+    const fork = body.method === "forkThread";
+    if (action === "call" && host.route.service === "host" &&
+        (fork || body.method === "prepareSend" && !active()?.route.threadId)) {
+      if (active()?.id !== data.id) throw ended();
+      const reservedThreadId = await reserveThread(active().route, fork, signal);
+      if (request !== host.request || active()?.id !== data.id) throw ended();
+      body.params = { ...body.params, reservedThreadId };
+    }
     const ref = action === "call" && body.method === "reference" && body.params.ref;
     const link = ref?.source === "seszat" && ref.fileId === undefined;
     let value;
@@ -265,7 +285,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return;
       }
       const initial = nav.home ? { mode: "tet" } : {};
-      const request = opening = open(saved.operator ? saved : initial).catch(() => {
+      const request = opening = open(saved.operator || (nav.home && saved.mode === "space") ? saved : initial).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
         gate(t("Conversation unavailable", "Rozmowa niedostępna"),
           t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
@@ -282,7 +302,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function selected(host, route = active()?.route) {
     return route?.operator === host.route.host && route.grant === host.route.grant &&
-      (route.mode === "tet" ? "tet" : "host") === host.route.service;
+      serviceFor(route) === host.route.service;
   }
 
   function revoke(host, notify = true) {
@@ -373,7 +393,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         } else ready.resolve(binaryExchange(c));
       },
       onclose(code, reason, retryAt) {
-        ready.reject(offline());
+        ready.reject(code === 4003 ? failure(403, "Editing access ended.") : offline());
         if (channel !== host.channel) return;
         // Intentional idle parking clears channel before close and keeps completed replies valid.
         host.session = null;
@@ -580,48 +600,83 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   function guidanceAccess(state) {
     const view = active();
-    const contact = hosts.get(view?.route.grant);
-    if (!client?.unlocked || document.hidden || !contact?.request || contact.route.service !== "tet" ||
-        !selected(contact) || view.route.originRef || view.route.environmentId !== state?.environmentId ||
-        state.mode !== "tet" || !state.contactOnly || state.readOnly || state.offline ||
-        contact.route.expires <= Date.now() || navigation().homeId !== state.environmentId) return;
-    const space = state.spaces.find(s => s.id === state.spaceId && !s.archived);
+    const nav = navigation();
+    const [contact] = grants("tet");
+    const work = state.mode === "thread" && !state.parentThreadId && !state.recordKind;
+    if (!client?.unlocked || document.hidden || !contact || !view ||
+        view.route.originRef || view.route.environmentId !== state.environmentId || state.readOnly ||
+        contact.route.expires <= Date.now()) return;
+    if (!contact.request) {
+      const cached = state.guidanceAccess;
+      if (cached?.contactId !== contact.route.id) return;
+      if (work ? cached.workEnvironmentId !== state.environmentId || cached.workThreadId !== state.threadId :
+          state.mode !== "tet" || state.spaceId !== cached.spaceId || !selected(contact)) return;
+      if (!cached.grant || hosts.get(cached.grant)?.route.expires > Date.now()) return { ...cached, offline: true };
+      return;
+    }
+    if (!nav.homeId || !(work || state.mode === "tet" && state.contactOnly && selected(contact) && nav.homeId === state.environmentId)) return;
+    const space = guidanceSpace(nav, state);
     if (!space) return;
     const editor = grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
       r.device === contact.route.device && r.tetRouteId === contact.route.id &&
       r.expires <= (contact.route.expires ?? Infinity) && r.expires > Date.now() &&
-      r.guidance.homeEnvironmentId === state.environmentId && r.guidance.spaceId === state.spaceId);
-    return { host: names.get(contact.route.host), space: space.name,
-      grant: editor?.route.id, ready: !!editor?.request };
+      r.guidance.homeEnvironmentId === nav.homeId && r.guidance.spaceId === space.id);
+    return { host: names.get(contact.route.host), space: space.name, spaceId: space.id, homeId: nav.homeId,
+      contactId: contact.route.id, threadId: nav.contact?.threadId,
+      ...(work && { workEnvironmentId: state.environmentId, workThreadId: state.threadId }),
+      grant: editor?.route.id, ready: !!editor?.request, offline: !!editor && !editor.request };
   }
   async function changeGuidance(view, state, passphrase) {
     const access = guidanceAccess(state);
-    if (active() !== view || !access || access.grant !== state.guidanceAccess?.grant) throw ended();
+    if (active() !== view || !access || access.contactId !== state.guidanceAccess?.contactId ||
+        access.spaceId !== state.guidanceAccess.spaceId || access.grant !== state.guidanceAccess.grant) throw ended();
     if (access.grant) {
       await client.revoke(access.grant);
       const current = hosts.get(access.grant);
       if (current) revoke(current);
     } else {
-      await client.allowTabGuidance(passphrase, { tetRouteId: view.route.grant,
-        homeEnvironmentId: state.environmentId, spaceId: state.spaceId }, view.controller.signal);
+      await client.allowTabGuidance(passphrase, { tetRouteId: access.contactId,
+        homeEnvironmentId: access.homeId, spaceId: access.spaceId }, view.controller.signal);
     }
     if (active() !== view) throw ended();
     await watch();
   }
+  // A work channel never receives Tet credentials or the owner's private preview.
+  async function contactGuidance(view, state, method, params) {
+    const access = guidanceAccess(state);
+    function check() {
+      const current = guidanceAccess(state);
+      if (view !== active() || !current || current.contactId !== state.guidanceAccess?.contactId ||
+          current.spaceId !== state.guidanceAccess.spaceId) throw ended();
+    }
+    check();
+    const route = { mode: "tet", spaceId: access.spaceId };
+    target(route);
+    const signal = view.controller.signal;
+    const { value: { id } } = await post("open", route, signal);
+    try {
+      check();
+      const { value } = await post("call", { id, method, params }, signal);
+      check();
+      return value;
+    } finally { post("close", { id }).catch(() => {}); }
+  }
   async function guidance(view, state, method, params) {
-    const routeId = guidanceAccess(state)?.grant;
+    const access = guidanceAccess(state);
+    const routeId = access?.grant;
     const host = hosts.get(routeId);
     const request = host?.request;
-    if (!routeId || !request || view !== active() || routeId !== state.guidanceAccess?.grant ||
-        params.environmentId !== state.environmentId || params.spaceId !== state.spaceId ||
+    if (!routeId || !host || view !== active() || routeId !== state.guidanceAccess?.grant ||
+        params.environmentId !== state.environmentId || params.spaceId !== state.guidanceAccess.spaceId ||
         params.instanceId !== undefined) throw failure(403, "Editing access ended.");
+    if (!request || access.offline) throw offline();
     const { environmentId, instanceId, spaceId, ...fields } = params;
-    const call = { method, spaceId, params: method === "editGuidance" ? fields : {} };
+    const call = { method, spaceId, params: ["editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method) ? fields : { context: fields.context } };
     const { status, data } = await request("guidance", call, view.controller.signal);
     if (active() !== view || guidanceAccess(state)?.grant !== routeId || request !== host.request) throw ended();
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, reconnect, navigation, hostLoad, guidance,
-    guidanceAccess, changeGuidance };
+    guidanceAccess, changeGuidance, contactGuidance };
 }

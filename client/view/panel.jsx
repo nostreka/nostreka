@@ -6,7 +6,6 @@ import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp,
 import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { Markdown } from "./markdown.jsx";
-import { Requests } from "./requests.jsx";
 import { Counts, Diff, Output, Plan } from "./work.jsx";
 import { request, t } from "./ui.js";
 import { DevicePicker, PanelTabs, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
@@ -39,56 +38,18 @@ function status(a) {
   }
 }
 
-function elapsed(agent, now) {
-  const end = agent.completedAt ? Date.parse(agent.completedAt) : now;
-  const seconds = Math.floor((end - Date.parse(agent.startedAt)) / 1000);
-  if (!Number.isFinite(seconds) || seconds < 0 || (finished(agent) && !agent.completedAt)) return "";
-  return [seconds >= 3600 && Math.floor(seconds / 3600) + " h", seconds >= 60 && Math.floor(seconds / 60) % 60 + " min",
-    seconds < 3600 && seconds % 60 + " s"].filter(Boolean).join(" ");
-}
-
 const finished = a => !a.request && ["completed", "failed", "cancelled", "interrupted", "idle", "rolled_back"].includes(a.status);
 const name = a => a.title || t("Subagent", "Subagent");
 
-function Agent({ agent, child, state, now, error, links }) {
+function Task({ agent, links }) {
   const [Icon, label, style] = status(agent);
-  const chat = child && child.threadId === agent.childId ? child : null;
-  const scroll = useRef(null);
-  const following = useRef(true);
-  useLayoutEffect(() => {
-    if (following.current && scroll.current.clientHeight) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [chat]);
-  return <>
-    <div className="agent-head">
-      {state.threadTab && <strong title={name(agent)}>{name(agent)}</strong>}
-      <div className="row"><small className="grow truncate">{[agent.model, elapsed(agent, now)].filter(Boolean).join(" · ")}</small>
-        <span className={"row " + style}><Icon />{label}</span></div>
-    </div>
-    <div className="scroll agent-history stack" ref={scroll} tabIndex={0} aria-label={name(agent)}
-      onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
-      {agent.prompt && !chat?.messages.some(m => m.text === agent.prompt) &&
-        <div className="assignment"><strong>{t("Assignment", "Zadanie")}</strong><p>{agent.prompt}</p></div>}
-      {chat?.messages.map(m => <div key={m.id} className={m.role === "user" ? "assignment" : ""}>
-        {m.text && <Markdown text={m.text} links={links} />}{m.files.map((file, i) => <small key={i}>{file}</small>)}
-      </div>)}
-      {agent.progress && !finished(agent) && agent.progress !== chat?.messages.at(-1)?.text && <p>{agent.progress}</p>}
-      {agent.result && !chat?.messages.some(m => m.text === agent.result) &&
-        <div><strong>{t("Result", "Wynik")}</strong><Markdown text={agent.result} links={links} /></div>}
-      {agent.childId && !chat && !error && <small>{t("Opening conversation…", "Otwieranie rozmowy…")}</small>}
-      {!agent.childId && <small>{t("No separate conversation available.", "Brak osobnej rozmowy.")}</small>}
-    </div>
-    {state.threadTab && !!chat?.requests.length && <small className="writing-to">
-      {t("Answer in the thread’s tabs panel.", "Odpowiedz w panelu kart głównego wątku.")}</small>}
-    {chat && !state.threadTab && <Requests child state={{ ...chat, draftScope: state.draftScope, answerDrafts: state.answerDrafts,
-      environmentId: state.environmentId, spaceId: state.spaceId,
-      parentThreadId: state.threadId, platform: state.platform, offline: state.offline || !!error,
-      readOnly: chat.readOnly || state.readOnly || state.archived }} />}
-    {!state.threadTab && <div className="writing-to row"><MessageSquare /><span className="truncate">{t("Writing in ", "Piszesz w wątku ")}
-      <strong>{state.title}</strong></span></div>}
-  </>;
+  return <article className="scroll task-info stack">
+    <small className={"row " + style}><Icon />{label} {agent.model}</small>
+    {agent.prompt && <div><strong>{t("Assignment", "Zadanie")}</strong><p>{agent.prompt}</p></div>}
+    {agent.progress && !finished(agent) && <p>{agent.progress}</p>}
+    {agent.result && <div><strong>{t("Result", "Wynik")}</strong><Markdown text={agent.result} links={links} /></div>}
+  </article>;
 }
-
-
 
 function totals(entries) {
   function count(key) {
@@ -448,7 +409,7 @@ function Environment({ state, data, openFile }) {
   </div>;
 }
 
-function useInspection(state, active, childId) {
+function useInspection(state, active) {
   const [data, setData] = useState();
   const [error, setError] = useState("");
   const { threadId, offline, running } = state;
@@ -458,32 +419,18 @@ function useInspection(state, active, childId) {
     async function read() {
       let live = false;
       try {
-        const result = await request("inspectThread", { threadId, childId });
+        const result = await request("inspectThread", { threadId });
         live = result.agents.some(a => !finished(a));
         if (!cancelled) { setData(result); setError(""); }
       } catch (reason) {
         if (!cancelled) setError(reason.message);
       }
-      if (!cancelled) timer = setTimeout(read, childId || running || live ? 2500 : 6500);
+      if (!cancelled) timer = setTimeout(read, running || live ? 2500 : 6500);
     }
     read();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [active, threadId, childId, offline, running]);
+  }, [active, threadId, offline, running]);
   return { data, error };
-}
-
-function AgentTab({ state, agent, data, error, active, links }) {
-  const [now, setNow] = useState(Date.now);
-  const live = active && !state.offline && agent && !finished(agent);
-  useEffect(() => {
-    if (!live) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
-  if (!agent) return <p className="empty" role="status">{state.offline ? "Offline" : data || error ?
-    t("Subagent unavailable.", "Subagent niedostępny.") : t("Loading…", "Wczytywanie…")}</p>;
-  return <Agent agent={agent} child={data.child} state={state} now={now} error={error} links={links} />;
 }
 
 function roster(state, data, files) {
@@ -553,12 +500,11 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
   const native = !!state.threadTab;
   const web = state.platform === "web" && !native;
   const list = !tab;
-  const inspect = list || tab.kind === "agent";
-  const { data, error } = useInspection(state, active && inspect, tab?.childId);
+  const inspect = state.inspectable && (list || tab.kind === "agent");
+  const { data, error } = useInspection(state, active && inspect);
   const tabs = native ? [] : roster(state, data, files);
-  const agents = tabs.filter(t => t.kind === "agent").sort((a, b) => Number(b.live) - Number(a.live));
-  const index = tab?.kind === "agent" ? agents.findIndex(a => (a.childId || a.id) === (tab.childId || tab.id)) : -1;
-  const agent = tab?.kind === "agent" && data?.agents.find(a => a.id === (tab.childId || tab.id));
+  const agentCount = web && tabs.filter(t => t.kind === "agent").length;
+  const agent = tab?.kind === "agent" && data?.agents.find(a => !a.childId && a.id === tab.id);
   const current = tab?.kind === "preview" && state.threadTabs?.find(t => t.kind === "preview" && t.tabId === tab.tabId);
   const title = list ? tabsLabel : agent ? name(agent) : tabTitle(current || tab);
   const leave = () => list ? close() : open(null);
@@ -569,16 +515,13 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
   }}>
     {web && <PanelDivider />}
     {!native && <div className="panel-bar row">
-      {list ? <PanelsTopLeft /> : web && agents.length ?
-        <Tool className="agent-count" icon={GitBranch} label={tabsLabel + " · " + t("Subagents", "Subagenci") + ": " + agents.length}
-          action={leave}><span>{t("Subagents", "Subagenci")}</span>{agents.length}</Tool> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
+      {list ? <PanelsTopLeft /> : agentCount ?
+        <Tool className="agent-count" icon={GitBranch} label={tabsLabel + " · " + t("Subagents", "Subagenci") + ": " + agentCount}
+          action={leave}><span>{t("Subagents", "Subagenci")}</span>{agentCount}</Tool> : <Tool icon={ArrowLeft} label={tabsLabel} action={leave} />}
       {web && tab && tab.kind !== "agent" ? <PanelTabs tabs={tabs} open={open} active={tab} /> :
         <strong className="grow truncate" title={title}>{title}</strong>}
-      {list && state.threadTabs && !state.readOnly && !state.archived &&
+      {list && state.inspectable && state.threadTabs && !state.readOnly && !state.archived &&
         <DevicePicker threadId={state.threadId} disabled={state.offline} open={open} />}
-      {index >= 0 && agents.length > 1 && <><small>{index + 1} / {agents.length}</small>
-        <Tool icon={ChevronUp} disabled={!index} label={t("Previous agent", "Poprzedni subagent")} action={() => open(agents[index - 1])} />
-        <Tool icon={ChevronDown} disabled={index === agents.length - 1} label={t("Next agent", "Następny subagent")} action={() => open(agents[index + 1])} /></>}
       <Tool icon={full ? Minimize : Maximize} className="maximize" label={full ? t("Restore split", "Przywróć podział") :
         t("Expand panel", "Powiększ panel")} action={maximize} />
       <Tool icon={X} label={web ? t("Hide panel", "Schowaj panel") : closeLabel} action={close} />
@@ -592,9 +535,10 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <ThreadTabs state={state} tabs={tabs} open={open} remove={remove} status={status} />
         <Plan steps={state.workspace?.plan} />
       </div>
-      {list && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
+      {list && state.inspectable && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
     </>}
-    {tab?.kind === "agent" && <AgentTab key={tab.childId || tab.id} {...{ agent, state, data, error, active, links }} />}
+    {tab?.kind === "agent" && (agent ? <Task agent={agent} links={links} /> :
+      <p className="empty" role="status">{unavailable}</p>)}
     {tab?.kind === "changes" && <Changes key={JSON.stringify([state.readRevision, tab.runId])} state={state}
       runId={tab.runId} entries={(state.workLog ?? []).flatMap(g => g.entries).filter(isChange)}
       comment={comment} openFile={links.openCurrent} />}

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createGuidance } from "./guidance-session.js";
+import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
 import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
 import { spacesView } from "./spaces.js";
+import { projectView } from "./project.js";
+import { documentView } from "./document.jsx";
 import { button, el, report, request, reset, t } from "./ui.js";
 
 let main = document.querySelector("main");
@@ -20,7 +24,16 @@ document.addEventListener("keydown", event => {
   }
 });
 
+let guidance, resumeGuidance, pendingSettings;
+function openGuidance(settings = true, intent) {
+  const action = guidanceAction(previous, settings, intent);
+  if (action) Promise.resolve(action.open()).catch(report);
+  else report(new Error(t("Connect to access Rules & Skills.", "Połącz się, żeby otworzyć Zasady i umiejętności.")));
+}
+
 function replace() {
+  guidance?.close();
+  guidance = resumeGuidance = null;
   view?.dispose?.();
   reset();
   const next = el("main");
@@ -34,11 +47,8 @@ function render(state) {
     clearAnswers();
     clearFileTabs();
   }
-  if (previous && document.querySelector("dialog.guidance") && (state.offline ||
-      state.accessRevision !== previous.accessRevision ||
-      JSON.stringify(previous.guidanceAccess) !== JSON.stringify(state.guidanceAccess) ||
-      JSON.stringify(previous.guidanceTargets) !== JSON.stringify(state.guidanceTargets))) reset();
-  const changed = !previous || previous.mode !== state.mode ||
+  const changed = !previous || previous.mode !== state.mode || (state.mode === "space" &&
+    (previous.issue !== state.issue || JSON.stringify(previous.document) !== JSON.stringify(state.document))) ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);
   if (changed) {
@@ -47,16 +57,55 @@ function render(state) {
     const draft = sameThread ? view.currentDraft() : null;
     replace();
     main.className = state.mode;
-    view = state.mode === "spaces" ? spacesView(main, state) : conversation(main);
+    view = state.mode === "space" ? (state.document ? documentView(main) : projectView(main)) :
+      state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
-  document.title = state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
+  document.title = state.mode === "space" ? state.document?.name || state.spaces.find(s => s.id === state.spaceId)?.name || "Space" :
+    state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
     state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ?
       t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");
+  if (["tet", "thread"].includes(state.mode) && !state.threadTab) {
+    const target = state.guidanceHome?.remote && !state.guidanceAccess?.grant ? undefined :
+      state.guidanceTargets?.find(row => !row.unavailable);
+    const available = !state.readOnly && (target || state.guidanceHome?.remote || state.memoryRevision !== undefined);
+    const offline = state.offline || state.homeOffline || state.guidanceOffline;
+    const grantChanged = previous?.guidanceAccess?.grant !== state.guidanceAccess?.grant;
+    if (guidance && (grantChanged || previous?.guidanceAccess?.spaceId !== state.guidanceAccess?.spaceId ||
+        previous?.accessRevision !== state.accessRevision || state.readOnly ||
+        (!offline && (!available || JSON.stringify(guidance.target) !== JSON.stringify(target) ||
+          JSON.stringify(previous?.guidanceHome) !== JSON.stringify(state.guidanceHome))))) {
+      guidance.close();
+      guidance = null;
+      if (document.querySelector("dialog.guidance")) reset();
+    }
+    if (!guidance && available) guidance = createGuidance(state, target);
+    if (guidance) {
+      state = { ...state, guidance, unlockGuidance(settings, intent) { resumeGuidance = settings === undefined ? null : { settings, intent }; } };
+      guidance.observe(state, previous?.guidance === guidance ? previous : null);
+    }
+  }
   view.update(state);
   if (changed && !state.focusId) view.focus?.();
   previous = state;
+  if (pendingSettings && (guidance || !state.loading)) {
+    pendingSettings = false;
+    openGuidance();
+  } else if (resumeGuidance && guidance && !guidance.limited) {
+    const { settings, intent } = resumeGuidance;
+    resumeGuidance = null;
+    openGuidance(settings, intent);
+  }
 }
+
+function reconnect() {
+  if (!guidance || document.hidden || previous.offline || previous.homeOffline || previous.guidanceOffline) return;
+  if (guidance.snapshot().drafts.length) guidance.reconcile().catch(report);
+  else if (guidance.snapshot().data) guidance.refresh().catch(() => {});
+}
+window.addEventListener("online", reconnect);
+window.addEventListener("focus", reconnect);
+document.addEventListener("visibilitychange", reconnect);
 
 subscribe(event => {
   if (event.type === "open") {
@@ -68,6 +117,7 @@ subscribe(event => {
   if (cleared) return;
   if (event.type === "clear") {
     cleared = true;
+    pendingSettings = false;
     clearAnswers();
     clearFileTabs();
     pendingState = pendingDraft = pendingComment = null;
@@ -77,14 +127,19 @@ subscribe(event => {
     main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
   } else if (!view) {
     // The first push can race ready(), which also supplies the persisted draft.
+    if (event.type === "guidanceSettings") pendingSettings = true;
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") render(event.state);
+  else if (event.type === "guidanceSettings") {
+    if (!guidance && previous?.loading) pendingSettings = true;
+    else openGuidance();
+  }
   else if (event.type === "threadTabComment" && previous?.nativeTabs === true && !previous.threadTab) view.comment?.(event);
   else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
     render({ ...previous, draftHosts: event.hosts });
-  else if (event.type === "guidanceAccess" && previous?.mode === "tet" &&
+  else if (event.type === "guidanceAccess" && previous &&
       JSON.stringify(event.access) !== JSON.stringify(previous.guidanceAccess))
     render({ ...previous, guidanceAccess: event.access });
   else if (event.type === "draftStatus") {

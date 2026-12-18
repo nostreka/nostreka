@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
+import { createAssistant } from "../build/seszat/tet/assistant.mjs";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
 
-// A contact-only device can answer one live question, but cannot resolve an approval or a replaced prompt.
+// A paired device can answer one live question, but cannot resolve an approval or a replaced prompt.
 test("contact answers keep the original question and attachment binding across the relay", async () => {
   const threadId = "contact", questionId = "choice", requestId = "pending";
   const ref = { source: "seszat", environmentId: "home", threadId };
@@ -15,7 +22,8 @@ test("contact answers keep the original question and attachment binding across t
     thread: { id: threadId, title: "Tet", modelSelection: { model: "test" } }, runs: [], messages: [], visibleTurnItems: [],
     runtimeRequests: [request, { ...request, id: "approval", kind: "command", responseCapability: { type: "live" } }],
     turnItems: [
-      { threadId, type: "user_input_request", requestId, questions: [{ id: questionId, question: "Which one?" }] },
+      { threadId, type: "user_input_request", requestId, questions: [{ id: questionId,
+        question: "Który kolor?", options: [{ label: "Niebieski" }, { label: "Zielony" }] }] },
       { threadId, type: "approval_request", requestId: "approval", requestKind: "command" },
     ],
   };
@@ -48,13 +56,23 @@ test("contact answers keep the original question and attachment binding across t
   const { tet } = await remote(b);
   const signal = AbortSignal.timeout(5000);
   const call = (params, method = "respondTet") => tet.request({ method, spaceId: space.id, params }, signal);
-  const { requests } = (await call({}, "contact")).data.value;
+  projection.thread.applicationAgent = { agentId: "tet" };
+  const run = { id: "reply", threadId, status: "running" };
+  projection.runs.push(run);
+  projection.turnItems.push({ threadId, runId: run.id, type: "web_search", status: "running" });
+  assert.equal((await call({}, "contact")).data.value.activity, "web_search");
+  run.status = "completed";
+  const { requests, activity } = (await call({}, "contact")).data.value;
+  assert.equal(activity, undefined);
   assert.deepEqual(requests.map(r => [r.id, r.dismissible]), [[requestId, true]]);
-  const params = { requestId, targetThreadId: threadId, answers: { choice: "blue" } };
+  const label = requests[0].questions[0].options[0].label;
+  const params = { requestId, targetThreadId: threadId, answers: { choice: label } };
   assert.equal((await call({ ...params, targetThreadId: "other" })).status, 409);
   assert.equal((await call({ ...params, requestId: "approval" })).status, 409);
   assert.equal((await call({ ...params, decision: "accept" })).status, 403);
-  assert.equal((await call({}, "getGuidance")).status, 403);
+  for (const method of ["getGuidance", "startWork", "continueArchive", "steerWork"]) {
+    assert.equal((await call({}, method)).status, 403);
+  }
   const file = { name: "answer.txt", mime: "text/plain", base64: Buffer.from("blue").toString("base64") };
   const submit = () => call({ ...params, files: [file], questionIds: [questionId] });
   const first = submit();
@@ -70,6 +88,7 @@ test("contact answers keep the original question and attachment binding across t
   assert.deepEqual(bytes, ["blue", "blue"]);
   assert.equal(replies.length, 1);
   assert.equal(replies[0].id, threadId);
+  assert.deepEqual(replies[0].response.answers, { choice: "Niebieski" });
   assert.equal(replies[0].response.attachmentsByQuestionId.choice[0].id, "pending-test");
   request.status = "pending";
   const dismiss = { requestId, targetThreadId: threadId, dismiss: true };
@@ -78,4 +97,226 @@ test("contact answers keep the original question and attachment binding across t
   request.responseCapability.type = "message";
   assert.equal((await call(dismiss)).status, 200);
   assert.deepEqual(replies[1], { id: threadId, requestId });
+});
+
+// A dropped work read must not leave the contact waiting forever for an unrelated chat update.
+test("an unchanged Tet conversation retries missing job metadata until the view closes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const catalog = { owner: "owner", homeEnvironmentId: "home", available: true, tetQuestions: true,
+    contact: ref, spaces: [{ id: "personal" }], assignments: [] };
+  let calls = 0, state;
+  const worker = { environmentId: "work", ready: true, threads: new Map() };
+  const app = workspace({ native: true, hosts: new Map([["work", worker]]), emit(type, data) { if (type === "view") state = data.update.state; } });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "catalog") return ok(catalog);
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ version: "one", ref, requests: [],
+      messages: [{ ref, eventId: "result", files: [] }] });
+    if (method === "contactWork" && params.eventIds.length) {
+      if (++calls !== 2) return { status: 503, data: {} };
+      return ok({ requests: [{ id: "color" }], activeJob: "Report", jobThreads: [{ environmentId: "work", threadId: "job" }], files: [{ eventId: "result", id: "job-1" }] });
+    }
+    return new Promise(() => {});
+  } });
+  const open = async () => {
+    await app.open({ id: "v", mode: "tet", environmentId: "home" });
+    await new Promise(setImmediate);
+  };
+  await open();
+  assert.equal(calls, 1);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(state.requests[0].id, "color");
+  assert.equal(state.activeJob, "Report");
+  assert.equal(state.messages[0].files[0].id, "job-1");
+  // A page revealed after the contact loads must follow its own host grant.
+  const row = { id: "job", tabs: [{ kind: "preview", tabId: "page" }, { kind: "device" }] };
+  worker.threads.set("job", row);
+  app.changed(worker, [row]);
+  assert.deepEqual(state.threadTabs, [{ kind: "preview", tabId: "page", job: { environmentId: "work", threadId: "job" } }]);
+  worker.denied = true;
+  app.changed(worker);
+  assert.equal(state.threadTabs, undefined);
+  await open();
+  app.close("v");
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(calls, 3);
+});
+
+// Opening Tet from another Space must reuse the one conversation and still deliver a Space B reminder into it.
+test("Tet uses one conversation across Spaces while keeping each reminder's Space", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const threads = new Map();
+  const messages = new Map();
+  const notifications = [];
+  let invoke;
+  const home = {
+    environmentId: "home", ready: true, generation: 1,
+    config: { environment: { capabilities: { ephemeralGeneration: true, threadModelRouting: true } } },
+    client: {
+      rpc: async () => ({ output: { allowed: true } }),
+      applicationAgents: {
+        register(_options, callback) {
+          invoke = callback;
+          return {
+            bind() {},
+            notify(threadId, event) { notifications.push({ threadId, ...event }); },
+            close() {},
+          };
+        },
+      },
+      threads: {
+        list: async () => [...threads.values()],
+        get: async threadId => ({ thread: threads.get(threadId), runs: [] }),
+        async create({ threadId, title, initialMessage }) {
+          threads.set(threadId, { id: threadId, title, modelSelection: { model: "test" } });
+          if (initialMessage) {
+            messages.set(initialMessage.messageId, { threadId, messageId: initialMessage.messageId,
+              runId: initialMessage.messageId, role: "user", text: initialMessage.text, createdAt: new Date().toISOString() });
+          }
+        },
+        async send(threadId, { messageId, text }) {
+          messages.set(messageId, { threadId, messageId, runId: messageId, role: "user", text, createdAt: new Date().toISOString() });
+        },
+        async readMessageContext({ threadId, messageId }) {
+          const target = messages.get(messageId);
+          return { thread: threads.get(threadId), target };
+        },
+        async *subscribe(threadId) {
+          yield { state: { projection: { thread: threads.get(threadId), runs: [], messages: [], visibleTurnItems: [],
+            runtimeRequests: [], turnItems: [] } } };
+        },
+      },
+    },
+  };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db);
+  const workshop = lib.createSpace({ name: "Workshop", seesOthers: false, visibleToOthers: false });
+  const catalog = createCatalog(lib, hosts);
+  const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
+  const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {}, work: { list: () => [] },
+    config: {}, changed() {}, call: () => {}, control: () => {} });
+  assistant.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+  t.after(() => assistant.close());
+  const read = createContactReader({ home, lib, conversation });
+
+  const first = await conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Hello" }, signal, assistant);
+  const second = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Remind me about the lathe" }, signal, assistant);
+  assert.equal(second.ref.threadId, first.ref.threadId);
+  assert.equal(conversation.history(workshop.id, {}).live.threadId, first.ref.threadId);
+  assert.equal((await read("contact", workshop, {}, signal)).ref.threadId, first.ref.threadId);
+
+  const due = new Date(Date.now() + 1000).toISOString();
+  const created = await invoke({ threadId: second.ref.threadId, runId: second.messageId, userMessageId: second.messageId,
+    name: "remind", arguments: { title: "Check lathe", at: due }, signal });
+  assert.equal(assistant.background.list(workshop.id)[0].id, created.id);
+  assert.equal(assistant.background.list("personal").length, 0);
+  db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(created.id);
+  await assistant.background.check(signal);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].threadId, first.ref.threadId);
+  assert.equal(notifications[0].text, "Check lathe");
+
+  // Archiving the agreed Space must still block delivery of its reminders.
+  const secondReminder = await invoke({ threadId: second.ref.threadId, runId: second.messageId, userMessageId: second.messageId,
+    name: "remind", arguments: { title: "Oil spindle", at: new Date(Date.now() + 2000).toISOString() }, signal });
+  lib.updateSpace(workshop.id, { archived: true });
+  db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(secondReminder.id);
+  await assistant.background.check(signal);
+  assert.equal(notifications.length, 1);
+});
+
+// Upgrading a database with two per-Space contacts must keep Personal, leave the other thread in its Space and deliver pending reminders into the one conversation.
+test("migrating two per-Space contacts keeps Personal and delivers pending reminders into it", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const lib = createLibrary(db);
+  const workshop = lib.createSpace({ name: "Workshop" });
+  const personalRef = { source: "seszat", environmentId: "home", threadId: "tet-personal" };
+  const workshopRef = { source: "seszat", environmentId: "home", threadId: "tet-workshop" };
+  lib.assign(personalRef, "personal");
+  lib.assign(workshopRef, workshop.id);
+  db.exec(`
+    CREATE TABLE tet_contacts (spaceId TEXT PRIMARY KEY, threadId TEXT UNIQUE);
+    CREATE TABLE tet_posts (commandId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, threadId TEXT, messageId TEXT, delivered INTEGER DEFAULT 0);
+    CREATE TABLE tet_matters (id TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, origin TEXT, data TEXT, status TEXT, nextCheck INTEGER, revision INTEGER DEFAULT 0, checkpoint TEXT, risk TEXT);
+    CREATE TABLE tet_watches (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ref TEXT NOT NULL, feedId TEXT NOT NULL, agreement TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, knownIds TEXT NOT NULL, evidence TEXT NOT NULL, lastCheckedAt TEXT NOT NULL, risk TEXT, helperVersion TEXT, release TEXT, readAt TEXT, scheduled INTEGER NOT NULL DEFAULT 1, delivery TEXT);
+  `);
+  db.prepare("INSERT INTO tet_contacts VALUES (?, ?)").run("personal", personalRef.threadId);
+  db.prepare("INSERT INTO tet_contacts VALUES (?, ?)").run(workshop.id, workshopRef.threadId);
+  db.prepare("INSERT INTO tet_posts VALUES (?, ?, 'tet', ?, 'msg-1', 1)").run(randomUUID(), workshop.id, workshopRef.threadId);
+  const origin = { ...workshopRef, messageId: "msg-1" };
+  db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status, nextCheck) VALUES ('rem-1', ?, 'reminder', ?, ?, 'active', 0)")
+    .run(workshop.id, JSON.stringify(origin), JSON.stringify({ title: "Order belt", at: new Date(0).toISOString() }));
+  db.prepare("INSERT INTO tet_watches(id, spaceId, ref, feedId, agreement, status, knownIds, evidence, lastCheckedAt, delivery) VALUES ('watch-1', ?, ?, 'feed', 'Ping me', 'active', '[]', 'ev', '2026-01-01T00:00:00Z', ?)")
+    .run(workshop.id, JSON.stringify(origin), JSON.stringify({ destination: workshopRef, feedKey: "k" }));
+
+  const notifications = [];
+  const threads = new Map([
+    [personalRef.threadId, { id: personalRef.threadId, title: "Tet" }],
+    [workshopRef.threadId, { id: workshopRef.threadId, title: "Tet · Workshop" }],
+  ]);
+  const home = {
+    environmentId: "home", ready: true, generation: 1,
+    client: {
+      applicationAgents: {
+        register: () => ({ bind() {}, notify(threadId, event) { notifications.push({ threadId, ...event }); }, close() {} }),
+      },
+      threads: {
+        list: async () => [...threads.values()],
+        readMessageContext: async ({ threadId, messageId }) => ({
+          thread: threads.get(threadId),
+          target: { messageId, role: "user", text: "Order belt", createdAt: new Date().toISOString() },
+        }),
+      },
+    },
+  };
+  const hosts = new Map([["home", home]]);
+  const catalog = createCatalog(lib, hosts);
+  const start = () => {
+    const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
+    const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {}, work: { list: () => [] },
+      config: {}, changed() {}, call: () => {}, control: () => {} });
+    assistant.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+    return { conversation, assistant };
+  };
+  const first = start();
+  await first.assistant.close();
+  // Restarting against the upgraded database must be idempotent.
+  const { conversation, assistant } = start();
+  t.after(() => assistant.close());
+
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tet_contacts'").get(), undefined);
+  assert.deepEqual(conversation.contact(), personalRef);
+  assert.equal(conversation.isContact(personalRef), true);
+  assert.equal(conversation.isContact(workshopRef), false);
+  assert.equal(lib.spaceOf(workshopRef), workshop.id);
+  assert.equal(lib.canRead(workshop.id, workshopRef), true);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT delivery FROM tet_watches WHERE id='watch-1'").get().delivery).destination, personalRef);
+
+  await assistant.background.check(signal);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].threadId, personalRef.threadId);
+  assert.equal(notifications[0].text, "Order belt");
+
+  // Without a Personal contact, migration keeps the oldest contact thread and moves it to Personal.
+  using noPersonal = new DatabaseSync(":memory:");
+  const otherLib = createLibrary(noPersonal);
+  const alpha = otherLib.createSpace({ name: "Alpha" });
+  const beta = otherLib.createSpace({ name: "Beta" });
+  otherLib.assign({ source: "seszat", environmentId: "home", threadId: "oldest" }, alpha.id);
+  otherLib.assign({ source: "seszat", environmentId: "home", threadId: "newer" }, beta.id);
+  noPersonal.exec("CREATE TABLE tet_contacts (spaceId TEXT PRIMARY KEY, threadId TEXT UNIQUE)");
+  noPersonal.prepare("INSERT INTO tet_contacts VALUES (?, 'oldest')").run(alpha.id);
+  noPersonal.prepare("INSERT INTO tet_contacts VALUES (?, 'newer')").run(beta.id);
+  const migrated = createConversations(noPersonal, { lib: otherLib, catalog: {}, hosts, home, memory: {}, changed() {} });
+  assert.equal(migrated.contact().threadId, "oldest");
+  assert.equal(otherLib.spaceOf({ source: "seszat", environmentId: "home", threadId: "oldest" }), "personal");
+  assert.equal(otherLib.spaceOf({ source: "seszat", environmentId: "home", threadId: "newer" }), beta.id);
 });

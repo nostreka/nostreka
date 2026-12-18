@@ -1,10 +1,93 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { createHome } from "../build/seszat/tet/service.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
-import { applyViewDelta } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange, searchResults } from "../build/seszat/web/page/exchange.js";
+import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
+import { binaryExchange, guidanceSpace, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
+
+const wire = message => JSON.parse(JSON.stringify(message));
+
+function webContact(t, tet) {
+  const server = { binary: true, sendBinary: (id, bytes) => browser.onbinary(id, bytes),
+    async send(message) { browser.onmessage(wire(message)); } };
+  const browser = { async send(message) { server.onmessage(wire(message)); } };
+  serveDevice(server, "device", { tet, web: true }, () => true);
+  t.after(() => server.onclose());
+  return binaryExchange(browser);
+}
+
+// A home grant must expose the full library without letting a device use the home's work session.
+test("a Tet channel opens Spaces, history and saved revisions but cannot dispatch to a host", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const space = lib.createSpace({ name: "Work", seesOthers: false, visibleToOthers: false });
+  const ref = { source: "seszat", environmentId: "home", threadId: "work" };
+  lib.assign(ref, space.id);
+  const archive = { source: "chatgpt", environmentId: "import", threadId: "old" };
+  const item = { id: "note", versions: [{ id: "first" }] };
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true,
+      spaces: lib.spaces(), assignments: lib.assignments(), history: [{ ref: archive, title: "Archive", spaceId: "personal" }], files: [item] });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "library") return ok([item]);
+    if (method === "openSaved" && params.versionId === "first") return ok({ base64: "YQ==" });
+    if (method === "history") return ok({ messages: [{ id: "old", text: "Earlier" }], live: ref });
+    if (method === "search") return ok({ hits: [{ ref: { ...archive, messageId: "old" }, text: "Earlier" }], gaps: [] });
+    if (method === "contactSearch") return ok({ hits: [] });
+    throw new Error(method);
+  } });
+  const nav = await request("navigation", {});
+  const { hue, ...details } = nav.spaces[1];
+  assert.deepEqual(details, space);
+  assert.ok(Number.isInteger(hue));
+  assert.deepEqual(nav.assignments, [{ ref, spaceId: space.id }]);
+  assert.deepEqual(nav.threads, []);
+  const host = { route: {}, nav: { environments: [], threads: [
+    { ...ref, running: true, title: "Hidden" }, { ...ref, environmentId: "other", title: "Visible" },
+  ] } };
+  const joined = portalNavigation([host], [{ nav, route: {} }], new Map());
+  assert.deepEqual(joined.threads.map(row => [row.spaceId, row.title, row.running]),
+    [[space.id, undefined, true], ["personal", "Visible", undefined], ["personal", "Archive", undefined]]);
+  assert.deepEqual(joined.spaces, nav.spaces);
+  assert.deepEqual(portalNavigation([], [{ nav, route: {} }], new Map()).threads.map(t => t.originRef), [archive]);
+  await assert.rejects(request("stopListedThread", { threadId: ref.threadId }));
+  const { id, state } = await request("open", { mode: "spaces" });
+  assert.equal(state.libraryAvailable, true);
+  assert.deepEqual(await request("call", { id, method: "library" }), [item]);
+  const saved = await request("call", { id, method: "openSaved", params: { id: item.id, versionId: "first" } });
+  assert.deepEqual([...saved.bytes], [97]);
+  const { hits } = await request("search", { query: "Earlier" });
+  const record = await request("open", { originRef: hits[0].ref });
+  assert.equal(record.state.messages[0].text, "Earlier");
+  assert.equal(record.state.readOnly, true);
+  await assert.rejects(request("open", ref), { status: 403 });
+  for (const method of ["send", "startWork"]) {
+    await assert.rejects(request("call", { id: record.id, method, params: { text: "Go" } }), { status: 403 });
+  }
+});
+
+// Reusing a host listing after revocation must not retain Space labels, assignments or home records.
+test("refresh without the Tet grant removes home data and keeps independently granted threads", () => {
+  const ref = { environmentId: "one", threadId: "same" };
+  const hosts = [{ route: {}, nav: { environments: [], threads: [ref, { ...ref, environmentId: "two" }] } }];
+  const home = { route: { host: "one" }, nav: { home: true, homeId: "one", spaces: [{ id: "personal" }, { id: "work" }],
+    assignments: [{ ref, spaceId: "work" }], files: [{ id: "note" }], history: [{ title: "Past" }] } };
+  const before = portalNavigation(hosts, [home], new Map());
+  assert.deepEqual(before.threads.map(row => row.spaceId), ["work", "personal"]);
+  const after = portalNavigation(hosts, [], new Map());
+  assert.equal(after.home, false);
+  assert.deepEqual(after.threads, [ref, { environmentId: "two", threadId: "same" }]);
+  assert.deepEqual([after.spaces, after.assignments, after.files, after.history], [[], [], [], []]);
+});
 
 // Streaming must not resend history, lose a coalesced focus or apply edits to a missed version.
 test("portal polls replay changed fields and recover a lost reply", { timeout: 5000 }, async t => {
@@ -14,7 +97,8 @@ test("portal polls replay changed fields and recover a lost reply", { timeout: 5
   const ok = value => ({ status: 200, data: { value } });
   const tet = { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "changes") return new Promise(() => {});
-    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }] });
+    if (method === "panel") return ok({ notifications: [], watches: [], jobs: [], helpers: [] });
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }] });
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "contact") {
       if (params.after) await new Promise(resolve => { next = resolve; });
@@ -22,12 +106,7 @@ test("portal polls replay changed fields and recover a lost reply", { timeout: 5
     }
     throw new Error(method);
   } };
-  const wire = message => JSON.parse(JSON.stringify(message));
-  const server = { binary: true, async send(message) { browser.onmessage(wire(message)); } };
-  const browser = { async send(message) { server.onmessage(wire(message)); } };
-  serveDevice(server, "device", { tet, web: true }, () => true);
-  t.after(() => server.onclose());
-  const request = binaryExchange(browser);
+  const request = webContact(t, tet);
   const { revision: seen } = await request("navigation", {});
   const opened = await request("open", { mode: "tet", seen });
   const { id } = opened;
@@ -78,4 +157,221 @@ test("portal search discards disconnected and replaced sessions", () => {
   const collect = values => searchResults({ values, partial: false }, { threads }, false);
   assert.deepEqual(collect(values), { hits: values[2].value.hits, partial: true });
   assert.equal(collect(values.slice(2)).partial, false);
+});
+
+// A contact grant alone must never expose or keep control of a work host's page.
+test("Tet forwards browser input only through the current job's work-host view", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const job = { environmentId: "work", threadId: "job" };
+  const tab = { kind: "preview", tabId: "form" };
+  let granted = false, pages, closed;
+  const calls = [];
+  const views = jobPages(async (action, data) => {
+    if (action === "open") {
+      assert.equal(data.grant, "worker");
+      assert.ok(data.pagesOnly);
+      return { value: { id: "worker-view", state: { ...job, threadTabs: [tab, { kind: "device" }] } } };
+    }
+    if (action === "close") { closed = data.id; return; }
+    if (action === "poll") return new Promise(() => {});
+    calls.push(data);
+    return { value: { id: "viewer" } };
+  }, route => {
+    if (!granted) throw new Error();
+    route.grant = "worker";
+  }, controller.signal, next => { pages = next; });
+  assert.deepEqual(views.sync([job]), []);
+  await assert.rejects(views.call("threadMediaOpen", { tab }), { status: 403 });
+  granted = true;
+  views.sync([job]);
+  await setImmediate();
+  assert.deepEqual(pages, [tab]);
+  const viewer = await views.call("threadMediaOpen", { threadId: "tet", tab });
+  await views.call("threadMediaSend", { ...viewer, data: { type: "control" } });
+  assert.ok(calls.every(call => call.id === "worker-view" && call.params.threadId === "job"));
+  granted = false;
+  assert.deepEqual(views.sync([job]), []);
+  assert.equal(closed, "worker-view");
+  await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
+});
+
+// A home grant must allow memory and reminders without opening the guidance editor.
+test("web contact can review memory and manage reminders in the open conversation", async t => {
+  const ref = { source: "seszat", environmentId: "home", threadId: "conversation" };
+  const ok = value => ({ status: 200, data: { value } });
+  const tet = { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "changes") return new Promise(() => {});
+    if (method === "panel") return ok({ notifications: [], watches: [], jobs: [], helpers: [] });
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true,
+      spaces: [{ id: "personal" }], contact: ref, memoryRevisions: { personal: 7 } });
+    if (method === "contactWork") return ok({ requests: [], files: [] });
+    if (method === "contactMemory") return ok(params.undoRevision);
+    if (method === "reminders") return ok([{ id: "monday" }]);
+    if (method === "changeReminder") return ok(params.revision);
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ ref, version: 1, messages: [], requests: [] });
+    if (method === "contact") return new Promise(() => {});
+    throw new Error(method);
+  } };
+  const request = webContact(t, tet);
+  const { revision: seen } = await request("navigation", {});
+  const opened = await request("open", { mode: "tet", seen });
+  const { id } = opened;
+  const call = (method, params) => request("call", { id, method, params });
+  assert.equal(opened.state.memoryRevision, 7);
+  assert.equal(await call("contactMemory", { targetThreadId: ref.threadId, undoRevision: 7 }), 7);
+  await assert.rejects(call("contactMemory", { targetThreadId: "other" }));
+  await assert.rejects(call("editGuidance", {}));
+  const [reminder] = await call("reminders", {});
+  assert.equal(await call("changeReminder", { id: reminder.id, action: "edit", revision: 3 }), 3);
+});
+
+// A mixed list must keep host-qualified assignments and never send a private title to the sidebar.
+test("web navigation lists all Spaces and redacts private live and imported threads", { timeout: 5000 }, async t => {
+  const hosts = new Map(["home", "other"].map(environmentId => [environmentId, { environmentId, projects: [],
+    threads: new Map([["same", { id: "same", title: environmentId, activeRunId: "run" }]]) }]));
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Work", visibleToOthers: false }];
+  hosts.get("home").threads.set("unknown", { id: "unknown", title: "Unknown owner" });
+  const catalog = { spaces, assignments: [
+    { ref: { environmentId: "other", threadId: "same" }, spaceId: "work" },
+    { ref: { environmentId: "home", threadId: "unknown" }, spaceId: null },
+  ],
+    history: [{ ref: { source: "chatgpt", threadId: "archive" }, title: "private archive", spaceId: "work" }] };
+  const ready = Promise.withResolvers();
+  const app = workspace({ hosts, emit(type, data) {
+    if (type === "catalog") ready.resolve(data.catalog);
+  } });
+  t.after(() => app.dispose());
+  app.setHome({ async request({ method, params }) {
+    if (method === "changes") return params.after ? new Promise(() => {}) : { status: 200, data: { revision: 1 } };
+    return { status: 200, data: { value: method === "catalog" ? catalog : { notifications: [] } } };
+  } });
+  const result = await ready.promise;
+  hosts.get("other").threads.set("late", { id: "late", title: "Not yet classified" });
+  const nav = threadNavigation(hosts, "home", result, true);
+  assert.deepEqual(nav.spaces.map(space => space.name), ["Personal", "Work"]);
+  assert.deepEqual(nav.threads.map(row => [row.spaceId, row.title, row.running]),
+    [["personal", "home", true], ["work", undefined, true], ["work", undefined, undefined]]);
+  assert.deepEqual(threadNavigation(hosts, "home", null, true).threads, []);
+  const stopped = [];
+  Object.assign(hosts.get("other"), { ready: true, client: { threads: { stop: id => stopped.push(id) } } });
+  const target = { environmentId: "other", threadId: "same", spaceId: "work" };
+  await app.stopListedThread(target);
+  assert.throws(() => app.stopListedThread({ ...target, spaceId: "personal" }), { status: 409 });
+  assert.deepEqual(stopped, ["same"]);
+});
+
+// A host response arriving first must not flash a private title while the home is loading.
+test("portal waits for the home before defaulting unassigned threads to Personal", () => {
+  const thread = { environmentId: "laptop", threadId: "task", title: "Task" };
+  const hosts = [{ route: {}, nav: { environments: [], threads: [thread] } }];
+  const spaces = [{ id: "personal" }, { id: "work" }];
+  const read = nav => portalNavigation(hosts, [{ route: {}, nav }], new Map());
+  assert.deepEqual(read(undefined).threads, []);
+  const empty = read({ home: true, spaces, assignments: [] });
+  assert.deepEqual(empty.spaces, spaces);
+  assert.equal(empty.threads[0].spaceId, "personal");
+});
+
+// A work host's Personal default must never select the library for an unassigned or differently placed thread.
+test("Connect guidance requires the exact home placement including explicit Personal", () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const space = lib.createSpace({ name: "Work" });
+  const ref = { source: "seszat", environmentId: "office", threadId: "one" };
+  lib.assign(ref, space.id);
+  lib.assign({ ...ref, environmentId: "laptop" }, "personal");
+  const nav = { spaces: lib.spaces(), assignments: lib.assignments() };
+  const host = { ...ref, mode: "thread", spaceId: "personal" };
+  assert.equal(guidanceSpace(nav, host).id, space.id);
+  assert.equal(guidanceSpace(nav, { ...host, environmentId: "laptop" }).id, "personal");
+  assert.equal(guidanceSpace(nav, { ...host, environmentId: "unassigned" }), undefined);
+  nav.spaces.find(row => row.id === space.id).archived = true;
+  assert.equal(guidanceSpace(nav, host), undefined);
+});
+
+// Revoking a single editor or contact must preserve unrelated drafts until sign-out.
+test("Connect removes drafts by grant", () => {
+  const key = (editor, contact) => "nostreka.guidance." + JSON.stringify(["home", "personal", editor, contact]);
+  const keys = new Set([key("a", "tet"), key("b", "tet"), key("c", "other"), "composer"]);
+  const storage = { removeItem: name => keys.delete(name) };
+  forgetGuidance(storage, keys, "a");
+  assert.deepEqual([...keys], [key("b", "tet"), key("c", "other"), "composer"]);
+  forgetGuidance(storage, keys, "tet");
+  assert.deepEqual([...keys], [key("c", "other"), "composer"]);
+  forgetGuidance(storage, keys);
+  assert.deepEqual([...keys], ["composer"]);
+});
+
+function guidanceHome(t) {
+  const home = createHome(":memory:", { owner: "owner", homeEnvironmentId: "home", tetOnly: true,
+    hosts: [{ name: "Home", environmentId: "home", url: "http://127.0.0.1:1",
+      auth: { type: "bearer", token: crypto.randomUUID() } }] });
+  t.after(() => home.close());
+  const tet = { owner: "owner", homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
+    if (method === "changes" || method === "contact" && params.after) return new Promise(() => {});
+    if (method === "contact") return { status: 200, data: { value: { version: 1, ref: null, messages: [], requests: [] } } };
+    const value = await home.call(method, spaceId, params, signal, true);
+    return { status: 200, data: { value } };
+  } };
+  return { home, tet };
+}
+
+// A sync route must not save or propose from an unassigned thread, including a namesake on another machine.
+test("only a thread reserved in its Space can propose edits over Connect", async t => {
+  const { home, tet } = guidanceHome(t);
+  const environmentId = "laptop";
+  const host = { environmentId, ready: true, projects: [], threads: new Map(),
+    config: { providers: [], settings: {}, environment: { capabilities: {} } } };
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit() {} });
+  t.after(() => app.dispose());
+  app.setHome(homeGrant(tet));
+  await app.open({ id: "desktop", environmentId });
+  const operation = { method: "send", operationId: crypto.randomUUID() };
+  const { ref } = await app.call("desktop", "prepareSend", operation);
+  const propose = (context, space = "personal") => home.call("agentEditGuidance", space, {
+    ...context, action: "save", kind: "instruction", name: "language", instructions: "Use Polish.",
+    userMessageId: "m", runId: "r",
+  }, t.signal, true);
+  const other = await home.call("createSpace", "personal", { name: "Other" }, t.signal);
+  await assert.rejects(propose({ ...ref, threadId: "unknown" }), { status: 403 });
+  await assert.rejects(propose({ ...ref, environmentId: "office" }), { status: 403 });
+  await assert.rejects(propose(ref, other.id), { status: 403 });
+  assert.equal(home.db.prepare("SELECT count(*) AS n FROM tet_guide_proposals").get().n, 0);
+  assert.equal((await propose(ref)).status, "proposal_required");
+
+  const request = webContact(t, tet);
+  const reserved = await request("reserve", { spaceId: "personal", environmentId, threadId: ref.threadId });
+  assert.notEqual(reserved.threadId, ref.threadId);
+  const split = workspace({ hosts: new Map([[environmentId, host]]), emit() {} });
+  t.after(() => split.dispose());
+  await split.open({ id: "web", environmentId });
+  const prepared = await split.call("web", "prepareSend", { ...operation, reservedThreadId: reserved.threadId });
+  assert.deepEqual(prepared.ref, reserved);
+  const proposed = await propose(prepared.ref);
+  assert.equal(proposed.status, "proposal_required");
+  const work = await home.call("contactMemory", "personal", { workPreview: prepared.ref }, t.signal, true);
+  assert.deepEqual(work.proposals.map(row => row.id), [proposed.proposalId]);
+});
+
+// A remote owner with no Tet conversation can list existing entries but cannot undo or read the editor through Settings.
+test("pre-conversation Settings is read-only and bound to the selected Space", async t => {
+  const { home, tet } = guidanceHome(t);
+  const entry = { action: "save", kind: "skill", name: "plan", purpose: "Private summary",
+    instructions: "Private steps", enabled: false, baseRevision: 0 };
+  await home.call("editGuidance", "personal", entry, t.signal, true);
+  const other = await home.call("createSpace", "personal", { name: "Other" }, t.signal);
+  await home.call("editGuidance", other.id, { ...entry, name: "hidden" }, t.signal, true);
+  await assert.rejects(home.call("contactMemory", "personal", {}, t.signal), { status: 403 });
+  const request = webContact(t, tet);
+  const { id } = await request("open", { mode: "tet", spaceId: "personal" });
+  const call = (method, params = {}) => request("call", { id, method, params });
+  const snapshot = await call("contactMemory");
+  assert.deepEqual(snapshot.entries.map(row => row.name), ["plan"]);
+  assert.doesNotMatch(JSON.stringify(snapshot), /Private|hidden/);
+  await assert.rejects(call("getGuidance"), { status: 403 });
+  await assert.rejects(call("contactMemory", { undoRevision: snapshot.revision }), { status: 403 });
+  await assert.rejects(call("contactMemory", { targetThreadId: "guessed" }), { status: 403 });
+  await assert.rejects(call("contactMemory", { workPreview: { environmentId: "laptop", threadId: "guessed" } }), { status: 403 });
 });

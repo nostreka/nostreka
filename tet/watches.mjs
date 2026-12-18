@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createHelpers, maxReleases, validIds } from './helpers.mjs';
 import { isQuietTime, sourceVersions } from './watch-guidance.mjs';
 
-const timing = 'Checks run periodically while the home is awake and connected. Delivery is in this Space’s Tet conversation.';
+const timing = 'Checks run periodically while the home is awake and connected. Delivery is in your Tet conversation.';
 const skipped = { result: 'skipped' };
 const unavailable = 'Tet could not check the release source. A reminder may be delayed.';
 const unconfirmed = 'Tet could not confirm delivery. It will retry.';
@@ -361,6 +361,9 @@ export function createWatches(db, hooks) {
 
   return {
     create, restore, check, helpers, readNotification,
+    // The badge and read buttons need only the identities of delivered events.
+    unreadEvents: () => sql.all`SELECT id, spaceId, delivery->>'$.event.eventId' AS eventId
+      FROM tet_watches WHERE status = 'delivered' AND readAt IS NULL AND eventId IS NOT NULL`,
     panel,
     list: async spaceId => (await panel(spaceId)).watches,
     pause: (id, spaceId) => manage(id, 'paused', spaceId),

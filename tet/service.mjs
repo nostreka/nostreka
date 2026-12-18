@@ -6,10 +6,11 @@ import { available, createCatalog } from "./catalog.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
-import { createLibrary } from "./library.mjs";
-import { listed, listThreads, loadThreads, sourceThread } from "./lineage.mjs";
+import { createLibrary, projectDocument } from "./library.mjs";
+import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
+import { parseCall } from "./tools.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
 // A home serves one person. The database, SDK credentials and schedules never
@@ -34,6 +35,20 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
   return db;
 }
 
+// The contact authenticates the reader. A work preview additionally needs a saved
+// assignment for the exact machine and thread, even in Personal.
+export function checkedGuidanceContext(lib, spaceId, contact, work) {
+  if (!work) {
+    if (!contact) fail(403, "Conversation unavailable.");
+    return { environmentId: contact.environmentId, threadId: contact.threadId };
+  }
+  const { environmentId, threadId } = work;
+  if (!environmentId || !threadId ||
+      lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true }) !== spaceId)
+    fail(403, "Work unavailable here.");
+  return { environmentId, threadId };
+}
+
 export function createHome(path, config, changed = () => {}) {
   const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
@@ -52,7 +67,7 @@ export function createHome(path, config, changed = () => {}) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
-  const work = workHosts(config.connectFile, home, changed, config.connectTet);
+  const work = workHosts(config.connectFile, home, changed, config.connectTet, (...args) => assistant?.people.sync(...args));
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
   // The local host checks this view on demand. A move changes access in the same transaction.
   db.exec(`
@@ -69,12 +84,32 @@ export function createHome(path, config, changed = () => {}) {
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
-      if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !conversation.isContact(ref)) return false;
+      const isContact = ref.source === "seszat" && conversation.isContact(ref);
+      if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !isContact) return false;
+      if (isContact) {
+        await catalog.message("personal", ref);
+        return true;
+      }
       await catalog.message(spaceId, ref);
-      return lib.spaceOf(ref) === spaceId;
+      return lib.canRead(spaceId, ref);
     },
   });
   assistant.attach(watches);
+  let projectTimer, decisions, links;
+  const projectSync = new AbortController();
+  async function discoverProjects() {
+    const { signal } = projectSync;
+    const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
+    if (signal.aborted) return;
+    const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
+      JSON.stringify(links) !== JSON.stringify(result.links);
+    links = result.links;
+    decisions = result.decisions;
+    if (lib.linkProjects(result.rows) || updated) changed();
+    await assistant.taskReviews.refresh(signal).catch(() => {});
+    if (signal.aborted) return;
+    projectTimer = setTimeout(discoverProjects, 60_000).unref();
+  }
   const readContact = createContactReader({ home, lib, conversation });
   function requireWorker() {
     if (home.tetOnly) fail(403, "This computer serves Tet only. Choose a work host.");
@@ -90,29 +125,52 @@ export function createHome(path, config, changed = () => {}) {
       { space: s, threadId: p.ref.threadId, text: p.text, runId: p.runId, commandId: p.commandId }));
   }
 
-  async function call(method, s, p, signal, localOwner = false) {
+  async function call(method, s, p, signal, ownerRequest = false) {
     signal.throwIfAborted();
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
-    if (method === "getGuidance" || method === "editGuidance") {
-      if (!localOwner) fail(403, "Guidance access unavailable.");
+    if (["getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method)) {
+      if (!ownerRequest) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
+      if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
+      if (method === "agentEditGuidance") {
+        const check = () => {
+          signal.throwIfAborted();
+          if (!granted(home) || !lib.spaces().some(row => row.id === s && !row.archived))
+            fail(403, "Guidance access unavailable.");
+          checkedGuidanceContext(lib, s, null, p);
+        };
+        check();
+        return modified(await assistant.agentEditGuidance(s, p, signal, check));
+      }
+      if (method === "undoGuidance") return modified(assistant.undoGuidance(s, p?.expectedRevision));
+      if (method === "resolveGuidanceProposal") {
+        const context = checkedGuidanceContext(lib, s, conversation.contact(), p?.workPreview);
+        return modified(assistant.resolveGuidanceProposal(s, p?.proposalId, p?.approve === true, context));
+      }
+      if (p?.context?.threadId) {
+        const contact = conversation.contact();
+        const isTet = contact?.threadId === p.context.threadId && contact.environmentId === p.context.environmentId;
+        if (!isTet) checkedGuidanceContext(lib, s, contact, p.context);
+      }
       if (method === "getGuidance" && p?.sharing === true) {
         const sharing = await work.sharing(s);
         signal.throwIfAborted();
         if (!sharing || !granted(home) || !lib.spaces().some(row => row.id === s && !row.archived))
           fail(503, "Reconnect to Fleet to share entries.");
-        return { ...assistant.guidance(s), sharing };
+        return { ...assistant.guidance(s, undefined, p?.context), sharing };
       }
-      return method === "getGuidance" ? assistant.guidance(s) : modified(assistant.guidance(s, p));
+      return method === "getGuidance"
+        ? assistant.guidance(s, undefined, p?.context)
+        : modified(assistant.guidance(s, p, p?.context));
     }
     if (method === "contactReference") return readContact(method, space, p, signal);
     if (method === "reference" && p.ref?.source === "seszat" && !conversation.isContact(p.ref)) {
       // Old links retain the original environment even after a contact is archived.
       const { environmentId, threadId } = p.ref;
-      if (lib.spaceOf({ source: "tet", environmentId, threadId }) === s) {
+      if (lib.spaceOf({ source: "tet", environmentId, threadId }) === "personal") {
         const host = hosts.get(environmentId);
         if (!host || (home.tetOnly && host === home) ||
             !(await listThreads(online(hosts, environmentId))).some(t => t.id === threadId && !t.deletedAt)) {
@@ -121,15 +179,35 @@ export function createHome(path, config, changed = () => {}) {
       }
     }
     if (home.tetOnly) {
-      const current = conversation.contact(s);
+      const current = conversation.contact();
       for (const ref of [p.ref, p.thread, p.statement, p.origin]) {
         if (ref?.source === "seszat" && ref.environmentId === homeEnvironmentId &&
-            (!current || ref.threadId !== current.threadId)) fail(403, "Open Tet in its own Space.");
+            (!current || ref.threadId !== current.threadId)) fail(403, "Only Tet is available on this home.");
       }
+      // A dedicated home can contribute the Tet conversation, never worker threads.
       p = { ...p, visibleThreads: current ? [current] : [] };
     }
+    const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
+      case "projectDocuments": {
+        const documents = lib.documents(s);
+        return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
+      }
+      case "projectTasks":
+      case "resolveTaskProposal": {
+        available(space.kataProject && !space.archived);
+        const request = method === "projectTasks" ? assistant.taskReviews.tasks(space, p.issue, signal)
+          : assistant.taskReviews.resolve(space, p, signal);
+        const tasks = await request.catch(error => {
+          // A rejected integration token must not revoke the browser's Tet grant.
+          if (error.status === 401) fail(502, "Kata needs sign-in.");
+          throw error;
+        });
+        signal.throwIfAborted();
+        available(granted(home) && lib.spaces().some(row => row.id === s && !row.archived && row.kataProject === space.kataProject));
+        return tasks;
+      }
       case "preparePost": case "postOutcome": {
         const { kind, commandId, targetEnvironmentId } = p;
         if (!["tet", "archive", "work"].includes(kind) || typeof commandId !== "string" ||
@@ -154,10 +232,16 @@ export function createHome(path, config, changed = () => {}) {
         if (kind !== "tet") requireWorker();
         return prepare ? conversation.prepare(s, p) : conversation.outcome(s, p, signal);
       }
+      case "contactWork": {
+        const { targetThreadId, eventIds } = p;
+        const ref = available(conversation.contact());
+        available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
+        return { ...assistant.background.contactWork(), files: conversation.jobFiles(targetThreadId, eventIds) };
+      }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
-        const assignments = [];
         const refs = home.tetOnly ? [] : p.threads ?? [];
+        const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
         for (const { environmentId, threadId } of refs) {
           if (!hosts.has(environmentId)) continue;
@@ -165,29 +249,49 @@ export function createHome(path, config, changed = () => {}) {
           // Older local conversations were implicitly personal. Bind only roots seen by the home itself.
           const spaceId = lib.spaceOf(ref, { bindPersonal: environmentId === homeEnvironmentId &&
             owner === `local:${homeEnvironmentId}` && listed(home, threadId) });
-          if (spaceId !== "personal") assignments.push({ ref, spaceId });
+          if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal")
+            assignments.push({ ref, spaceId });
         }
         const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
-        const contacts = conversation.contacts();
-        if (contacts.length && home.ready && (home.tetOnly || config.connectTet)) {
+        const contact = conversation.contact();
+        let contactLastMessageAt, contactWaiting;
+        if (contact && home.ready && (home.tetOnly || config.connectTet)) {
           const threads = await listThreads(home);
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
-          const byId = new Map(threads.map(thread => [thread.id, thread]));
-          for (const row of contacts) {
-            const thread = byId.get(row.ref.threadId);
-            row.lastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
-          }
+          const thread = threads.find(row => row.id === contact.threadId);
+          contactWaiting = !!thread?.pendingRuntimeRequest;
+          contactLastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
         }
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files, contacts,
-          contact: contacts.find(row => row.spaceId === s)?.ref, feeds: watches.feeds, available: home.ready };
+        const memoryRevisions = ownerRequest
+          ? Object.fromEntries(spaces.map(row => [row.id, assistant.memoryRevision(row.id)]))
+          : undefined;
+        const waitingJobs = assistant.background.waitingJobs();
+        for (const job of waitingJobs) {
+          if (!spaces.find(space => space.id === job.spaceId)?.visibleToOthers) delete job.title;
+        }
+        const waiting = [...(decisions?.tasks ?? [])];
+        for (const task of assistant.taskReviews?.waiting() ?? []) {
+          if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
+        }
+        const projectTask = ({ spaceId, title, ref, threadIds }) => {
+          const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
+          if (!project) return [];
+          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }) }];
+        };
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
+          guidanceSync: ownerRequest ? work.syncOptions() : undefined,
+          waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
+          decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
+      case "reminders": return reminders();
       case "panel": {
         const [panel, local, helpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
           helpers, workHosts: work.list() };
       }
       case "history": return conversation.history(s, p);
@@ -195,27 +299,26 @@ export function createHome(path, config, changed = () => {}) {
         const { ref } = p;
         if (ref.source === "library") {
           const item = available(lib.versions(s, ref.threadId).find(row => row.revisionId === ref.messageId));
-          return { spaceId: item.spaceId, ref };
+          const project = spaces.find(row => row.id === item.spaceId && row.kataProject && !row.archived);
+          const document = project && projectDocument(item) ? { name: item.name, revisionId: item.revisionId } : undefined;
+          return { spaceId: item.spaceId, ref, ...(document && { document }) };
         }
-        if (ref.source === "seszat" && ref.messageId && conversation.isContact(ref)) {
-          // Search omits replies inside question cards. Resolve them in the visible contact instead.
-          await catalog.checkSource(s, ref);
-          const sourceSpaceId = lib.spaceOf(ref);
-          const sourceSpace = available(spaces.find(row => row.id === sourceSpaceId));
-          await readContact("contactReference", sourceSpace, p, signal);
-        } else if (ref.source === "seszat") {
+        if (ref.source === "seszat" && conversation.isContact(ref)) {
+          return readContact("contactReference", space, p, signal);
+        }
+        if (ref.source === "seszat") {
           await catalog.checkSource(s, ref);
           await online(hosts, ref.environmentId).client.threads.getSnapshot(ref.threadId, { bounded: true });
         } else available(lib.page(s, ref, { limit: 1 }));
         catalog.requireAccess(s, ref);
-        return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" || conversation.isContact(ref) };
+        return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" };
       }
       case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads, signal });
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
-      case "createSpace": return modified(lib.createSpace(p.name, p.sources));
+      case "createSpace": return modified(lib.createSpace(p));
       case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
@@ -224,10 +327,18 @@ export function createHome(path, config, changed = () => {}) {
     }
     if (space.archived) fail(409, "Restore this Space to make changes.");
     switch (method) {
+      case "changeReminder": {
+        const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
+        available(reminders().some(row => row.id === args.id));
+        return assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
+      }
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.
         if (p.environmentId === homeEnvironmentId) requireWorker();
-        online(hosts, p.environmentId);
+        if (typeof p.environmentId !== "string" || !p.environmentId || p.environmentId.length > 256)
+          fail(400, "Invalid destination.");
+        // Connect has its own work channel. Only the owner may reserve a fresh ID there.
+        if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
         const ref = liveRef(p.environmentId, randomUUID());
         lib.assign(ref, s);
         return modified(ref);
@@ -235,10 +346,11 @@ export function createHome(path, config, changed = () => {}) {
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
       case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
-      case "moveSaved": return modified(catalog.moveSaved(s, p));
+      case "moveSaved": return modified(catalog.moveSaved(s, p, true));
       case "move": case "previewMove": {
+        if (method === "previewMove" && p.id !== undefined) return catalog.moveSaved(s, p, false);
         if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
-          fail(409, "A Tet conversation stays in its own Space.");
+          fail(409, "A Tet conversation cannot be moved between Spaces.");
         }
         const plan = await catalog.move(s, p, method === "move");
         return method === "move" ? modified(plan) : plan;
@@ -248,9 +360,35 @@ export function createHome(path, config, changed = () => {}) {
       case "resume": return watches.resume(p.id, s);
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
+      case "respondWork": {
+        const ref = available(conversation.contact());
+        available(home.ready && ref.threadId === p.targetThreadId);
+        return modified(await assistant.background.respond(p, signal));
+      }
       case "respondTet": return modified(await readContact(method, space, p, signal));
-      case "sendContact": case "sendTet":
-        return conversation.submit(s, "tet", p, signal, assistant, localOwner && method === "sendTet");
+      case "contactMemory": {
+        const ref = conversation.contact();
+        if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");
+        if (!ref) {
+          if (p.undoRevision !== undefined) fail(403, "Use your own Tet conversation.");
+          const context = p.workPreview && checkedGuidanceContext(lib, s, null, p.workPreview);
+          const { entries, preview, revision, writes, proposals } = assistant.contactMemory(s, undefined, {
+            ...context, messageIds: p.messageIds, workPreview: p.workPreview,
+          });
+          return { entries, preview, revision, ...(context && { writes, proposals }) };
+        }
+        const generation = home.generation;
+        const { projection: { thread } } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
+        signal.throwIfAborted();
+        if (!granted(home) || !home.ready || home.generation !== generation || thread.id !== ref.threadId || !ownsThread(home, thread) ||
+            thread.archivedAt || thread.deletedAt || conversation.contact()?.threadId !== ref.threadId ||
+            !lib.spaces().some(row => row.id === s && !row.archived)) fail(403, "Conversation unavailable.");
+        return assistant.contactMemory(s, p.undoRevision, {
+          ...checkedGuidanceContext(lib, s, ref, p.workPreview), messageIds: p.messageIds, workPreview: p.workPreview,
+        });
+      }
+      case "sendTet":
+        return conversation.submit(s, "tet", p, signal, assistant, ownerRequest);
       case "continueArchive":
         requireWorker();
         return conversation.submit(s, "archive", p, signal);
@@ -264,7 +402,7 @@ export function createHome(path, config, changed = () => {}) {
         signal.throwIfAborted();
         lib.assign(reserved.ref, s);
         const result = await work.call(p.targetEnvironmentId, "start", {
-          space: s, text: p.text, commandId: p.commandId, requireResult: p.requireResult === true,
+          space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
         });
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);
@@ -275,8 +413,23 @@ export function createHome(path, config, changed = () => {}) {
   }
 
   return {
-    db, call, start() { assistant.sync(); watches.start(); },
+    db, call,
+    documentTool(tool, { space, name, text, baseRevisionId }) {
+      const project = available(lib.spaces().find(row => row.kataProject === space));
+      const documents = lib.documents(project.id);
+      if (tool === "list_documents") return documents.list();
+      if (tool === "read_document") return documents.read(name);
+      if (tool === "write_document") return modified(documents.write(name, text, baseRevisionId));
+      fail(400, "Unknown document tool.");
+    },
+    start() {
+      assistant.sync();
+      watches.start();
+      if (assistant.kata) void discoverProjects();
+    },
     async close() {
+      projectSync.abort();
+      clearTimeout(projectTimer);
       work.close();
       await watches.close();
       await assistant.close();

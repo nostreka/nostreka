@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, dialog, el, field, request, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
-import { chooseSpace } from "./spaces.js";
+import { chooseSpace, showReminders } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
@@ -79,25 +79,26 @@ export function menu(state, focus) {
     box.close();
     return fn();
   }, "choice", symbol));
-  add(t("New thread", "Nowy wątek"), "add", () => request("newThread", { spaceId }));
+  add(t("New thread", "Nowy wątek"), "add", () => request("newThread"));
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }
   const editor = guidanceAction(state);
   if (editor) add(editor.label, "file", editor.open);
+  if (tet && !state.libraryAvailable && !state.offline) add(t("Watches", "Obserwowane"), "watch", showReminders);
   if (state.libraryAvailable) {
     add("History and files", "search", () => request("openSpaces", { spaceId }));
     if (!tet) add(t("Open Tet", "Otwórz Teta"), "panel", () => request("openTet", { spaceId }));
-    if (state.feeds?.length) add("Watches", "watch", () => request("openSpaces", { spaceId, section: "watches" }));
+    add(t("Watches", "Obserwowane"), "watch", () => request("openSpaces", { spaceId, section: "watches" }));
     if (!state.offline && !state.readOnly) {
       if (!active && state.threadId) add("Ask memory", "search", () => task("Ask memory", "Search", "askMemory"));
       if (tet && state.workHosts?.length) add("Start a task in a thread", "add", () => task("New task", "Start task", "startWork", null, state.workHosts));
-      if (tet || !state.threadId || !active) {
-        add(tet || !state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
+      if (!tet && (!state.threadId || (!active && !state.parentThreadId))) {
+        add(!state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
       }
     }
   }
-  if (!tet && !state.readOnly && !state.recordKind && !state.offline && !active) {
+  if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));
     add(state.projectId ? t("Change project…", "Zmień projekt…") : t("Choose project…", "Wybierz projekt…"), "folder", () => request("chooseProject"));
   }

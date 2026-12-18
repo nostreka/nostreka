@@ -16,24 +16,34 @@ and MAR signing run locally on Linux and Apple Silicon.
 
 ## 1. Everyday CI (`.github/workflows/ci.yml`)
 
-Runs on `pull_request` and `push` to `main` on `ubuntu-latest` (`contents: read`,
-no secrets): `./build.sh --prepare`, `./build-seszat.sh --upstream`, `--smoke`,
-`--package` and `--client` for `linux-x64` and `darwin-arm64`, Linux startup
-and SDK checks, `*.test.{mjs,js}` if present, and a `Dockerfile.ai` build from
-the exact verified `nostreka-ai-linux-x64.tar.gz` (`AI_SHA256` +
-`org.opencontainers.image.revision=$GITHUB_SHA`) with a read-only isolated
-container smoke check. On `push` to `main`, it also embeds
-`NOSTREKA_AI_UPDATE_KEY` and `NOSTREKA_AI_BUILD=$GITHUB_RUN_NUMBER`, exports
-the verified image as `nostreka-ai-linux-amd64.oci.tar.gz` (checking
-`oci-layout` and `index.json`), runs `python3 sources.py --ai`, and uploads
-`nostreka-ai-release`.
+Runs on `pull_request` and `push` to `main` (`contents: read`, no secrets) as
+two parallel jobs — `linux-x64` (`ubuntu-latest`) and `darwin-arm64`
+(`macos-15`) — with Rust, pnpm/npm and Docker layer caches and superseded runs
+cancelled on both PRs and `main`. Each job tests and builds the native Rust
+host binaries, packages `--package` and `--client` for its platform and runs
+native startup and SDK smoke checks. `linux-x64` also runs `./build.sh
+--prepare`, `./build-seszat.sh --smoke`, `*.test.{mjs,js}` if present, and a
+`Dockerfile.ai` build from the exact verified `nostreka-ai-linux-x64.tar.gz`
+(`AI_SHA256` + `org.opencontainers.image.revision=$GITHUB_SHA`) with a
+read-only isolated container smoke check. On `push` to `main`, both jobs embed
+`NOSTREKA_AI_UPDATE_KEY` and `NOSTREKA_AI_BUILD=$GITHUB_RUN_NUMBER`, `linux-x64`
+exports `nostreka-ai-linux-amd64.oci.tar.gz` (checking `oci-layout` and
+`index.json`), packages `python3 sources.py --ai`, and the two jobs upload
+`nostreka-ai-linux` and `nostreka-ai-darwin`.
+
+To pin a newer Seszat release before releasing `nostreka-ai`, run
+`./build-seszat.sh --bump [version]` (defaults to the latest `nostreka/seszat`
+release), which updates `build-seszat.sh` and `seszat/SHA256SUMS` and checks
+that `seszat/standalone.patch` applies cleanly.
 
 The Ubuntu image records the binary package, version, architecture, source
 package and source version in `/usr/share/doc/nostreka-ai/system-packages.tsv`.
 This includes earlier versions retained in the base layer. See each package's
 `/usr/share/doc/*/copyright` for license terms. CI fetches the corresponding
-Ubuntu sources only on pushes to `main`. CI verifies the SHA-256 digest of the
-pinned AI release's source bundle before indexing it as a local APT source.
+Ubuntu sources only on pushes to `main` (and reuses a cached bundle whenever
+the built image's `system-packages.tsv` matches byte for byte). CI verifies the
+SHA-256 digest of the pinned AI release's source bundle before indexing it as a
+local APT source.
 This keeps older versions from the base layer available after Ubuntu replaces
 them. APT gets new versions from the live Ubuntu archive using the image's
 archive keyring. The source versions must match the image manifest exactly.
@@ -57,27 +67,29 @@ changing the host archive.
 
 ## 2. Releasing `nostreka-ai` (`.github/workflows/release-ai.yml`)
 
-1. Wait for the latest `CI` (`push`) run on current `main` to finish green.
-2. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (default
-   `ai-v0.1.0-alpha.9`).
-3. The workflow checks remote `main` HEAD and that the latest `push` CI run for
-   that exact SHA completed with `success`, downloads `nostreka-ai-release` via
-   `gh run download`, signs `nostreka-ai.json` (covering both `.tar.gz`
-   archives) in one secret-bearing step via `ai-release.mjs sign`, verifies it
-   without the private key via `ai-release.mjs verify`, publishes both `.tar.gz`
-   archives, `nostreka-ai-linux-amd64.oci.tar.gz`, `system-packages.tsv`,
-   `system-sources.tar`, matching application sources,
-   `nostreka-ai.json`, and checksums pinned to `GITHUB_SHA`, and reads back
-   every asset against the locally computed `SHA256SUMS`.
+1. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (if the
+   `CI` `push` run for current `main` is still running, the workflow waits for
+   it automatically).
+2. The workflow checks remote `main` HEAD and that the latest `push` CI run for
+   that exact SHA completed with `success`, downloads `nostreka-ai-linux` and
+   `nostreka-ai-darwin` via `gh run download`, signs `nostreka-ai.json`
+   (covering both `.tar.gz` archives) in one secret-bearing step via
+   `ai-release.mjs sign`, verifies it without the private key via
+   `ai-release.mjs verify`, publishes both `.tar.gz` archives,
+   `nostreka-ai-linux-amd64.oci.tar.gz`, `system-packages.tsv`,
+   `system-sources.tar`, matching application sources, `nostreka-ai.json`, and
+   checksums pinned to `GITHUB_SHA`, reads back every asset against the locally
+   computed `SHA256SUMS`, and publishes the verified `nostreka-ai.json` to
+   `updates/ai/latest.json` on the `browser-updates` branch (verifying monotonic
+   `build` increase and readback).
 
 ## 3. Releasing the browser (local builds + GitHub publication)
 
-For the in-browser AI installer, use the signed archives from the [AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.9). Verify both archives and `nostreka-ai.json` with `ai-release.mjs verify` as in the AI release workflow. For build 152, put all three files in `build/archives/` and use the Ed25519 public key from an earlier trusted installation. Place the matching archive and its `.sha256` in each builder’s `build/archives/`. When selecting a new AI release, update [both pins](updates/nostreka-ai.sha256) from the verified archives. `package.sh --release` checks the pin and compares the host inputs with the browser checkout, excluding only the separately maintained `HOST.md`. The browser ships just the checksum.
-
-```bash
-NOSTREKA_AI_UPDATE_KEY=/path/to/trusted-update.pub.pem NOSTREKA_AI_BUILD=152 \
-  node ai-release.mjs verify ai-v0.1.0-alpha.9 build/archives
-```
+The packaged browser bundles `ai-release.mjs` and the Ed25519 public key
+[`updates/nostreka-ai.pub.pem`](updates/nostreka-ai.pub.pem) inside
+`nostreka-client/` and fetches/updates Nostreka AI automatically from the signed
+`updates/ai/latest.json` feed on `browser-updates`. No companion AI archive needs
+to be placed in `build/archives/` for browser packaging.
 
 Build and package both platforms locally from the same green `main` commit
 following [`updates/README.md`](updates/README.md) and
@@ -100,11 +112,12 @@ locally for signing, and Git commit signing configured. Set explicit Git
 identity variables to keep personal email addresses out of the commits.
 
 Promotion packages the verified Linux archive in a network-isolated Arch
-container. The host signs the package and databases, verifies their public
-downloads on the fixed `arch-x86_64` release, then publishes both `update.xml`
-files together to `browser-updates`. Use a new browser version for every
-release. To resume an interrupted promotion, rerun it with the same inputs.
-Existing versioned packages must match byte for byte.
+container, signs and verifies the pacman package and databases on `arch-x86_64`,
+updates `Casks/nostreka.rb` in [`nostreka/homebrew-tap`](homebrew/README.md) with
+the verified macOS DMG digest, and publishes both `update.xml` files together to
+`browser-updates`. Use a new browser version for every release. To resume an
+interrupted promotion, rerun it with the same inputs. Existing versioned
+packages must match byte for byte.
 
 ```bash
 GIT_AUTHOR_NAME="<name>" \

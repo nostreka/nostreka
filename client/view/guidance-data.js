@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MPL-2.0
+// The contact route exposes the preview and Undo, never the full editor.
+export function contactSnapshot({ entries, preview, revision, change, proposals, writes }) {
+  const { instructions, skills } = JSON.parse(preview);
+  const rows = entries.map(row => {
+    if (!row.active) return row;
+    const visible = row.kind === "skill" ? skills : instructions;
+    return { ...row, ...visible.find(item => item.name === row.name) };
+  });
+  return { entries: rows, preview, revision, lastChange: change, proposals, writes, limited: true };
+}
+
+export function sameEntry(a, b) {
+  return a.kind === b.kind && a.name === b.name;
+}
+
+export function activeEntries(data, tet) {
+  if (data.limited) return data.entries.filter(row => row.active);
+  if (tet) return data.entries.filter(entry => entry.enabled &&
+    (entry.forRoles === "all" || entry.forRoles === "tet" || entry.forRoles?.tet));
+  const ids = new Set(data.workPreview.activeIds);
+  return data.entries.filter(entry => ids.has(entry.id));
+}
+
+// Drafts contain only owner-entered fields. Rebuild the recipient from the live
+// view and never advance a draft's base until the owner has reviewed a conflict.
+export function draftQueue(storage, key) {
+  const read = () => JSON.parse(storage.getItem(key) || "[]");
+  function write(rows) {
+    if (rows.length) storage.setItem(key, JSON.stringify(rows));
+    else storage.removeItem(key);
+  }
+  function drop(draft) {
+    write(read().filter(row => row.id !== draft.id));
+  }
+  function add(edit) {
+    const rows = read();
+    write([...rows.filter(row => !sameEntry(row, edit)), { id: crypto.randomUUID(), ...edit }]);
+  }
+  async function reconcile(send) {
+    for (const draft of read()) {
+      const { id, action, kind, name, instructions, purpose, files, baseRevision } = draft;
+      try {
+        await send({ action, kind, name, instructions, purpose, files, baseRevision });
+      } catch (error) {
+        if (error.status === 409) return draft;
+        throw error;
+      }
+      drop(draft);
+    }
+  }
+  return { read, add, drop, reconcile };
+}
+
+// A provider can omit private tool output. Place the home's confirmed receipt
+// after its owner message only when there isn't already a native timeline item.
+export function withGuidance(messages, writes) {
+  if (!writes?.length) return messages;
+  const shown = new Set(messages.map(row => row.guidance?.revision));
+  const result = [];
+  for (const message of messages) {
+    result.push(message);
+    if (message.role !== "user" || message.historical) continue;
+    for (const change of writes) {
+      if (change.messageId !== message.id || shown.has(change.revision)) continue;
+      const id = "guidance:" + change.revision;
+      result.push({ id, role: "assistant", text: "", guidance: change, files: [],
+        ref: { ...message.ref, messageId: id }, createdAt: message.createdAt, canReact: false });
+    }
+  }
+  return result;
+}

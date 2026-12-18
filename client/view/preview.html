@@ -15,6 +15,12 @@
     frame.sandbox = event.data.interactive ? "allow-scripts" : "";
     frame.title = "Document";
     const report = `<script>
+      if (${!!event.data.project}) addEventListener("click", event => {
+        const url = event.target.closest("a")?.getAttribute("href");
+        if (!event.isTrusted || event.defaultPrevented || !url || url.startsWith("#")) return;
+        event.preventDefault();
+        parent.postMessage({ jsonrpc: "2.0", method: "ui/open-link", params: { url } }, "*");
+      });
       addEventListener("scroll", () => parent.postMessage({ offsetY: Math.round(scrollY) }, "*"));
       addEventListener("keydown", event => {
         if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !event.isComposing &&

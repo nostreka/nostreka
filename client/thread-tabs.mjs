@@ -4,7 +4,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { fail } from "../shared/seszat.mjs";
-import { sensitive } from "./work-detail.mjs";
 
 function previewTab({ tabId, navStatus, revealRequest }, seen) {
   // URLs can contain login challenges or tokens. Do not copy them into the
@@ -16,7 +15,7 @@ function previewTab({ tabId, navStatus, revealRequest }, seen) {
   } catch {}
   const title = navStatus.title;
   return { kind: "preview", tabId, origin,
-    title: title && !sensitive(title) && !/^https?:\/\//i.test(title) ? title : origin || "Browser",
+    title: title && !/^https?:\/\//i.test(title) ? title : origin || "Browser",
     attention: revealRequest?.force === true && revealRequest.id !== seen };
 }
 
@@ -59,7 +58,7 @@ export function threadTabs(host, notify) {
     const grouped = new Map();
     function add(id, tab) {
       const row = host.threads.get(id);
-      if (!row || row.nested || row.archivedAt || row.settledAt) return;
+      if (!row || row.nested || (tab.kind !== "agent" && (row.archivedAt || row.settledAt))) return;
       if (!grouped.has(id)) grouped.set(id, []);
       grouped.get(id).push(tab);
     }
@@ -87,7 +86,7 @@ export function threadTabs(host, notify) {
     }
     for (const row of host.threads.values()) {
       if (row.parentId) add(row.parentId, { kind: "agent", childId: row.id,
-        title: row.title && !sensitive(row.title) ? row.title : "Subagent",
+        title: row.title || "Subagent",
         live: row.live, status: row.status });
     }
     // Preserve identity across unrelated shell deltas and never publish a

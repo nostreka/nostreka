@@ -122,7 +122,7 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
   if (!editor) return null;
   return <button type="button" role={state.mode === "tet" ? undefined : "menuitem"} className="guidance-trigger" title={editor.label} aria-label={editor.label}
     disabled={disabled} onClick={event => run(event.currentTarget, editor.open)}>
-    <NotebookText aria-hidden="true" /><span>{state.mode === "tet" ? editor.label : t("Instructions", "Instrukcje")}</span>
+    <NotebookText aria-hidden="true" /><span>{editor.label}</span>
   </button>;
 }
 
@@ -388,7 +388,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
         </Tool> : null,
     }}
     onChooseModel={showModels ? () => models.current?.open() : undefined}
-    controls={showModels && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+    controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
     actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!steer)}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}

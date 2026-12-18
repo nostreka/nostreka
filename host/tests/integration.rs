@@ -19,9 +19,9 @@ fn bin_nostreka_install() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_nostreka-install"))
 }
 
-/// Catches regressions in CLI argument dispatch, exit codes, and browser archive pin verification.
+/// Catches regressions in CLI dispatch, signed browser install/update, ai-next staging, and tagless update.
 #[test]
-fn cli_help_and_archive_pin_install() {
+fn cli_help_and_signed_browser_install_update() {
     let help = Command::new(bin_nostreka_ai())
         .arg("--help")
         .output()
@@ -35,82 +35,88 @@ fn cli_help_and_archive_pin_install() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
 
-    // Stage a minimal valid nostreka-ai release tree, tar it up, and verify nostreka-install
-    // rejects a mismatched pin with exit code 2 and installs cleanly when the pin matches.
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-int-").unwrap();
-    let pkg_root = tmp.path().join("stage/nostreka-ai");
-    for rel in [
-        "tet",
-        "connect",
-        "node_modules/@seszat/server/dist",
-        "node_modules/@seszat/sdk/dist",
-    ] {
-        fs::create_dir_all(pkg_root.join(rel)).unwrap();
-    }
-    fs::copy(bin_nostreka_ai(), pkg_root.join("nostreka-ai")).unwrap();
-    for exe in ["node", "seszat"] {
-        let p = pkg_root.join(exe);
-        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    for file in [
-        "tet/main.mjs",
-        "ai-release.mjs",
-        "connect/listener.mjs",
-        "connect/worker.mjs",
-        "connect/pair.mjs",
-        "node_modules/@seszat/server/dist/bin.mjs",
-        "node_modules/@seszat/sdk/dist/index.js",
-    ] {
-        fs::write(pkg_root.join(file), "// stub\n").unwrap();
-    }
-    fs::write(pkg_root.join("platform"), sys::current_platform().unwrap()).unwrap();
-    fs::write(pkg_root.join("inputs.sha256"), "abc123  stub\n").unwrap();
-    fs::write(pkg_root.join("release.json"), "null").unwrap();
-
-    let archive = tmp.path().join("nostreka-ai.tar.gz");
-    let tar_status = Command::new("/usr/bin/tar")
-        .args(["-czf"])
-        .arg(&archive)
-        .arg("-C")
-        .arg(tmp.path().join("stage"))
-        .arg("nostreka-ai")
-        .status()
+    let bad_install = Command::new(bin_nostreka_install())
+        .arg("--bogus")
+        .output()
         .unwrap();
-    assert!(tar_status.success());
+    assert_eq!(bad_install.status.code(), Some(2));
+
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-int-").unwrap();
+    let platform = sys::current_platform().unwrap();
+    let pub_key = "-----BEGIN PUBLIC KEY-----\nTESTKEY1\n-----END PUBLIC KEY-----\n";
+
+    let build_archive = |label: &str, build: u64, key: &str, real_ai: bool| {
+        let stage = tmp.path().join(format!("stage-{label}"));
+        let pkg_root = stage.join("nostreka-ai");
+        let meta = serde_json::json!({ "build": build, "key": key }).to_string();
+        stage_pkg(
+            &pkg_root,
+            &meta,
+            &format!("inputs-{label}\n"),
+            if real_ai { Some(bin_nostreka_ai()) } else { None },
+            false,
+        );
+        // Stub node inside installed package so tagless `nostreka-ai update` returns up-to-date.
+        fs::write(pkg_root.join("node"), "#!/bin/sh\necho up-to-date\n").unwrap();
+        fs::set_permissions(pkg_root.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+        let archive = tmp.path().join(format!("nostreka-ai-{label}.tar.gz"));
+        let status = Command::new("/usr/bin/tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&stage)
+            .arg("nostreka-ai")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(&stage).unwrap();
+        archive
+    };
+
+    let arc_100 = build_archive("b100", 100, pub_key, false);
+    let arc_101 = build_archive("b101", 101, pub_key, true);
+    let arc_102 = build_archive("b102", 102, pub_key, false);
+    let arc_wrong_key = build_archive(
+        "wrong-key",
+        103,
+        "-----BEGIN PUBLIC KEY-----\nOTHERKEY\n-----END PUBLIC KEY-----\n",
+        false,
+    );
 
     let client_dir = tmp.path().join("client");
     fs::create_dir_all(&client_dir).unwrap();
     let installer = client_dir.join("nostreka-install");
     fs::copy(bin_nostreka_install(), &installer).unwrap();
     fs::set_permissions(&installer, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(client_dir.join("platform"), platform).unwrap();
+    fs::write(client_dir.join("nostreka-ai.pub.pem"), pub_key).unwrap();
+    fs::write(client_dir.join("ai-release.mjs"), "// stub\n").unwrap();
+
+    // Stub node script in client_dir that copies TEST_ARCHIVE and prints TEST_BUILD (or up-to-date).
+    let node_stub = format!(
+        "#!/bin/sh\nset -eu\ncmd=\"$2\"\ndir=\"$3\"\nmin=\"${{4:-0}}\"\nif [ \"$cmd\" = fetch ]; then\n  if [ \"$min\" -gt 0 ] && [ \"$TEST_BUILD\" -le \"$min\" ]; then\n    echo up-to-date\n    exit 0\n  fi\n  cp \"$TEST_ARCHIVE\" \"$dir/nostreka-ai-{platform}.tar.gz\"\n  echo \"$TEST_BUILD\"\n  exit 0\nfi\nexit 1\n"
+    );
+    fs::write(client_dir.join("node"), node_stub).unwrap();
+    fs::set_permissions(client_dir.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+
     let xdg = tmp.path().join("xdg");
     fs::create_dir_all(&xdg).unwrap();
     fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
 
-    // Wrong digest must fail with exit code 2.
-    fs::write(
-        client_dir.join("nostreka-ai.sha256"),
-        "0000000000000000000000000000000000000000000000000000000000000000  nostreka-ai.tar.gz\n",
-    )
-    .unwrap();
-    let bad_install = Command::new(&installer)
-        .arg(&archive)
+    // Mismatched signing key inside extracted archive must fail.
+    let bad_key = Command::new(&installer)
         .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_wrong_key)
+        .env("TEST_BUILD", "103")
         .output()
         .unwrap();
-    assert_eq!(bad_install.status.code(), Some(2));
+    assert!(!bad_key.status.success());
 
-    // Matching digest must install and print the symlinked nostreka-ai path.
-    let actual_sha = sys::sha256_file(&archive).unwrap();
-    fs::write(
-        client_dir.join("nostreka-ai.sha256"),
-        format!("{actual_sha}  nostreka-ai.tar.gz\n"),
-    )
-    .unwrap();
+    // Fresh signed install (build 100).
     let ok_install = Command::new(&installer)
-        .arg(&archive)
         .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_100)
+        .env("TEST_BUILD", "100")
         .output()
         .unwrap();
     assert!(
@@ -123,6 +129,96 @@ fn cli_help_and_archive_pin_install() {
         .to_string();
     assert!(installed_path.ends_with("/nostreka/ai/nostreka-ai"));
     assert!(Path::new(&installed_path).is_file());
+
+    // Background --update when already on build 100 prints up-to-date.
+    let up_to_date = Command::new(&installer)
+        .arg("--update")
+        .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_100)
+        .env("TEST_BUILD", "100")
+        .output()
+        .unwrap();
+    assert!(up_to_date.status.success());
+    assert_eq!(String::from_utf8_lossy(&up_to_date.stdout).trim(), "up-to-date");
+
+    // Background --update to build 101 flips ai symlink when unmanaged.
+    let updated = Command::new(&installer)
+        .arg("--update")
+        .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_101)
+        .env("TEST_BUILD", "101")
+        .output()
+        .unwrap();
+    assert!(
+        updated.status.success(),
+        "update stderr: {}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&updated.stdout).trim(), "updated");
+    assert_eq!(
+        nostreka_host::install::metadata(&xdg.join("nostreka/ai"))
+            .unwrap()
+            .unwrap()
+            .build,
+        101
+    );
+
+    // Managed service (hosting.json present) stages build 102 into ai-next instead of flipping ai.
+    fs::write(xdg.join("nostreka/hosting.json"), "{}\n").unwrap();
+    let staged = Command::new(&installer)
+        .arg("--update")
+        .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_102)
+        .env("TEST_BUILD", "102")
+        .output()
+        .unwrap();
+    assert!(
+        staged.status.success(),
+        "staged stderr: {}",
+        String::from_utf8_lossy(&staged.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "staged");
+    assert_eq!(
+        nostreka_host::install::metadata(&xdg.join("nostreka/ai"))
+            .unwrap()
+            .unwrap()
+            .build,
+        101
+    );
+    assert_eq!(
+        nostreka_host::install::metadata(&xdg.join("nostreka/ai-next"))
+            .unwrap()
+            .unwrap()
+            .build,
+        102
+    );
+
+    // Re-running --update sees pending ai-next build 102 and skips re-downloading.
+    let staged_noop = Command::new(&installer)
+        .arg("--update")
+        .env("XDG_DATA_HOME", &xdg)
+        .env("TEST_ARCHIVE", &arc_102)
+        .env("TEST_BUILD", "102")
+        .output()
+        .unwrap();
+    assert!(staged_noop.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&staged_noop.stdout).trim(),
+        "up-to-date"
+    );
+
+    // Tagless `nostreka-ai update` works and prints "Already up to date." when current.
+    let cli_upd = Command::new(&installed_path)
+        .arg("update")
+        .env("XDG_DATA_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert!(
+        cli_upd.status.success(),
+        "cli update stderr: {}",
+        String::from_utf8_lossy(&cli_upd.stderr)
+    );
+    assert!(String::from_utf8_lossy(&cli_upd.stdout).contains("Already up to date."));
 }
 
 /// Catches regressions in readiness HMAC verification, native browser framing (with browserProof),
@@ -286,6 +382,7 @@ echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","
 fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path>, legacy: bool) {
     for rel in [
         "tet",
+        "shared",
         "connect",
         "node_modules/@seszat/server/dist",
         "node_modules/@seszat/sdk/dist",
@@ -306,6 +403,9 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
     }
     for file in [
         "tet/main.mjs",
+        "tet/library-main.mjs",
+        "shared/library-store.mjs",
+        "shared/owner-library.mjs",
         "ai-release.mjs",
         "connect/listener.mjs",
         "connect/worker.mjs",

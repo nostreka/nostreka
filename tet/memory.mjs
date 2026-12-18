@@ -39,8 +39,16 @@ function passage(title, sourceLabel, message, before, after) {
   return { ...hit(message), before: before.map(hit), after: after.map(hit) };
 }
 
-function saved(item) {
+function saved(item, project, terms) {
   const ref = { source: 'library', environmentId: 'home', threadId: item.id, messageId: item.revisionId };
+  if (project) {
+    const body = fold(item.text);
+    const at = terms.map(term => body.indexOf(term)).find(i => i >= 0) ?? 0;
+    const start = Math.max(0, at - 240, item.text.lastIndexOf('\n', at) + 1);
+    const line = item.text.slice(0, at).split('\n').length;
+    return { ref, title: `${item.name}:${line}`, sourceLabel: project, files: [], before: [], after: [],
+      text: item.text.slice(start, start + 1100), author: '', createdAt: item.createdAt };
+  }
   const files = item.kind === 'note' ? [] : [{ ref, id: item.revisionId, name: item.name,
     mime: item.mime, sha256: item.sha256, searchable: item.searchable }];
   return { ref, title: item.name, sourceLabel: 'Spaces', files, before: [], after: [],
@@ -62,19 +70,19 @@ function score(hit, terms) {
   return best;
 }
 
-function localHit(row) {
+function localHit(row, terms) {
   if (!row) return null;
-  if (row.item) return saved(row.item);
+  if (row.item) return saved(row.item, row.project, terms);
   const label = row.ref.source === 'tet' ? 'Tet' : 'ChatGPT';
   return passage(row.title, `${label} · ${row.ref.environmentId}`, row.message, row.before, row.after);
 }
 
-function localHits(lib, spaceId, queries, thread, around) {
+function localHits(lib, spaceId, queries, thread, around, terms) {
   if (thread?.source === 'seszat') return [];
   const hits = new Map();
   for (const query of queries) {
     for (const row of lib.search(spaceId, query, { thread, limit, ...around })) {
-      const hit = localHit(row);
+      const hit = localHit(row, terms);
       hits.set(key(hit.ref), hit);
     }
   }
@@ -320,7 +328,7 @@ export function createMemory({ lib, hosts, home }) {
       if (!results.some(other => other.ref.environmentId === hit.ref.environmentId &&
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
     }
-    const local = localHits(lib, spaceId, queries, thread, around);
+    const local = localHits(lib, spaceId, queries, thread, around, terms);
     const hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
       .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
       .slice(0, limit).map(row => row.hit);
@@ -338,7 +346,7 @@ export function createMemory({ lib, hosts, home }) {
       }));
       signal?.throwIfAborted();
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
-        ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around))));
+        ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around), terms)));
     }
     return { hits, gaps: [...gaps], terms, recheck };
   }

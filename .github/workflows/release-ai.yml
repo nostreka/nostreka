@@ -5,9 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag pinned to current green main
+        description: Release tag pinned to current green main (e.g. ai-v0.1.0-alpha.10)
         required: true
-        default: ai-v0.1.0-alpha.7
         type: string
 
 permissions: {}
@@ -19,7 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: release
     permissions:
       contents: write
@@ -32,7 +31,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - name: Verify main SHA, green push CI and download artifacts
+      - name: Verify main SHA, wait for green push CI and download artifacts
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,19 +49,31 @@ jobs:
             echo "Tag or release $TAG already exists." >&2
             exit 1
           fi
-          run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=20" \
-            | jq -c --arg sha "$GITHUB_SHA" '
-              [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)]
-              | sort_by(.run_number, (.run_attempt // 0), .id) | last // empty')
-          test -n "$run_json" || { echo "No push CI run on main for $GITHUB_SHA." >&2; exit 1; }
-          jq -e '.status == "completed" and .conclusion == "success"' <<<"$run_json" >/dev/null || {
-            echo "Latest push CI run on main for $GITHUB_SHA is not green." >&2
-            exit 1
-          }
+          deadline=$((SECONDS + 900))
+          while true; do
+            run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=20" \
+              | jq -c --arg sha "$GITHUB_SHA" '
+                [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)]
+                | sort_by(.run_number, (.run_attempt // 0), .id) | last // empty')
+            test -n "$run_json" || { echo "No push CI run on main for $GITHUB_SHA." >&2; exit 1; }
+            status=$(jq -r .status <<<"$run_json")
+            conclusion=$(jq -r '.conclusion // ""' <<<"$run_json")
+            if [ "$status" = completed ]; then
+              [ "$conclusion" = success ] || {
+                echo "Latest push CI run on main for $GITHUB_SHA ended with $conclusion." >&2
+                exit 1
+              }
+              break
+            fi
+            [ "$SECONDS" -lt "$deadline" ] || { echo "Timed out waiting for push CI on main for $GITHUB_SHA." >&2; exit 1; }
+            echo "Waiting for push CI on main ($status)..."
+            sleep 10
+          done
           ci_run_id=$(jq -r '.id' <<<"$run_json")
           printf 'build=%s\n' "$(jq -r '.run_number' <<<"$run_json")" >> "$GITHUB_OUTPUT"
           mkdir -p build/archives
-          gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-release --dir build/archives
+          gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-linux --dir build/archives
+          gh run download "$ci_run_id" --repo "$GITHUB_REPOSITORY" --name nostreka-ai-darwin --dir build/archives
           (cd build/archives && sha256sum -c \
             nostreka-ai-linux-x64.tar.gz.sha256 nostreka-ai-darwin-arm64.tar.gz.sha256 \
             system-packages.tsv.sha256 system-sources.tar.sha256 \
@@ -70,6 +81,7 @@ jobs:
           test -n "$NOSTREKA_AI_UPDATE_KEY_B64"
           printf '%s' "$NOSTREKA_AI_UPDATE_KEY_B64" | base64 -d > "$RUNNER_TEMP/ai-update.pub.pem"
           openssl pkey -pubin -in "$RUNNER_TEMP/ai-update.pub.pem" -noout
+          cmp -s "$RUNNER_TEMP/ai-update.pub.pem" updates/nostreka-ai.pub.pem
       - name: Sign release manifest
         env:
           TAG: ${{ inputs.tag }}
@@ -111,10 +123,20 @@ jobs:
           )
           assets=(build/archives/SHA256SUMS)
           for f in "${files[@]}"; do assets+=("build/archives/$f" "build/archives/$f.sha256"); done
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Nostreka AI $TAG" \
-            --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). AI 0.1a5 and 0.1a6 require a one-time terminal upgrade to the Rust launcher. Follow the [upgrade instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/HOST.md#keep-an-existing-installation) before switching. For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
-            "${assets[@]}"
+          for attempt in 1 2 3; do
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Nostreka AI $TAG" \
+              --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). AI 0.1a5 and 0.1a6 require a one-time terminal upgrade to the Rust launcher. Follow the [upgrade instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/HOST.md#keep-an-existing-installation) before switching. For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
+              "${assets[@]}"; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $TAG was partially created; aborting retry." >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')" = "$GITHUB_SHA"
           local_sums="$PWD/build/archives/SHA256SUMS"
           readback=$(mktemp -d "$RUNNER_TEMP/ai-readback.XXXXXX")
@@ -127,3 +149,37 @@ jobs:
           (cd "$readback" && sha256sum -c "$local_sums")
           NOSTREKA_AI_UPDATE_KEY="$RUNNER_TEMP/ai-update.pub.pem" \
           node ai-release.mjs verify "$TAG" "$readback"
+      - name: Publish signed AI latest feed to browser-updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NOSTREKA_AI_BUILD: ${{ steps.ci.outputs.build }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/ai-feed.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          branch=browser-updates
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git init -q "$work/repo"
+          git -C "$work/repo" config user.name "github-actions[bot]"
+          git -C "$work/repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git -C "$work/repo" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
+            git -C "$work/repo" fetch --depth=1 "$remote" "refs/heads/$branch:refs/heads/$branch"
+            git -C "$work/repo" checkout -q "$branch"
+          else
+            git -C "$work/repo" checkout -q --orphan "$branch"
+          fi
+          feed="$work/repo/updates/ai/latest.json"
+          if [ -s "$feed" ]; then
+            prev_build=$(node -e 'const f = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.parse(Buffer.from(f.payload,"base64").toString("utf8")).build)' "$feed")
+            test "$NOSTREKA_AI_BUILD" -gt "$prev_build"
+          fi
+          mkdir -p "$(dirname "$feed")"
+          cp build/archives/nostreka-ai.json "$feed"
+          git -C "$work/repo" add updates/ai/latest.json
+          if ! git -C "$work/repo" diff --cached --quiet; then
+            git -C "$work/repo" commit -q -m "Publish AI update manifest for $TAG (build $NOSTREKA_AI_BUILD)"
+            git -C "$work/repo" push "$remote" "HEAD:refs/heads/$branch"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/updates/ai/latest.json?ref=$branch" \
+            -H "Accept: application/vnd.github.raw+json" > "$work/check.json"
+          cmp build/archives/nostreka-ai.json "$work/check.json"

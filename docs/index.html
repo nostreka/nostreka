@@ -27,7 +27,7 @@
   <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
   <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
   <script type="module" src="/demo.js?v=2"></script>
 </head>
 <body>
@@ -55,7 +55,7 @@
       <svg class="technical tab-iso" viewBox="0 0 270 310" aria-hidden="true"><use href="/assets/icons.svg?v=2#tab-iso"></use></svg>
       <h1>An open-source browser<br> for working with AI agents.</h1>
       <div class="actions">
-        <a class="download" href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.8" aria-haspopup="dialog" aria-controls="downloads">
+        <a class="download" href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.9" aria-haspopup="dialog" aria-controls="downloads">
           <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg> Download
         </a>
         <button class="watch" type="button" aria-controls="browser" data-pause="Pause" data-resume="Resume">
@@ -160,23 +160,26 @@
   <dialog id="downloads" aria-labelledby="dl-title">
     <div class="panel-top">
       <h2 id="dl-title">Nostreka</h2>
-      <a href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.8" target="_blank" rel="noopener noreferrer">
-        0.1a8 <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
+      <a href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.9" target="_blank" rel="noopener noreferrer">
+        0.1a9 <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
       </a>
       <button type="button" autofocus aria-label="Close" class="close"><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#close"></use></svg></button>
     </div>
-    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/nostreka-0.1a8-darwin-arm64.dmg" target="_blank" rel="noopener noreferrer">
+    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.9/nostreka-0.1a9-darwin-arm64.dmg" target="_blank" rel="noopener noreferrer">
       <strong>macOS</strong><span>Apple silicon</span><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg>
     </a>
-    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.8/nostreka-0.1a8-linux-x64.tar.gz" target="_blank" rel="noopener noreferrer">
+    <div class="brew">Homebrew
+      <code>brew install --cask nostreka/tap/nostreka</code>
+    </div>
+    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.9/nostreka-0.1a9-linux-x64.tar.gz" target="_blank" rel="noopener noreferrer">
       <strong>Linux</strong><span>x86-64</span><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg>
     </a>
-    <a class="file version-ai" href="https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.7" target="_blank" rel="noopener noreferrer">
-      <strong>Nostreka AI</strong><span>Agent server</span><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
-    </a>
-    <a class="mobile-setup" href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" target="_blank" rel="noopener noreferrer">
-      AI setup <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
-    </a>
+    <div class="ai-setup">
+      <p>The browser sets up Nostreka AI automatically on this computer.</p>
+      <p>For additional hosts and headless servers</p>
+      <code>curl -fsSL https://nostreka.com/install-ai.sh | sh</code>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" target="_blank" rel="noopener noreferrer">AI setup <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg></a>
+    </div>
   </dialog>
 </body>
 </html>

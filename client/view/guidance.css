@@ -29,19 +29,15 @@ dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
 .guidance :is(input, textarea) { font-size: 15px; font-weight: 400; }
 .guidance input:read-only { background: var(--fog); }
 .guidance textarea { min-height: 100px; }
-.guidance-recipient, .guidance .guidance-share {
+.guidance .guidance-share {
   padding: 12px;
   border-radius: 11px;
   background: var(--fog);
   gap: 11px;
 }
-.guidance-recipient > :is(img, svg) { width: 24px; height: 24px; flex: none; }
-.guidance-recipient button { padding-inline: 4px; }
-.guidance [aria-current=true] { color: var(--blue); background: var(--tint); }
 .guidance-preview { font-size: 13px; }
 .guidance-preview summary { cursor: pointer; color: var(--blue); font-weight: 550; padding-block: 4px; }
 .guidance-preview > :not(summary) { margin-top: 10px; }
-.guidance-preview pre { white-space: pre-wrap; }
 .guidance-section > .row { border-bottom: 1px solid var(--line); }
 .guidance-section h3 { font-size: 15px; }
 .guidance .guidance-entry { width: 100%; padding-inline: 5px; }
@@ -64,3 +60,26 @@ dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
 .guidance-back, .guidance-revoke { justify-self: start; padding-inline: 4px; color: var(--muted); font-size: 12px; }
 .guidance-back svg { transform: rotate(90deg); }
 .guidance-revoke:hover:enabled { color: var(--blue); text-decoration: underline; }
+
+.guidance-sync:empty { display: none; }
+.guidance-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.guidance-text { margin-block: 6px; }
+.guidance-text .passage { white-space: pre-wrap; overflow-wrap: anywhere; }
+.guidance-card {
+  max-width: 520px;
+  padding: 11px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.guidance-card summary { cursor: pointer; font-weight: 600; }
+.guidance-card button { padding: 5px 8px; font-size: 13px; }
+.guidance-card .row:not(.end) { margin-left: -8px; }
+.guidance-requests { max-height: min(32cqh, 300px); overflow: auto; margin: 4px 12px; }
+.guidance-requests > small { display: block; text-align: center; }
+.guidance-requests .guidance-card { margin: 4px auto; }
+.guidance-requests .record-host { max-height: 14cqh; overflow: auto; }
+.guidance-section > .row { min-height: 36px; }
+.guidance .guidance-section + .guidance-section { margin-top: 6px; }

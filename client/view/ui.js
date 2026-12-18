@@ -17,6 +17,8 @@ const paths = {
   account: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18q6-7 12 0",
   moon: "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
   sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
+  waiting: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1",
+  filter: "M3 6h18M6 12h12M10 18h4",
   add: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   send: "M12 19V5m-6 6 6-6 6 6",
@@ -27,6 +29,9 @@ const paths = {
   threads: "M11 5h8a2 2 0 0 1 2 2v13l-4-4H9a2 2 0 0 1-2-2v-2M3 3h12v8H7l-4 4z",
   attach: "M20 11 11 20a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8",
   tab: "M3 5h18v14H3zM3 9h18M6 7h3",
+  inProgress: "M21 12a9 9 0 1 1-9-9M16 4l1 .5M20 7l.5 1",
+  ready: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+  closed: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6",
   spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
   folder: "M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
   file: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4",
@@ -70,7 +75,7 @@ export function field(placeholder, multiline = false, value = "") {
   return input;
 }
 
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const dateTime = new Intl.DateTimeFormat(pl ? "pl" : "en", { dateStyle: "medium", timeStyle: "short" });
 export function date(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -137,7 +142,7 @@ export async function run(control, action) {
 
 export function dialog(title, ...children) {
   removeDialog();
-  const header = el("header", "row", el("h2", "grow", title), tool("Close", "close", () => box.close()));
+  const header = el("header", "row", el("h2", "grow", title), tool(t("Close", "Zamknij"), "close", () => box.close()));
   const error = el("p", "warning");
   error.role = "alert";
   const box = el("dialog", "", header, ...children, error);
@@ -153,7 +158,7 @@ export function confirm(title, children, label, action, destructive = false) {
     await action();
     box.close();
   }, destructive ? "danger" : "primary");
-  const cancel = button("Cancel", () => box.close());
+  const cancel = button(t("Cancel", "Anuluj"), () => box.close());
   const box = dialog(title, ...children, el("div", "row end", cancel, accept));
   (box.querySelector("input:not([type=checkbox]),textarea,select") || cancel).focus();
   return box;

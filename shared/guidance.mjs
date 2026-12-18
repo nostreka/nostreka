@@ -11,8 +11,9 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
   const { access, homeEnvironmentId, spaceId, environmentId, driver, instanceId, entryIds } = guidance ?? {};
   const post = tet.guidance ?? (tet.socket && tetRequest(tet));
   if (!device || !signal || typeof current !== "function" || !post || !homeEnvironmentId || tet.homeEnvironmentId !== homeEnvironmentId ||
-      !spaceId || (access !== "edit" && access !== "use")) return async () => denied;
+      !spaceId || !["edit", "use", "sync"].includes(access)) return async () => denied;
   const selected = new Set(Array.isArray(entryIds) ? entryIds : []);
+  if (access === "sync" && !environmentId) return async () => denied;
   if (access === "use" && (!environmentId || !instanceId || !["codex", "claudeAgent"].includes(driver) ||
       !selected.size || selected.size > 80 || selected.size !== entryIds.length ||
       entryIds.some(id => typeof id !== "string" || !id))) return async () => denied;
@@ -23,8 +24,17 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     const active = () => !lifetime.aborted && current() && tet.homeEnvironmentId === homeEnvironmentId;
     if (!active() || call?.spaceId !== spaceId || !params || typeof params !== "object") return denied;
     if (access === "edit") {
-      if (method !== "getGuidance" && method !== "editGuidance") return denied;
+      if (!["getGuidance", "editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method)) return denied;
       if (method === "editGuidance" && !Number.isSafeInteger(params.baseRevision)) return changed;
+    } else if (access === "sync") {
+      // A sync route is held by a paired host operator, never an unlocked browser editor.
+      // Only read-only filtered snapshots and authorize-gated agent edits are allowed.
+      if (!["syncSnapshot", "agentEditGuidance"].includes(method)) {
+        return denied;
+      }
+      if (params.environmentId !== undefined && params.environmentId !== environmentId) {
+        return denied;
+      }
     } else {
       if (typeof params.threadId !== "string" || !params.threadId || params.environmentId !== environmentId ||
           params.driver !== driver || params.instanceId !== instanceId ||
@@ -32,19 +42,31 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     }
     // The local editor reads the same live rows as Tet. Never forward a home token,
     // a contact revision, a built-in procedure or the rest of the Space to a worker.
-    const edit = method === "editGuidance";
+    const passthrough = access === "sync" ||
+      ["editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method);
     let response;
     try {
+      const syncParams = access === "sync"
+        ? {
+            ...params,
+            environmentId,
+            hostName: typeof params.hostName === "string" ? params.hostName.slice(0, 160) : "",
+          }
+        : params;
       const read = access === "use" ? { work: { source: "seszat", environmentId, threadId: params.threadId } } :
-        permanent && params.sharing === true ? { sharing: true } : {};
-      response = await post({ method: edit ? method : "getGuidance", spaceId, params: edit ? params : read }, lifetime);
+        permanent && params.sharing === true ? { sharing: true } :
+        params.context ? { context: params.context } : {};
+      response = await post(
+        { method: passthrough ? method : "getGuidance", spaceId, params: passthrough ? syncParams : read },
+        lifetime,
+      );
     } catch {
       return active() ? { status: 503, data: { error: "The guidance home is offline." } } : denied;
     }
     const { status, data } = response;
     if (!active()) return denied;
     if (status !== 200) return { status, data: { error: data.error } };
-    if (access === "edit") return { status, data: { value: data.value } };
+    if (access === "edit" || access === "sync") return { status, data: { value: data.value } };
     const rows = data.value.entries.filter(row => selected.has(row.id));
     if (rows.length !== selected.size) return changed;
     if (method === "readSkill") {

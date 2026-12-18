@@ -4,18 +4,18 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { readHosts } from "../shared/transport.mjs";
-import { checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
+import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
-import { connectHome, followContact } from "./home.mjs";
-import { allowedModes, childRequests, inspect, modelLabel } from "./inspection.mjs";
+import { connectHome, followContact, tetRequest } from "./home.mjs";
+import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { availableMode, modeChoice, picker } from "./models.mjs";
 
-const personal = { id: "personal", name: "Personal", sources: [], archived: false };
+const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
 const direct = v => v.mode === "thread" && !v.originRef;
 const supportedProvider = p => (p.driver === "codex" || p.driver === "claudeAgent") &&
@@ -51,11 +51,18 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, pickedFile = picked, localOwner = () => false, followThread = follow }) {
+export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary }) {
+  let standalonePost;
+  function setStandalone(spec) {
+    standaloneLibrary = spec;
+    standalonePost = spec?.request ?? (spec?.socket && spec?.token ? tetRequest(spec) : null);
+  }
+  setStandalone(standaloneLibrary);
   const views = new Map();
   const warmed = new Map();
   const editors = new Map();
   const placement = new Map();
+  let listed = {};
   let home;
   let homeConfig;
   let catalog;
@@ -78,18 +85,51 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const host = hosts.get(ref.environmentId);
     return granted(host) && host.threads.has(ref.threadId);
   }
-  function contactRef(ref, spaceId) {
-    return ref?.source === "seszat" && catalog?.contacts?.some(c => c.spaceId === spaceId && same(c.ref, ref));
+  function contactRef(ref) {
+    return ref?.source === "seszat" && same(catalog?.contact, ref);
+  }
+  function guidanceHome(v) {
+    if (!catalog || v.originRef || readOnly(v) || v.parentThreadId) return;
+    if (v.mode === "tet") {
+      if (v.ref && !contactRef(v.ref)) return;
+    } else if (v.mode !== "thread" || currentSpace(v) !== "personal" || v.live.modelLocked) return;
+    return { environmentId: catalog.homeEnvironmentId, threadId: catalog.contact?.threadId, remote: !!homeConfig?.remote };
+  }
+  function memoryRevision(v) {
+    if (!guidanceHome(v)) return;
+    return catalog?.memoryRevisions?.[currentSpace(v)];
   }
   const visible = row => readable(row.ref);
-  async function resolve(ref) {
+  function agentParent(host, threadId) {
+    const parentId = host?.threads.get(threadId)?.parentId;
+    const parent = parentId && host.threads.get(parentId);
+    if (parent && !parent.nested) return parentId;
+  }
+  async function resolve(ref, spaceId = "personal") {
     if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Host access is unavailable.");
     const { environmentId, threadId, messageId } = ref;
     const host = online(hosts, environmentId);
     const generation = host.generation;
-    if (host.threads.get(threadId).nested) fail(404, "Conversation unavailable.");
-    if (messageId !== undefined) {
-      if (typeof messageId !== "string" || !messageId) fail(400, "Invalid message.");
+    if (messageId !== undefined && (typeof messageId !== "string" || !messageId)) fail(400, "Invalid message.");
+    const result = { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
+    if (host.threads.get(threadId).nested) {
+      const parentThreadId = agentParent(host, threadId);
+      if (!parentThreadId) fail(404, "Conversation unavailable.");
+      result.parentThreadId = parentThreadId;
+      result.spaceId = spaceId;
+      // Tet grants access to the parent. The child stream verifies lineage before locating the message.
+      if (homeConfig && !homeConfig.remote) {
+        const parent = liveRef(environmentId, parentThreadId);
+        const source = await library("reference", spaceId, { ref: parent }, access.signal);
+        if (source.ref?.source !== "seszat" || !same(source.ref, parent) || agentParent(host, threadId) !== parentThreadId)
+          fail(404, "Conversation unavailable.");
+        result.spaceId = source.spaceId;
+      }
+    } else if (homeConfig && !homeConfig.remote && !catalog?.tetOnly) {
+      const target = await library("reference", spaceId, { ref: liveRef(environmentId, threadId) }, access.signal);
+      result.spaceId = target.spaceId;
+    }
+    if (!result.parentThreadId && messageId !== undefined) {
       try {
         const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
         if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
@@ -99,7 +139,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       }
     }
     if (!readable(ref) || host !== online(hosts, environmentId) || host.generation !== generation) fail(403, "Access changed.");
-    return { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
+    return result;
   }
   function visibleThreads() {
     return [...hosts.values()].filter(granted).flatMap(host =>
@@ -107,12 +147,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   }
   async function library(method, space, params, signal) {
     if (!home) fail(503, "Connect to Tet to use your library.");
-    const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref, space))) &&
+    const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref))) &&
       readable(params.statement);
     if (!permitted()) fail(403, "Host access is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
     if (method === "search" || method === "askMemory" || method === "sendTet" || params.askMemory) {
-      params = { ...params, visibleThreads: homeConfig.contactOnly ? [] : visibleThreads() };
+      params = { ...params, visibleThreads: homeConfig.remote ? [] : visibleThreads() };
     }
     const result = await home.call(method, space, params, signal);
     signal?.throwIfAborted();
@@ -122,17 +162,18 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     return result;
   }
   function currentSpace(v) {
-    return v.ref && placement.get(threadKey(v.ref)) || v.spaceId || "personal";
+    if (v.mode === "tet") return v.spaceId || "personal";
+    const ref = v.parentThreadId ? liveRef(v.environmentId, v.parentThreadId) : v.ref;
+    return ref && placement.get(threadKey(ref)) || v.spaceId || "personal";
   }
 
   // A restored tab or a cross-thread link may name the live thread behind
   // the contact before the home has advertised it to the shell.
   function resolveContact(v) {
     if (v.mode !== "thread" || !v.ref || !catalog) return;
-    const contact = catalog.contacts?.find(row => same(row.ref, v.ref));
-    if (!contact && !same(catalog.contact, v.ref)) return;
+    if (!same(catalog.contact, v.ref)) return;
     v.mode = "tet";
-    v.spaceId = contact?.spaceId || "personal";
+    v.spaceId = "personal";
     v.choice = undefined;
   }
 
@@ -141,18 +182,19 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
     const connected = home && catalog && !homeOffline;
-    if (connected && !catalog.contactOnly && !catalog.tetOnly) {
-      const { hits, gaps } = await library("search", spaceId, { query }, signal);
+    async function searchHome(stop) {
+      const { hits, gaps } = await library("search", spaceId, { query }, stop);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
       return { partial: !!gaps.length, hits: hits.flatMap(({ ref, text, title }) => {
         if (!ref.messageId || ref.source === "library" ||
             (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
         const snippet = excerpt(text, query);
-        const contact = ref.source === "tet" || !!contactRef(ref, spaceId);
+        const contact = ref.source === "tet" || contactRef(ref);
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
-    // Independent contact and host grants never borrow one another's access.
+    if (connected && !homeConfig.remote && !catalog.tetOnly) return searchHome(signal);
+    // Independent home and host grants never borrow one another's access.
     let partial = !!currentHome && !connected;
     const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
     const contact = connected ? home : null;
@@ -160,8 +202,9 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const groups = await readHosts(sources, async (source, stop) => {
       if (currentHome !== homeConfig) fail(409, "Access changed.");
       if (source === contact) {
-        const { hits, partial } = await contact.call("contactSearch", spaceId, { query }, stop);
-        return { hits, partial };
+        const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId, { query }, stop)]);
+        return { hits: [...history.hits.filter(hit => !hit.contact),
+          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))], partial: history.partial || live.partial };
       }
       return useHost(source, host => search(host, stop));
     }, signal);
@@ -172,7 +215,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
           host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Host unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
-        return !row.nested && !catalog?.contacts?.some(c => same(c.ref, ref)) &&
+        return !row.nested && !contactRef(ref) &&
           (placement.get(threadKey(ref)) || "personal") === spaceId;
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
@@ -181,7 +224,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
     const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
       partial ||= !!missing;
-      if (!host) return hits.map(hit => ({ ...hit, title: "Tet", contact: true }));
+      if (!host) return hits;
       if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
           host.generation !== generation || host.catalogSynced !== synced) {
         partial = true;
@@ -190,31 +233,43 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
     return { partial: partial || groups.partial,
-      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref, spaceId) : visible(hit)) };
+      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit)) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
+    if (catalog && (ref.source === "chatgpt" || (!homeConfig.remote && !catalog.tetOnly && (contact || ref.source === "tet")))) {
+      return library("reference", spaceId, { ref }, access.signal);
+    }
     if (contact || ref.source === "tet") {
       const currentHome = home;
-      const method = homeConfig?.contactOnly ? "reference" : "contactReference";
       if (!home || homeOffline) fail(503, "Tet is offline.");
-      const target = await home.call(method, spaceId, { ref }, access.signal);
+      const target = await home.call("contactReference", spaceId, { ref }, access.signal);
       if (home !== currentHome || homeOffline || !target.contact || target.spaceId !== spaceId ||
           target.ref?.source !== ref.source || !same(target.ref, ref) ||
           target.ref.messageId !== ref.messageId) fail(403, "Contact access changed.");
       return target;
     }
-    if (ref.source === "chatgpt" && catalog && !catalog.contactOnly) {
-      return library("reference", spaceId, { ref }, access.signal);
+    return resolve(ref, spaceId);
+  }
+  function stopListedThread({ environmentId, threadId, spaceId }) {
+    const host = online(hosts, environmentId);
+    const row = host.threads.get(threadId);
+    if (!row || row.nested || (!busy(row) && !row.runningSubagentCount)) fail(409, "This thread changed.");
+    // A standalone host grant only knows its own live threads. The portal checks placement.
+    if (homeConfig || spaceId !== undefined) {
+      const ref = liveRef(environmentId, threadId);
+      const space = catalog?.spaces.find(s => s.id === spaceId);
+      if (!space || space.archived || space.visibleToOthers !== false || homeOffline ||
+          listed[threadKey(ref)] !== spaceId || contactRef(ref)) fail(409, "This thread changed.");
     }
-    return resolve(ref);
+    return host.client.threads.stop(threadId);
   }
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
   }
   function readOnly(v) {
     return !!(v.live.readOnly || catalog?.spaces.find(item => item.id === currentSpace(v))?.archived ||
-      isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && !v.prefix));
+      isDocument(v.prefix) || (v.originRef?.source === "chatgpt" && (!v.prefix || homeConfig?.remote)));
   }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
@@ -254,25 +309,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     return picker(host, v, creating, choice);
   }
   // The operator verifies and unlocks this route independently of the Tet contact.
-  function setGuidance(routeId, grant) {
+  function setGuidance(routeId, grant, disconnected = false) {
     const old = editors.get(routeId);
-    old?.stop.abort();
+    old?.stop.abort(disconnected || grant ? Object.assign(new Error("Tet is offline."), { status: 503 }) :
+      Object.assign(new Error("Editing access ended."), { status: 403 }));
     editors.delete(routeId);
     if (grant?.guidance.access === "edit") editors.set(routeId, { ...grant, stop: new AbortController() });
-    if (old) accessRevision++;
+    // A disconnected channel may resume the same grant. Revocation ends access immediately.
+    if (old && disconnected) editors.set(routeId, { guidance: old.guidance, stop: old.stop, offline: true });
+    if (old && !grant && !disconnected) accessRevision++;
     for (const v of views.values()) {
-      if (v.mode !== "tet" || !v.contactOnly) continue;
+      if (!guidanceHome(v)?.remote) continue;
       if (old && v.guidance?.editor === old) delete v.guidance;
-      if ([old, grant].some(row => row?.guidance.homeEnvironmentId === v.environmentId &&
+      if ([old, grant].some(row => row?.guidance.homeEnvironmentId === catalog.homeEnvironmentId &&
           row.guidance.spaceId === currentSpace(v))) push(v);
     }
   }
   function editorFor(v) {
-    if (!home || homeOffline || !catalog?.contactOnly || !catalog.available ||
-        v.environmentId !== catalog.homeEnvironmentId || v.contactOffline || v.originRef || readOnly(v) ||
+    if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
+        !guidanceHome(v)?.remote || v.contactOffline || v.originRef || readOnly(v) ||
         !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
     return [...editors.values()].find(({ guidance }) =>
-      guidance.homeEnvironmentId === v.environmentId && guidance.spaceId === currentSpace(v));
+      guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === currentSpace(v));
   }
   async function remoteGuidance(v, method, params) {
     const { environmentId, spaceId, instanceId, ...fields } = params;
@@ -281,38 +339,49 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const edit = method === "editGuidance";
     function check() {
       ensure(v);
-      if (!editor || editor !== editorFor(v) || editorHome !== home || instanceId !== undefined ||
+      const current = editorFor(v);
+      if (homeOffline || editor?.offline || current?.offline) fail(503, "Tet is offline.");
+      if (!editor || editor !== current || editorHome !== home || instanceId !== undefined ||
           v.environmentId !== environmentId || currentSpace(v) !== spaceId) fail(403, "Guidance access unavailable.");
     }
     check();
     if (edit && (v.guidance?.editor !== editor || v.guidance.home !== home ||
-        fields.baseRevision !== v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
+        !Number.isSafeInteger(fields.baseRevision) || fields.baseRevision > v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
     const signal = AbortSignal.any([v.cancel.signal, editor.stop.signal]);
-    const { status, data } = await editor.request({ method, spaceId, params: edit ? fields :
-      fields.sharing === true ? { sharing: true } : {} }, signal);
+    const passthrough = edit || method === "undoGuidance" || method === "resolveGuidanceProposal";
+    const { status, data } = await editor.request({ method, spaceId, params: passthrough ? fields :
+      fields.sharing === true ? { sharing: true } : { context: fields.context } }, signal);
     check();
     if (status !== 200) fail(status, data.error);
     v.guidance = { home, editor, revision: data.value.revision };
     return data.value;
   }
+  function hasStandaloneLibrary(host) {
+    return !!(standalonePost && standaloneLibrary?.environmentId && host?.environmentId === standaloneLibrary.environmentId);
+  }
+  async function standaloneCall(method, params, signal) {
+    if (!standalonePost) fail(403, "Guidance access unavailable.");
+    const { status, data } = await standalonePost({ method, spaceId: "personal", params }, signal);
+    if (status !== 200) fail(status, data?.error || "Guidance access unavailable.");
+    return data.value;
+  }
   function guidanceTargets(v, host) {
     const tet = v.mode === "tet";
-    if (v.contactOnly) {
-      if (tet && editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name }];
+    if (homeConfig?.remote) {
+      if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
       return;
     }
-    if ((!tet && v.mode !== "thread") || !localOwner(host, true) || !granted(host) || v.originRef || readOnly(v)) return;
+    if ((!tet && v.mode !== "thread") || !granted(host) || v.originRef || readOnly(v)) return;
+    const owner = home ? hosts.get(catalog?.homeEnvironmentId) : host;
+    if (!localOwner(owner, !!home)) return;
     if (tet) {
-      const space = !homeOffline && !catalog?.contactOnly && catalog?.spaces.find(s => s.id === currentSpace(v));
-      return space && !space.archived ? [{ name: space.name }] : undefined;
+      const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
+      return space && !space.archived ? [{ name: space.name, unified: true }] : undefined;
     }
-    if (!direct(v) || !v.ref || v.live.modelLocked || currentSpace(v) !== "personal" ||
-        !host.config.environment.capabilities.scopedGuidance) return;
-    return host.config.providers.filter(p => p.enabled && !p.applicationOnly).map(p => {
-      const name = p.driver === "claudeAgent" && (!p.displayName || p.displayName === "Claude")
-        ? "Claude Code" : p.displayName || (p.driver === "codex" ? "Codex" : p.driver);
-      return { instanceId: p.instanceId, name, unavailable: !supportedProvider(p) };
-    });
+    if (v.parentThreadId || v.live.modelLocked || currentSpace(v) !== "personal") return;
+    if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal" && !s.archived))
+      return [{ name: host.name, unified: true }];
+    if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
   }
   function ownsConversation(v, host) {
     const thread = direct(v) && v.stream?.projection()?.thread;
@@ -323,16 +392,64 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       !v.live.archived && !v.live.error && !readOnly(v) && (!needsHome(v) || (catalog && !homeOffline)));
   }
 
+  // A contact can receive work via the home even when this device has no
+  // worker grant. Fetch metadata only for notifications in the loaded page.
+  function syncWork(v) {
+    if (v.mode !== "tet" || !v.ref || homeOffline || !contactRef(v.ref)) return;
+    const targetThreadId = v.ref.threadId;
+    const eventIds = v.live.messages.filter(m => m.eventId && same(m.ref, v.ref)).map(m => m.eventId);
+    const key = JSON.stringify([libraryRevision, targetThreadId, eventIds]);
+    if (v.workSync?.key === key) return;
+    clearTimeout(v.workSync?.retry);
+    const sync = v.workSync = { key };
+    library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
+      if (!active(v) || v.workSync !== sync || v.ref?.threadId !== targetThreadId) return;
+      v.work = { targetThreadId, requests: result.requests, activeJob: result.activeJob, jobThreads: result.jobThreads,
+        files: Object.groupBy(result.files, f => f.eventId) };
+      watchJobs?.(v.id, result.jobThreads ?? [], v.cancel.signal);
+      push(v);
+    }).catch(() => {
+      // An unchanged contact long-poll never pushes another snapshot.
+      if (!active(v) || v.workSync !== sync) return;
+      sync.retry = setTimeout(() => {
+        v.workSync = null;
+        syncWork(v);
+      }, 3000);
+    });
+  }
+  function contactWork(v) {
+    if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId &&
+        contactRef(v.ref)) return v.work;
+  }
+  function messageFiles(v, message) {
+    const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
+    return files ? files.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...message.ref, fileId: id } })) : message.files;
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
+    if (v.mode === "space") return {
+      mode: v.mode, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
+    };
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
-    const inspectable = direct(v) && !!v.stream && !live.modelLocked;
+    const inspectable = direct(v) && !!v.stream;
+    if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
-    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : undefined;
+    // A Tet grant names the jobs. Only an independent work-host session
+    // supplies their live pages and opens the viewer.
+    const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
+    const pages = native && jobThreads && jobThreads.flatMap(job => {
+      const worker = hosts.get(job.environmentId);
+      if (!worker?.ready || !granted(worker) || (worker.mediaAllowed && !worker.mediaAllowed())) return [];
+      return (worker.threads.get(job.threadId)?.tabs ?? []).filter(t => t.kind === "preview").map(t => ({ ...t, job }));
+    });
+    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
     if (v.viewer) {
       const tab = matchMediaTab(threadTabs, v.viewer.tab);
       if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
@@ -340,11 +457,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
       ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
-      threadTabs, threadTab: v.threadTab, nativeTabs: !!native,
+      threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
-      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests, mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
+      activeJob: contactWork(v)?.activeJob,
+      memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
+      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
+      mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
       notifications: v.panel.notifications?.filter(visible),
+      unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...choiceFor(v, host).view,
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
@@ -353,12 +474,14 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
-      offline: (v.contactOnly ? !catalog?.available || v.contactOffline : !host?.ready) ||
+      offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
+        !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
-      homeOffline: !!(homeOffline && needsHome(v)),
-      feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !catalog.contactOnly && !homeOffline,
+      homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
+      feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
+        if (message.eventId) return { ...message, files: messageFiles(v, message) };
         if (message.queuedRunId && direct(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
@@ -377,6 +500,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   }
   function push(v) {
     if (!active(v)) return;
+    syncWork(v);
     const next = state(v);
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
@@ -389,6 +513,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
+    clearTimeout(v.workSync?.retry);
     stopViewer(v);
     v.stream?.stop();
     v.pendingRun?.abort();
@@ -396,7 +521,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (clear) emit("view", { id, update: { type: "clear" } });
   }
   async function panel(v) {
-    if (!catalog || v.mode === "thread") return;
+    if (!catalog || v.mode === "thread" || v.mode === "space") return;
     const s = currentSpace(v);
     const data = await library("panel", s, {}, v.cancel.signal);
     if (!active(v) || s !== currentSpace(v)) return;
@@ -417,7 +542,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       v.prefix.cursor = page.cursor;
     } else {
       v.prefix = page;
-      v.ref = isDocument(page) ? null : page.live;
+      // A home archive can name a continuation on a separately granted host.
+      v.ref = isDocument(page) || (homeConfig.remote && v.originRef?.source === "chatgpt") ? null : page.live;
       if (v.ref) v.environmentId = v.ref.environmentId;
     }
   }
@@ -437,7 +563,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   function warm({ environmentId, threadId, focusId } = {}) {
     if (!environmentId || !threadId) return false;
     const host = hosts.get(environmentId);
-    if (!host?.ready || !granted(host)) return false;
+    if (!host?.ready || !granted(host) || host.threads.get(threadId)?.nested) return false;
     const key = threadKey({ environmentId, threadId });
     const existing = warmed.get(key);
     if (existing && existing.host === host && existing.generation === host.generation) {
@@ -469,8 +595,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   }
   function subscribe(v) {
     const host = hosts.get(v.environmentId);
-    if (!active(v) || v.mode === "spaces") return;
-    if (v.mode === "tet" && catalog && (catalog.contactOnly || catalog.tetOnly || !granted(host) || v.contactOnly)) {
+    if (!active(v) || v.mode === "spaces" || v.mode === "space") return;
+    if (v.mode === "tet" && catalog && (homeConfig.remote || catalog.tetOnly || !granted(host) || v.contactOnly)) {
       if (v.contactOnly && v.stream) return;
       v.stream?.stop();
       v.resume = undefined;
@@ -512,7 +638,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       push(v);
     };
     const key = threadKey(v.ref);
-    const pre = warmed.get(key);
+    const pre = !v.parentThreadId && warmed.get(key);
     if (pre && pre.host === host && pre.generation === host.generation && !pre.removed) {
       warmed.delete(key);
       clearTimeout(pre.timer);
@@ -530,15 +656,15 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       if (focus && !v.live.messages.some(message => message.id === focus)) v.stream.focus(focus);
       return;
     }
-    v.stream = followThread(host, id, focus, handle, v.resume);
+    v.stream = followThread(host, id, focus, handle, v.resume, v.parentThreadId);
     v.resume = undefined;
   }
 
   async function refresh() {
     if (!home) return;
     const current = ++version;
-    const threads = homeConfig.contactOnly ? [] : visibleThreads();
-    const next = await library("catalog", "personal", { threads });
+    const threads = visibleThreads();
+    const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads });
     if (version !== current) return;
     if ((homeConfig.owner && next.owner !== homeConfig.owner) ||
         (homeConfig.homeEnvironmentId && next.homeEnvironmentId !== homeConfig.homeEnvironmentId)) {
@@ -550,15 +676,28 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     catalog = next;
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
-    if (homeConfig.contactOnly) catalog.contactOnly = true;
     homeOffline = false;
+    const { owner, unreadEvents = [], ...metadata } = next;
     placement.clear();
     for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
-    const { owner, ...metadata } = next;
-    emit("catalog", { catalog: { ...metadata, account: hash([owner, next.homeEnvironmentId]) } });
+    // A shell snapshot can arrive before the catalog. Only a thread included in
+    // this lookup can safely inherit Personal in a mixed list.
+    listed = Object.fromEntries(threads.map(ref => {
+      const key = threadKey(ref);
+      // An explicit null means the home could not verify this thread.
+      return [key, placement.has(key) ? placement.get(key) : "personal"];
+    }));
+    // Identical markers in the web list and the browser, even after a rename.
+    const spaces = next.spaces.map(space => {
+      let hue = 0;
+      for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+      return { ...space, hue: space.id === "personal" ? 215 : hue };
+    });
+    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, spaces,
+      threadSpaces: listed, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
-      if (!next.spaces.some(space => space.id === currentSpace(v))) {
+      if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
         close(v.id, true);
         continue;
       }
@@ -569,8 +708,6 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       panel(v).catch(() => {});
       push(v);
     }
-    const { notifications } = await library("panel", "personal", {});
-    if (version === current) emit("inbox", { unread: notifications.filter(item => visible(item) && !item.readAt).length });
   }
 
   function scheduleRefresh() {
@@ -607,11 +744,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         else push(v);
       }
       emit("catalog", { catalog: null });
-      emit("inbox", { unread: 0 });
     }
     placement.clear();
+    listed = {};
     if (!spec) return;
     homeConfig = spec;
+    if (native) emit("catalogPending");
     home = connectHome(spec, status => {
       if (spec !== homeConfig) return;
       if (status.denied) return setHome(null);
@@ -640,11 +778,17 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       accessRevision++;
     }
     for (const v of views.values()) {
-      if (v.contactOnly || v.environmentId !== host.environmentId) {
+      if (native && contactWork(v)?.jobThreads?.some(job => job.environmentId === host.environmentId &&
+          (!updates?.length || removed.length || updates.some(row => row.id === job.threadId)))) push(v);
+      if (v.contactOnly || v.mode === "space" || v.environmentId !== host.environmentId) {
         if ((gone || removed.length) && v.mode !== "thread") push(v);
         continue;
       }
-      if (gone || removed.includes(v.ref?.threadId)) { close(v.id, true); continue; }
+      if (gone || removed.includes(v.ref?.threadId) ||
+          (v.parentThreadId && host.ready && agentParent(host, v.ref.threadId) !== v.parentThreadId)) {
+        close(v.id, true);
+        continue;
+      }
       if (v.fork && (!host.ready || host.threads.has(v.fork.threadId))) v.fork.resolve();
       if (v.mode === "thread" && host.pools === undefined) loadLimits(host);
       if (!host.ready) {
@@ -662,7 +806,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
           updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
-    if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt)) scheduleRefresh();
+    if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
+        !Object.hasOwn(listed, threadKey(liveRef(host.environmentId, row.id))))) scheduleRefresh();
     if (updates?.length && catalog) {
       for (const v of views.values()) {
         if (v.panel?.jobs?.some(job => updates.some(row => row.id === job.ref.threadId))) {
@@ -675,31 +820,39 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   async function open(spec) {
     const previous = views.get(spec.id);
     close(spec.id);
-    const { id, environmentId, threadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
-    if (spec.mode !== "tet" && hosts.has(environmentId) && !granted(hosts.get(environmentId))) fail(403, "Host access is unavailable.");
-    const v = { id, environmentId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
+    const { id, environmentId, threadId, parentThreadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
+    const host = hosts.get(environmentId);
+    if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Host access is unavailable.");
+    if (spec.mode === "space" && (threadId || parentThreadId || originRef || projectId || pending || spec.threadTab))
+      fail(400, "Invalid Space view.");
+    const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
       focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
+    if (parentThreadId) {
+      if (!direct(v) || v.threadTab || agentParent(host, threadId) !== parentThreadId) fail(404, "Subagent unavailable.");
+      // Mount the right composer with its saved draft while the first projection loads.
+      v.live.readOnly = host.threads.get(threadId).providerNative;
+    } else if (host?.threads.get(threadId)?.nested) fail(404, "Conversation unavailable.");
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
     v.chatModes = spec.chatModes;
-    if (v.mode === "thread" && choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
+    if (!parentThreadId && v.mode === "thread" && choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
       if (choice.options.some(o => typeof o?.id !== "string" || !["string", "boolean"].includes(typeof o.value))) {
         fail(400, "Invalid model options.");
       }
       v.choice = { id: choice.id, mode: choice.mode, options: choice.options.map(({ id, value }) => ({ id, value })) };
     }
     views.set(id, v);
-    if (v.mode === "thread") loadLimits(hosts.get(environmentId));
+    if (v.mode === "thread") loadLimits(host);
     if (home && !catalog) {
       if (v.mode === "thread" && !originRef) scheduleRefresh();
       else await refresh().catch(() => {});
     }
     ensure(v);
-    if (catalog?.contactOnly && v.mode === "spaces") fail(403, "Contact only.");
+    if (v.mode === "space") return state(v);
     if (catalog) {
       resolveContact(v);
       if (v.mode === "tet" || originRef) await history(v);
@@ -727,18 +880,19 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const signal = transfer?.signal ? AbortSignal.any([access.signal, transfer.signal]) : access.signal;
     if (item) return library("openSaved", spaceId, item, signal);
     if (ref.source !== "seszat") return library("openFile", spaceId, { ref }, signal);
-    if (contactRef(ref, spaceId) && (catalog.contactOnly || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
+    if (contactRef(ref) && (ref.fileId?.startsWith("job-") ||
+        homeConfig.remote || catalog.tetOnly || !granted(hosts.get(ref.environmentId)))) {
       const { messageId, fileId } = ref;
       const result = await library("contactFile", spaceId, { messageId, fileId }, signal);
-      if (!contactRef(ref, spaceId)) fail(403, "Access changed.");
+      if (!contactRef(ref)) fail(403, "Access changed.");
       return result;
     }
     const host = online(hosts, ref.environmentId);
-    if (catalog && !catalog.contactOnly) await library("reference", spaceId, { ref });
+    if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
     if (!host.threads.has(ref.threadId)) fail(404, "Conversation unavailable.");
     const result = await readAttachment(host, ref, { ...transfer, signal });
     online(hosts, ref.environmentId);
-    if (catalog && !catalog.contactOnly) await library("reference", spaceId, { ref });
+    if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
     return result;
   }
 
@@ -746,8 +900,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     if (!ref?.messageId || !ref.fileId) fail(404, "This attachment is unavailable.");
     const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
     const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches);
-    const match = message?.files?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
-    if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref, currentSpace(v))))) fail(404, "This attachment is unavailable.");
+    const match = message && messageFiles(v, message)?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
+    if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref)))) fail(404, "This attachment is unavailable.");
     return { ...match, ref: match.ref ?? { ...message.ref, fileId: match.id } };
   }
 
@@ -766,37 +920,44 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
 
   async function react(v, message, reaction) {
     const host = online(hosts, v.environmentId);
-    if (!host.canReact || !v.ref || !message?.canReact || !message.itemId || !same(message.ref, v.ref) ||
+    if (readOnly(v) || !host.canReact || !v.ref || !message?.canReact || !message.itemId || !same(message.ref, v.ref) ||
         (reaction !== null && !reactions.has(reaction))) fail(409, "This reaction is unavailable.");
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal, { fork = false } = {}) {
+  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
-    const reserve = spaceId !== "personal" || (home && !homeOffline && localOwner(host, true) &&
-      host.config.environment.capabilities.scopedGuidance);
-    const ref = !fork && v.ref ? v.ref : (reserve ? await library("reserve", spaceId, { environmentId }, signal) :
-      liveRef(environmentId));
-    return { ref, create: fork || !v.ref };
+    if (!fork && v.ref) return { ref: v.ref, create: false };
+    // A split portal reserves on its Tet channel before preparing the host's create.
+    if (reservedThreadId !== undefined) {
+      if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || host.threads.has(reservedThreadId))
+        fail(409, "Invalid thread reservation.");
+      return { ref: liveRef(environmentId, reservedThreadId), create: true };
+    }
+    const reserve = spaceId !== "personal" || (home && !homeOffline);
+    const ref = reserve ? await library("reserve", spaceId, { environmentId }, signal) : liveRef(environmentId);
+    return { ref, create: true };
   }
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId }) {
     if (v.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
-    const pending = await reserveSend(v, method, targetEnvironmentId);
+    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
     v.prepared = { operationId, ...pending };
     return v.prepared;
   }
 
-  async function reserveSend(v, method, targetEnvironmentId, commandId = randomUUID()) {
+  async function reserveSend(v, method, targetEnvironmentId, { commandId = randomUUID(), reservedThreadId } = {}) {
     const spaceId = currentSpace(v);
     const kind = method === "startWork" ? "work" : v.mode === "tet" ? "tet" : v.originRef ? "archive" : "thread";
     const { signal } = v.cancel;
-    const { ref, messageId, create } = kind === "thread" ? { ...await reserveThread(v, spaceId, signal), messageId: randomUUID() } :
+    const { ref, messageId, create } = kind === "thread" ?
+      { ...await reserveThread(v, spaceId, signal, { reservedThreadId }), messageId: randomUUID() } :
       await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The conversation changed.");
@@ -912,12 +1073,12 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     v.pending = pending;
     if (asking || contact) {
       v.pendingRun = controller;
-      v.activity = asking ? "Checking memory…" : "Sending to Tet…";
+      v.activity = asking ? "ask_memory" : "sending";
       push(v);
     }
     try {
       if (native && !pending.ref && (direct(v) || catalog?.postCheckpoints)) {
-        Object.assign(pending, await reserveSend(v, asking ? "askMemory" : "send", undefined, pending.commandId));
+        Object.assign(pending, await reserveSend(v, asking ? "askMemory" : "send", undefined, { commandId: pending.commandId }));
       } else if (!contact && !archive && !pending.ref) {
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
@@ -925,7 +1086,8 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
       for (const entry of files) {
-        attachments.push(entry.ref ? await file({ ref: entry.ref, spaceId }) : await pickedFile(entry, !contact && !archive));
+        attachments.push(entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
+          await pickedFile(entry, !contact && !archive));
       }
       check();
       let ref;
@@ -962,7 +1124,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       ensure(v);
       v.ref = ref;
       v.environmentId = ref.environmentId;
-      if (spaceId !== "personal") placement.set(threadKey(ref), spaceId);
+      if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.pending = null;
       subscribe(v);
@@ -983,26 +1145,31 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     const signal = AbortSignal.any([v.cancel.signal, access.signal, ...(cancel ? [cancel] : [])]);
     const host = v.contactOnly ? null : online(hosts, v.environmentId);
     const generation = host?.generation;
-    const child = params.parentThreadId !== undefined;
-    const parent = child ? params.parentThreadId : threadId;
     function check() {
       signal.throwIfAborted();
       ensure(v);
-      if (!threadId || !parent || v.ref?.threadId !== parent || currentSpace(v) !== space || readOnly(v) ||
-          (child && (!direct(v) || !host || v.live.archived || v.live.modelLocked || !v.stream)) ||
+      if (!threadId || v.ref?.threadId !== threadId || currentSpace(v) !== space || readOnly(v) ||
           (v.contactOnly ? !catalog?.tetQuestions || v.contactOffline || homeOffline :
-            host !== online(hosts, v.environmentId) || host.generation !== generation || !host.threads.has(parent)))
+            host !== online(hosts, v.environmentId) || host.generation !== generation || !host.threads.has(threadId)))
         fail(409, "This conversation changed.");
     }
-    async function pending() {
+    function pending() {
       check();
-      const requests = child ? await childRequests(host, parent, threadId) : v.live.requests;
-      check();
-      const row = requests.find(r => r.id === requestId);
+      const row = v.live.requests.find(r => r.id === requestId);
       if (!row) fail(409, "This request changed.");
       return row;
     }
-    const row = await pending();
+    check();
+    if (contactWork(v)?.requests.some(row => row.id === requestId)) {
+      if (files.length || questionIds.length) fail(400, "Answer this request without attachments.");
+      const result = await library("respondWork", space, { targetThreadId: threadId, requestId, decision,
+        feedback, answers, dismiss }, signal);
+      clearTimeout(v.workSync?.retry);
+      v.workSync = null;
+      push(v);
+      return result;
+    }
+    const row = pending();
     if (!Array.isArray(files) || !Array.isArray(questionIds) || files.length !== questionIds.length ||
         files.length > 100) fail(400, "Invalid attachments.");
     if (row.kind === "approval") {
@@ -1028,8 +1195,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     }
     const attachments = await outgoing(uploads, host, signal);
     const attachmentsByQuestionId = Object.groupBy(attachments, (_, i) => questionIds[i]);
-    if (uploads.length) await pending();
-    else check();
+    pending();
     await host.client.threads.respondToRequest(threadId, { requestId, answers, feedback,
       ...(attachments.length && { attachmentsByQuestionId }) });
   }
@@ -1114,6 +1280,17 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
+    if (v.mode === "space") {
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || homeOffline ||
+          !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
+        fail(403, "Project unavailable.");
+      if (method === "resolveTaskProposal")
+        return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
+      const { issue, name, revisionId } = params;
+      return library(method, v.spaceId, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
+    }
+    if (v.parentThreadId && method !== "sendOutcome" && (!v.live.modelSelection || !v.stream?.projection()))
+      fail(409, "Wait for the conversation to load.");
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "threadMediaOpen",
@@ -1181,7 +1358,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         return value;
       }
       case "inspectThread": case "changePermissions": {
-        const { threadId, childId, mode } = params;
+        const { threadId, mode } = params;
         const host = online(hosts, v.environmentId);
         const { generation } = host;
         const accessSignal = AbortSignal.any([signal, access.signal]);
@@ -1192,13 +1369,13 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
           ensure(v);
           const projection = stream?.projection();
           if (!direct(v) || !projection || v.stream !== stream || threadId !== v.ref?.threadId ||
-              v.live.modelLocked || projection.thread.id !== threadId || host.generation !== generation ||
-              host.client.threads !== thread() || host.threads.get(threadId).nested) fail(409, "Conversation changed.");
+              projection.thread.id !== threadId || host.generation !== generation ||
+              host.client.threads !== thread()) fail(409, "Conversation changed.");
           return projection;
         }
         const projection = current();
         if (method === "inspectThread") {
-          const panel = await inspect(host, projection, childId, writable(), accessSignal);
+          const panel = await inspect(host, projection, writable(), accessSignal);
           current();
           return panel;
         }
@@ -1228,39 +1405,111 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         visibleFile(v, ref);
         return result;
       }
+      case "contactMemory": {
+        const targetThreadId = catalog?.contact?.threadId;
+        if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||
+            (!targetThreadId && params.undoRevision !== undefined)) fail(403, "Use your own Tet conversation.");
+        return action(method, { targetThreadId, undoRevision: params.undoRevision,
+          messageIds: params.messageIds, workPreview: params.workPreview });
+      }
+      case "undoGuidance": {
+        if (homeConfig?.remote) return remoteGuidance(v, method, params);
+        const host = hosts.get(v.environmentId);
+        if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
+        if (!home && hasStandaloneLibrary(host)) {
+          const snapshot = await standaloneCall("undoGuidance", { expectedRevision: params.expectedRevision }, signal);
+          v.guidance = { home: standaloneLibrary, space: "personal", revision: snapshot.revision };
+          return snapshot;
+        }
+        if (!home || homeOffline) fail(403, "Guidance access unavailable.");
+        const targetSpace = v.mode === "tet" ? currentSpace(v) : "personal";
+        const snapshot = await library("undoGuidance", targetSpace, { expectedRevision: params.expectedRevision }, signal);
+        v.guidance = { home, space: targetSpace, revision: snapshot.revision };
+        return snapshot;
+      }
+      case "resolveGuidanceProposal": {
+        const host = hosts.get(v.environmentId);
+        if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
+        if (!home && hasStandaloneLibrary(host)) {
+          const snapshot = await standaloneCall("resolveGuidanceProposal", {
+            threadId: v.ref?.threadId, proposalId: params.proposalId,
+            approve: params.approve === true,
+          }, signal);
+          v.guidance = { home: standaloneLibrary, space: "personal", revision: snapshot.revision };
+          return snapshot;
+        }
+        if (!home || homeOffline) fail(403, "Guidance access unavailable.");
+        const targetSpace = v.mode === "tet" ? currentSpace(v) : "personal";
+        const snapshot = await library("resolveGuidanceProposal", targetSpace, {
+          workPreview: v.mode === "thread" ? { environmentId: v.environmentId, threadId: v.ref?.threadId } : params.workPreview,
+          proposalId: params.proposalId,
+          approve: params.approve === true,
+        }, signal);
+        if (homeConfig?.remote) return snapshot;
+        v.guidance = { home, space: targetSpace, revision: snapshot.revision };
+        return snapshot;
+      }
       case "getGuidance": case "editGuidance": {
-        if (v.mode === "tet" && v.contactOnly) return remoteGuidance(v, method, params);
-        const { environmentId, instanceId, spaceId, action, kind, name, purpose, instructions } = params;
+        if (homeConfig?.remote) return remoteGuidance(v, method, params);
+        const { environmentId, instanceId, spaceId, action: editAction, kind, name, purpose, instructions, files } = params;
         const host = online(hosts, v.environmentId);
         const { generation } = host;
         const threadId = v.ref?.threadId;
         const editorHome = home;
         const scope = AbortSignal.any([signal, access.signal, host.controller.signal]);
+        let matchedTarget;
         function check() {
           scope.throwIfAborted();
           ensure(v);
+          matchedTarget = guidanceTargets(v, host)?.find(target => !target.unavailable && target.instanceId === instanceId);
           if (v.environmentId !== environmentId || v.ref?.threadId !== threadId || host.generation !== generation ||
-              currentSpace(v) !== spaceId || (v.mode === "tet" && editorHome !== home) ||
-              !guidanceTargets(v, host)?.some(target => !target.unavailable && target.instanceId === instanceId))
+              currentSpace(v) !== spaceId || (!matchedTarget?.standalone && editorHome !== home) ||
+              !matchedTarget)
             fail(403, "Local recipient unavailable.");
         }
         check();
+        const standalone = matchedTarget?.standalone === true;
         const edit = method === "editGuidance";
-        const data = edit ? { action, kind, name } : v.mode === "tet" && params.sharing === true ? { sharing: true } : {};
-        if (edit && action === "save") {
+        const targetSpace = v.mode === "tet" ? space : "personal";
+        const provider = v.mode === "thread"
+          ? host.config?.providers?.find(p => p.instanceId === (v.live.activeModel ?? v.live.modelSelection)?.instanceId)
+          : undefined;
+        const viewContext = {
+          mode: v.mode, threadId, messageIds: params.context?.messageIds,
+          driver: provider?.driver ?? choiceFor(v, host).view.currentModel?.driver,
+          host: host.name,
+          environmentId: host.environmentId,
+        };
+        const data = edit
+          ? { action: editAction, kind, name }
+          : v.mode === "tet" && params.sharing === true
+            ? { sharing: true, context: viewContext }
+            : { context: viewContext };
+        if (edit && editAction === "save") {
           data.instructions = instructions;
-          if (kind === "skill") data.purpose = purpose;
+          if (kind === "skill") {
+            data.purpose = purpose;
+            if (files !== undefined) data.files = files;
+          }
+          if (params.forRoles !== undefined) data.forRoles = params.forRoles;
+          if (params.hosts !== undefined) data.hosts = params.hosts;
+          if (params.harnesses !== undefined) data.harnesses = params.harnesses;
+          if (params.invocation !== undefined) data.invocation = params.invocation;
+          if (params.enabled !== undefined) data.enabled = params.enabled;
         }
-        if (edit && v.mode === "tet") {
-          if (v.guidance?.home !== home || v.guidance?.space !== space || params.baseRevision !== v.guidance.revision)
-            fail(409, "Reopen the guidance editor.");
+        if (edit) {
+          const expectedOwner = standalone ? standaloneLibrary : home;
+          if (v.guidance?.home !== expectedOwner || v.guidance?.space !== targetSpace ||
+              !Number.isSafeInteger(params.baseRevision) || params.baseRevision > v.guidance.revision) fail(409, "Reopen the guidance editor.");
           data.baseRevision = params.baseRevision;
+          data.context = viewContext;
         }
-        const snapshot = v.mode === "tet" ? await library(method, space, data, scope) :
-          await host.client.rpc(edit ? WS_METHODS.guidanceEdit : WS_METHODS.guidanceGet, { threadId, instanceId, ...data }, scope);
+        const rawSnapshot = standalone
+          ? await standaloneCall(method, data, scope)
+          : await library(method, targetSpace, data, scope);
         check();
-        if (v.mode === "tet") v.guidance = { home, space, revision: snapshot.revision };
-        return snapshot;
+        v.guidance = { home: standalone ? standaloneLibrary : home, space: targetSpace, revision: rawSnapshot.revision };
+        return rawSnapshot;
       }
       case "checkProviders": {
         if (v.mode !== "thread" || readOnly(v)) fail(403, "Host access is unavailable.");
@@ -1322,7 +1571,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         if (v.fork || !valid()) fail(409, "This reply is unavailable.");
         const fork = v.fork = Promise.withResolvers();
         try {
-          const { ref } = await reserveThread(v, space, signal, { fork: true });
+          const { ref } = await reserveThread(v, space, signal, { fork: true, reservedThreadId: params.reservedThreadId });
           if (!valid()) fail(409, "This reply is unavailable.");
           fork.threadId = ref.threadId;
           await thread().fork(v.ref.threadId, { targetThreadId: ref.threadId, sourcePoint: { type: "run", runId } });
@@ -1378,6 +1627,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         return;
       }
       case "stop":
+        if (readOnly(v)) fail(409, "This conversation is read-only.");
         if (v.pendingRun) return v.pendingRun.abort();
         if (v.contactOnly) {
           if (!v.live.steerRunId || params.targetRunId !== v.live.steerRunId) fail(409, "This run ended.");
@@ -1397,7 +1647,9 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
       case "search": return library("search", space, { query: params.query }, AbortSignal.any([signal, access.signal]));
       case "reference": {
         const { ref } = params;
-        if (v.contactOnly && ref?.fileId && contactRef(ref, space)) {
+        if (direct(v) && ref?.source === "seszat" && ref.fileId === undefined &&
+            hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested) return resolve(ref, space);
+        if (v.contactOnly && ref?.fileId && contactRef(ref)) {
           const file = visibleFile(v, ref);
           const { fileId, ...message } = file.ref;
           const target = await action("reference", { ref: message });
@@ -1405,18 +1657,17 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
           if (!target.contact || target.spaceId !== currentSpace(v)) fail(403, "Contact access changed.");
           return { ...target, ref: visibleFile(v, ref).ref };
         }
-        if (v.mode === "tet" && ref?.source === "seszat" && !contactRef(ref, space) &&
+        if (v.mode === "tet" && ref?.source === "seszat" && !contactRef(ref) &&
             (v.contactOnly || !readable(ref))) {
           // A former contact can name a host this device never had access to.
-          // Only the contact grant (or the home's scoped lookup) may translate it.
+          // Ask the home to translate only links to Tet itself.
           if (!catalog || !home) fail(503, "Tet is offline.");
           try {
-            const method = homeConfig.contactOnly ? "reference" : "contactReference";
-            const target = await home.call(method, space, { ref }, signal);
+            const target = await home.call("contactReference", space, { ref }, signal);
             ensure(v);
             if (!target.contact || target.spaceId !== currentSpace(v) || !same(target.ref, ref) ||
                 target.ref.messageId !== ref.messageId || target.ref.fileId !== ref.fileId ||
-                !(target.ref.source === "tet" || contactRef(target.ref, space))) fail(403, "Contact access changed.");
+                !(target.ref.source === "tet" || contactRef(target.ref))) fail(403, "Contact access changed.");
             return target;
           } catch (error) {
             if (error.status !== 404 || !readable(ref) || ref.fileId) throw error;
@@ -1424,7 +1675,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
             return resolve(ref);
           }
         }
-        if (catalog?.contactOnly && ref?.source === "seszat" && !contactRef(ref, space)) {
+        if (homeConfig?.remote && ref?.source === "seszat" && !contactRef(ref)) {
           if (!ref.fileId) return resolve(ref);
           if (!direct(v)) fail(403, "Host access is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
@@ -1435,7 +1686,7 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
-      case "library": return action(method, {});
+      case "reminders": case "library": return action(method, {});
       case "startWork": {
         const { targetEnvironmentId, text } = params;
         if (!native || !catalog?.postCheckpoints) {
@@ -1464,24 +1715,29 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
         }
         break;
       }
-      case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
+      case "readNotification": {
+        const event = v.mode === "tet" && catalog?.unreadEvents?.find(row => row.id === params.id);
+        result = await library(method, event?.spaceId ?? space, params, signal);
+        break;
+      }
+      case "changeReminder": case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
+      case "helper": case "createSpace": case "editSpace": case "deleteSpace":
         result = await action(method, params);
         break;
-      case "previewMove": case "move": {
+      case "previewMove": case "move": case "moveSaved": {
+        const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
-        if (!ref || v.sending) fail(409, "This conversation is not ready to move.");
+        if (!saved && (!ref || v.parentThreadId || v.sending)) fail(409, "This conversation is not ready to move.");
         const to = params.spaceId;
-        result = await action(method, { ref, to, preview: v.movePreview });
+        const target = saved ? { id: params.id } : { ref };
+        result = await action(method, { ...target, to, preview: v.movePreview });
         if (method === "previewMove") { v.movePreview = result.preview; return result; }
+        if (saved) break;
         v.spaceId = to;
         if (v.ref) placement.set(threadKey(v.ref), to);
         await native?.("placement", { id: v.id, spaceId: to });
         break;
       }
-      case "moveSaved":
-        result = await action(method, { id: params.id, to: params.spaceId });
-        break;
       case "saveFile": case "saveNote": case "undoSave":
         result = await action(method, params);
         break;
@@ -1499,5 +1755,5 @@ export function workspace({ hosts, emit, native, pickedFile = picked, localOwner
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, suspendHome, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, dispose };
+  return { setHome, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
 }

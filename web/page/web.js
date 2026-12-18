@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { applyViewDelta, bind, publish } from "./bridge.js";
+import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
+import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
@@ -35,6 +36,18 @@ let generation = 0;
 let loginTimer;
 let lastThread;
 let search;
+const selectedSpaces = new Set();
+let waiting = false;
+const waitingLabel = t("Waiting for you · All Spaces", "Czeka na Ciebie · Wszystkie Spaces");
+const waitingFilter = tool(waitingLabel, "waiting", () => {
+  waiting = !waiting;
+  clearSearch();
+  get("recent").scrollTop = 0;
+  recent();
+});
+waitingFilter.classList.add("waiting-filter");
+const filterLabel = t("Filter threads by Space", "Filtruj wątki według Space");
+const spaceFilter = tool(filterLabel, "filter", chooseSpaces);
 let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
@@ -57,6 +70,8 @@ function resetView() {
   if (portal && view && drafts.has(view.draft)) publish({ type: "flushDraft" });
   view?.controller.abort();
   view = nav = current = null;
+  selectedSpaces.clear();
+  waiting = false;
   threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear" });
   reset();
@@ -79,7 +94,9 @@ function clear(message = "") {
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
   sessionStorage.removeItem(slot);
   sessionStorage.removeItem(slot + ".route");
-  for (const name of sessionKeys()) if (name.startsWith(slot + ".draft.")) sessionStorage.removeItem(name);
+  for (const name of sessionKeys()) {
+    if (name.startsWith(slot + ".draft.") || name.startsWith("nostreka.guidance.")) sessionStorage.removeItem(name);
+  }
   key = null;
   drafts.clear();
   const start = button("Request access", () => signIn(true), "primary");
@@ -113,6 +130,19 @@ async function leave() {
   clear("Disconnected");
 }
 
+// Keep project names and the authenticated route out of the URL.
+function spaceRoute() {
+  const match = /^#space\/(kata-[a-z0-9]{26})$/.exec(location.hash);
+  if (match) return { mode: "space", spaceId: match[1] };
+}
+
+function savedRoute() {
+  const space = spaceRoute();
+  const saved = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+  if (space && (saved.mode !== "space" || saved.spaceId !== space.spaceId)) return space;
+  return saved;
+}
+
 async function signIn(begin) {
   clearTimeout(loginTimer);
   try {
@@ -121,7 +151,7 @@ async function signIn(begin) {
     const session = await post(begin ? "begin" : "session");
     if (session.approved) {
       login = session.id;
-      const route = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+      const route = savedRoute();
       try { return await open(route); }
       catch (error) {
         if (![403, 404].includes(error.status)) throw error;
@@ -151,10 +181,13 @@ async function signIn(begin) {
 }
 
 function draftKey(route) {
-  const origin = route.mode === "tet" ? undefined : route.originRef;
+  // Keep the existing Personal draft for Tet, including its pending send.
+  const tet = route.mode === "tet";
+  const origin = tet ? undefined : route.originRef;
+  const space = tet ? "personal" : route.threadId ? null : route.spaceId || "personal";
   return slot + ".draft." + JSON.stringify([route.mode || "thread", route.environmentId,
-    origin?.source, origin?.threadId ?? route.threadId ?? null,
-    route.threadId ? null : route.spaceId || "personal", ...(portal ? [route.operator, route.grant] : []),
+    origin?.source, tet ? null : origin?.threadId ?? route.threadId ?? null, space,
+    ...(portal ? [route.operator, route.grant] : []),
     ...(route.contact ? [route.contact] : [])]);
 }
 
@@ -221,79 +254,161 @@ function age(timestamp) {
   return Math.floor(minutes / 1440) + t("d", " d");
 }
 
+function marker(space) {
+  const label = el("span", "space-marker truncate", space.name);
+  label.style.setProperty("--hue", space.hue ?? 215);
+  return label;
+}
+
+function chooseSpaces() {
+  const choices = nav.spaces.map(space => {
+    const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
+    check.onchange = () => {
+      waiting = false;
+      if (check.checked) selectedSpaces.add(space.id);
+      else selectedSpaces.delete(space.id);
+      recent();
+    };
+    return el("label", "row choice", check, marker(space));
+  });
+  const box = dialog(filterLabel, el("div", "choices", ...choices), button(t("All Spaces", "Wszystkie Spaces"), () => {
+    selectedSpaces.clear();
+    waiting = false;
+    recent();
+    box.close();
+  }, "accent"));
+}
+
+function included(row) {
+  return waiting ? row.waiting : !selectedSpaces.size || selectedSpaces.has(row.spaceId);
+}
+
+function taskThreads(ids) {
+  const project = nav.spaces.find(s => s.id === current.spaceId);
+  return nav.threads.flatMap(row => {
+    const { environmentId, spaceId, space, title } = row;
+    const threadId = row.threadId || row.liveThreadId;
+    if (!nav.environments.some(h => h.environmentId === environmentId && h.ready)) return [];
+    if (!threadId || !space || !project || (spaceId !== project.id && !(project.seesOthers && space.visibleToOthers))) return [];
+    const result = ids.includes(threadId) ? [{ environmentId, threadId, spaceId, title }] : [];
+    for (const agent of row.agents ?? []) {
+      if (ids.includes(agent.threadId)) result.push({ ...agent, environmentId, spaceId, parentThreadId: threadId });
+    }
+    return result;
+  });
+}
+
 function recent() {
   const desk = get("desk");
   if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
     if (!listSignature) get("recent").replaceChildren();
     return;
   }
+  spaceFilter.hidden = nav.spaces.length < 2;
+  const count = nav.waiting.length + (nav.decisionsPartial ? "+" : "");
+  waitingFilter.ariaPressed = String(waiting);
+  waitingFilter.title = waitingFilter.ariaLabel = waitingLabel + " · " + count;
+  waitingFilter.replaceChildren(icon("waiting"), count);
+  spaceFilter.ariaPressed = String(!waiting && !!selectedSpaces.size);
+  spaceFilter.replaceChildren(icon("filter"), !waiting && selectedSpaces.size || "");
   const query = get("filter").value.trim();
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const waiting = t("Waiting for you", "Czekają na Ciebie");
-  const running = t("In progress", "W toku");
-  const recent = t("Recent", "Ostatnie");
-  const summary = current.mode === "tet" && !narrow.matches && document.activeElement !== get("filter");
-  const signature = JSON.stringify([summary, current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
-  get("thread-head").querySelector("h2").textContent = summary ? recent : threads;
-  const groups = new Map([waiting, running, recent, archived].map(title => [title, []]));
-  for (const row of summary ? nav.threads.filter(row => !row.archived).slice(0, 6) : nav.threads) {
-    groups.get(summary ? recent : row.waiting ? waiting : row.archived ? archived : row.running ? running : recent).push(row);
-  }
+  get("thread-head").querySelector("h2").textContent = threads;
   list.replaceChildren();
-  for (const [label, rows] of groups) {
-    if (!rows.length) continue;
-    const group = summary ? list : el("details", "", el("summary", "", icon("down"), label));
-    if (!summary) {
+  if (waiting) {
+    appendThreads(list, nav.waiting);
+  } else {
+    const pending = t("Waiting for you", "Czekają na Ciebie");
+    const running = t("In progress", "W toku");
+    const latest = t("Recent", "Ostatnie");
+    const groups = new Map([pending, running, latest, archived].map(label => [label, []]));
+    for (const row of nav.threads.filter(included)) {
+      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : latest).push(row);
+    }
+    for (const [label, rows] of groups) {
+      if (!rows.length) continue;
+      const group = el("details", "", el("summary", "", icon("down"), label));
+      appendThreads(group, rows);
+      group.open = groupVisibility.get(label) ?? (label !== archived || !!group.querySelector("[aria-current=page]"));
       group.ontoggle = () => {
         if (group.isConnected) groupVisibility.set(label, group.open);
       };
       list.append(group);
     }
-    let offset = 0;
-    function more() {
-      for (const row of rows.slice(offset, offset + 40)) {
-        const { environmentId, threadId, originRef, spaceId } = row;
-        const b = button("", () => open({ environmentId, threadId, originRef, spaceId }));
-        const host = nav.environments.find(h => h.environmentId === environmentId);
-        const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-        if (originRef || nav.environments.length > 1) {
-          title.append(el("small", "truncate", originRef ? "ChatGPT" : host?.name || ""));
+  }
+  if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
+  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
+  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
+  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+}
+
+function appendThreads(list, rows) {
+  let offset = 0;
+  function more() {
+    for (const row of rows.slice(offset, offset + 40)) {
+      const { environmentId, threadId, originRef, spaceId, space } = row;
+      const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
+        row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : { environmentId, threadId, originRef, spaceId }));
+      if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
+          (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
+      const host = nav.environments.find(h => h.environmentId === environmentId);
+      const status = row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+        row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
+      if (space?.visibleToOthers === false) {
+        b.append(el("span", "truncate", status));
+        b.title = t("Open private thread", "Otwórz prywatny wątek");
+        const line = el("div", "row private-thread", b);
+        const target = threadId || row.liveThreadId;
+        if (row.running && target && host?.ready && !space.archived) {
+          line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
+            params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
         }
-        if (summary) b.append(icon("terminal"));
-        b.append(title);
-        b.title = (row.title || t("Untitled", "Bez tytułu")) + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-        if (row.unread) {
-          title.classList.add("unread");
-          b.append(el("span", "dot"));
-        }
-        if (row.waiting) b.append(el("span", "waiting", "?"));
-        else if (row.running) b.append(el("span", "working-ring"));
-        else if (!summary && row.date) b.append(el("time", "", age(row.timestamp)));
-        const status = [row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
-          row.running && t("Working", "W toku"), row.unread && t("Unread", "Nieprzeczytane")].filter(Boolean).join(" · ");
-        if (status) {
-          b.ariaLabel = title.textContent + " · " + status;
-          b.title += " · " + status;
-        }
-        if ((threadId && threadId === current?.threadId && environmentId === current.environmentId) ||
-            (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-        group.append(b);
+        list.append(line);
+        continue;
       }
-      offset += 40;
-      if (offset < rows.length) {
-        const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
-        group.append(next);
+      const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
+      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
+      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
+      b.append(title);
+      if (row.unread) {
+        title.classList.add("unread");
+        b.append(el("span", "dot"));
+      }
+      if (row.waiting) b.append(el("span", "waiting", "?"));
+      else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.date) b.append(el("time", "", age(row.timestamp)));
+      const info = [(row.waiting || row.running) && status, row.unread && t("Unread", "Nieprzeczytane"),
+        row.archived && archived].filter(Boolean).join(" · ");
+      if (info) {
+        b.title += " · " + info;
+        b.ariaLabel = b.title;
+      }
+      list.append(b);
+      if (!waiting && b.ariaCurrent === "page" && (threadId || row.liveThreadId)) {
+        const ids = [threadId || row.liveThreadId, ...(row.agents ?? []).map(agent => agent.threadId)];
+        for (const task of nav.taskLinks ?? []) {
+          if (!ids.some(id => task.threadIds.includes(id)) ||
+              (task.spaceId !== spaceId && !(space?.seesOthers && task.title))) continue;
+          const link = button(el("span", "truncate", task.title || "#" + task.issue),
+            () => open({ mode: "space", spaceId: task.spaceId, section: { issue: task.issue } }), "thread-task", "ready");
+          link.title = "#" + task.issue + (task.title ? " · " + task.title : "");
+          list.append(link);
+        }
       }
     }
-    more();
-    if (!summary) group.open = groupVisibility.get(label) ?? (label !== archived || !!group.querySelector("[aria-current=page]"));
+    offset += 40;
+    if (offset < rows.length) {
+      const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
+      list.append(next);
+    }
   }
-  if (!nav.environments.length) list.append(el("p", "muted", executorHelp()));
-  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+  more();
 }
 
 function clearSearch() {
@@ -322,10 +437,12 @@ function excerpt(text, query) {
 
 function showSearch(query) {
   const { id } = view;
-  const spaceId = current.spaceId || "personal";
+  const thread = current.mode === "thread" && current.threadId && nav.threads.find(row =>
+    row.environmentId === current.environmentId && row.threadId === (current.parentThreadId || current.threadId));
+  const spaceId = thread?.spaceId || current.spaceId || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
-  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length,
-    nav.home, nav.homeId, nav.split, nav.contacts?.map(c => [c.spaceId, c.ref.threadId]),
+  const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, waiting, [...selectedSpaces],
+    nav.home, nav.homeId, nav.split, nav.contact?.threadId,
     nav.environments.map(host => [host.environmentId, host.ready])]);
   if (search?.query === query && search.scope === scope) return;
   search?.abort();
@@ -342,11 +459,14 @@ function showSearch(query) {
   const titles = [];
   const untitled = t("Untitled", "Bez tytułu");
   const term = normalize(query);
+  const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
   for (const row of nav.threads) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
-    if (row.searchTitle.includes(term)) titles.push(row);
+    if (row.liveThreadId) rows.set(resultKey({ environmentId: row.environmentId, threadId: row.liveThreadId }), row);
+    if (included(row) && (row.spaceId === spaceId || seesOthers) &&
+        row.space?.visibleToOthers !== false && row.searchTitle.includes(term)) titles.push(row);
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
@@ -355,7 +475,8 @@ function showSearch(query) {
     const b = button("", action, "search-hit");
     b.title = title || row?.title || source || untitled;
     b.append(el("span", "truncate", b.title));
-    if (info && info !== b.title) b.append(el("small", "truncate", info));
+    if (row?.space) b.append(el("small", "truncate", marker(row.space), info && " · " + info));
+    else if (info && info !== b.title) b.append(el("small", "truncate", info));
     return b;
   }
   if (titles.length) {
@@ -396,8 +517,9 @@ function showSearch(query) {
       for (const hit of value.hits) {
         const key = resultKey(hit.ref);
         if (seen.has(key)) continue;
-        seen.add(key);
         const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
+        if ((!row && !hit.contact) || row?.space?.visibleToOthers === false || !included(row ?? { spaceId })) continue;
+        seen.add(key);
         const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
         b.append(excerpt(hit.text, query));
         list.append(b);
@@ -479,33 +601,58 @@ function pruneDrafts(data) {
   }
 }
 
+function syncJobPages() {
+  if (current.mode !== "tet") return;
+  view.pages ??= jobPages(post, route => portal?.target(route), view.controller.signal, threadTabs => {
+    current = { ...current, threadTabs };
+    if (opened) publish({ type: "state", state: current });
+  });
+  const threadTabs = view.pages.sync(current.offline ? [] : current.jobThreads);
+  if (threadTabs.length || current.threadTabs?.length) {
+    current = { ...current, threadTabs };
+    if (opened) publish({ type: "state", state: current });
+  }
+}
+
 function renderNav(data) {
+  syncJobPages();
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
-  const signature = JSON.stringify([hosts, data.threads]);
+  const signature = JSON.stringify([hosts, data.spaces, data.threads, data.taskLinks, data.decisions, data.decisionsPartial,
+    data.contactWaiting, data.waitingJobs]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
-    const rows = data.threads.map(row => ({ ...row, timestamp: Date.parse(row.date),
+    const spaces = new Map(data.spaces.map(space => [space.id, space]));
+    for (const id of selectedSpaces) if (!spaces.has(id)) selectedSpaces.delete(id);
+    if (search) { search.abort(); search = null; }
+    const rows = data.threads.map(row => ({ ...row, space: spaces.get(row.spaceId),
+      timestamp: Date.parse(row.date) || 0,
       searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
-  } else nav = { ...data, threads: nav.threads };
+    nav.waiting = waitingRows(nav).map(row => row.spaceId && !row.space ? { ...row, space: spaces.get(row.spaceId) } : row);
+  } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {
     current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
     if (opened) publish({ type: "state", state: current });
   }
-  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = unavailable.length ? unavailable.join(", ") + " offline" : "";
+  connectionStatus();
   refreshSelection();
+}
+
+function connectionStatus() {
+  const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
+  get("account").querySelector("small").textContent = view.disconnected ? t("Reconnecting…", "Ponowne łączenie…") :
+    unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
 function refreshSelection() {
   recent();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
-  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, nav.split, working]);
+  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
   if (shortcutSignature === shortcuts && actions.childElementCount) return;
   shortcutSignature = shortcuts;
   actions.replaceChildren();
@@ -528,7 +675,7 @@ function refreshSelection() {
   if (working) list.append(el("span", "badge", working));
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
-  if (nav.home && !nav.split) {
+  if (nav.home) {
     const library = button(t("History and files", "Historia i pliki"), () => open({ mode: "spaces" }), "", "folder");
     if (current.mode === "spaces") library.ariaCurrent = "page";
     actions.append(library);
@@ -634,12 +781,16 @@ async function submit(active, method, params, call) {
 }
 
 function guidanceState(state) {
-  const access = portal?.guidanceAccess(state);
-  return { ...state, guidanceAccess: access, guidanceTargets: access?.ready ? [{ name: access.space }] : undefined };
+  if (!portal) return state;
+  const access = portal.guidanceAccess(state);
+  return { ...state, guidanceAccess: access, guidanceOffline: !!access?.offline,
+    memoryRevision: access ? state.memoryRevision : undefined,
+    guidanceHome: access ? { environmentId: access.homeId, threadId: access.threadId, remote: true } : undefined,
+    guidanceTargets: access?.ready ? [{ name: access.space, unified: true }] : undefined };
 }
 
 function guidanceChanged() {
-  if (!current || !view || current.mode !== "tet") return;
+  if (!current || !view) return;
   const next = guidanceState(current);
   if (JSON.stringify(next.guidanceAccess) === JSON.stringify(current.guidanceAccess)) return;
   current = next;
@@ -653,9 +804,9 @@ function manageGuidance(active, grant) {
   const label = t("Encryption passphrase", "Fraza szyfrująca");
   const input = !grant && Object.assign(el("input"), { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
   const title = grant ? t("End editing access?", "Cofnąć dostęp do edycji?") :
-    t("Edit Tet’s instructions and skills", "Edycja instrukcji i skilli Teta");
+    t("Rules & Skills", "Zasady i umiejętności");
   const accept = button(grant ? t("End editing access", "Cofnij dostęp do edycji") : t("Allow editing", "Zezwól na edycję"), async () => {
-    if (active !== view || state.spaceId !== current.spaceId || !box.open) return;
+    if (active !== view || access.spaceId !== current.guidanceAccess?.spaceId || !box.open) return;
     if (input && !input.value) return input.focus();
     const pending = portal.changeGuidance(active, state, input?.value);
     if (input) input.value = "";
@@ -689,6 +840,7 @@ function update(data, opening) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
+      ...(portal && { guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
@@ -697,7 +849,10 @@ function update(data, opening) {
     if (opening) current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
-  else if (opening) refreshSelection();
+  else {
+    if (data.state) syncJobPages();
+    if (opening) refreshSelection();
+  }
   if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
@@ -724,7 +879,7 @@ async function open(route, reconnect = false) {
     route.environmentId = environmentId;
   }
   if (portal) portal.target(route);
-  else route.environmentId ??= route.mode === "tet" || route.originRef ? nav?.homeId :
+  else route.environmentId ??= route.mode === "tet" || route.mode === "space" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
@@ -758,6 +913,7 @@ async function open(route, reconnect = false) {
   if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
+  if (value.state.mode === "tet") route.mode = "tet";
   route.environmentId = value.state.environmentId;
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
     binary: value.binary === true, checkpoint: value.checkpoint === true };
@@ -773,6 +929,9 @@ async function open(route, reconnect = false) {
     if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   }
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
+  if (route.mode === "space" || location.hash.startsWith("#space/")) {
+    history.replaceState(null, "", location.pathname + location.search + (route.mode === "space" ? "#space/" + route.spaceId : ""));
+  }
   get("gate").hidden = true;
   get("desk").hidden = false;
   browse(false);
@@ -788,7 +947,6 @@ async function open(route, reconnect = false) {
 }
 
 async function observe(active) {
-  let offline = false;
   while (active === view) {
     try {
       const { id, after, seen, controller } = active;
@@ -801,10 +959,16 @@ async function observe(active) {
           continue;
         }
       }
+      const recovered = active.disconnected;
+      active.disconnected = false;
+      if (recovered && !value.state) current = { ...current, offline: active.state.offline };
       update(value);
-      if (offline || value.navigation) void recoverSend(active);
-      if (offline && !value.state) publish({ type: "state", state: current });
-      offline = false;
+      if (recovered && !value.navigation) connectionStatus();
+      if (recovered || value.navigation) void recoverSend(active);
+      if (recovered && !value.state) {
+        if (!value.navigation) syncJobPages();
+        publish({ type: "state", state: current });
+      }
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
@@ -823,11 +987,13 @@ async function observe(active) {
           }
         }
       }
-      if (!offline && active === view) {
-        publish({ type: "state", state: { ...current, offline: true } });
-        get("session").querySelector("small").textContent = "Reconnecting…";
+      if (!active.disconnected && active === view) {
+        active.disconnected = true;
+        current = { ...current, offline: true };
+        syncJobPages();
+        publish({ type: "state", state: current });
+        connectionStatus();
       }
-      offline = true;
       await pause(2500);
     }
   }
@@ -877,10 +1043,12 @@ function showFile(file) {
   } else if (type === "text/html" || type === "application/pdf") {
     const frame = el("iframe");
     frame.title = file.name;
-    frame.sandbox = "";
     if (type === "application/pdf") frame.src = url;
-    else frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \x27none\x27; style-src \x27unsafe-inline\x27; img-src data:">' +
-      new TextDecoder().decode(bytes);
+    else {
+      frame.sandbox = "";
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \x27none\x27; style-src \x27unsafe-inline\x27; img-src data:">' +
+        new TextDecoder().decode(bytes);
+    }
     box.append(frame);
   } else if (type.startsWith("text/") || type === "application/json") {
     box.append(el("pre", "", new TextDecoder().decode(bytes)));
@@ -905,8 +1073,9 @@ function chooseProject() {
   });
 }
 
-async function openReference({ ref, spaceId, contact }, signal) {
+async function openReference({ ref, parentThreadId, spaceId, contact, document }, signal) {
   const focusId = ref.messageId;
+  if (document) return open({ mode: "space", spaceId, section: document });
   if (ref.source === "library") {
     const active = view;
     const params = { id: ref.threadId, versionId: focusId };
@@ -918,11 +1087,13 @@ async function openReference({ ref, spaceId, contact }, signal) {
     return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
   }
   if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
-  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, focusId });
+  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId });
 }
 
 bind(async (method, params) => {
   const active = view;
+  if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
+    return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     const { value } = await post("call", { id: active.id, method, params, operationId }, active.controller.signal);
     if (active !== view) throw new DOMException("View changed", "AbortError");
@@ -931,17 +1102,33 @@ bind(async (method, params) => {
   switch (method) {
     case "ready": return current;
     case "allowGuidance": case "revokeGuidance":
-      if (params.spaceId === current.spaceId) manageGuidance(active, params.grant);
+      if (params.spaceId === current.guidanceAccess?.spaceId) manageGuidance(active, params.grant);
       return;
-    case "getGuidance": case "editGuidance":
-      if (!portal || !current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
-      return portal.guidance(active, current, method, params);
+    case "getGuidance": case "editGuidance": case "undoGuidance":
+      if (portal) return portal.guidance(active, current, method, params);
+      if (!current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
+      return call(method, params);
+    case "contactMemory": case "resolveGuidanceProposal":
+      if (portal && current.mode === "thread") return portal.contactGuidance(active, current, method, params);
+      return call(method, params);
     case "visit":
       if (!document.hidden && opening.hidden && !get("desk").hidden && !document.querySelector("main").inert) {
         return call(method, params);
       }
       return;
+    case "taskThreads": return taskThreads(params.ids);
+    case "openTaskThread": {
+      const match = taskThreads([params.threadId]).find(row => row.environmentId === params.environmentId);
+      if (!match) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
+      const { environmentId, threadId, parentThreadId, spaceId } = match;
+      return open({ environmentId, threadId, parentThreadId, spaceId });
+    }
     case "threads": return browse(true);
+    case "openThreadTab": {
+      const { environmentId, threadId, parentThreadId, spaceId } = current;
+      if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
+      return open({ environmentId, threadId: parentThreadId, spaceId });
+    }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
     case "modelFavorites": {
@@ -1031,11 +1218,12 @@ bind(async (method, params) => {
     }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
+    case "openSpace": return open({ mode: "space", spaceId: params.spaceId, section: params.document });
     case "switchSpace": {
+      if (current.mode !== "thread") return;
       publish({ type: "flushDraft" });
       const content = draft();
-      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined,
-        originRef: current.mode === "tet" ? undefined : view.route.originRef });
+      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined });
       if (switched && current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });
@@ -1050,13 +1238,19 @@ bind(async (method, params) => {
     case "chooseProject": return chooseProject();
     default: return call(method, params);
   }
-});
+}, sessionStorage);
 
 get("filter").oninput = recent;
 get("filter").onfocus = recent;
-get("thread-head").append(tool(compose, "add", () => newConversation()));
+get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 const profile = button("", () => dialog(account,
+  (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
+    if (nav.home && (!current?.guidanceTargets && !current?.guidanceHome || current?.readOnly))
+      await open({ mode: "tet" });
+    browse(false);
+    publish({ type: "guidanceSettings" });
+  }, "secondary", "file"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),
@@ -1100,6 +1294,12 @@ window.addEventListener("keydown", event => {
     }
   }
 });
+window.addEventListener("hashchange", () => {
+  if (!view) return;
+  const route = spaceRoute();
+  if (route) open(route).catch(report);
+  else if (view.route.mode === "space") open({ mode: "tet" }).catch(report);
+});
 window.addEventListener("pagehide", () => {
   clearSearch();
   if (portal) drafts.clear();
@@ -1115,6 +1315,7 @@ if (isPortal) {
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
+      forgetGuidance(sessionStorage, sessionKeys(), grant);
       clearSearch();
       if (!grant) {
         for (const name of sessionKeys()) delete memory[name];
@@ -1128,7 +1329,7 @@ if (isPortal) {
     restore(id) {
       login = id;
       slot = "nostreka.portal." + id;
-      return JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+      return savedRoute();
     },
   });
   portal.start();

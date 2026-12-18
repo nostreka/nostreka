@@ -78,6 +78,7 @@ export async function checkRoutes(config, list, directory) {
 export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60_000 } = {}) {
   const owners = new Map(), services = new Map(), views = new Map();
   const fleet = new Set();
+  const jobs = new Map();
   let home, verified, selected, control, identityKey, generation = 0;
 
   // Keep the summary when no view needs the SDK. Permission loss still
@@ -87,7 +88,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     if (!service.lazy || service.users) return;
     service.idle = setTimeout(() => {
       if (services.get(service.id) !== service || service.users ||
-          [...views.values()].includes(service.environmentId)) return;
+          [...views.values()].includes(service.environmentId) ||
+          (!service.tet && [...jobs.values()].some(ids => ids.has(service.environmentId)))) return;
       if (!service.tet && !pool.park(service.environmentId)) return;
       update.park(service.id);
     }, idleMs);
@@ -107,7 +109,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     // service channel on demand to fetch the actual contact or library state.
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
-    return { owner, homeEnvironmentId, contactOnly: true,
+    return { owner, homeEnvironmentId, remote: true,
       async request(call, signal) {
         signal.throwIfAborted();
         if (call.method !== "changes") return use(service, () => service.tet.request(call, signal));
@@ -195,7 +197,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       }
     } else channel.close();
   }, (route, removed) => {
-    if (route.service === "guidance") return app.setGuidance(route.id, null);
+    if (route.service === "guidance") return app.setGuidance(route.id, null, !removed);
     const entry = services.get(route.id);
     if (entry) clearTimeout(entry.idle);
     if (removed) services.delete(route.id);
@@ -272,6 +274,26 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
     return !!control?.active;
   }
+
+  // A parked work host misses preview events while the Tet panel is open.
+  apply.watchJobs = (id, threads, signal) => {
+    const previous = jobs.get(id);
+    const next = new Set(threads.map(job => job.environmentId));
+    if (!previous) signal.addEventListener("abort", () => {
+      const held = jobs.get(id);
+      jobs.delete(id);
+      for (const service of services.values()) if (held?.has(service.environmentId)) idle(service);
+    }, { once: true });
+    jobs.set(id, next);
+    for (const service of services.values()) {
+      if (service.tet || !service.lazy) continue;
+      if (!next.has(service.environmentId)) {
+        if (previous?.has(service.environmentId)) idle(service);
+      } else if (pool.hosts.get(service.environmentId)?.parked) {
+        void use(service, () => service.synced).catch(() => {});
+      }
+    }
+  };
 
   apply.hostLoad = async routeId => {
     const service = services.get(routeId);

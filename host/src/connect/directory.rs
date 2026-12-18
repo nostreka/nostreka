@@ -559,6 +559,9 @@ impl Directory {
             }
             if status.get("status").and_then(Value::as_str) != Some("connected") {
                 self.0.local.lock().unwrap().observe(&serde_json::json!({ "devices": [], "routes": [] }), &manager)?;
+                if let Some(reconcile) = &self.0.options.reconcile {
+                    let _ = reconcile(Vec::new()).await;
+                }
                 self.reset();
                 self.0.state.lock().unwrap().retry_at = now_ms() + 2000;
                 return Ok(());

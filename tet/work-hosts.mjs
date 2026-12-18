@@ -14,7 +14,7 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet) {
+export function workHosts(file, home, changed, tet, people) {
   const targets = new Map();
   // A personal installation has one credential for the host, contact and
   // outbound work. The local Tet supervisor already lives as long as that host.
@@ -55,14 +55,16 @@ export function workHosts(file, home, changed, tet) {
       return serveContact(channel, route, home, tet, current);
     }
     const request = workClient(channel);
-    const { environmentId, name, result, prepare } = await request("hello");
+    const { environmentId, name, result, prepare, guidanceSync } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
-    const refresh = !target.ready || target.name !== name || target.result !== (result === true);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === true, prepare });
+    const refresh = !target.ready || target.name !== name || target.result !== (result === 2) ||
+      target.guidanceSync !== (guidanceSync === true);
+    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare,
+      guidanceSync: guidanceSync === true });
     targets.set(route.id, target);
     if (refresh) changed();
     idle(target);
@@ -116,7 +118,7 @@ export function workHosts(file, home, changed, tet) {
         if (stop.signal.aborted) return;
         key = current;
         directory = operator(saved, client, update, {
-          file, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;
@@ -142,8 +144,16 @@ export function workHosts(file, home, changed, tet) {
     }
   }
   if (file) void refresh();
+  function syncHosts() {
+    return [...targets.values()].filter(t => t.ready && t.guidanceSync === true)
+      .map(({ device, environmentId }) => ({ device, environmentId }));
+  }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    syncOptions() {
+      const scope = directory?.guidanceFor("personal");
+      if (scope) return { host: scope.host, syncGrants: scope.syncGrants, syncHosts: syncHosts() };
+    },
     async sharing(spaceId) {
       const current = directory;
       const scope = current?.guidanceFor(spaceId);
@@ -163,7 +173,7 @@ export function workHosts(file, home, changed, tet) {
       if (current !== directory || JSON.stringify(scope) !== JSON.stringify(current.guidanceFor(spaceId))) {
         fail(409, "Sharing changed. Reopen this list.");
       }
-      return { ...scope, recipients };
+      return { ...scope, recipients, syncHosts: syncHosts() };
     },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result }) =>
@@ -181,10 +191,10 @@ export function workHosts(file, home, changed, tet) {
         targets.get(target.id) === target && target.request === request);
       return { jobs: current.flatMap(result => result.rows), partial: batch.partial || current.length !== targets.size };
     },
-    async call(environmentId, action, fields) {
+    async call(environmentId, action, fields, signal) {
       const target = [...targets.values()].find(t => t.environmentId === environmentId);
       if (!target?.ready) fail(503, "Reconnect to the selected host.");
-      const result = await invoke(target, action, fields);
+      const result = await invoke(target, action, fields, signal);
       if ((action === "start" || action === "prepare") && (result?.ref?.environmentId !== environmentId || result.ref.source !== "seszat")) {
         fail(502, "Unexpected work host.");
       }

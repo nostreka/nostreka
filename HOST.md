@@ -1,35 +1,35 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.12](https://github.com/nostreka/seszat/releases/tag/v1.2.12) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.13](https://github.com/nostreka/seszat/releases/tag/v1.2.13) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
 ## Install Nostreka AI
 
-Browser 0.1a9 installs AI 0.1a9. If you have an older host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5).
-
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-Download `nostreka-ai-linux-x64.tar.gz` for Linux x86-64 or `nostreka-ai-darwin-arm64.tar.gz` for Apple silicon from [Nostreka AI ai-v0.1.0-alpha.9](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.9). Verify the archive against the release checksum before extracting it. The same package works with or without the browser. If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
-
-For a background service, extract it, enter `nostreka-ai/` and run:
+- **On a desktop with Nostreka**, open **Fleet → Hosts → This computer** and enable Nostreka AI. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
+- **On a headless or additional computer** (Linux x86-64 or macOS Apple silicon), run one command to install Nostreka AI and link `~/.local/bin/nostreka-ai`:
 
 ```sh
-./nostreka-ai setup
+curl -fsSL https://nostreka.com/install-ai.sh | sh
 ```
+
+To install and configure a background service in one step, pass `setup` (and optionally `--origin`):
+
+```sh
+curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --origin https://connect.example.org
+```
+
+If you prefer manual download and verification, download `nostreka-ai-linux-x64.tar.gz` or `nostreka-ai-darwin-arm64.tar.gz` from the latest [Nostreka AI release](https://github.com/nostreka/nostreka/releases), verify its checksum against `SHA256SUMS`, extract it, enter `nostreka-ai/` and run `./nostreka-ai setup` (or `./nostreka-ai install` for files only). If you have an older 0.1a5 or 0.1a6 host, [upgrade it once from the terminal](#keep-an-existing-installation) before enabling local conversations. For Fleet installations on AI 0.1a5, follow the [coordinated upgrade](connect/OWNER.md#upgrade-from-01a5). If you run Tet, [check the Codex CLI version and profile](#tet-as-a-personal-assistant) before installing or upgrading.
 
 Choose **agent** to run work and ordinary conversations, **tet** for a dedicated assistant with its own private engine, or **both** for a personal computer that does both. Keep one Tet home per person. Setup creates the directories and registers one user service. It runs under your Linux systemd user manager or as a macOS LaunchAgent at login. To stay available after logout, the Linux user manager must already support lingering. The Mac requires a logged-in user. An awake machine and a configured provider are needed to run work.
 
-Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `./nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `./nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
+Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
 
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
-To install the application files only:
-
-- **From Nostreka**, open **Fleet → Hosts → This computer → Install Nostreka AI**. Choose the matching archive from the separate AI release. The installer checks it against the digest bundled with the browser. If your browser has no matching digest, use the terminal installer.
-- **From a terminal**, extract an archive from a trusted source, enter `nostreka-ai/` and run `./nostreka-ai install`. It prints the path to the installed command. You can also [run the service directly](#run-the-service-without-the-browser).
-
-Both installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
+All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
@@ -70,7 +70,7 @@ Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-c
 
 **Chat** and **Pro** are two views of the same thread. Switching views keeps your draft, model and reasoning effort. In **Chat**, use the picker to select **Fast**, **Normal** or **Pro**. To configure these presets, switch to the **Pro** view, open the model picker and select **Chat modes**.
 
-In **Pro**, select the current activity to inspect the steps so far. Select **Tasks** to expand the plan. Failed steps stay visible. The host may hide sensitive output. Use the folder beside the title for **Locations** and **Git changes**. The side panel opens on demand.
+In **Pro**, select the current activity or an earlier group such as **Ran 3 commands** to inspect its steps. After the answer arrives, expand **Worked** to see the groups and interim messages. Open a command to load its output. Failed steps stay visible. Select **Tasks** to expand the plan. Use the folder beside the title for **Locations** and **Git changes**. The side panel opens on demand.
 
 Type `/` at the start of the message to see available model commands. Use Page Up and Page Down to read the conversation from the editor. In a long conversation, hover over the marks on the left to preview turns and select one to jump to it. **Fork from this response** opens a new thread at a completed answer when the host supports it.
 
@@ -78,9 +78,11 @@ Select a folded message from another agent to read it, or select the thread name
 
 A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
 
-With a local Tet home, open **+** → **Instructions and skills** in a private Personal conversation on that computer. Choose one Codex or Claude Code instance. **What applies here?** previews the instructions and skill descriptions. Changes apply from the next message. Moving the conversation to another Space removes access to this guidance, even if the destination can read Personal. When the provider starts a fresh context, the conversation and files stay in Nostreka. You may need to repeat older details or attach images again.
+Open **⋯** → **Rules & Skills** in Tet or a Personal coding thread. **What applies here?** shows the rules and skill descriptions for your next message. **Show all** includes inactive entries. For the full list, open **Settings** → **Rules & Skills** in the browser or **Account** → **Rules & Skills** on the web.
 
-Tet keeps instructions and skills separately in each Space. Select **Instructions and skills** below Tet’s status to edit the current Space. Remote editing requires a separate grant. On the web, choose **Enable instruction editing…** below Tet’s status and enter your Fleet passphrase again. This grant ends with the tab’s existing access to Tet. Choose **End editing in this tab…** and confirm to keep talking to Tet without the editor.
+Choose **+** to add an entry or select an entry to edit, disable, enable or remove it. Work already in progress won’t change. On a remote Tet home you can inspect the preview, decide on a proposal and undo the last change without enabling editing. To edit directly, allow editing when prompted. On the web this requires your Fleet passphrase and lasts at most as long as this tab’s access to Tet. Choose **End editing in this tab…** to keep talking to Tet without the editor.
+
+If the connection drops while editing, keep the tab open. The browser marks pending edits as local drafts and retries when the connection returns. If the same entry changed elsewhere, compare the two versions before replacing it or discarding the draft. To sync with a paired computer, choose **Start syncing** in Fleet or **Sync with computers** in Tet’s editor. Keeping a dated offline copy is optional. Choose **Stop syncing** to end sync.
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
@@ -107,6 +109,8 @@ Set up the provider on the computer that runs the agent. For example, install th
 ## Return to a conversation
 
 Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
+
+Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. An open Kata task with a `needs-decision` label or a closure proposal counts once. Select it to see the details. Remove the label or close the task in Kata to clear a labeled decision. The home checks up to 100 labeled tasks every minute. A **+** after the count means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
 
 Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. Select a matching passage to open it in context. The same shortcut works in the web app.
 
@@ -154,7 +158,7 @@ A reaction stays with the original message. It starts no work and grants no perm
 
 ## Thread tabs
 
-Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to read its conversation. Finished subagents fold away under a count. Answer questions from the main conversation. Closing a child view leaves the agent running.
+Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
 
 Open a file link to preview it. The next file replaces that preview unless you pin it. On desktop you can also double-click the temporary tab to keep it. File references stay with the client. The host checks access whenever you reopen a file.
 
@@ -246,9 +250,9 @@ export NOSTREKA_HOME=/path/to/host
 ./nostreka-ai serve --config /path/to/config.json # Tet with an existing private configuration
 ```
 
-`serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `approval-required` with automatic settlement after inactivity or a merge disabled. Existing settings stay unchanged.
+`serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `auto` with automatic settlement after inactivity or a merge disabled. If a provider doesn’t support the requested mode, the client uses the highest mode it supports without exceeding the request. Existing settings stay unchanged.
 
-Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the contact with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. The contact grants access to the conversation and its files in each Space. Ordinary threads require a separate worker grant. When a worker disconnects, its jobs stay there.
+Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the home with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. A Tet grant opens your Tet conversation, Spaces, thread assignments, saved items and their revisions, and history. If configured, project Spaces also show read-only tasks. Opening a host conversation or starting work requires a separate host grant. When a worker disconnects, its jobs stay there.
 
 A dedicated home normally listens on a private socket. For a native client behind a private HTTPS proxy, set `NOSTREKA_TET_LISTEN=127.0.0.1:4823` when starting `serve --tet-only`. This adds the same Tet service on HTTP alongside the socket. Only use `0.0.0.0:4823` inside a network restricted to the proxy. Forward only `POST /call`. Each device needs its own Tet grant for this home. Keep `GET /healthz` internal and leave the Seszat SDK port private.
 
@@ -290,13 +294,13 @@ Supply provider tools separately, for example a read-only mount with `/opt/provi
 
 ### Tet as a personal assistant
 
-The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. A new Space gets its own conversation on first use. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
+The home and the host holding the Tet conversation need support for application agents. The packaged SDK and engine include it. Tet binds an existing conversation in place when you next write to it. Every Space opens the same Tet conversation and shares one draft in the client. If registration fails, the draft stays unsent. Ordinary work threads keep their own tools and instructions.
 
 The bundled host hides the private context attached to older Tet messages from conversation readers. For a separately managed Seszat host holding Tet conversations, upgrade the engine and set `SESZAT_PRIVATE_CONTEXT_KIND=tet` on the server before sharing access. This keeps the original records intact. Earlier replies and tool results may still contain private text.
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders, job results and release watches without calling a model.
 
-**Seszat 1.2.12 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
+**Seszat 1.2.13 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
 
 Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
 
@@ -318,6 +322,10 @@ Create a separate, writable `CODEX_HOME` directory for the instance, or use an e
 ```
 
 After restart, Tet selects a model from the reserved instances on the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
+
+Tet can search the public web and read public pages during a reply. It cites the sources it uses. Signed-in browsing, shell commands, file operations and image production run in jobs.
+
+Choose an option in the conversation to answer Tet. Pending questions and the current activity appear again when you reconnect or open Tet on another device.
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 
@@ -351,17 +359,31 @@ For `server.runEphemeral`, merge the following fields into `$NOSTREKA_HOME/userd
 
 For an authenticated proxy, supply the variable named by `env_key` to Codex and set `textGenerators.small.apiKey` privately in the host's protected settings. The generator does not read Codex credentials. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's routes and has no separate credentials or fallback endpoint.
 
-Ask Tet to remember a preference, teach it a procedure or ask what it is following. Instructions and skills stay in the current Space. Tet can consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, write helpers or verify requests for changes. That includes creating reminders, saving instructions and starting jobs from the conversation. On shared hosts a person's grant may lack access to this operation or to schedules.
+To ask another person through Tet, [connect your two homes](connect/OWNER.md#connect-two-peoples-tets). Your Tet can track an outgoing question by message ID with `person_request` and send an authorized reply with `answer_person`.
 
-The local home also accepts direct edits without a model over its private socket. `getGuidance` and `editGuidance` use the same personal entries as Tet in the selected active Space. The preview includes standing instructions and skill names and purposes, including built-ins. Tet reads a skill's Markdown only on demand. New messages use the edited instructions. Editing does not steer a running turn or erase earlier messages. A Connect device or a contact grant cannot use these editor calls.
+A Space always reads its own history and saved items. To search another Space, turn on **Sees other Spaces** here and **Visible to other Spaces** there. Both are on for new Spaces. On upgrade, a Space stays visible only if every other Space could already read it. If Personal was the only Space, it stays visible to future projects. Hiding a Space stops future lookups, including direct links. Quotes already saved elsewhere stay there.
+
+Ask Tet or a coding agent on your own thread to save a standing rule, teach a procedure (multi-file skill), or show what applies. Rules and skills live in one unified home store (`tet.sqlite`, or `standalone-library.sqlite` on an unpaired `--host-only` host) shared by Tet and coding workers. Standing rules are delivered through Seszat's developer-authority owner instructions and skills are read on demand with `read_skill`, without resetting provider sessions or dropping attachments on edit. Tet can still consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, write helpers or verify requests for changes. That includes creating reminders, saving rules or skills and starting jobs from the conversation. On shared hosts a person's grant may lack access to this operation or to schedules.
+
+From a paired Nostreka desktop app, web tab, or coding thread, explicit owner requests to add, update or remove a native rule or skill pass through Tet home's isolated `authorize` check and apply immediately with cross-device Undo (keeping one previous version per Space until the next edit). Unsolicited agent ideas, generalizations or multi-entry refactors return a pending proposal requiring explicit owner confirmation before mutating the store. Built-in procedures and attached external sources stay read-only. Forgetting removes the entry from future instructions while leaving conversation history intact.
+
+Paired work hosts offering `tools` and advertising `guidanceSync` can receive filtered work-only snapshots over an encrypted `guidance` route (`access: "sync"`) with explicit owner consent. When the owner enables the opt-in dated local cache (`synced-library-cache.sqlite`), worker turns continue within the cache's max age while Tet home is offline, reject older replayed revisions, and wipe the cache after a confirmed revocation on reconnect. A `sync` route only allows filtered snapshots and `authorize`-gated `agentEditGuidance` calls; direct model-free `editGuidance` and `undoGuidance` calls require either the local private socket (or `standalone-library.json` on an unpaired `--host-only` host) or an explicitly unlocked `access: "edit"` guidance grant. The authenticated owner can also undo via `contactMemory` and decide on pending proposals via `resolveGuidanceProposal` through the Tet contact.
 
 For longer work Tet can open a visible job. To return its result automatically, a paired computer needs a Connect listener with result support. An older listener can still accept manual jobs. The home keeps the brief and records corrections before forwarding them to the original run. An unconfirmed correction may not have reached the worker. Check the job before trying again.
 
-Open the job to answer a pending question or stop work. Each device needs its own access to the work host. A link to an HTML draft targets the publication from that run. With background inference enabled, Tet checks the available evidence against the request and its corrections. If the model is unavailable the home reports the confirmed status and retries the review. With background inference off you get the status and link only.
+Attachments on your request travel with the brief. Answer a job’s questions and one-time approvals in Tet. The home checks the pending request again on the worker before forwarding your answer. You can still open the job on a device with access to the work host.
 
-Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Optional `quietHours` take `start`, `end` (24-hour `HH:MM`) and `timeZone`. One-time reminders and job updates use a Seszat signal once per minute while work is pending. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.
+For browser work, enable agent browser access and server Chromium on the work host. In Fleet, allow this device to use both Tet and the work host. While the job is active, open **Thread tabs** in Tet. On desktop, selecting a page pins Tet and opens a native tab under the job conversation. On the web the page opens beside Tet. [Watch, take control, sign in privately and hand back the page](#browse-with-an-agent). Answer the worker’s request in Tet before it submits a form.
 
-Set `allowBackgroundInference` to `true` to let Tet use temporary models for follow-up and the release helper writer. It can review a conversation after ten quiet minutes, consider changes in explicitly observed sources and follow an agreed condition until a deadline. An idle signal or unchanged observation costs no model call. Ask Tet to pause unsolicited follow-up in the current Space or cancel a specific reminder. A pause leaves explicit commitments in place.
+These pages use isolated sessions. Closing a page or restarting the host loses its login. Plan to sign in again after a restart. Seszat 1.2.13 requires the environment owner for server browsing. Use a personal work environment for each person who needs this feature.
+
+Workers with `seszat_attachment_download` and `seszat_attachment_publish` can read an input under a separate system account and publish files, including PDFs, Word documents and images. Tet keeps a copy with the result in your conversation. A link to an HTML draft targets the publication from that run. With background inference enabled, Tet checks the available evidence against the request and its corrections. If the model is unavailable the home reports the confirmed status and retries the review. With background inference off you get the status, files and link.
+
+Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Optional `quietHours` take `start`, `end` (24-hour `HH:MM`) and `timeZone`. A Seszat signal wakes the home for reminders and outstanding work. While online the home also checks active jobs every few seconds. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.
+
+Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. Delivery uses no model. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, Tet sends one notice for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
+
+Set `allowBackgroundInference` to `true` to let Tet use temporary models for work reviews, the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
 
 Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.
 
@@ -383,25 +405,58 @@ Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named s
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 
-To try private follow-up in a single Space, enable `allowBackgroundInference`, set `observer` on the chosen integration and add this optional setting to the home configuration.
+To show project tasks, start [Kata](https://katatracker.com/) with the person's daemon credentials. Set a separate random bearer in `KATA_MCP_TOKEN` for both the listener and the home service. Keep it out of the configuration file and browser.
+
+```sh
+kata mcp serve --all-projects --http 127.0.0.1:8080 --http-token-env KATA_MCP_TOKEN
+```
+
+Add one entry with `"taskSource": "kata"` to `integrations` in the private Tet configuration (`$NOSTREKA_HOME/userdata/secrets/tet/config.json` for a local home). Use an HTTPS URL for a remote listener.
 
 ```json
 {
-  "initiativeTrial": {
-    "spaceId": "personal",
-    "integration": "forecast",
-    "tool": "daily_forecast",
-    "args": { "days": 2 },
-    "heartbeat": false
-  }
+  "id": "kata",
+  "name": "Kata",
+  "url": "http://127.0.0.1:8080/mcp",
+  "tokenEnv": "KATA_MCP_TOKEN",
+  "taskSource": "kata"
 }
 ```
 
-The next message to Tet starts the trial. It limits unsolicited checks to that contact and that integration. Tet can search the person's own words there and request the one configured read with fixed arguments. The tool must be in `readTools` and still advertise `readOnlyHint`. Removing the read disables the trial. Each opportunity uses up to two temporary model calls. The home rechecks the evidence before posting.
+On startup and every minute the home discovers active projects. Each becomes a Space with both visibility switches on initially. To limit which projects appear, use Kata's `--projects` instead of `--all-projects`. The task source lets the owner’s devices, including those with Tet access through Connect, read tasks and accept a specific closure proposal. Agents have no Kata write tools.
 
-Leave `heartbeat` off for event-driven checks only. Turn it on and set nonempty `quietHours` to allow a check every two hours outside quiet hours even without a new event. The home skips missed heartbeats and allows up to eight opportunities in any 24 hours across both kinds of check. Ask Tet to pause or resume initiative in this Space. Explicit reminders and work continue independently.
+In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Tasks stay in Kata. With `SESZAT_THREAD_ID` set, the Nostreka Kata CLI records the thread in `seszat.threads` on claim, comment and close. Select a linked conversation under a task to open it. Expand a thread in the browser or select it on the web to open its tasks in their project Spaces. The home refreshes links every minute for up to 100 linked open and 100 linked closed tasks per project. Task details read the current links directly from Kata.
 
-To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms the Tet conversation in that Space before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
+The home keeps Space settings and library contents. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
+
+The same tab lists the Space's Markdown notes (`.md`) and HTML pages (`.html`), with `decisions.md` first. They open read-only. Link to another document in the same Space with a relative link such as `[Plan](plan.md)`. Search and `ask_memory` use the current revisions and respect both Space switches. Back up the home database with its library before making it the only copy.
+
+To give trusted workers access, set `NOSTREKA_DOCUMENTS_MCP_TOKEN` on the Tet home to a separate random bearer (32–128 URL-safe letters, digits, underscores or hyphens). Configure the worker's MCP client for Streamable HTTP at `/mcp` on the same private home listener with that bearer. Use HTTPS beyond loopback. Leave the variable unset to disable this endpoint. The token grants direct read and write access to documents in **all active project Spaces**, including those hidden from cross-Space search. Give it only to agents authorized for all those projects. Device grants cannot use the endpoint.
+
+- `list_documents({ space })` lists names and revision IDs. Use the exact Kata project name for `space`.
+- `read_document({ space, name })` returns the name, text and current `revisionId`.
+- `write_document({ space, name, text, baseRevisionId })` saves the full text and returns the name and new `revisionId`. Pass `null` to create a document or the revision ID you read to update it. After a conflict, read again and reconcile the edits before retrying.
+
+To let Tet take initiative, set `allowBackgroundInference` to `true` and list the Spaces you choose in the home configuration. Use the actual Space IDs. The default list is empty.
+
+```json
+{
+  "initiativeSpaces": [
+    { "spaceId": "personal", "integration": "forecast", "tool": "daily_forecast", "args": { "days": 2 } },
+    { "spaceId": "garden", "heartbeat": true }
+  ]
+}
+```
+
+The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words within that Space’s access and rechecks the evidence before posting in your Tet conversation. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
+
+Set `heartbeat` to `true` and configure nonempty `quietHours` for a check even without a new event. Every two hours outside quiet hours the home picks one of those Spaces in rotation. Tet skips missed checks after sleep and starts a fresh baseline for overdue observers. All Spaces and all three triggers share at most eight opportunities in any 24 hours, at least ten minutes apart. Each uses up to two temporary model calls. Ask Tet to pause or resume initiative in the current Space. Explicit reminders, monitors and work continue independently.
+
+With a Kata task source, one heartbeat can review up to three open tasks untouched for 60 days. The home checks up to five accessible project Spaces in rotation, using the first 100 open tasks Kata returns per project. It reviews one project per batch, at most once in 24 hours. The review uses the heartbeat’s existing allowance. To include visible projects from Personal, enable its heartbeat and **sees other Spaces**, then send Tet a message there.
+
+The reviewer reads task descriptions, recent comments, project links and open task titles. Evidence of completion, a decision that made the task obsolete or a duplicate in the same project can put a proposal in **Waiting for you**. **Close task** sends the displayed explanation to Kata. **Keep open** dismisses the proposal locally. The home remembers each reviewed task’s update time in `tet.sqlite` and skips it until a later update. A changed task needs a fresh review before it can be closed here.
+
+To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms your Tet conversation before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. The Tet badge counts unread release notifications from all Spaces. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call`. The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
 
@@ -433,11 +488,11 @@ Host state, conversation history, Tet and saved HTML files live in the private `
 
 A synced result tab carries the host ID and the ID of one HTML revision. The other computer needs its own session with that host to read the file. The result runs in a sandbox without access to the conversation API. Copying its address to an ordinary tab does not share the session. A tab with an edited form stays open locally if another computer closes it.
 
-The browser updates its own conversation client. After the [one-time upgrade](#keep-an-existing-installation) to AI 0.1a7, use the installed `nostreka-ai update TAG` command with the full GitHub tag including the `ai-v` prefix. The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
+The browser updates its own conversation client and checks for signed Nostreka AI updates in the background against the signed latest feed. On headless or additional hosts, run `nostreka-ai update` (or `nostreka-ai update TAG` for a specific GitHub tag). The updater checks the Ed25519 signature on `nostreka-ai.json`, the tag, increasing build number and platform archive digest. A failed verification leaves the current release selected.
 
-For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
+For a service registered by setup, the update waits beside the current version. The installed command, engine and listener keep using the current release until the next normal start, after the previous owner has exited. The updater never requests a restart. Let active jobs finish before shutdown. For a manually launched or browser-started service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
 
-Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. For the first signed release, start from a trusted archive. A development or browser installer cannot replace a signed installation with a different build.
+Development builds without a trusted key support explicit installation from a trusted extracted archive with `./nostreka-ai install`. Background browser updates skip unsigned development installations and installations signed with a different key.
 
 ## Run from source
 

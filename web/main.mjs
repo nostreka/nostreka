@@ -130,11 +130,11 @@ async function main(home, args) {
     const link = await attach(home, !!values["host-only"], clients.environment, () => {
       ended = true;
       if (monitor === link) offline();
-    });
+    }, { ownerSession: true });
     try {
-      const { environmentId, origin, access: token, tet } = link.frame;
+      const { environmentId, origin, access: token, tet, standaloneLibrary } = link.frame;
       const next = await connect({ hosts: [{ environmentId, name: "Nostreka AI", url: origin,
-        auth: { type: "bearer", token } }], tet }, authorized);
+        auth: { type: "bearer", token } }], tet, standaloneLibrary }, authorized);
       if (ended || closing) {
         next.dispose();
         throw new Error("The service stopped.");

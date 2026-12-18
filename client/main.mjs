@@ -84,7 +84,8 @@ function localOwner(host, tet = false) {
     host.personal && !host.person && !host.routeId &&
     (!tet || (!selectedHome && host.environmentId === localHome));
 }
-const app = workspace({ native, emit, hosts: pool.hosts, localOwner });
+const app = workspace({ native, emit, hosts: pool.hosts, localOwner,
+  watchJobs: (...args) => updateRoutes.watchJobs(...args) });
 const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
 
@@ -170,6 +171,7 @@ async function command(method, args) {
       if (local) {
         const host = pool.hosts.get(args.host.environmentId);
         localService = { home: args.home, root: args.root, host };
+        app.setStandalone(args.standaloneLibrary);
       }
       if (args.tet && !selectedHome) {
         localHome = args.host.environmentId;
@@ -181,13 +183,17 @@ async function command(method, args) {
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
-      if (args.environmentId === localService?.host.environmentId) localService = undefined;
+      if (args.environmentId === localService?.host.environmentId) {
+        localService = undefined;
+        app.setStandalone(null);
+      }
       if (args.environmentId === localHome) {
         localHome = undefined;
         if (!selectedHome) app.setHome(null);
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
+    case "stopListedThread": return app.stopListedThread(args);
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);
     case "resolve": return app.resolveConversation(args);
     case "warm": return app.warm(args);

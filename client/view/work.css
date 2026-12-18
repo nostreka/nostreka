@@ -27,6 +27,7 @@
 .live-summary { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .work-log-row { width: 100%; padding: 2px; border-radius: 6px; text-align: start; color: inherit; }
 button.work-log-row { min-height: 28px; justify-content: start; }
+button.work-group { flex-direction: column; gap: 0; }
 .work-log-line {
   display: flex;
   width: 100%;

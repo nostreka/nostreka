@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createKata } from "./kata.mjs";
 
 const TIMEOUT_MS = 30_000; // One deadline for a whole operation, including every page.
 const MAX_RESPONSE_BYTES = 1_000_000; // Per HTTP response, error bodies included.
@@ -14,7 +15,7 @@ const MAX_ARGS = 16_000;
 const OVERLAP_MS = 60_000; // Consecutive change windows overlap to absorb clock skew and late records.
 const MAX_SEEN = 500; // Record versions remembered to drop repeats from the overlap.
 const OBSERVER_TOOLS = ["change_token", "read_changes"];
-const FIELDS = new Set(["id", "name", "url", "tokenEnv", "spaces", "readTools", "observer"]);
+const FIELDS = new Set(["id", "name", "url", "tokenEnv", "spaces", "readTools", "observer", "taskSource"]);
 
 class IntegrationError extends Error {
   constructor(status, message) {
@@ -37,7 +38,7 @@ function trusted(url) {
 }
 
 function declare(entry, index) {
-  const { id, name, url, tokenEnv, spaces = ["personal"], readTools = [], observer = false } = entry ?? {};
+  const { id, name, url, tokenEnv, spaces = ["personal"], readTools = [], observer = false, taskSource } = entry ?? {};
   const target = URL.parse(url);
   if (!entry || typeof entry !== "object" || Object.keys(entry).some(key => !FIELDS.has(key)) ||
       !short(id, 40) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) ||
@@ -45,13 +46,13 @@ function declare(entry, index) {
       (tokenEnv !== undefined && !(short(tokenEnv, 128) && /^[A-Z_][A-Z0-9_]*$/.test(tokenEnv))) ||
       !distinct(spaces) || !spaces.length || !spaces.every(space => short(space, 200)) ||
       !distinct(readTools) || !readTools.every(tool => short(tool, 128) && !OBSERVER_TOOLS.includes(tool)) ||
-      typeof observer !== "boolean") {
+      typeof observer !== "boolean" || (taskSource !== undefined && (taskSource !== "kata" || !tokenEnv))) {
     fail(400, `Integration ${index + 1} needs an id, a name and an HTTPS or loopback MCP url, ` +
-      "with optional tokenEnv, spaces, readTools (without observer tools) and observer fields only.");
+      "with optional tokenEnv, spaces, readTools (without observer tools), observer and taskSource (kata with tokenEnv) only.");
   }
   const revision = createHash("sha256").update(JSON.stringify([target.href, tokenEnv ?? null])).digest("hex");
   return { id, name: name.trim(), url: target.href, origin: target.origin, tokenEnv,
-    spaces: [...spaces], readTools: [...readTools], observer, revision: revision.slice(0, 16) };
+    spaces: [...spaces], readTools: [...readTools], observer, taskSource, revision: revision.slice(0, 16) };
 }
 
 // Removes the credential from anything that came back, in its plain, JSON-escaped and URL-encoded forms.
@@ -216,6 +217,8 @@ export function createIntegrations(config = []) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
   const banks = config.map(declare);
   if (new Set(banks.map(bank => bank.id)).size !== banks.length) fail(400, "Integration IDs must be unique.");
+  const sources = banks.filter(bank => bank.taskSource);
+  if (sources.length > 1) fail(400, "Choose one Kata task source.");
 
   function find(spaceId, id) {
     const bank = banks.find(bank => bank.id === id);
@@ -224,6 +227,24 @@ export function createIntegrations(config = []) {
   }
 
   return {
+    // Only the owner's proposal handler gets a close operation. Interactive tools still require readOnlyHint.
+    kata: sources.length ? createKata((signal, work) => session(sources[0], signal, async ({ tools, call }) => {
+      let listed = await tools();
+      return work(async (name, args = {}) => {
+        if (!readOnly(listed, name)) fail(502, "Kata does not offer the requested read.");
+        const result = await call(name, args);
+        // A deleted issue can still have an entry in the close audit.
+        if (name === "kata.show" && result.isError && result.content?.[0]?.text?.startsWith("404 issue_not_found")) return null;
+        if (result.isError || !result.structuredContent) fail(502, "Kata could not complete the read.");
+        if (name.startsWith("kata.load_")) listed = await tools();
+        return result.structuredContent;
+      }, async args => {
+        const result = await call("kata.close", args);
+        if (result.isError || !result.structuredContent) fail(502, "Kata could not close this task.");
+        return result.structuredContent;
+      });
+    })) : null,
+
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
         .map(({ id, name, observer, revision, readTools }) => ({ id, name, observer, revision, readTools }));

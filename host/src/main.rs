@@ -10,12 +10,12 @@ const HELP: &str = "\
 Usage: nostreka-ai install
        nostreka-ai setup [--role agent|tet|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
        nostreka-ai pair --origin HTTPS_URL
-       nostreka-ai update TAG
+       nostreka-ai update [TAG]
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
-       nostreka-ai connect manage --origin ORIGIN
+       nostreka-ai connect manage --origin ORIGIN [--person]
        nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG]
        nostreka-ai connect unpair [--seszat | --tet CONFIG]
        nostreka-ai connect listen --seszat
@@ -119,9 +119,15 @@ fn main() -> ExitCode {
                 "Could not install Nostreka AI.",
             );
         }
+        "update" if rest.is_empty() => {
+            return finish(
+                install::run_update_command(&root, None),
+                "Update failed. The installed release is unchanged.",
+            );
+        }
         "update" if rest.len() == 1 => {
             return finish(
-                install::run_update_command(&root, &rest[0]),
+                install::run_update_command(&root, Some(&rest[0])),
                 "Update failed. The installed release is unchanged.",
             );
         }

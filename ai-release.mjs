@@ -2,15 +2,17 @@
 // The signing job receives two finished, tested archives. Only the public key
 // and build number go into the application. Neither comes from the download.
 import { createHash, createPublicKey, sign, verify } from "node:crypto";
-import { readFileSync, writeFileSync, createReadStream, createWriteStream } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync, createReadStream, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const repo = "https://github.com/nostreka/nostreka/releases/download/";
+const latestUrl = "https://raw.githubusercontent.com/nostreka/nostreka/browser-updates/updates/ai/latest.json";
 const platforms = ["linux-x64", "darwin-arm64"];
 const manifest = "nostreka-ai.json";
+const tagPattern = /^ai-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
 const archive = platform => "nostreka-ai-" + platform + ".tar.gz";
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 
@@ -18,14 +20,18 @@ function check(ok) {
   if (!ok) throw new Error("Invalid Nostreka AI release, key, build number or signature.");
 }
 
-function release() {
-  const build = Number(process.env.NOSTREKA_AI_BUILD);
-  check(Number.isSafeInteger(build) && build > 0);
-  const pem = readFileSync(process.env.NOSTREKA_AI_UPDATE_KEY, "utf8");
+function parsePublicKey(path) {
+  const pem = readFileSync(path, "utf8");
   check(pem.startsWith("-----BEGIN PUBLIC KEY-----"));
   const key = createPublicKey(pem);
   check(key.asymmetricKeyType === "ed25519");
-  return { build, key: key.export({ type: "spki", format: "pem" }) };
+  return key.export({ type: "spki", format: "pem" });
+}
+
+function release() {
+  const build = Number(process.env.NOSTREKA_AI_BUILD);
+  check(Number.isSafeInteger(build) && build > 0);
+  return { build, key: parsePublicKey(process.env.NOSTREKA_AI_UPDATE_KEY) };
 }
 
 async function digest(file) {
@@ -34,46 +40,87 @@ async function digest(file) {
   return hash.digest("hex");
 }
 
-function validate({ payload, signature }, tag, key) {
+export function validate({ payload, signature }, tag, key) {
   const message = Buffer.from(payload, "base64");
   const signed = Buffer.from(signature, "base64");
   check(message.toString("base64") === payload && signed.toString("base64") === signature &&
     createPublicKey(key).asymmetricKeyType === "ed25519" && verify(null, message, key, signed));
   const data = JSON.parse(message);
-  check(data.origin === repo && data.tag === tag && Number.isSafeInteger(data.build) && data.build > 0);
+  check(data.origin === repo && Number.isSafeInteger(data.build) && data.build > 0);
+  if (tag === null) {
+    check(typeof data.tag === "string" && data.tag.length <= 128 && tagPattern.test(data.tag));
+  } else {
+    check(data.tag === tag);
+  }
   for (const platform of platforms) check(/^[0-9a-f]{64}$/.test(data.sha256[platform]));
   return data;
 }
 
-async function download(tag, name, dir) {
-  const response = await fetch(repo + tag + "/" + name, { signal: AbortSignal.timeout(600000) });
+async function downloadUrl(url, dest) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(600000) });
   check(response.ok && response.url.startsWith("https://"));
-  await pipeline(response.body, createWriteStream(join(dir, name), { flags: "wx", mode: 0o600 }));
+  await pipeline(response.body, createWriteStream(dest, { flags: "wx", mode: 0o600 }));
 }
 
-async function main(command, tag, dir) {
+export async function main(command, arg1, arg2) {
   if (command === "stage") {
     const config = process.env.NOSTREKA_AI_BUILD || process.env.NOSTREKA_AI_UPDATE_KEY ? release() : null;
-    writeFileSync(join(tag, "release.json"), JSON.stringify(config));
+    writeFileSync(join(arg1, "release.json"), JSON.stringify(config));
     return;
   }
-  check(typeof tag === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(tag));
+  if (command === "fetch") {
+    const dir = arg1;
+    check(typeof dir === "string" && dir.length > 0);
+    const minBuild = arg2 === undefined ? 0 : Number(arg2);
+    check(Number.isSafeInteger(minBuild) && minBuild >= 0);
+    const root = fileURLToPath(new URL(".", import.meta.url));
+    const key = parsePublicKey(join(root, "nostreka-ai.pub.pem"));
+    const platform = readFileSync(join(root, "platform"), "utf8");
+    check(platforms.includes(platform));
+    const file = join(dir, manifest);
+    await downloadUrl(latestUrl, file);
+    const next = validate(read(file), null, key);
+    if (minBuild > 0 && next.build <= minBuild) {
+      console.log("up-to-date");
+      return;
+    }
+    const pkg = archive(platform);
+    await downloadUrl(repo + next.tag + "/" + pkg, join(dir, pkg));
+    check(await digest(join(dir, pkg)) === next.sha256[platform]);
+    console.log(next.build);
+    return;
+  }
+  const tag = arg1;
+  const dir = arg2;
   const file = join(dir, manifest);
   if (command === "download") {
     const root = fileURLToPath(new URL(".", import.meta.url));
     const current = read(join(root, "release.json"));
-    check(current?.key);
+    check(current?.key && Number.isSafeInteger(current.build) && current.build > 0);
     const platform = readFileSync(join(root, "platform"), "utf8");
     check(platforms.includes(platform));
-    await download(tag, manifest, dir);
-    const next = validate(read(file), tag, current.key);
-    check(next.build > current.build);
-    await download(tag, archive(platform), dir);
-    check(await digest(join(dir, archive(platform))) === next.sha256[platform]);
+    let next;
+    if (tag === "--latest") {
+      await downloadUrl(latestUrl, file);
+      next = validate(read(file), null, current.key);
+      if (next.build <= current.build) {
+        console.log("up-to-date");
+        return;
+      }
+    } else {
+      check(typeof tag === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(tag));
+      await downloadUrl(repo + tag + "/" + manifest, file);
+      next = validate(read(file), tag, current.key);
+      check(next.build > current.build);
+    }
+    const pkg = archive(platform);
+    await downloadUrl(repo + next.tag + "/" + pkg, join(dir, pkg));
+    check(await digest(join(dir, pkg)) === next.sha256[platform]);
     console.log(next.build);
     return;
   }
 
+  check(typeof tag === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(tag));
   check(command === "sign" || command === "verify");
   const { build, key } = release();
   const sha256 = {};
@@ -94,7 +141,17 @@ async function main(command, tag, dir) {
   if (command === "sign") writeFileSync(file, JSON.stringify(envelope) + "\n");
 }
 
-main(...process.argv.slice(2)).catch(() => {
-  console.error("Could not verify the Nostreka AI release. Check the build, signing keys, tag and archives.");
-  process.exitCode = 1;
-});
+const isEntrypoint = (() => {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntrypoint) {
+  main(...process.argv.slice(2)).catch(() => {
+    console.error("Could not verify the Nostreka AI release. Check the build, signing keys, tag and archives.");
+    process.exitCode = 1;
+  });
+}

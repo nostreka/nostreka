@@ -130,6 +130,7 @@ pub struct LocalHost {
     pub secret: String,
     pub host_only: bool,
     pub tet_only: bool,
+    pub scoped_guidance: bool,
 }
 
 impl LocalHost {
@@ -155,6 +156,7 @@ impl LocalHost {
             secret: String::new(),
             host_only: false,
             tet_only: false,
+            scoped_guidance: true,
         }
     }
 
@@ -177,6 +179,7 @@ impl LocalHost {
                 "supervisor": supervisor,
                 "hostOnly": self.host_only,
                 "tetOnly": self.tet_only,
+                "scopedGuidance": self.scoped_guidance,
             }),
         )
     }
@@ -224,15 +227,19 @@ impl LocalHost {
         .arg(&self.home)
         .args(["--bootstrap-fd", "0"])
         .arg(&self.project)
-        .env(
-            "SESZAT_PERSONAL_THREADS_DB",
-            self.tet_folder.join("tet.sqlite"),
-        )
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+        // Only personal hosts with a local Tet home scope owner guidance to tet.sqlite's
+        // Personal Space view. Host-only work hosts have no local tet.sqlite.
+        if self.scoped_guidance {
+            cmd.env(
+                "SESZAT_PERSONAL_THREADS_DB",
+                self.tet_folder.join("tet.sqlite"),
+            );
+        }
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() < 0 {
@@ -379,6 +386,10 @@ impl LocalHost {
             .get("hostOnly")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        self.scoped_guidance = config
+            .get("scopedGuidance")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
 
         if let Some(port) = port_opt {
             self.port = port;
@@ -438,6 +449,7 @@ impl LocalHost {
         if mode == SessionMode::Headless && host_only {
             self.host_only = true;
         }
+        self.scoped_guidance = !host_only && !self.host_only;
         let result = self.start(mode != SessionMode::Headless);
         if result.is_err() {
             sys::terminate_child(&mut self.process);
@@ -602,17 +614,11 @@ impl LocalHost {
         Ok(())
     }
 
-    fn check_tet_grant(&self, config: &Value) -> AppResult<()> {
+    fn check_grant(&self, session_id: Option<&str>, expires_at: Option<&Value>, token: Option<&str>, scopes: &[&str]) -> AppResult<()> {
         // Only send a bearer on the connection that answered the readiness challenge.
         let mut conn = self.connect()?;
         verify(&mut conn, &self.secret)?;
-        let token = config
-            .get("hosts")
-            .and_then(|h| h.get(0))
-            .and_then(|h| h.get("auth"))
-            .and_then(|a| a.get("token"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::msg("Invalid local Tet authorization"))?;
+        let token = token.ok_or_else(|| AppError::msg("Invalid local Tet authorization"))?;
         let auth = format!("Bearer {token}");
         let body = conn.request("/api/auth/session", None, &[("Authorization", &auth)])?;
         let grant: Value = serde_json::from_slice(&body)?;
@@ -620,14 +626,53 @@ impl LocalHost {
             .get("authenticated")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let sid_ok = grant.get("sessionId").and_then(Value::as_str)
-            == config.get("sessionId").and_then(Value::as_str)
-            && grant.get("sessionId").and_then(Value::as_str).is_some();
-        let exp_ok = expires_from_value(&grant)? == expires_from_value(config)?;
-        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), &SCOPES) || !exp_ok {
+        let sid_ok = grant.get("sessionId").and_then(Value::as_str) == session_id
+            && session_id.is_some();
+        let exp_ok = expires_from_value(&grant)?
+            == expires_from_value(expires_at.ok_or_else(|| AppError::msg("Invalid local Tet authorization"))?)?;
+        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), scopes) || !exp_ok {
             return Err(AppError::msg("Invalid local Tet authorization"));
         }
         Ok(())
+    }
+
+    fn check_tet_grant(&self, config: &Value) -> AppResult<()> {
+        let token = config
+            .get("hosts")
+            .and_then(|h| h.get(0))
+            .and_then(|h| h.get("auth"))
+            .and_then(|a| a.get("token"))
+            .and_then(Value::as_str);
+        self.check_grant(
+            config.get("sessionId").and_then(Value::as_str),
+            Some(config),
+            token,
+            &SCOPES,
+        )
+    }
+
+    fn probe_standalone_library(&self, host: &HostDescriptor) -> Option<Value> {
+        let path = self.home.join("userdata/secrets/standalone-library.json");
+        sys::private(&path, FileKind::Regular).ok()?;
+        let config = read_json_file(&path).ok()?;
+        if config.get("environmentId").and_then(Value::as_str) != Some(host.environment_id.as_str()) {
+            return None;
+        }
+        let socket_str = config.get("socket").and_then(Value::as_str)?;
+        let token = config.get("token").and_then(Value::as_str).filter(|t| !t.is_empty())?;
+        let pid = config.get("pid").and_then(Value::as_i64).and_then(|p| i32::try_from(p).ok())?;
+        let socket = Path::new(socket_str);
+        sys::private(socket.parent()?, FileKind::Dir).ok()?;
+        sys::private(socket, FileKind::Socket).ok()?;
+        let conn = HttpConnection::connect_unix(socket).ok()?;
+        if conn.peer_pid().ok()? != pid {
+            return None;
+        }
+        Some(json!({
+            "socket": socket_str,
+            "token": token,
+            "environmentId": host.environment_id,
+        }))
     }
 
     fn attach(
@@ -638,6 +683,8 @@ impl LocalHost {
         tet: Option<&TetDevice>,
         tet_fd: Option<RawFd>,
         native: bool,
+        owner_library: bool,
+        owner_session: bool,
     ) -> AppResult<()> {
         let mut watched = vec![pidfd];
         if let Some(fd) = tet_fd {
@@ -645,12 +692,22 @@ impl LocalHost {
         }
 
         // Only the owner's attached browser or web client operates shared previews.
-        // Tet's separate long-lived grant keeps its conversation scopes.
-        let mut args: Vec<_> = VIEW_SCOPES.iter().flat_map(|s| ["--scope", *s]).collect();
-        if native && tet.is_some() {
-            args.extend_from_slice(&["--subject", "local-home-owner"]);
+        // Tet's separate long-lived grant keeps its conversation scopes without an owner subject
+        // so Tet-dispatched work briefs never qualify as owner messages for edit_guidance.
+        // Internal --owner-library attaches (daemon/listener only) use SCOPES + owner subject.
+        // Owner conversation sessions (native browser, approved local web, or Connect `host`
+        // routes — never Connect `tools` routes) carry VIEW_SCOPES + matching owner subject.
+        let expected_scopes: &[&str] = if owner_library { &SCOPES } else { &VIEW_SCOPES };
+        let mut args: Vec<_> = expected_scopes.iter().flat_map(|s| ["--scope", *s]).collect();
+        let owner_subject = if self.scoped_guidance {
+            "local-home-owner"
+        } else {
+            "local-owner"
+        };
+        if owner_library || owner_session || (native && (tet.is_some() || !self.scoped_guidance)) {
+            args.extend_from_slice(&["--subject", owner_subject]);
         }
-        let session = self.issue(&args, "Nostreka")?;
+        let session = self.issue(&args, if owner_library { "Nostreka Library" } else { "Nostreka" })?;
         let session_id = json_string_field(&session, "sessionId")?.to_string();
         let token = json_string_field(&session, "token")?;
         let expires_at = json_string_field(&session, "expiresAt")?;
@@ -667,7 +724,7 @@ impl LocalHost {
         drop(launch_lock);
 
         let result = (|| -> AppResult<()> {
-            if !scopes_match(session.get("scopes"), &VIEW_SCOPES)
+            if !scopes_match(session.get("scopes"), expected_scopes)
                 || sys::is_stopping()
                 || sys::any_ready(&watched)?
             {
@@ -689,6 +746,13 @@ impl LocalHost {
             frame.insert("access".to_string(), json!(token));
             frame.insert("expiresAt".to_string(), json!(expires_at));
             frame.insert("tet".to_string(), tet_json);
+            if !owner_library
+                && tet.is_none()
+                && self.host_only
+                && let Some(standalone) = self.probe_standalone_library(host)
+            {
+                frame.insert("standaloneLibrary".to_string(), standalone);
+            }
             // Only the native browser can host agent tabs.
             if native {
                 let proof = sys::hmac_sha256_hex(
@@ -1003,6 +1067,9 @@ impl<'a> LocalTet<'a> {
         while !sys::is_stopping() && !sys::any_ready(&[host_fd])? {
             // Reuse an unexpired grant across host restarts. A revoked grant is
             // not an expired grant and must not silently authorize a replacement.
+            // Keep Tet's dispatch grant without an owner subject so Tet's model-written
+            // startWork briefs never count as the owner's own words for edit_guidance.
+            config.remove("ownerSubject");
             let needs_issue = !config.contains_key("hosts")
                 || sys::now_epoch_secs() >= expires_from_value(&Value::Object(config.clone()))?;
             if needs_issue {
@@ -1022,6 +1089,51 @@ impl<'a> LocalTet<'a> {
                         "auth": { "type": "bearer", "token": tok },
                     }]),
                 );
+            }
+            // Issue a separate local-home-owner session exclusively for registering the unified
+            // Rules & Skills owner library and migrating legacy local_guidance (never for dispatch).
+            if self.service.tet_only {
+                config.remove("ownerLibrary");
+            } else {
+                let lib_valid = config
+                    .get("ownerLibrary")
+                    .and_then(|lib| {
+                        let exp = expires_from_value(lib).ok()?;
+                        if sys::now_epoch_secs() >= exp {
+                            return None;
+                        }
+                        let sid = lib.get("sessionId").and_then(Value::as_str);
+                        let tok = lib.pointer("/auth/token").and_then(Value::as_str);
+                        self.service.check_grant(sid, Some(lib), tok, &SCOPES).ok()
+                    })
+                    .is_some();
+                if !lib_valid {
+                    let lib_session = self.service.issue(
+                        &[
+                            "--scope",
+                            SCOPES[0],
+                            "--scope",
+                            SCOPES[1],
+                            "--subject",
+                            "local-home-owner",
+                        ],
+                        "Local Tet Library",
+                    )?;
+                    let sid = json_string_field(&lib_session, "sessionId")?.to_string();
+                    let exp = json_string_field(&lib_session, "expiresAt")?.to_string();
+                    let tok = json_string_field(&lib_session, "token")?.to_string();
+                    config.insert(
+                        "ownerLibrary".to_string(),
+                        json!({
+                            "sessionId": sid,
+                            "expiresAt": exp,
+                            "url": self.host.origin,
+                            "auth": { "type": "bearer", "token": tok },
+                        }),
+                    );
+                } else if let Some(Value::Object(lib)) = config.get_mut("ownerLibrary") {
+                    lib.insert("url".to_string(), json!(self.host.origin));
+                }
             }
             if let Some(Value::Object(host0)) = config
                 .get_mut("hosts")
@@ -1064,7 +1176,12 @@ impl<'a> LocalTet<'a> {
             let result = (|| -> AppResult<bool> {
                 config.insert("pid".to_string(), json!(child_pid));
                 sys::write_state_atomic(&self.config, &Value::Object(config.clone()))?;
-                let deadline = expires_from_value(&Value::Object(config.clone()))?;
+                let mut deadline = expires_from_value(&Value::Object(config.clone()))?;
+                if let Some(lib) = config.get("ownerLibrary")
+                    && let Ok(lib_exp) = expires_from_value(lib)
+                {
+                    deadline = deadline.min(lib_exp);
+                }
                 let child_exit = ProcessExit::open(child_pid)?;
                 let watched = [host_fd, child_exit.raw_fd(), self.service.wakeup_fd];
                 while !sys::is_stopping() && sys::now_epoch_secs() < deadline {
@@ -1093,6 +1210,7 @@ fn serve_headless(
     host_only: bool,
 ) -> AppResult<()> {
     let mut listener: Option<Child> = None;
+    let mut standalone_library: Option<Child> = None;
     let result = (|| -> AppResult<()> {
         service.reap_clients()?;
         let has_tet = if host_only {
@@ -1157,6 +1275,7 @@ fn serve_headless(
                     Some(proc) => proc.try_wait()?.is_some(),
                 };
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
+                    sys::terminate_child(&mut standalone_library);
                     let mut cmd = Command::new(root.join("nostreka-ai"));
                     cmd.arg("listen").arg(operator);
                     if *external {
@@ -1167,6 +1286,22 @@ fn serve_headless(
                         .stderr(Stdio::null());
                     listener = Some(cmd.spawn()?);
                     started = true;
+                } else if !*external && service.host_only && !binding.is_file() {
+                    let lib_dead = match standalone_library.as_mut() {
+                        None => true,
+                        Some(proc) => proc.try_wait()?.is_some(),
+                    };
+                    if lib_dead {
+                        let mut cmd = Command::new(root.join("node"));
+                        cmd.arg(root.join("tet/library-main.mjs"))
+                            .arg(operator)
+                            .arg(&host.environment_id)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null());
+                        standalone_library = Some(cmd.spawn()?);
+                        started = true;
+                    }
                 }
                 retry = Instant::now() + Duration::from_secs(if started { 5 } else { 15 });
             }
@@ -1194,6 +1329,7 @@ fn serve_headless(
         Ok(())
     })();
 
+    sys::terminate_child(&mut standalone_library);
     sys::terminate_child(&mut listener);
     if service.process.is_some() {
         let _ = service.shutdown();
@@ -1234,6 +1370,14 @@ pub fn run_session(
         SessionMode::Default | SessionMode::Headless | SessionMode::Attach
     ) && args.first().copied() == Some("--host-only");
     if host_only {
+        args.remove(0);
+    }
+    let owner_library = mode == SessionMode::Attach && args.first().copied() == Some("--owner-library");
+    if owner_library {
+        args.remove(0);
+    }
+    let owner_session = mode == SessionMode::Attach && !owner_library && args.first().copied() == Some("--owner-session");
+    if owner_session {
         args.remove(0);
     }
     let tet_only = headless && !host_only && args.first().copied() == Some("--tet-only");
@@ -1412,7 +1556,7 @@ pub fn run_session(
     let is_managed_external = managed.as_ref().is_some_and(|m| m.external);
     if !attach_only && !settings.exists() && !is_managed_external {
         let data = serde_json::to_vec(&json!({
-            "defaultRuntimeMode": "approval-required",
+            "defaultRuntimeMode": "auto",
             "sidebarAutoSettleAfterDays": null,
             "sidebarAutoSettleOnMerge": false,
         }))?;
@@ -1498,7 +1642,16 @@ pub fn run_session(
     }
     let native = mode != SessionMode::Attach;
     if host_only || service.host_only {
-        return service.attach(&host, launch_lock, pidfd.raw_fd(), None, None, native);
+        return service.attach(
+            &host,
+            launch_lock,
+            pidfd.raw_fd(),
+            None,
+            None,
+            native,
+            owner_library,
+            owner_session,
+        );
     }
     let (device, tet_pid) = LocalTet::new(&service, &host, attach_only)?.connect()?;
     let tet_fd = ProcessExit::open(tet_pid)?;
@@ -1509,6 +1662,8 @@ pub fn run_session(
         Some(&device),
         Some(tet_fd.raw_fd()),
         native,
+        owner_library,
+        owner_session,
     )
 }
 

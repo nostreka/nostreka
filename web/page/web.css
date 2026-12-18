@@ -40,7 +40,8 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   --selected:light-dark(#ffffffc7,#e0eaff20);
   --tint:light-dark(#dce9ff,#253b60);
   display:grid;
-  grid-template-columns:clamp(218px,18vw,256px) minmax(0,1fr);
+  --sidebar:clamp(218px,18vw,256px);
+  grid-template-columns:var(--sidebar) minmax(0,1fr);
   height:100dvh;
   isolation:isolate;
   position:relative;
@@ -74,10 +75,11 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   content:"";
   position:absolute;
   inset:0;
+  --shade:linear-gradient(to right,color-mix(in srgb,var(--paper) 86%,transparent) var(--sidebar),transparent 48%);
   background:linear-gradient(var(--paper) 22%,color-mix(in srgb,var(--paper) 88%,transparent) 58%,
     color-mix(in srgb,var(--paper) 66%,transparent) 78%,transparent),
     radial-gradient(ellipse at 60% 48%,var(--paper) 21%,transparent 73%),
-    linear-gradient(to right,color-mix(in srgb,var(--paper) 38%,transparent) 5%,transparent 32%);
+    var(--shade);
 }
 #desk:has(> main > .new-thread) #landscape {
   background:linear-gradient(var(--paper),light-dark(#cce6ff,#29397a) 36%,light-dark(#ffe0b9,#f2a593) 68%);
@@ -94,7 +96,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 }
 #desk:has(> main > .new-thread) #landscape svg { transform:none }
 #desk:has(> main > .new-thread) #landscape::after {
-  background:linear-gradient(to right,color-mix(in srgb,var(--paper) 94%,transparent),transparent 42%);
+  background:var(--shade);
 }
 @media (prefers-reduced-motion:no-preference) {
   #landscape svg { transition:transform .55s cubic-bezier(.22,.74,.24,1) }
@@ -136,13 +138,20 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   #recent .working-ring { animation:thread-working 1.15s linear infinite }
 }
 @keyframes thread-working { to { transform:rotate(1turn) } }
-#thread-head { order:1; margin-top:12px; border-top:1px solid var(--line); padding:4px 0 4px 10px }
-#thread-head h2 { font-weight:600; font-family:inherit; font-size:14px; letter-spacing:-.02em }
+#thread-head { order:1; gap:2px; margin-top:12px; border-top:1px solid var(--line); padding:4px 0 4px 10px }
+#thread-head h2 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; font-family:inherit; font-size:14px; letter-spacing:-.02em }
+#thread-head .tool.waiting-filter { width:auto; padding-inline:6px; gap:4px; color:var(--warning); font-variant-numeric:tabular-nums }
+#thread-head .tool[aria-pressed=true] { color:var(--blue); background:var(--tint); width:auto; padding-inline:6px; gap:4px }
+#recent small .space-marker { display:inline }
+.space-marker::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-inline-end:5px; background:hsl(var(--hue) 62% 52%) }
+#recent .private-thread button + button { width:auto; flex:none; color:var(--blue) }
 #recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1; padding-bottom:10px }
 #recent p { padding:15px 10px }
 #recent button { width:100%; min-height:36px; padding:7px 10px; gap:7px; font-size:13px; font-weight:460 }
 #recent button small { font-size:11px; color:var(--muted); margin-top:2px }
 #recent button:has(svg) { color:var(--muted) }
+#recent button.thread-task { padding-inline-start:24px; font-size:12px }
+#recent button.thread-task svg { width:14px; height:14px }
 #recent time { font-size:11px; color:var(--muted); white-space:nowrap; flex:none }
 #recent h3 { font:550 12px/1.4 "Inter Variable",system-ui; color:var(--muted); padding:10px 10px 6px; letter-spacing:0 }
 #recent summary { display:flex; align-items:center; gap:5px; cursor:pointer; font-size:12px; font-weight:520; color:var(--muted); padding:7px 8px }
@@ -156,7 +165,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #collapse svg { transform:scaleX(-1) }
 #desk.compact #collapse svg { transform:none }
 @media (width >= 670px) {
-  #desk.compact { grid-template-columns:80px minmax(0,1fr) }
+  #desk.compact { --sidebar:80px }
   .compact :is(#recent, #search, #thread-head, #account span) { display:none }
   #desk.compact .brand { justify-content:center; padding:0 }
   #desk.compact .brand span { font-size:0; padding:0; gap:0 }
@@ -175,7 +184,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   #recent button.search-hit { min-height:44px; font-size:14px }
   #recent .passage { font-size:13px }
   #collapse { display:none }
-  #desk { display:flex; flex-direction:column }
+  #desk { --sidebar:0px; display:flex; flex-direction:column }
   #desk main { height:auto; flex:1; min-height:0 }
   #side { order:1; flex:none; height:auto; background:var(--paper); border:0; padding:4px 4px max(4px,env(safe-area-inset-bottom)); border-top:1px solid var(--line) }
   #shortcuts { flex-direction:row; gap:1px }

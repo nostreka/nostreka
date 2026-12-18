@@ -9,7 +9,7 @@ const request = {
   spaceId, feedId: "engine", confirmed: true, agreement: "Bring me back when the engine ships.",
   ref: { source: "seszat", environmentId: "work", threadId: "plan", messageId: "decision" },
 };
-const destination = { source: "seszat", environmentId: "home", threadId: "tet-workshop" };
+const destination = { source: "seszat", environmentId: "home", threadId: "tet" };
 const release = { id: "42", version: "v2", url: "https://example.org/notes/v2" };
 const feedUrl = () => "https://example.org/releases";
 
@@ -72,7 +72,10 @@ test("the first release survives quiet hours, lost acknowledgement and two resta
   const [notification] = (await watches.panel(spaceId)).notifications;
   assert.deepEqual(notification.release, published);
   assert.equal(notification.eventId, saved.event.eventId);
+  // A project watch must raise the shared Tet badge until its delivered event is acknowledged.
+  assert.deepEqual(watches.unreadEvents().map(row => row.eventId), [notification.eventId]);
   assert.equal(await watches.readNotification(watch.id, spaceId), true);
+  assert.deepEqual(watches.unreadEvents(), []);
   assert.equal(scheduled, false);
 });
 

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
+import { withGuidance } from "./guidance-data.js";
+import { GuidanceRequests } from "./guidance-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -28,14 +30,14 @@ import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer }) {
   const { mode, title, recordKind, host, offline, pinned } = state;
   const tet = mode === "tet";
-  const webThread = !tet && state.platform === "web";
+  const web = state.platform === "web";
   const chat = t("Chat", "Czat");
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
   const subtitle = tet ? offline ? "Offline" : state.loading ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
-    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
+    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
@@ -43,9 +45,10 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   return <header className="top row">
     {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
       alt="" width="32" height="32" draggable={false} />}
-    {!tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
+    {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
+      !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
-      <h1 className="truncate" title={name}>{webThread ?
+      <h1 className="truncate" title={name}>{web && (!tet || panel) ?
         <button className="thread-title" title={t("Browse threads", "Pokaż wątki")} onClick={() => request("threads")}>
           <span className="truncate">{name}</span><ChevronDown />
         </button> : name}</h1>
@@ -65,13 +68,14 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             </option>)}
           </select>
         </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
-        {space && <button title={space.name + (!tet && state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
-          disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
+        {tet && space && <span className="truncate">· {space.name}</span>}
+        {!tet && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
+          disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
-        {!tet && details && !recordKind && (!webThread || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
-          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || state.readOnly}
+        {!tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
+          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
@@ -104,13 +108,23 @@ function Status({ state, isDocument, focus, live }) {
   const model = state.currentModel;
   const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
     starting: t("Starting…", "Uruchamianie…"), preparing: t("Preparing…", "Przygotowywanie…"),
+    sending: t("Sending to Tet…", "Wysyłam do Teta…"),
+    replying: t("Preparing a reply…", "Przygotowuję odpowiedź…"),
+    web_search: t("Searching the web…", "Szukam w sieci…"),
+    ask_memory: t("Checking memory…", "Sprawdzam pamięć…"),
+    start_work: t("Starting a job…", "Uruchamiam zadanie…"),
+    checking: t("Checking details…", "Sprawdzam szczegóły…"),
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
-      readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
+      readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
+        t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
+        isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.length || live ? null :
-          running ? <p className="working">{label}</p> :
+          running || state.activeJob ? <p className="working truncate">
+            {running ? label : <>{t("In progress", "W toku")} · <bdi>{state.activeJob}</bdi></>}
+          </p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
@@ -131,8 +145,10 @@ function useVisible() {
   return visible;
 }
 
-function openNative(tab, { pinned, beside } = {}) {
-  return request("openThreadTab", { tab, pinned, beside }).catch(report);
+function openThreadTab(tab, { pinned, beside } = {}) {
+  return request("openThreadTab", { tab, pinned, beside }).catch(error =>
+    report(tab?.job && error.name !== "AbortError" ?
+      new Error(t("Job page unavailable.", "Strona zadania jest niedostępna.")) : error));
 }
 
 function tabLinks(state, open, current) {
@@ -145,12 +161,12 @@ function tabLinks(state, open, current) {
       { ...fileTab(position), original } : fileTab(position), { beside: true }),
     openChanges: runId => open({ kind: "changes", title: changesLabel, runId }, { beside: true }),
     openThread: ref => {
+      if (!state.threadTab) return openReference(ref);
       if (ref.environmentId === state.environmentId && !ref.messageId) {
-        if (state.threadTab && ref.threadId === state.threadId) return open(null);
+        if (ref.threadId === state.threadId) return open(null);
         const tab = current.current.threadTabs?.find(t => t.kind === "agent" && t.childId === ref.threadId);
         if (tab) return open(tab, { beside: true });
       }
-      if (!state.threadTab) return openReference(ref);
       throw new Error(t("Open this link from the conversation.", "Otwórz ten link z rozmowy."));
     },
     openPreview: state.threadTabs && (tabId => {
@@ -167,20 +183,25 @@ function NativeThreadTab({ state }) {
   const current = useRef();
   current.current = state;
   const close = () => request("closeThreadTab").catch(report);
-  const links = { ...tabLinks(state, openNative, current), openFile: file => request("openFile", { ref: file.ref }) };
+  const links = { ...tabLinks(state, openThreadTab, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
     (path, line) => request("threadTabComment", { path, line }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
-      close={close} comment={comment} pin={() => openNative(tab, { pinned: true })} /> :
+      close={close} comment={comment} pin={() => openThreadTab(tab, { pinned: true })} /> :
       <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
 }
 
+const emptyGuidance = () => undefined;
+const noSubscription = () => () => {};
+
 function Conversation({ ref, state }) {
   const container = useRef(null);
-  const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
+  const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
+  const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
+  const messages = withGuidance(state.messages, snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const focusComposer = () => composer.current?.focus();
@@ -203,17 +224,17 @@ function Conversation({ ref, state }) {
   const [panel, setPanel] = useState(null);
   const [files, setFiles] = useFileTabs(state);
   const [full, setFull] = useState(false);
-  const canInspect = state.inspectable && (showWork || !!state.threadTabs);
-  const panelOpen = state.inspectable && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
+  const canInspect = tet ? !!state.threadTabs?.length : state.inspectable && (showWork || !!state.threadTabs);
+  const panelOpen = (tet ? canInspect : state.inspectable) && !!panel && panel.access === state.accessRevision && (canInspect || !!panel.tab);
   const tab = panel?.tab;
   const panelOrigin = useRef(null);
   const lastPreview = useRef(null);
   const native = state.nativeTabs === true && !!state.threadTabs;
   const openTab = useCallback((tab, options) => {
-    // The parent owns answers. A pending question opens here unless the
-    // user explicitly chooses the separate, read-only view beside it.
-    const localAgent = tab?.kind === "agent" && (!tab.childId || (tab.request && !options?.beside));
-    if (tab && native && !localAgent) return openNative(tab, options);
+    if (tab && (tab.kind === "agent" ? tab.childId : native)) {
+      if (tab.job) setPanel(null);
+      return openThreadTab(tab, options);
+    }
     panelOrigin.current ??= document.activeElement;
     if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));
     setSelection(s => s.shown ? { key: s.key } : s);
@@ -233,7 +254,7 @@ function Conversation({ ref, state }) {
   }, []);
   const queue = state.inspectable && !state.archived && !state.readOnly ? messages.filter(m => m.queuedRunId) : [];
   const remaining = [];
-  const events = new Map();
+  const events = new Map(state.unreadEvents?.map(n => [n.eventId, n.id]));
   for (const n of state.notifications ?? []) {
     if (n.readAt) continue;
     if (tet && n.eventId && messages.some(m => m.eventId === n.eventId)) events.set(n.eventId, n.id);
@@ -251,16 +272,16 @@ function Conversation({ ref, state }) {
   const [lastFocus, setLastFocus] = useState();
   if (lastFocus !== focusId) {
     setLastFocus(focusId);
-    const fold = focusId && history.find(m => m.id === focusId)?.fold;
-    if (fold && !open.has(fold.id)) setOpen(new Set([...open, fold.id]));
+    const target = focusId && history.find(m => m.id === focusId);
+    const folds = [target?.fold, showWork && target?.attempt].filter(Boolean);
+    if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
-  const rows = foldWork(allRows, open);
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  if (liveWork) buildTimelineRows(rows, allRows, open, liveWork);
+  const rows = showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open);
   const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    threadId: state.threadId, canFork: state.canFork, spaceName: currentSpace(state)?.name };
+    threadId: state.threadId, canFork: state.canFork };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();
@@ -282,6 +303,13 @@ function Conversation({ ref, state }) {
       target?.focus({ preventScroll: true });
     });
   }
+  useLayoutEffect(() => {
+    if (!tet || !panel) return;
+    if (!state.threadTabs?.length) closePanel(false);
+    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
+      setPanel({ tab: null, access: state.accessRevision });
+    }
+  }, [tet, panel, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
   function showPreview(key, marker, marking = false, position) {
     if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
@@ -307,10 +335,11 @@ function Conversation({ ref, state }) {
     if (selection.shown && !preview) setSelection({});
   }, [selection.shown, preview]);
   const current = useRef();
-  current.current = { messages, artifacts, threadTabs: state.threadTabs };
+  current.current = { messages, artifacts, threadTabs: state.threadTabs, state };
   const links = useMemo(() => ({
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
+    guidanceState: () => current.current.state,
     reply: !readOnly && (reply => composer.current?.reply(reply)),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
@@ -326,7 +355,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
+  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
   function select(show) {
     if (show === details) return;
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
@@ -521,6 +550,7 @@ function Conversation({ ref, state }) {
               if (preview) hidePreview();
               if (overlay) closePanel(false);
             }} />
+          {state.guidance && <GuidanceRequests state={state} />}
           {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>

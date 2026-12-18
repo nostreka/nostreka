@@ -195,6 +195,8 @@ check_prev_feed "$work/repo/updates/browser/Darwin_aarch64-gcc3/nostreka/update.
 if [[ $repo == nostreka/nostreka ]]; then
   checksum=$(awk -v file="$l_inst" '$2 == file { print $1 }' "$dir/SHA256SUMS")
   "$(dirname "$0")/../../arch/publish.sh" "$dir/$l_inst" "$sha" "$checksum" "$work/arch"
+  mac_checksum=$(awk -v file="$m_inst" '$2 == file { print $1 }' "$dir/SHA256SUMS")
+  "$(dirname "$0")/../../homebrew/publish.sh" "$tag" "$ver" "$mac_checksum" "$work/homebrew"
 fi
 for pair in "Linux_x86_64-gcc3:$l_xml" "Darwin_aarch64-gcc3:$m_xml"; do
   rel="updates/browser/${pair%%:*}/nostreka/update.xml"

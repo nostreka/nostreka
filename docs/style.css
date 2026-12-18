@@ -188,7 +188,7 @@ dialog {
   box-shadow: 0 12px 84px #0004;
   color: var(--ink);
   background: var(--dialog);
-  width: min(440px, 93%);
+  width: min(476px, 93%);
   max-width: 94%;
   padding: 0 24px;
   font: 470 15px/1.45 var(--sans);
@@ -215,9 +215,25 @@ dialog::backdrop { background: #070b166b; backdrop-filter: blur(7px); }
 .file .ic, .file:hover strong, .panel-top a:hover { color: var(--highlight); }
 .panel-top a .ic { width: 1em; height: 1em; vertical-align: -.16em; }
 .panel-top a:hover { text-decoration: underline; text-underline-offset: .18em; }
-.version-ai { margin-bottom: 5px; }
-.version-ai span { font-size: .92em; white-space: nowrap; }
-.mobile-setup { display: none; }
+.brew, .ai-setup { color: var(--hint); font-size: 14px; padding-bottom: 18px; }
+.ai-setup { border-top: 1px solid var(--line); padding-top: 16px; }
+.ai-setup p + p, .ai-setup a { margin-top: 10px; }
+.ai-setup a { display: inline-block; color: var(--highlight); }
+.ai-setup a:hover { text-decoration: underline; }
+.ai-setup .ic { width: 1em; height: 1em; }
+dialog code {
+  display: block;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--light);
+  color: var(--ink);
+  font: 13px/1.5 var(--mono);
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 
 /* Browser window */
 .browser {
@@ -728,21 +744,6 @@ dialog::backdrop { background: #070b166b; backdrop-filter: blur(7px); }
   dialog { padding-inline: 18px; }
   .file { min-height: 62px; gap: 9px; }
   .panel-top h2 { font-size: 21px; }
-  .version-ai { margin-bottom: 0; }
-  .version-ai span { font-size: 13px; }
-  .version-ai strong { font-size: 16px; white-space: nowrap; }
-  .mobile-setup {
-    display: inline-flex;
-    color: var(--highlight);
-    gap: .35em;
-    justify-content: center;
-    align-items: center;
-    font-size: 14px;
-    width: 100%;
-    padding: 14px 0 19px;
-    border-top: 1px solid var(--line);
-  }
-  .mobile-setup .ic { height: 1.1em; width: 1.1em; }
 }
 
 @container (max-width: 365px) {
@@ -761,8 +762,6 @@ dialog::backdrop { background: #070b166b; backdrop-filter: blur(7px); }
   .change-file { font-size: 10.9px; gap: .37em; }
   dialog { padding-inline: 15px; }
   .file span { font-size: 13px; }
-  .version-ai span { font-size: 12px; }
-  .version-ai strong { font-size: 15px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

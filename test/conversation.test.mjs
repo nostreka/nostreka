@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { transcript } from "../build/seszat/client/transcript.mjs";
-import { foldWork, withWorkLog } from "../client/view/details.js";
+import { withWorkLog } from "../client/view/details.js";
 import { buildTimelineRows } from "../client/t3/timelineRows.js";
+import { summarizeToolGroup } from "../client/t3/presentation.js";
 import { linkedFile } from "../client/view/file-links.js";
 
 // A later attachment or a namesake on another host must never replace a linked revision.
@@ -47,8 +48,8 @@ test("an answer keeps its message ID and file without exposing a provider path",
   assert.doesNotMatch(transcript(projection, "host").messages[0].text, /userdata/);
 });
 
-// Live turns used to list every tool group until the final answer arrived.
-test("one work fold keeps its state from the first tool through completion", () => {
+// Opening the live tail must not expand earlier tools or the settled turn.
+test("commentary separates work groups and the live group keeps its own disclosure", () => {
   const thread = { id: "local", modelSelection: { model: "test" } };
   const at = "2026-01-01T00:00:00Z";
   const run = { id: "run", threadId: thread.id, status: "running", startedAt: at };
@@ -59,36 +60,78 @@ test("one work fold keeps its state from the first tool through completion", () 
     const { messages, workLog, activeTurn } = transcript({ thread, runs: [run], visibleTurnItems,
       turnItems: items, runtimeRequests: [], messages: [] }, "host");
     const all = withWorkLog(messages, workLog);
-    const result = foldWork(all, open);
-    return activeTurn ? buildTimelineRows(result, all, open, activeTurn) : result;
+    return buildTimelineRows(all, open, activeTurn);
   };
   const [clock, first] = rows();
   assert.equal(clock.createdAt, at);
-  assert.equal(first.steps, 1);
-  assert.equal(first.entry.label, "python3");
-  const open = new Set([first.id]);
-  const tool = rows(open)[2].entries[0];
-  open.add(tool.id);
+  assert.equal(first.entry.label, "python3 file");
   items[0].status = "completed";
-  items.push({ type: "todo_list" }, { type: "reasoning", text: "Checking files" },
-    { type: "dynamic_tool", toolName: "check" });
-  assert.deepEqual(rows().map(row => row.kind), ["working", "work-live"]);
-  assert.equal(rows()[1].summary.label, "Checking files");
-  assert.equal(rows(open)[1].expanded, true);
-  items[2].text = "password";
-  assert.equal(rows()[1].summary, undefined);
-  items.push({ type: "assistant_message", messageId: "progress", phase: "commentary", text: "Checking" },
-    { type: "compaction" },
-    { type: "command_execution", input: "cat missing", exitCode: 1 });
-  const [, summary, progress, failure] = rows();
-  assert.equal(summary.divider.steps, 4);
+  items.push({ type: "command_execution", input: "git diff" },
+    { type: "assistant_message", messageId: "progress", phase: "commentary", text: "Checking" },
+    { type: "reasoning", text: "Checking token usage" }, { type: "dynamic_tool", toolName: "check", status: "running" });
+  const [, earlier, progress, live] = rows();
+  assert.equal(earlier.id, first.id);
+  assert.equal(earlier.kind, "work-toggle");
+  assert.equal(summarizeToolGroup(earlier.entries, (_, pl) => pl).label, "Wykonano 2 polecenia");
   assert.equal(progress.text, "Checking");
-  assert.equal(failure.entries[0].exitCode, 1);
-  items.push({ type: "assistant_message", messageId: "answer", phase: "final_answer", text: "Done" });
+  assert.equal(live.thought.label, "Checking token usage");
+  assert.equal(live.entry.label, "check");
+  const open = new Set([live.id]);
+  assert.equal(rows(open)[1].expanded, false);
+  assert.deepEqual(rows(open)[4].entries, live.entries);
+  items[4].status = "completed";
+  items.push({ type: "compaction" }, { type: "command_execution", input: "cat missing", exitCode: 1 },
+    { type: "assistant_message", messageId: "answer", phase: "final_answer", text: "Done" });
   run.status = "completed";
   run.completedAt = "2026-01-01T00:00:03Z";
-  assert.equal(rows(open)[1].entries[0].id, tool.id);
-  assert.equal(rows(open).at(-1).forkRunId, run.id);
-  open.delete(first.id);
-  assert.deepEqual(rows(open).map(row => row.divider?.seconds ?? row.entries?.[0].exitCode ?? row.text), [3, 1, "Done"]);
+  const [turn, compaction, failure, answer] = rows(open);
+  assert.equal(turn.divider.seconds, 3);
+  assert.equal(compaction.entries[0].type, "compaction");
+  assert.equal(failure.entries[0].exitCode, 1);
+  assert.equal(answer.forkRunId, run.id);
+  open.add(turn.id);
+  assert.deepEqual(rows(open).filter(row => row.kind === "work-toggle").map(row => [row.id, row.expanded]),
+    [[earlier.id, false], [live.id, true]]);
+});
+
+// Only completed, same-thread editor results may produce a card, even when prose quotes a real result.
+test("guidance cards require confirmed tool output and deduplicate private receipts", async () => {
+  const { withGuidance } = await import("../client/view/guidance-data.js");
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const write = { status: "saved", revision: 3, undoRevision: 3, kind: "instruction", name: "Dates",
+    after: { instructions: "Use ISO dates." } };
+  const tool = { type: "dynamic_tool", toolName: "mcp__seszat__edit_guidance", status: "completed", threadId: thread.id,
+    output: { content: [{ text: JSON.stringify(write) }] } };
+  const items = [{ type: "user_message", messageId: "user", text: "Remember the meeting on Friday" },
+    { type: "assistant_message", messageId: "reply", text: JSON.stringify(write) },
+    { ...tool, status: "failed" }, { ...tool, toolName: "other" }, { ...tool, threadId: "other" },
+    { ...tool, output: { status: "proposal_required", proposalId: "pending" } }, tool];
+  const visibleTurnItems = items.map((item, i) => ({ sourceThreadId: item.threadId ?? thread.id,
+    sourceItemId: String(i), item: { ...item, updatedAt: "2026-01-01T00:00:00Z" } }));
+  const { messages } = transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems: items, visibleTurnItems }, "host");
+  const writes = [{ ...write, messageId: "user" }];
+  assert.deepEqual(messages.map(row => row.id), ["user", "reply", "6"]);
+  assert.equal(messages[2].guidance.revision, 3);
+  assert.deepEqual(withGuidance(messages, writes), messages);
+  assert.equal(withGuidance(messages.slice(0, 2), writes)[1].guidance.revision, 3);
+});
+
+// A lost connection or a competing edit must never drop an unsent draft or silently rebase it.
+test("draft reconciliation keeps the original revision through retries and stops on conflict", async () => {
+  const { draftQueue } = await import("../client/view/guidance-data.js");
+  const storage = new Map();
+  const queue = draftQueue({ getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key) }, "owner");
+  const change = { action: "save", name: "Dates", kind: "instruction", instructions: "ISO", baseRevision: 2 };
+  queue.add(change);
+  queue.add({ ...change, name: "Amounts" });
+  await assert.rejects(queue.reconcile(async () => { throw Object.assign(new Error(), { status: 503 }); }));
+  const conflict = await queue.reconcile(async row => {
+    assert.equal(row.baseRevision, 2);
+    if (row.name === "Amounts") throw Object.assign(new Error(), { status: 409 });
+  });
+  assert.equal(conflict.name, "Amounts");
+  assert.deepEqual(queue.read(), [conflict]);
+  await queue.reconcile(async () => {});
+  assert.deepEqual(queue.read(), []);
 });

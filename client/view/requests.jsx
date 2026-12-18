@@ -22,7 +22,7 @@ function start(item) {
   }])) };
 }
 
-function Pending({ item, state, answers, expanded, show, hide, child, links, visible }) {
+function Pending({ item, state, answers, expanded, show, hide, links, visible }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
   const [draft, setDraft] = useState(() => answers.get(item.id) ?? start(item));
@@ -39,7 +39,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   const input = useRef(null);
   const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
   const files = questions.flatMap(question => fields[question.id].files);
-  const heading = approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt;
+  const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt);
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
   const selected = !!field?.selectedOptionValues?.length;
@@ -68,7 +68,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
     setSending(true);
     setError("");
     try {
-      await request("respond", { requestId: item.id, threadId: state.threadId, parentThreadId: state.parentThreadId, ...params });
+      await request("respond", { requestId: item.id, threadId: state.threadId, ...params });
       answers.set(item.id, null);
       // Stay disabled until the host removes the request, even on a delayed poll.
       if (panel.current?.isConnected) hide();
@@ -97,6 +97,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   }
   function add(incoming) {
     if (!incoming.length || blocked || !q || confirm) return;
+    if (item.job) return setError(t("Reply with text or a choice.", "Odpowiedz tekstem lub wybierz opcję."));
     const warning = fileError([...files, ...incoming], state.platform === "web");
     if (warning) return setError(warning);
     update({ files: [...field.files, ...incoming] });
@@ -104,10 +105,8 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   useLayoutEffect(() => {
     if (!expanded) { setConfirm(false); setAnswerBoxFocused(false); return; }
     const box = panel.current;
-    if (!child || box.parentElement.contains(document.activeElement)) {
-      const target = !q?.options.length && input.current ? input.current : box;
-      target.focus({ preventScroll: true });
-    }
+    const target = !q?.options.length && input.current ? input.current : box;
+    target.focus({ preventScroll: true });
     const list = box.querySelector(".question-scroll");
     if (list) list.scrollTop = field?.scroll ?? 0;
     if (input.current && field?.selection) input.current.setSelectionRange(...field.selection);
@@ -135,8 +134,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
     }
   }
   const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
-  const caption = last ? child ? t("Answer subagent", "Odpowiedz subagentowi") :
-    t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const caption = last ? t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
@@ -170,7 +168,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
         </div> : approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
-            child={child} panel={panel} links={links} answerBoxFocused={answerBoxFocused}
+            panel={panel} links={links} answerBoxFocused={answerBoxFocused}
             source={{ source: state.mode === "tet" ? "tet" : "seszat", environmentId: state.environmentId, threadId: state.threadId }}
             onToggleOption={choose} onAdvance={advance} hint={hint} />}
       </div>
@@ -203,7 +201,7 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
           {index > 0 && <Tool icon={ChevronLeft} label={t("Previous question", "Poprzednie pytanie")}
             action={() => change({ ...draft, index: index - 1 })} />}
           <input type="file" ref={picker} multiple hidden onChange={e => { add([...e.target.files]); e.target.value = ""; }} />
-          <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />
+          {!item.job && <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />}
         </div>
         <div className="row answer-actions" data-chat-composer-actions="right">
           {selected && field.displaced && <button className="recover-answer" onClick={() =>
@@ -217,13 +215,13 @@ function Pending({ item, state, answers, expanded, show, hide, child, links, vis
   </>;
 }
 
-export function Requests({ state, composer, child = false, preview = false, visible, showThread, links }) {
+export function Requests({ state, composer, preview = false, visible, showThread, links }) {
   const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
-  return <RequestList key={scope} {...{ requests, scope, drafts, state, child, composer, preview, visible, showThread, links }} />;
+  return <RequestList key={scope} {...{ requests, scope, drafts, state, composer, preview, visible, showThread, links }} />;
 }
 
-function RequestList({ requests, scope, drafts, state, child, composer, preview, visible, showThread, links }) {
+function RequestList({ requests, scope, drafts, state, composer, preview, visible, showThread, links }) {
   // A reconnect can start with an empty loading snapshot. Only the next live
   // snapshot can tell us whether the same request is still waiting.
   const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
@@ -250,7 +248,9 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     if (visible && entering.current) {
       entering.current = false;
       const question = requests.find(r => r.kind === "question" && r.questions?.length);
-      if (question && state.mode === "thread" && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
+      // Even an empty editor can be about to receive a digit that chooses an option.
+      const reveal = state.mode === "thread" || (state.mode === "tet" && document.activeElement === document.body);
+      if (question && reveal && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
         showThread();
         if (!ids.has(active)) select(question.id);
         return;
@@ -258,16 +258,16 @@ function RequestList({ requests, scope, drafts, state, child, composer, preview,
     }
     if (!next || expanded || preview || visible === false) return;
     const d = composer?.current?.currentDraft() ?? state.draft;
-    if (child || (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
-        document.activeElement === document.body && !document.querySelector("dialog[open]"))) select(next.id);
+    if (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
+        document.activeElement === document.body && !document.querySelector("dialog[open]")) select(next.id);
   }, [requests, state.loading, state.offline, visible]);
   function hide() {
     select(null);
-    if (!child) requestAnimationFrame(() => composer.current?.focus());
+    requestAnimationFrame(() => composer.current?.focus());
   }
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
-    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} child={child} links={links} visible={visible}
+    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} links={links} visible={visible}
       expanded={expanded && active === item.id} show={() => { showThread?.(); select(item.id); }} hide={hide} />)}
   </div>;
 }

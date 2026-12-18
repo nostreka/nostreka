@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import test from "node:test";
-import { encryptedChannel } from "../shared/channel.mjs";
+import { encryptedChannel, guidanceSession } from "../shared/channel.mjs";
 
 const random = () => randomBytes(32).toString("base64url");
 
@@ -225,4 +225,205 @@ test("a stalled HTTP reader releases the direct path for other requests", { time
   tick(8000);
   assert.equal(device.channel.path, "direct");
   assert.equal(await read(), "ok");
+});
+
+// A broader relay must preserve signed byte ranges without forwarding credentials or unbounded mutations.
+test("remote scopes signed assets, uploads and bounded project and diff requests", async t => {
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const { host, device } = await pair(t);
+  const token = random(), key = randomBytes(32);
+  const sign = claims => {
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    return payload + "." + createHmac("sha256", key).update(payload).digest("base64url");
+  };
+  const target = "https://example.invalid";
+  serveRemote(host.channel, { host: { name: "One", environmentId: "one", url: target, auth: { type: "bearer", token } } });
+  const { host: peer } = await remote(device.channel);
+  const request = (path, init) => peer.fetch(peer.url + path, init);
+  const calls = [];
+  const responseHeaders = { "content-type": "video/mp4", "content-length": "2", "content-range": "bytes 1-2/4",
+    "accept-ranges": "bytes", etag: '"v1"', "content-disposition": "inline" };
+  const upstream = t.mock.method(globalThis, "fetch", async (url, { method, headers, body, redirect }) => {
+    calls.push({ url: url.href, method, headers: new Headers(headers), body: body && await new Response(body).text(), redirect });
+    if (method === "HEAD") return new Response(null, { headers: responseHeaders });
+    if (headers["if-none-match"]) return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+    if (headers.range) return new Response(Uint8Array.of(0, 255), { status: 206,
+      headers: { ...responseHeaders, "set-cookie": "private" } });
+    return new Response(null, { status: 204 });
+  });
+  const asset = kind => `/api/assets/${sign({ kind })}/clip.mp4`;
+  const path = asset("media-file-exact") + "?fullscreen=1&v=abc-2";
+  const partial = await request(path, { headers: { range: "bytes=1-2", "if-range": '"v1"', authorization: "untrusted" } });
+  assert.equal(partial.status, 206);
+  assert.deepEqual(Object.fromEntries(partial.headers), responseHeaders);
+  assert.deepEqual(await partial.bytes(), Uint8Array.of(0, 255));
+  assert.equal(calls[0].url, target + path);
+  assert.equal(calls[0].redirect, "error");
+  assert.equal(calls[0].headers.get("range"), "bytes=1-2");
+  assert.equal(calls[0].headers.get("if-range"), '"v1"');
+  assert.ok(!calls[0].headers.has("authorization"));
+  const head = await request(asset("workspace-file-exact"), { method: "HEAD" });
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get("content-length"), "2");
+  const cached = await request(asset("github-media"), { headers: { "if-none-match": '"v1"' } });
+  assert.equal(cached.status, 304);
+  assert.equal(cached.body, null);
+  const upload = "/api/attachments/upload/" + sign({ kind: "attachment-upload", sizeBytes: 2 });
+  for (const type of ["image/png", "audio/webm;codecs=opus", 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+    "text/plain; charset=iso-8859-1", ""]) {
+    await request(upload, { method: "POST", headers: { "content-type": type }, body: "ok" });
+    assert.equal(calls.at(-1).headers.get("content-type"), type || null);
+    assert.ok(!calls.at(-1).headers.has("authorization"));
+  }
+  await request("/api/projects");
+  assert.equal(calls.at(-1).headers.get("authorization"), "Bearer " + token);
+  const post = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Żółć" }) };
+  for (const route of ["/api/projects/mutate", "/api/pull-requests/diff"]) {
+    await request(route, post);
+    const call = calls.at(-1);
+    assert.equal(call.url, target + route);
+    assert.equal(call.headers.get("authorization"), "Bearer " + token);
+    assert.equal(call.headers.get("content-type"), "application/json");
+    assert.equal(call.body, post.body);
+  }
+  const count = calls.length;
+  for (const bad of [asset("unknown"), asset(undefined), path + "&url=other", asset("attachment") + "%2Fextra"]) {
+    await assert.rejects(request(bad), /fetch failed/);
+  }
+  const oversized = { ...post, path: "/api/projects/mutate", body: JSON.stringify("ą".repeat(1024 * 1024)) };
+  await assert.rejects(request(oversized.path, oversized), /fetch failed/);
+  // A raw peer can bypass Request's header validation and the client-side byte limit.
+  let id = 100;
+  async function rejectRaw(fetch) {
+    const reply = Promise.withResolvers();
+    device.channel.onmessage = reply.resolve;
+    await device.channel.send({ id, fetch });
+    assert.deepEqual(await reply.promise, { id, error: true });
+    id++;
+  }
+  await rejectRaw(oversized);
+  for (const type of ["audio/webm;codecs", 'audio/webm;codecs="a\r\nb"', "text/plain;v=".padEnd(257, "x")]) {
+    await rejectRaw({ method: "POST", path: upload, headers: { "content-type": type } });
+  }
+  assert.equal(upstream.mock.callCount(), count);
+});
+
+// The bridge registers its window listener once at module load.
+const browserWindow = new EventTarget();
+async function guidanceBrowser(t) {
+  globalThis.window = browserWindow;
+  globalThis.document = { documentElement: {} };
+  const storage = globalThis.sessionStorage = {
+    getItem(key) { return this[key]; },
+    setItem(key, value) { this[key] = value; },
+    removeItem(key) { delete this[key]; },
+  };
+  t.after(() => { delete globalThis.window; delete globalThis.document; delete globalThis.sessionStorage; });
+  const { createGuidance } = await import("../client/view/guidance-session.js");
+  const state = { spaceId: "personal", environmentId: "office", guidanceHome: { remote: true },
+    guidanceAccess: { grant: "editor" } };
+  return { createGuidance, state, storage };
+}
+
+function guidanceAccess(access, revoked) {
+  window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+    id: "nostreka", message: { event: { type: "guidanceAccess", access, revoked } },
+  } }));
+}
+
+// Zen must keep drafts across a broker detach and clear only the confirmed revoked editor until lock.
+test("Zen distinguishes a missing editor from revocation and lock", async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  const other = { ...state, guidanceAccess: { grant: "other" } };
+  const local = { ...state, guidanceHome: { remote: false }, guidanceAccess: undefined };
+  for (const owner of [state, other, local]) {
+    const session = createGuidance({ ...owner, offline: true }, {});
+    try {
+      await session.edit({ action: "save", name: "Dates", kind: "instruction", instructions: "ISO", baseRevision: 3 });
+      guidanceAccess(undefined);
+    } finally { session.close(); }
+  }
+  const drafts = owner => createGuidance(owner, {}).snapshot().drafts.length;
+  guidanceAccess(state.guidanceAccess);
+  assert.equal(drafts(state), 1);
+  guidanceAccess(undefined);
+  guidanceAccess(undefined, "editor");
+  assert.deepEqual([state, other, local].map(drafts), [0, 1, 1]);
+  guidanceAccess(undefined, null);
+  assert.deepEqual([state, other, local].map(drafts), [0, 0, 1]);
+});
+
+// A dropped edit must survive as a local draft, while a revoked connection must clear it.
+test("guidance queues an interrupted save only on transient channel loss", { timeout: 5000 }, async t => {
+  const { createGuidance, state, storage } = await guidanceBrowser(t);
+  const draft = { action: "save", kind: "instruction", name: "test", instructions: "Run tests.", baseRevision: 3 };
+  for (const code of [1006, 4003]) {
+    const { host, device } = await pair(t);
+    const grant = guidanceSession(device.channel, {}, () => true);
+    host.channel.onmessage = () => device.stop(code);
+    window.addEventListener("WebChannelMessageToChrome", event => {
+      const { requestId, method, params } = JSON.parse(event.detail).message;
+      grant.request({ method, params }).catch(error => {
+        window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+          id: "nostreka", message: { requestId, error: error.message, status: error.status },
+        } }));
+      });
+    }, { once: true });
+    const session = createGuidance(state, {});
+    try {
+      if (code === 1006) {
+        assert.equal(await session.edit(draft), false);
+        assert.equal(session.snapshot().drafts[0].baseRevision, 3);
+      } else {
+        assert.equal(session.snapshot().drafts.length, 1);
+        await assert.rejects(session.edit(draft), { status: 403 });
+        assert.equal(session.snapshot().drafts.length, 0);
+        guidanceAccess(undefined, "editor");
+        assert.equal(Object.keys(storage).some(key => key.startsWith("nostreka.guidance.")), false);
+        await assert.rejects(grant.request({ method: "getGuidance" }), { status: 403 });
+      }
+    } finally { session.close(); }
+  }
+});
+
+// Denial for one work thread must not erase a queued Tet draft in the same Space.
+test("thread-scoped 403 hides the denied view but keeps the owner's drafts", { timeout: 5000 }, async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  const tet = createGuidance({ ...state, mode: "tet", offline: true }, {});
+  try {
+    await tet.edit({ action: "save", kind: "instruction", name: "language", instructions: "Use Polish.", baseRevision: 3 });
+  } finally { tet.close(); }
+  window.addEventListener("WebChannelMessageToChrome", event => {
+    const { requestId } = JSON.parse(event.detail).message;
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+      id: "nostreka", message: { requestId, status: 403, error: "Work unavailable here." },
+    } }));
+  }, { once: true });
+  const denied = createGuidance({ ...state, mode: "thread", threadId: "unassigned" }, {});
+  await assert.rejects(denied.refresh(), { status: 403 });
+  assert.equal(denied.snapshot().denied, true);
+  denied.close();
+  const reopened = createGuidance({ ...state, mode: "tet" }, {});
+  assert.equal(reopened.snapshot().drafts[0].name, "language");
+  reopened.close();
+});
+
+// Opening Settings before any Tet post must actually request the owner's existing list.
+test("a contact without a thread still loads read-only Settings", { timeout: 5000 }, async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  window.addEventListener("WebChannelMessageToChrome", event => {
+    const { method, requestId, params } = JSON.parse(event.detail).message;
+    assert.equal(method, "contactMemory");
+    assert.equal(params.targetThreadId, undefined);
+    const value = { entries: [{ kind: "skill", name: "plan", active: false, enabled: false }],
+      revision: 3, preview: '{"instructions":[],"skills":[]}' };
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+      id: "nostreka", message: { requestId, value },
+    } }));
+  }, { once: true });
+  const session = createGuidance({ ...state, mode: "tet" });
+  const data = await session.refresh();
+  assert.equal(data.limited, true);
+  assert.equal(data.entries[0].name, "plan");
+  session.close();
 });

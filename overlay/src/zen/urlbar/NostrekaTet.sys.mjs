@@ -41,7 +41,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     const labels = ["Tet"];
     if (state.offline) labels.push("Offline");
     else if (state.running) labels.push("Working");
-    if (state.unread) labels.push("Unread reply");
+    if (state.unread) labels.push("Unread notifications: " + state.unread);
     if (state.waiting) labels.push("Needs attention");
     button.setAttribute("aria-label", labels.join(", "));
     button.setAttribute("tooltiptext", labels.join(" · ") + (mac ? " (⌘.)" : " (Ctrl+.)"));
@@ -50,7 +50,8 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
       "data-running",
       !!state.running && !state.offline && !state.unread && !state.waiting
     );
-    button.toggleAttribute("data-unread", !!state.unread);
+    if (state.unread) button.setAttribute("data-unread", state.unread);
+    else button.removeAttribute("data-unread");
     button.toggleAttribute("data-waiting", !!state.waiting);
     const needsAttention = state.waiting || state.unread;
     if (!needsAttention) prompt.hidden = true;

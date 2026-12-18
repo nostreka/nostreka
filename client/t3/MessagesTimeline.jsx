@@ -3,8 +3,8 @@
 // See seszat/T3-LICENSE.
 
 import { createContext, use } from "react";
-import { WorkingTimelineRow } from "./TimelineWorkGroupRows.jsx";
-import { TurnWork, WorkLog } from "../view/work.jsx";
+import { TurnFoldTimelineRow, WorkGroupTimelineRow, WorkingTimelineRow } from "./TimelineWorkGroupRows.jsx";
+import { Plan, WorkLog } from "../view/work.jsx";
 import { Message } from "../view/messages.jsx";
 
 const TimelineRowCtx = createContext(null);
@@ -17,8 +17,10 @@ export function keyExtractor(row) {
 function TimelineRowContent({ row }) {
   const { open, toggle, team, plan, flags, links, signature, focusId } = use(TimelineRowCtx);
   if (row.kind === "working") return <WorkingTimelineRow row={row} />;
-  if (row.kind === "work-live" || row.divider) return <TurnWork row={row.divider ?? row}
-    expanded={open.has(row.id)} plan={plan} toggle={toggle} />;
+  if (row.divider) return <TurnFoldTimelineRow row={row.divider} expanded={open.has(row.id)} toggle={toggle} />;
+  if (row.kind === "work-live" || row.kind === "work-toggle")
+    return <WorkGroupTimelineRow row={row} toggle={toggle} />;
+  if (row.plan && plan?.length) return <section className="work-log live-work"><Plan steps={plan} inline /></section>;
   if (row.entries && !row.ref) return <WorkLog group={row} team={team} offline={flags.offline} open={open} toggle={toggle} />;
   return <Message message={row} flags={flags} links={links} signature={signature} focus={focusId === row.id} />;
 }

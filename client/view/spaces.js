@@ -1,45 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, report, request, reset, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, report, request, reset, t, tool } from "./ui.js";
 import { note, result } from "./content.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
 }
 
-function edit(state, space, afterCreate) {
+function searchable(state, space) {
+  return space.seesOthers ? names(state.spaces.filter(s => s.id !== space.id && s.visibleToOthers)) : "";
+}
+
+function edit(space, afterCreate) {
   const name = field("Space name", false, space?.name);
-  const choices = el("div", "stack");
-  const sources = new Set(space?.sources);
-  const reader = el("p", "muted");
-  const selected = () => state.spaces.filter(s => sources.has(s.id));
-  const explain = () => {
-    reader.textContent = sources.size
-      ? (name.value.trim() || "This Space") + " can search the full history of " + names(selected()) +
-        ", including quotes. This is read-only and one-way."
-      : "Search only this Space. Adding a source lets this Space read it.";
-  };
-  name.addEventListener("input", explain);
-  explain();
-  for (const other of state.spaces) {
-    if (other.id === space?.id || (other.archived && !sources.has(other.id))) continue;
-    const input = el("input");
-    input.type = "checkbox";
-    input.checked = sources.has(other.id);
-    input.addEventListener("change", () => {
-      if (input.checked) sources.add(other.id);
-      else sources.delete(other.id);
-      explain();
-    });
-    choices.append(el("label", "row", input, "Also search " + other.name));
-  }
+  name.readOnly = !!space?.kataProject;
   const fields = [name];
-  if (choices.childElementCount) fields.push(choices, reader);
-  if (space) {
-    const readers = state.spaces.filter(s => s.sources.includes(space.id));
-    fields.push(el("p", "muted", readers.length ? "Also searchable from " + names(readers) + "." : "No other Space searches this one."));
+  function toggle(label, detail, checked) {
+    const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
+    fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
+    return input;
   }
+  const seesOthers = toggle(t("Sees other Spaces", "Widzi inne Spaces"),
+    t("Searches here include other visible Spaces.", "Tutaj przeszukasz też inne widoczne Spaces."),
+    space?.seesOthers ?? true);
+  const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
+    t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
+    space?.visibleToOthers ?? true);
   confirm(space ? "Edit Space" : "Create a Space", fields, space ? "Save changes" : "Create", async () => {
-    const params = { name: name.value.trim(), sources: [...sources] };
+    const params = { name: name.value.trim(), seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
     if (!params.name) throw new Error("Enter a Space name.");
     if (space) await request("editSpace", { id: space.id, ...params });
     else {
@@ -62,19 +49,14 @@ export function chooseSpace(state, item, onMoved) {
       box.close();
       return;
     }
-    const warnings = [];
-    if (item) {
-      const readers = state.spaces.filter(s => s.sources.includes(space.id));
-      warnings.push(el("p", "", "Move “" + item.title + "” and all its versions?"));
-      if (readers.length) warnings.push(el("p", "", "Also searchable from " + names(readers) + "."));
-    } else {
-      const chooser = document.querySelector("dialog[open]");
-      const { readers, unavailable } = await request("previewMove", { spaceId: space.id });
-      if (!chooser?.isConnected || !chooser.open) return;
-      warnings.push(el("p", "", "The whole conversation moves with its attachments. Saved files stay in their Spaces."));
-      if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + " will be able to find the full history, including quotes."));
-      if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
-    }
+    const chooser = document.querySelector("dialog[open]");
+    const { readers, unavailable } = await request("previewMove", { spaceId: space.id, id: item?.id });
+    if (!chooser?.isConnected || !chooser.open) return;
+    const warnings = [el("p", "", item ? "Move “" + item.title + "” and all its versions?" :
+      "The whole conversation moves with its attachments. Saved files stay in their Spaces.")];
+    if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + (item ?
+      " will be able to find all versions." : " will be able to find the full history, including quotes.")));
+    if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
     confirm("Move to " + space.name + "?", warnings, "Move", async () => {
       if (item) {
         await request("moveSaved", { id: item.id, spaceId: space.id });
@@ -82,28 +64,42 @@ export function chooseSpace(state, item, onMoved) {
       } else await request("move", { spaceId: space.id });
     });
   };
-  const choices = state.spaces.filter(s => !s.archived && s.id !== state.spaceId)
-    .map(s => button(s.name, () => destination(s), "choice", "spaces"));
-  if (state.libraryAvailable) choices.push(button("Create a Space", () => edit(state, null, destination), "choice", "add"));
-  const box = dialog(moving ? "Move to…" : "Switch Space", el("div", "choices", ...choices));
+  const choices = el("div", "choices");
+  for (const space of state.spaces) {
+    if (space.archived || (space.id === state.spaceId && !space.kataProject)) continue;
+    const choice = button(space.name, () => destination(space), "choice grow", "spaces");
+    if (!space.kataProject) {
+      choices.append(choice);
+      continue;
+    }
+    choice.disabled = space.id === state.spaceId;
+    const open = button(t("Tasks", "Zadania"), async () => {
+      await request("openSpace", { spaceId: space.id });
+      box.close();
+    }, "accent", "open");
+    open.ariaLabel = open.textContent + " · " + space.name;
+    choices.append(el("div", "row", choice, open));
+  }
+  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(null, destination), "choice", "add"));
+  const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
 }
 
 function settings(state) {
   const list = el("section", "", el("div", "row", el("h2", "grow", "Manage Spaces"),
-    button("Create a Space", () => edit(state), "primary", "add")));
+    button("Create a Space", () => edit(), "primary", "add")));
   for (const space of state.spaces) {
-    const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
-    const readers = names(state.spaces.filter(s => s.sources.includes(space.id)));
-    const actions = el("div", "row wrap", button("Edit", () => edit(state, space)));
+    const sources = searchable(state, space);
+    const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
+    const actions = el("div", "row wrap", button("Edit", () => edit(space)));
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
-        actions.append(button("Restore", () => request("editSpace", { id, archived: false })),
-          button("Delete", () => confirm("Delete " + space.name + "?",
+        actions.append(button("Restore", () => request("editSpace", { id, archived: false })));
+        if (!space.kataProject) actions.append(button("Delete", () => confirm("Delete " + space.name + "?",
             [el("p", "", "Only empty Spaces can be deleted.")], "Delete", () => request("deleteSpace", { id }), true), "danger"));
       } else {
         actions.append(button("Archive", () => confirm("Archive " + space.name + "?",
-          [el("p", "", "This hides the Space from everyday choices. Its contents and source settings stay in place.")],
+          [el("p", "", "This hides the Space from everyday choices. Its contents and access settings stay in place.")],
           "Archive", () => request("editSpace", { id, archived: true }))));
       }
     }
@@ -125,9 +121,98 @@ export function notifications(state) {
         button("Release notes", () => request("openLink", { url: n.release.url }), "", "open"))));
 }
 
+const weekdays = t(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"]);
+
+function editReminder({ title, repeat, at }, change) {
+  const message = field(t("Reminder", "Przypomnienie"), true, title);
+  const time = field(t("Time", "Godzina"));
+  const fields = [message, time];
+  let schedule;
+  if (repeat) {
+    time.type = "time";
+    time.value = repeat.time;
+    const zone = field(t("Time zone", "Strefa czasowa"), false, repeat.timeZone);
+    const days = weekdays.map((name, i) => {
+      const day = el("input");
+      day.type = "checkbox";
+      day.checked = repeat.days.includes(i + 1);
+      return day;
+    });
+    fields.push(el("div", "row wrap", ...days.map((day, i) => el("label", "row", day, weekdays[i]))), zone);
+    schedule = () => {
+      const timeZone = zone.value.trim();
+      try { new Intl.DateTimeFormat("en", { timeZone }); }
+      catch {
+        zone.focus();
+        throw new Error(t("Enter a valid time zone, e.g. Europe/Warsaw.", "Podaj poprawną strefę czasową, np. Europe/Warsaw."));
+      }
+      const selected = days.flatMap((day, i) => day.checked ? [i + 1] : []);
+      if (!selected.length) throw new Error(t("Choose a weekday.", "Wybierz dzień tygodnia."));
+      return { repeat: { ...repeat, time: time.value, timeZone, days: selected } };
+    };
+  } else {
+    time.type = "datetime-local";
+    const local = date => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const original = local(new Date(at));
+    time.value = original;
+    schedule = () => {
+      if (time.value === original) return { at };
+      const date = new Date(time.value);
+      if (local(date) !== time.value) {
+        time.focus();
+        throw new Error(t("This local time does not exist.", "Ta godzina nie istnieje w lokalnej strefie czasowej."));
+      }
+      return { at: date.toISOString() };
+    };
+  }
+  const box = confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
+    if (!message.value.trim() || !time.value)
+      throw new Error(t("Enter a message and schedule.", "Podaj treść i termin."));
+    await change("edit", { title: message.value.trim(), ...schedule() });
+  });
+  fields.at(-1).after(box.querySelector("[role=alert]"));
+}
+
+function reminderRows(rows) {
+  if (!rows.length) return [el("p", "muted", t("Ask Tet to set a reminder.", "Poproś Teta o przypomnienie."))];
+  return rows.map(row => {
+    const { id, title, repeat, status, risk } = row;
+    const pause = status === "active";
+    const schedule = repeat ? weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ") +
+      " · " + repeat.time + " " + repeat.timeZone : date(row.at);
+    async function change(action, reminder) {
+      let updated;
+      try { updated = await request("changeReminder", { id, action, reminder, revision: row.revision }); }
+      catch (error) {
+        if (error.status !== 409 && error.status !== 404) throw error;
+        throw new Error(t("This reminder changed. Reopen Watches to see the latest version.",
+          "Przypomnienie się zmieniło. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
+      }
+      if (!item.isConnected || updated.status === "cancelled") return;
+      const focused = item.contains(document.activeElement);
+      const [next] = reminderRows([updated]);
+      item.replaceWith(next);
+      if (focused) next.querySelector("button").focus();
+    }
+    const cancel = t("Cancel reminder", "Usuń przypomnienie");
+    const item = el("section", "item", el("h3", "", title),
+      el("small", "", !pause && t("Paused · ", "Wstrzymano · "), schedule), risk && el("p", "warning", risk),
+      el("div", "row wrap",
+        button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
+        button(t("Edit", "Edytuj"), () => editReminder(row, change)),
+        button(cancel, () => confirm(cancel + "?", [el("p", "", title)], cancel, () => change("cancel"), true), "danger")));
+    return item;
+  });
+}
+
+export async function showReminders() {
+  dialog(t("Watches", "Obserwowane"), ...reminderRows(await request("reminders")));
+}
+
 function watches(state) {
-  const list = el("section", "", el("h2", "", "Watches"), ...notifications(state));
-  if (!state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
+  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
+    ...reminderRows(state.reminders ?? []));
+  if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
   for (const watch of state.watches) {
     const id = watch.id;
     const actions = el("div", "row wrap", button("Original message", () => request("openRef", { ref: watch.ref }), "accent"));
@@ -176,7 +261,7 @@ function history(state) {
     if (event.key === "Enter" && !event.isComposing) search.click();
   });
   const space = currentSpace(state);
-  const sources = names(state.spaces.filter(s => space.sources.includes(s.id)));
+  const sources = searchable(state, space);
   const section = el("section", "", title, el("div", "row search", query, search),
     el("small", "", "Search " + space.name + (sources ? " and " + sources : "") + " on connected hosts."), results);
   queueMicrotask(() => query.focus());
@@ -243,7 +328,7 @@ export function spacesView(main, initial) {
   let state;
   function show(next) {
     const sections = { history: ["History", history], files: ["Files", library], spaces: ["Spaces", settings] };
-    if (state.feeds?.length) sections.watches = ["Watches", watches];
+    sections.watches = [t("Watches", "Obserwowane"), watches];
     section = Object.hasOwn(sections, next) ? next : "history";
     nav.replaceChildren();
     for (const [id, [label]] of Object.entries(sections)) {
@@ -259,7 +344,8 @@ export function spacesView(main, initial) {
     const space = currentSpace(state);
     const available = state.libraryAvailable && !state.offline && space;
     const sourceChange = previous && (previous.accessRevision !== state.accessRevision ||
-      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space));
+      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space) ||
+      previous.spaces.some(old => old.visibleToOthers && !state.spaces.some(s => s.id === old.id && s.visibleToOthers)));
     if (previous && (!available || sourceChange)) reset();
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {
@@ -275,10 +361,10 @@ export function spacesView(main, initial) {
       button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
     const current = content.querySelector("input[type=search]");
-    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length) {
+    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length &&
+        JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) {
       if (section === "history" && previous.query === state.query) return;
-      if (section === "files" && previous.libraryRevision === state.libraryRevision &&
-          JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) return;
+      if (section === "files" && previous.libraryRevision === state.libraryRevision) return;
     }
     const focused = document.activeElement === current;
     show(section);

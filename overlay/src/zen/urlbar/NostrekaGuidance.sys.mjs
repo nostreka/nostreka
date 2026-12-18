@@ -8,23 +8,25 @@ const denied = () => { throw Object.assign(new Error(t("Editing access ended.", 
 const label = text => String(text).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
 const computer = device => label(device.name) + " · " + device.id.slice(0, 12);
 
-function scope(view) {
-  const { environmentId, spaceId = "personal" } = view;
+function scope(view, allowOffline = false) {
+  const work = !view.mode && !view.parentThreadId && !view.threadTab && !view.attachmentId;
+  const environmentId = work ? catalog?.homeEnvironmentId : view.environmentId;
+  const spaceId = view.spaceId ?? "personal";
   const fleet = sync.fleet;
-  if (!fleet || managed || view.mode !== "tet" || view.originRef || !catalog?.available ||
+  if (!fleet || managed || (!work && view.mode !== "tet") || view.originRef || !catalog || (!allowOffline && !catalog.available) ||
       catalog.homeEnvironmentId !== environmentId) return;
   const space = catalog.spaces.find(s => s.id === spaceId && !s.archived);
   if (!space) return;
-  if (catalog.contactOnly) {
+  if (catalog.remote) {
     const editor = sync.tetEditor(environmentId, spaceId);
     if (editor) return { fleet, space, ...editor };
   } else if (host.ready && host.environmentId === environmentId) return { fleet, space };
 }
 
 export function guidanceAccess(view) {
-  const current = scope(view);
+  const current = scope(view, true);
   if (current) return { host: current.home?.name ?? host.name, grant: current.grant,
-    sharing: !!current.grant || !current.home };
+    sharing: view.mode === "tet" && (!!current.grant || !current.home) };
 }
 
 // The page can request a change, but cannot supply the scope, recipients or
@@ -33,13 +35,13 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
   const current = scope(view);
   if (!current || current.space.id !== params.spaceId) denied();
   const { space, home, fleet, grant } = current;
-  const homeEnvironmentId = view.environmentId;
+  const homeEnvironmentId = catalog.homeEnvironmentId;
   const spaceId = space.id;
   function check() {
     const next = scope(view);
     if (!valid() || win.document.hidden || !next || next.fleet !== fleet || next.grant !== grant ||
         next.home?.id !== home?.id || next.space.id !== spaceId || next.space.name !== space.name ||
-        view.environmentId !== homeEnvironmentId) denied();
+        catalog.homeEnvironmentId !== homeEnvironmentId) denied();
   }
   function confirm(title, details) {
     check();
@@ -52,8 +54,8 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
     if (!home || grant !== params.grant || !!grant !== (method === "revokeGuidance")) denied();
     const question = grant ? t("End editing on this browser? You can still talk to Tet.",
       "Cofnąć edycję w tej przeglądarce? Nadal możesz rozmawiać z Tetem.") :
-      t("Allow this browser to read and change Tet’s instructions and skills in this Space until you revoke access?",
-        "Zezwolić tej przeglądarce na czytanie i zmianę instrukcji i skilli Teta w tej przestrzeni do czasu cofnięcia dostępu?");
+      t("Allow this browser to read and change Rules & Skills until you revoke access?",
+        "Zezwolić tej przeglądarce na czytanie i zmianę zasad i umiejętności do czasu cofnięcia dostępu?");
     if (!confirm(t("Tet · Editing", "Tet · Edycja"), [computer(home), label(space.name), "", question].join("\n"))) return false;
     if (grant) await sync.revokeGuidance(fleet, { id: grant, host: home.id, device: fleet.recipient });
     else await sync.allowFleet({ recipient: fleet.recipient, services: [{ host: home.id,
@@ -75,7 +77,41 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
   };
   const recipients = sharing.recipients.map(target).filter(Boolean);
   const grants = sharing.grants.map(target).filter(Boolean);
-  if (method === "guidanceOptions") return { recipients, grants };
+  const syncTarget = row => {
+    const device = fleet.hosts.find(h => h.id === row.device && h.services.includes("tools"));
+    if (!device) return;
+    return { ...row, label: computer(device) };
+  };
+  const syncGrants = (sharing.syncGrants ?? []).map(syncTarget).filter(Boolean);
+  // Gate Rules & Skills sync minting strictly on hosts advertising guidanceSync: true.
+  // Older listeners reject access: "sync" with 403 and exit their directory loop.
+  const syncHosts = (sharing.syncHosts ?? []).map(syncTarget).filter(Boolean);
+  if (method === "guidanceOptions") return { recipients, grants, syncGrants, syncHosts };
+  if (method === "syncGuidance" || method === "unsyncGuidance") {
+    const unsync = method === "unsyncGuidance";
+    const row = unsync
+      ? syncGrants.find(g => g.id === params.id)
+      : syncHosts.find(h => h.device === params.target?.device && h.environmentId === params.target?.environmentId);
+    if (!row || (!unsync && syncGrants.some(g => g.device === row.device && g.environmentId === row.environmentId))) {
+      denied();
+    }
+    const cache = params.cache === true;
+    const message = unsync
+      ? t("Stop syncing Rules & Skills to this computer? Its cached copy will be cleared on reconnect.",
+          "Zatrzymać synchronizację Zasad i umiejętności z tym komputerem? Lokalna kopia zostanie usunięta po połączeniu.")
+      : cache
+        ? t("Sync your Rules & Skills to this computer and keep a dated offline copy when your home is offline?",
+            "Synchronizować Zasady i umiejętności na ten komputer i trzymać datowaną kopię offline, gdy dom jest niedostępny?")
+        : t("Sync your Rules & Skills to this computer while your home is online?",
+            "Synchronizować Zasady i umiejętności na ten komputer, gdy dom jest online?");
+    if (!confirm(t("Rules & Skills · Sync", "Zasady i umiejętności · Synchronizacja"),
+      [message, "", computer(source) + " → " + row.label].join("\n"))) return false;
+    if (unsync) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
+    else await sync.syncGuidance({ fleet, host: source.id, recipient: row.device, guidance: {
+      access: "sync", homeEnvironmentId, spaceId: "personal", environmentId: row.environmentId, cache,
+    } });
+    return true;
+  }
   const removing = method === "unshareGuidance";
   const row = removing ? grants.find(g => g.id === params.id) :
     recipients.find(r => ["device", "environmentId", "driver", "instanceId"].every(key => params.target?.[key] === r[key]));
@@ -93,7 +129,7 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
     "Zakończyć udostępnianie dla kolejnych zadań? Dostawca może zachować wcześniej przekazaną treść.") :
     t("Share the current and future versions of these entries when Tet sends this agent a task from this Space?",
       "Udostępnić obecne i przyszłe wersje tych wpisów, gdy Tet przekaże temu agentowi zadanie z tej przestrzeni?");
-  if (!confirm(t("Shared instructions and skills", "Wspólne instrukcje i skille"),
+  if (!confirm(t("Rules & Skills", "Zasady i umiejętności"),
     [message, "", computer(source) + " · " + label(space.name), "→ " + row.label, "", ...names].join("\n"))) return false;
   if (removing) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
   else await sync.shareGuidance({ fleet, host: source.id, recipient: row.device, guidance: {

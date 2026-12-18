@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, settledJob, workResult } from "./jobs.mjs";
+import { jobRows, jobSummary, settledJob, workBrief, workResult } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -16,7 +16,10 @@ export function memoryContext({ answer, citations, gaps }) {
 export function createConversations(db, { lib, catalog, hosts, home, memory, changed }) {
   const sql = db.createTagStore();
   db.exec(`
-    CREATE TABLE IF NOT EXISTS tet_contacts (spaceId TEXT PRIMARY KEY, threadId TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS tet_contact (id INTEGER PRIMARY KEY CHECK(id=1), threadId TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_job_files (
+      threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB,
+      PRIMARY KEY(threadId,eventId,id));
     CREATE TABLE IF NOT EXISTS tet_work (environmentId TEXT, threadId TEXT, runId TEXT,
       PRIMARY KEY(environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_posts (commandId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT,
@@ -25,47 +28,113 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     CREATE INDEX IF NOT EXISTS tet_post_delivery ON tet_posts(kind,threadId,delivered);
   `);
 
-  function contact(s) {
-    const row = sql.get`SELECT threadId FROM tet_contacts WHERE spaceId=${s}`;
+  const hasTable = name => !!sql.get`SELECT 1 FROM sqlite_master WHERE type='table' AND name=${name}`;
+  if (hasTable("tet_contacts")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = sql.all`SELECT spaceId, threadId FROM tet_contacts ORDER BY spaceId='personal' DESC, rowid ASC`;
+      const kept = rows[0];
+      if (kept) {
+        sql.run`INSERT OR IGNORE INTO tet_contact(id, threadId) VALUES (1, ${kept.threadId})`;
+        const { threadId: contactId } = sql.get`SELECT threadId FROM tet_contact WHERE id=1`;
+        const contactRef = liveRef(home.environmentId, contactId);
+        const contactKey = JSON.stringify(contactRef);
+        if (kept.spaceId !== "personal" && kept.threadId === contactId && hasTable("lib_threads")) {
+          sql.run`UPDATE lib_threads SET spaceId='personal' WHERE key=${contactKey} OR continuation=${contactKey}`;
+        }
+        const dropped = new Set(rows.map(row => row.threadId).filter(id => id !== contactId));
+        if (dropped.size) {
+          if (hasTable("tet_watches")) {
+            for (const row of sql.all`SELECT id, delivery FROM tet_watches WHERE status IN ('active','paused') AND delivery IS NOT NULL`) {
+              const delivery = JSON.parse(row.delivery);
+              if (delivery?.destination?.environmentId === home.environmentId && dropped.has(delivery.destination.threadId)) {
+                delivery.destination = contactRef;
+                sql.run`UPDATE tet_watches SET delivery=${JSON.stringify(delivery)} WHERE id=${row.id}`;
+              }
+            }
+          }
+          if (hasTable("tet_matters")) {
+            for (const row of sql.all`SELECT id, origin FROM tet_matters WHERE status IN ('active','paused')`) {
+              const origin = JSON.parse(row.origin);
+              if (origin?.environmentId === home.environmentId && !origin.messageId && dropped.has(origin.threadId)) {
+                sql.run`UPDATE tet_matters SET origin=${contactKey} WHERE id=${row.id}`;
+              }
+            }
+          }
+          if (hasTable("tet_people")) {
+            for (const oldId of dropped) {
+              sql.run`UPDATE tet_people SET thread=${contactId} WHERE incoming=0 AND notified=0 AND thread=${oldId}`;
+            }
+          }
+        }
+      }
+      db.exec("DROP TABLE tet_contacts");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  function contact() {
+    const row = sql.get`SELECT threadId FROM tet_contact WHERE id=1`;
     return row && liveRef(home.environmentId, row.threadId);
   }
-  function contacts() {
-    return sql.all`SELECT spaceId,threadId FROM tet_contacts JOIN lib_spaces ON id=spaceId ORDER BY lib_spaces.rowid`
-      .map(({ spaceId, threadId }) => ({ spaceId, ref: liveRef(home.environmentId, threadId) }));
+  // Application notifications carry text only. Keep the actual bytes at home
+  // so a contact can reopen the result after the worker goes offline.
+  function storeFile(threadId, eventId, { id, name, mime, base64 }) {
+    sql.run`INSERT OR IGNORE INTO tet_job_files VALUES
+      (${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")})`;
+  }
+  function jobFiles(threadId, eventIds) {
+    return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}
+      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(eventIds)})) ORDER BY rowid`;
+  }
+  function jobFile(threadId, eventId, fileId) {
+    const { id, name, mime, bytes } = available(sql.get`SELECT * FROM tet_job_files
+      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
+    return { id, name, mime, base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {
     return ref?.environmentId === home.environmentId &&
-      !!sql.get`SELECT 1 FROM tet_contacts WHERE threadId=${ref.threadId}`;
+      contact()?.threadId === ref.threadId;
   }
-  function legacy(s) {
-    return lib.threads(s).filter(entry => entry.spaceId === s && entry.ref.source === "tet");
+  function legacy() {
+    return lib.threads("personal").filter(entry => entry.spaceId === "personal" && entry.ref.source === "tet");
   }
-  const contactTitle = s => "Tet · " + lib.spaces().find(space => space.id === s).name;
+  const contactTitle = "Tet";
   const hasPost = threadId => !!sql.get`SELECT 1 FROM tet_posts
     WHERE kind='tet' AND threadId=${threadId} AND delivered=1 LIMIT 1`;
 
-  function reserveContact(s, threadId) {
-    const ref = contact(s) ?? liveRef(home.environmentId, threadId);
+  function reserveContact(threadId) {
+    const ref = contact() ?? liveRef(home.environmentId, threadId);
     if (threadId && ref.threadId !== threadId) fail(409, "The contact changed. Review your message.");
-    sql.run`INSERT OR IGNORE INTO tet_contacts VALUES (${s},${ref.threadId})`;
-    for (const entry of legacy(s)) lib.linkContinuation(entry.ref, ref);
-    lib.assign(ref, s);
+    sql.run`INSERT OR IGNORE INTO tet_contact(id, threadId) VALUES (1, ${ref.threadId})`;
+    for (const entry of legacy()) lib.linkContinuation(entry.ref, ref);
+    lib.assign(ref, "personal");
     return ref;
   }
 
   function history(s, { ref, before }) {
     let older = [];
+    let space = s;
+    let isTetArchive = false;
     if (!ref || ref.source === "tet") {
-      const entries = legacy(s);
-      if (!entries.length && !ref) return { messages: [], live: contact(s) };
+      const entries = legacy();
+      if (!entries.length && !ref) return { messages: [], live: contact() };
       if (!ref) ref = entries[0].ref;
       const index = entries.findIndex(entry => entry.ref.threadId === ref.threadId &&
         entry.ref.environmentId === ref.environmentId);
-      available(index >= 0);
-      older = entries.slice(index + 1);
+      if (index >= 0) {
+        space = "personal";
+        isTetArchive = true;
+        older = entries.slice(index + 1);
+      } else {
+        available(ref.source === "tet");
+      }
     }
-    const page = available(lib.page(s, ref, { before }));
-    const live = ref.source === "tet" ? contact(s) : lib.continuation(ref);
+    const page = available(lib.page(space, ref, { before }));
+    const live = isTetArchive ? contact() : lib.continuation(ref);
     const cursor = page.hasOlder ? { ref: page.ref, before: page.messages[0].id } :
       older.length ? { ref: older[0].ref } : null;
     return { ...page, live, cursor };
@@ -81,14 +150,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let post = sql.get`SELECT * FROM tet_posts WHERE commandId=${commandId}`;
     if (post) {
       available(post.spaceId === s && post.kind === kind);
-      if (kind === "tet" && !preparing) reserveContact(s, post.threadId);
+      if (kind === "tet" && !preparing) reserveContact(post.threadId);
       if (kind === "archive") available(lib.continuation(origin)?.threadId === post.threadId);
       return post;
     }
     let ref;
     // A disconnected tab can abandon preparation. Do not expose a contact
     // thread to subscribers until its first message is actually submitted.
-    if (kind === "tet") ref = preparing ? contact(s) ?? liveRef(home.environmentId) : reserveContact(s);
+    if (kind === "tet") ref = preparing ? contact() ?? liveRef(home.environmentId) : reserveContact();
     else {
       ref = liveRef(home.environmentId);
       if (kind === "archive") ref = lib.linkContinuation(origin, ref);
@@ -111,14 +180,15 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   async function outcome(s, { kind, commandId, origin }, signal) {
     const row = sql.get`SELECT threadId,messageId FROM tet_posts
       WHERE spaceId=${s} AND kind=${kind} AND commandId=${commandId}`;
-    if (!row || (kind === "tet" && !contact(s))) return null;
+    if (!row || (kind === "tet" && !contact())) return null;
     const { threadId, messageId } = row;
     const ref = liveRef(home.environmentId, threadId);
     const generation = online(hosts, home.environmentId).generation;
     function check() {
       signal.throwIfAborted();
-      available(online(hosts, home.environmentId).generation === generation && lib.spaceOf(ref) === s);
-      if (kind === "tet") available(contact(s)?.threadId === threadId);
+      available(online(hosts, home.environmentId).generation === generation);
+      if (kind === "tet") available(contact()?.threadId === threadId);
+      else available(lib.spaceOf(ref) === s);
       if (kind === "archive") available(origin?.source === "chatgpt" && lib.spaceOf(origin) === s &&
         lib.continuation(origin)?.threadId === threadId);
     }
@@ -148,7 +218,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, localOwner) {
+  async function post(s, kind, params, signal, assistant, ownerRequest) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
@@ -165,7 +235,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const check = () => {
       signal.throwIfAborted();
       if (asking) memory.requireGeneration();
-      available(lib.spaceOf(ref) === s && lib.spaces().some(row => row.id === s && !row.archived));
+      available((kind === "tet" ? contact()?.threadId === threadId : lib.spaceOf(ref) === s) &&
+        lib.spaces().some(row => row.id === s && !row.archived));
       online(hosts, home.environmentId);
     };
     check();
@@ -182,8 +253,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let title;
     let applicationAgentId;
     if (kind === "tet") {
-      title = contactTitle(s);
-      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list, localOwner);
+      title = contactTitle;
+      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list, ownerRequest);
       check();
     }
     // A reminder may already have opened the thread without a user turn.
@@ -204,6 +275,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (reply) context.push(["selection", "Reply", reply]);
     if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     if (preview) context.push(["selection", "Preview feedback", preview]);
+    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files);
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home, signal);
     check();
@@ -231,7 +303,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   // queue until Seszat accepts the message, not until the agent finishes work.
   const sending = new Map();
   function enqueue(s, kind, origin, run) {
-    const key = JSON.stringify([s, kind, kind === "archive" ? origin?.threadId : null]);
+    const key = kind === "tet" ? "tet" : JSON.stringify([s, kind, kind === "archive" ? origin?.threadId : null]);
     const delivery = (sending.get(key) ?? Promise.resolve()).then(run, run);
     sending.set(key, delivery);
     const clear = () => { if (sending.get(key) === delivery) sending.delete(key); };
@@ -239,8 +311,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  function submit(s, kind, params, signal, assistant, localOwner = false) {
-    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, localOwner));
+  function submit(s, kind, params, signal, assistant, ownerRequest = false) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest));
   }
 
   function deliver(s, applicationAgentId, signal, notify) {
@@ -248,18 +320,18 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       signal.throwIfAborted();
       online(hosts, home.environmentId);
       available(lib.spaces().some(space => space.id === s && !space.archived));
-      const existing = contact(s);
+      const existing = contact();
       if (existing && hasPost(existing.threadId)) return notify(existing);
 
       // Reuse the reserved ID after a restart or a lost create acknowledgement.
-      const ref = reserveContact(s);
+      const ref = reserveContact();
       const { threads } = home.client;
       const list = await threads.list({ includeArchived: true, includeOlderSettled: true });
       if (!list.some(row => row.id === ref.threadId)) {
         signal.throwIfAborted();
         online(hosts, home.environmentId);
         await threads.create({ threadId: ref.threadId, commandId: ref.threadId,
-          title: contactTitle(s), applicationAgentId });
+          title: contactTitle, applicationAgentId });
       }
       return notify(ref);
     });
@@ -312,5 +384,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }
     changed();
   }
-  return { contact, contacts, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, deliver, job, jobs, control };
 }

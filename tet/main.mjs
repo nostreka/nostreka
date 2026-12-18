@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
+import { serveDocuments } from "./documents.mjs";
 import { createHome } from "./service.mjs";
 
 async function main(path) {
@@ -28,6 +29,10 @@ async function main(path) {
     addresses.push({ host: match[1], port: Number(match[2]) });
   }
   const grants = devices.map(key => grantDigest(config, "Bearer " + key));
+  const token = process.env.NOSTREKA_DOCUMENTS_MCP_TOKEN;
+  if (token && (!/^[a-zA-Z0-9_-]{32,128}$/.test(token) || devices.includes(token) ||
+      config.hosts.some(host => host.auth?.token === token))) fail(400, "Use a separate document grant.");
+  const documentGrant = token && grantDigest(config, "Bearer " + token);
   let revision = randomUUID();
   const waiting = new Set();
   function changed() {
@@ -47,13 +52,13 @@ async function main(path) {
     }
   }
 
-  async function call(method, spaceId, params, signal, localOwner = false) {
-    if ((method === "getGuidance" || method === "editGuidance") && !localOwner) {
+  async function call(method, spaceId, params, signal, ownerRequest = false) {
+    if (["getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
     }
     if (method === "changes") return changes(params.after, signal);
     const before = revision;
-    const value = await home.call(method, spaceId, params, signal, localOwner);
+    const value = await home.call(method, spaceId, params, signal, ownerRequest);
     if (method !== "contact" || value.ref !== null || params.after !== value.version) return value;
     await changes(before, signal, 20000);
     if (revision === before) return { version: value.version };
@@ -69,9 +74,9 @@ async function main(path) {
   // needs to export a local API token or copy a managed browser session.
   if (!config.connectFile) {
     config.connectFile = join(dirname(path), "connect.json");
-    async function request({ method, spaceId, params = {} }, signal, editor) {
+    async function request({ method, spaceId, params = {} }, signal, ownerRequest) {
       try {
-        const value = await call(method, spaceId, params, signal, editor);
+        const value = await call(method, spaceId, params, signal, ownerRequest);
         return { status: 200, data: { value, revision } };
       } catch (error) {
         const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
@@ -79,12 +84,14 @@ async function main(path) {
       }
     }
     config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-      request: (input, signal) => request(input, signal, false),
+      // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, or resolve proposals.
+      request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
       guidance: (input, signal) => request(input, signal, true),
     };
   }
   const home = createHome(database, config, changed);
   const connectGrants = config.connect === true ? openDevices(path, home.db) : null;
+  if (documentGrant && connectGrants?.has(documentGrant)) fail(400, "Use a separate document grant.");
   const active = new Set();
   let timer, version;
   function watch(revoked) {
@@ -132,15 +139,19 @@ async function main(path) {
       const { authorization } = request.headers;
       if (!authorization || request.headers.origin || request.headers["sec-fetch-site"]) fail(401, "Reconnect to Tet.");
       const provided = grantDigest(config, authorization);
-      if (!grants.some(grant => timingSafeEqual(provided, grant))) {
+      const documents = request.url === "/mcp";
+      if (documents) {
+        if (!documentGrant || !timingSafeEqual(provided, documentGrant)) fail(401, "Document access denied.");
+        if (request.method !== "POST") return response.writeHead(405, { Allow: "POST" }).end();
+      } else if (!grants.some(grant => timingSafeEqual(provided, grant))) {
         if (!connectGrants) fail(401, "Reconnect to Tet.");
         device = provided;
         watch(revoked);
         signal.addEventListener("abort", () => unwatch(revoked), { once: true });
         if (revoked()) return;
       }
-      if (request.method !== "POST" || request.url !== "/call" ||
-          request.headers["content-type"] !== "application/json") fail(400, "Invalid request.");
+      if (!documents && (request.method !== "POST" || request.url !== "/call" ||
+          request.headers["content-type"] !== "application/json")) fail(400, "Invalid request.");
       const chunks = [];
       let size = 0;
       for await (const chunk of request) {
@@ -149,8 +160,10 @@ async function main(path) {
         if (size > 75 * 1024 * 1024) fail(413, "The attachment is too large.");
         chunks.push(chunk);
       }
-      const { method, spaceId = "personal", params = {} } = JSON.parse(Buffer.concat(chunks).toString());
+      const body = JSON.parse(Buffer.concat(chunks).toString());
       if (revoked()) return;
+      if (documents) return await serveDocuments(request, response, body, home);
+      const { method, spaceId = "personal", params = {} } = body;
       // Connect devices can use the same socket with a separate, revocable grant.
       const value = await call(method, spaceId, params, signal, localSocket && !device);
       if (!revoked()) response.end(JSON.stringify({ value, revision }));

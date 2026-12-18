@@ -58,7 +58,8 @@ const suggestion = z.strictObject({
 export async function investigate(home, context, records, read, signal) {
   const plan = await temporary(home, `You are Tet. This is a private opportunity to help, not a user request.
 Consider an overlooked connection, something worth checking or a new possibility. You may search
-the current conversation with one short phrase and request one preconfigured read. No actions.
+the owner's words in the Tet conversation with one short phrase. Set checkSource only if
+availableRead names a useful read. No actions.
 Return a focused question, or an empty question to stop. Use an empty query to skip history.`,
   { ...context, observations: records.map(item => item.data) }, inquiry, signal);
   if (!plan.question.trim()) return;

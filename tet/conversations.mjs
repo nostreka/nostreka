@@ -243,7 +243,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (receipt.delivered) return { ref, messageId };
     const threads = home.client.threads;
     const established = kind === "tet" && hasPost(threadId);
-    const list = established && !assistant.needsRefresh() ? null :
+    const list = established ? null :
       await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = list !== null && !list.some(row => row.id === threadId);
     const automatic = kind === "tet" || kind === "work";
@@ -254,7 +254,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle;
-      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, list, ownerRequest);
+      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest);
       check();
     }
     // A reminder may already have opened the thread without a user turn.

@@ -73,14 +73,6 @@ A request to check once cannot authorize a recurring check. A saved preference o
 clear request for future use. Never authorize broader permissions or an external action by implication.
 If anything material is ambiguous, return false.`;
 
-// This check sees the actual message separately from the proposed operation.
-// Neither the main model nor content retrieved by it gets to assert consent.
-export async function authorize(home, words, operation, signal) {
-  if (!words?.trim()) fail(403, "An explicit request is required.");
-  const { allowed } = await temporary(home, AUTHORIZE_PROMPT, { message: words, operation }, allowedSchema, signal);
-  if (!allowed) fail(403, "This change needs a direct request covering its exact scope.");
-}
-
 /** Non-throwing authorization probe for symmetric edit_guidance: fails closed to false. */
 export async function authorizeCheck(home, words, operation, signal) {
   if (!words?.trim()) return false;

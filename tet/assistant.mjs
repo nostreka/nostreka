@@ -14,7 +14,7 @@ import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
-import { authorize, createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
+import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -39,7 +39,6 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   let ownerLibraryAttaching;
   let ownerLibraryClient;
   let ownerLibraryMigrationPending;
-  let offersWork;
   let watches;
   const ownerLibrary = createOwnerLibraryController({
     store: skills,
@@ -91,28 +90,14 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     }
   }
 
-  const canOfferWork = () => work.list().some(host => host.ready && host.result);
-  const needsRefresh = () => !!registration && !pending.size && canOfferWork() !== offersWork;
-
   // A registration belongs to the authenticated SDK client. The SDK restores
   // it on reconnect. A failed handshake must never open a plain work thread.
-  function register(threads) {
+  // The manifest never changes, so a warm provider session can keep its tools;
+  // a tool that cannot run right now says so instead of disappearing.
+  function register() {
     if (!home.client.applicationAgents) fail(503, "Update the host and Tet to use personal agents.");
-    const canWork = canOfferWork();
-    // The manifest is shared by all Spaces. Refresh it between turns only,
-    // never detach a tool callback from another conversation in progress.
-    if (registration && (canWork === offersWork || !threads || pending.size ||
-        threads.some(t => busy(t) && conversation.isContact(liveRef(home.environmentId, t.id))))) {
-      return registration;
-    }
-    offersWork = canWork;
-    const previous = registration;
-    const available = canWork ? tools : tools.filter(tool => tool.name !== "start_work");
-    registration = Promise.resolve(previous).then(async agent => {
-      await agent?.close();
-      return home.client.applicationAgents.register({ agentId, installationKey, turnContext: "application",
-        webSearch: true, requestUserInput: true, instructions: role, tools: available }, invoke);
-    }).catch(() => {
+    registration ??= Promise.resolve().then(() => home.client.applicationAgents.register({ agentId, installationKey,
+      turnContext: "application", webSearch: true, requestUserInput: true, instructions: role, tools }, invoke)).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
     });
@@ -325,9 +310,9 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
     return data;
   }
 
-  async function prepare(s, ref, create, text, visibleThreads, signal, threads, ownerRequest = false) {
+  async function prepare(s, ref, create, text, visibleThreads, signal, ownerRequest = false) {
     check(s, ref, signal);
-    const agent = await register(threads);
+    const agent = await register();
     if (!create) await agent.bind(ref.threadId);
     check(s, ref, signal);
     // Keep only a signature of the owner's words. Attached material and prior
@@ -375,7 +360,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       }
     } else if (name === "start_work") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
-      if (subject && !subject.result) fail(503, "Update the work host to return results.");
+      if (!subject) fail(503, "This work host is not ready. Check home for a ready host or tell the person the work has to wait.");
+      if (!subject.result) fail(503, "Update the work host to return results.");
     } else if (name === "watch_release") subject = feed;
     if (!subject && ["change_matter", "start_work", "steer_work", "stop_work", "watch_release"].includes(name)) {
       fail(404, "Target unavailable here.");
@@ -400,7 +386,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       if (result.status !== "list" && result.status !== "read_only") changed?.();
       return result;
     }
-    await authorize(home, words, { name, args, subject, timeZone, now: localTime.format(Date.now()) }, signal);
+    // Tet is trusted like any thread: the person's own message in this turn is the request.
     if (name === "ask_person" || name === "answer_person") await subject.check(signal);
     check(s, ref, signal);
     const files = [];
@@ -408,8 +394,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       files.push(await readAttachment(home, { ...ref, fileId: file.id }, { signal }));
       check(s, ref, signal);
     }
-    // A correction can arrive during the isolated authorization call. Do not
-    // act on a superseded request, even if the host keeps the original run ID.
+    // A correction can arrive while the tool runs. Do not act on a superseded
+    // request, even if the host keeps the original run ID.
     const later = sql.get`SELECT 1 FROM tet_posts WHERE kind='tet' AND threadId=${ref.threadId}
       AND delivered=1 AND rowid > (SELECT rowid FROM tet_posts WHERE messageId=${ref.messageId}) LIMIT 1`;
     if (later) fail(409, "Check the person's latest message before acting.");
@@ -658,7 +644,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    people, prepare, needsRefresh, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
+    people, prepare, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
     attach(followUps) { watches = followUps; },
     sync() {
       if (home.ready && home.client?.applicationAgents && conversation.contact()) {

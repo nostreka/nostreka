@@ -208,14 +208,17 @@ test("semantic history filters the shared Tet thread before ranking and after th
   const ids = [...Array.from({ length: 32 }, (_, i) => String(i)), "bench"];
   const insert = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?)");
   const read = [];
-  let revoked = false;
+  let revoked = false, unavailable = true;
   const createdAt = new Date().toISOString();
   const message = id => ({ role: "user", messageId: id, turnItemId: id, runId: id, createdAt, text: id });
   const home = { ready: true, environmentId: "home", config: { environment: { capabilities: { scopedThreadSearch: true } } },
     client: { threads: {
       list: () => [thread], search: () => ({ matches: [] }),
-      getSnapshot: async () => ({ projection: { thread, messages: [], runs: [],
-        visibleTurnItems: ids.map(id => ({ sourceThreadId: "tet", item: { ...message(id), type: "user_message" } })) } }),
+      async getSnapshot() {
+        if (unavailable) throw new Error("offline");
+        return { projection: { thread, messages: [], runs: [],
+          visibleTurnItems: ids.map(id => ({ sourceThreadId: "tet", item: { ...message(id), type: "user_message" } })) } };
+      },
       readMessageContext({ messageId }) {
         read.push(messageId);
         if (read.length === 2) revoked = true;
@@ -234,7 +237,9 @@ test("semantic history filters the shared Tet thread before ranking and after th
   const memory = createMemory({ lib, hosts, home, embeddings });
   const search = () => memory.history("personal", ["akumulator"], { question: "Jakie akumulatory?", contact,
     visibleThreads: [contact], canReadPost: id => id === "bench" && !revoked });
+  await embeddings.sync();
   assert.match((await search()).gaps[0], /Word matches only/);
+  unavailable = false;
   await embeddings.sync();
   assert.deepEqual((await search()).passages.map(row => row.text), ["bench"]);
   assert.deepEqual(read, ["bench"]);

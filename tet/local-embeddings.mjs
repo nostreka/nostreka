@@ -28,7 +28,7 @@ const tokenizer = new Tokenizer(
   JSON.parse(await asset("tokenizer_config.json", "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b")));
 const session = await InferenceSession.create(
   await asset("onnx/model_quantized.onnx", "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193"),
-  { intraOpNumThreads: 4 });
+  { intraOpNumThreads: 4, enableCpuMemArena: false });
 
 // Symmetric retrieval uses the same prefix on both sides. Normalize the masked sum
 // directly, since dividing by the token count does not change its direction.

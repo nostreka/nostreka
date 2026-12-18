@@ -94,9 +94,11 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   async function index(engine, rows, allowed) {
     // Group similar lengths to limit padding, and bound OpenAI input even for non-ASCII text.
     rows.sort((a, b) => a.text.length - b.text.length);
-    for (let i = 0; i < rows.length; i += 16) {
+    // Keep local batches small because attention buffers grow quadratically with input length.
+    const size = engine.provider === "local" ? 4 : 16;
+    for (let i = 0; i < rows.length; i += size) {
       engine.signal.throwIfAborted();
-      const batch = rows.slice(i, i + 16).filter(allowed);
+      const batch = rows.slice(i, i + size).filter(allowed);
       if (!batch.length) continue;
       const vectors = await engine.embed(batch.map(row => engine.provider === "local" ? row.text.slice(0, 6000) :
         Buffer.from(row.text.slice(0, 8000)).subarray(0, 8000).toString()));
@@ -127,17 +129,22 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         text: [item.name, item.text, item.statement?.text, row.content].filter(Boolean).join("\n") });
     }
     await index(engine, rows, row => row.message != null
-      ? sql.get`SELECT 1 FROM lib_messages WHERE seq=${row.message} AND thread=${row.thread} AND id=${row.id}`
+      ? sql.get`SELECT 1 FROM lib_messages WHERE seq=${row.message} AND thread=${row.thread} AND id=${row.id}
+          AND body->>'text'=${row.text}`
       : sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`);
   }
 
   async function live(engine, host) {
     const { environmentId, client, config } = host;
-    const shells = await listThreads(host);
-    await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+    let shells;
+    try {
+      shells = await listThreads(host);
+      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+    } catch { return false; }
     engine.signal.throwIfAborted();
     const active = ref => host.config === config && listed(host, ref.threadId) && lib.spaceOf(ref);
     const threads = new Set();
+    let complete = true;
     for (const shell of shells) {
       const ref = liveRef(environmentId, shell.id);
       const tet = host === home && contact()?.threadId === shell.id;
@@ -148,7 +155,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       if (stamps.get(thread) === stamp) continue;
       const snapshot = await client.threads.getSnapshot(shell.id).catch(() => null);
       engine.signal.throwIfAborted();
-      if (!snapshot) continue;
+      if (!snapshot) { complete = false; continue; }
       const { projection } = snapshot;
       if (!active(ref) || projection.thread.id !== shell.id || projection.thread.deletedAt || !ownsThread(host, projection.thread)) continue;
       const users = new Map(projection.runs.map(run => [run.id, run.userMessageId]));
@@ -182,6 +189,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
       stamps.delete(thread);
     }
+    return complete;
   }
 
   async function sync() {
@@ -189,13 +197,14 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     const engine = current;
     try {
       await library(engine);
+      let complete = true;
       for (const host of hosts.values()) {
         engine.signal.throwIfAborted();
-        if (host.ready && granted(host)) await live(engine, host);
+        if (host.ready && granted(host) && !await live(engine, host)) complete = false;
       }
       if (!engine.signal.aborted) {
-        ready = ready || home.ready || !hosts.size;
-        failed = false;
+        failed = !complete;
+        ready ||= complete && (home.ready || !hosts.size);
       }
     } catch {
       if (!engine.signal.aborted) failed = true;
@@ -205,7 +214,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   }
 
   async function search(space, question, readable) {
-    if (!ready) return;
+    if (!ready || !sql.get`SELECT 1 FROM tet_vectors LIMIT 1`) return;
     const engine = current;
     const [query] = await engine.embed([question]);
     engine.signal.throwIfAborted();

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createSeszatClient } from "@seszat/sdk";
 import {
-  WS_METHODS, exhaustedUsageWindow, isProviderAvailable, modelRoutingPoolModel, modelRoutingUsesProxyPool,
-  resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
+  RuntimeMode, WS_METHODS, exhaustedUsageWindow, isProviderAvailable, isRuntimeModeAbove,
+  modelRoutingPoolModel, modelRoutingUsesProxyPool, resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
 } from "@seszat/contracts";
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
@@ -245,6 +245,12 @@ function limit(provider, model, entry, pools = []) {
     (entry && entry.slug !== model && exhaustedUsageWindow(provider, now, entry.slug));
 }
 
+function providerMode(provider, requested) {
+  const supported = provider.supportedRuntimeModes;
+  if (!requested || !supported?.length || supported.includes(requested)) return requested;
+  return RuntimeMode.literals.findLast(mode => !isRuntimeModeAbove(mode, requested) && supported.includes(mode));
+}
+
 export function models(config, projectId = null, pools, runtimeMode = config?.settings.defaultRuntimeMode) {
   if (!config) return [];
   const rows = [];
@@ -252,9 +258,9 @@ export function models(config, projectId = null, pools, runtimeMode = config?.se
     const { instanceId } = provider;
     if (provider.applicationOnly || !provider.enabled || !provider.installed || provider.status !== "ready" ||
         provider.auth.status === "unauthenticated" || !isProviderAvailable(provider) ||
-        (provider.supportedRuntimeModes && !provider.supportedRuntimeModes.includes(runtimeMode)) ||
         (projectId === null && provider.supportsRepositoryFree === false) ||
         !resolveProjectProviderInstanceEnabled(config.settings, projectId, instanceId)) continue;
+    const mode = providerMode(provider, runtimeMode);
     const preferred = provider.models.find(m => m.isDefault) ?? provider.models[0];
     for (const entry of provider.models) {
       const window = limit(provider, entry.slug, entry, pools);
@@ -262,9 +268,9 @@ export function models(config, projectId = null, pools, runtimeMode = config?.se
         p.name === entry.subProvider && p.unavailableReason);
       const name = provider.displayName || provider.driver;
       const model = entry.name || entry.slug;
-      const info = { label: model + " · " + name, provider: name, model, available: !unavailable,
+      const info = { label: model + " · " + name, provider: name, model, available: !unavailable && mode !== undefined,
         limited: !!window, resetsAt: window?.resetsAt };
-      rows.push({ provider, entry, preferred: entry === preferred, info });
+      rows.push({ provider, entry, runtimeMode: mode, preferred: entry === preferred, info });
     }
   }
   return rows;
@@ -307,6 +313,13 @@ export async function checkReplyModel(host, { threadId, projectId = null, modelS
     if (!row?.info.available || !validOptions(row.entry, modelSelection)) {
       fail(409, "This model or its options are no longer available. Review your choice.");
     }
+    return row.runtimeMode;
+  }
+  const provider = host.config?.providers.find(p => p.instanceId === thread.modelSelection?.instanceId);
+  if (provider && thread.runtimeMode) {
+    const mode = providerMode(provider, thread.runtimeMode);
+    if (!mode) fail(409, "This model does not support a permitted runtime mode.");
+    return mode;
   }
 }
 
@@ -355,11 +368,12 @@ export async function send(host, ref, message, {
       }
       modelSelection = undefined;
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
-    else await checkReplyModel(host, { projectId, modelSelection, signal });
+    const runtimeMode = !modelSelection && (applicationAgentId || automatic) ? undefined :
+      await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
     return threads.create({
       threadId, commandId, projectId, title: title || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
-      modelSelection,
+      modelSelection, runtimeMode,
       ...(applicationAgentId && { applicationAgentId }),
       initialMessage: { ...message, messageId },
     });
@@ -369,10 +383,14 @@ export async function send(host, ref, message, {
   if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
     fail(409, "This run ended. Your draft is still here.");
   }
-  if (modelSelection) await checkReplyModel(host, { thread, modelSelection, signal });
+  const runtimeMode = delivery === "steer" ? undefined : await checkReplyModel(host, { thread, modelSelection, signal });
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
   if (thread.settledAt) { check(); await threads.unsettle(threadId); }
   check();
+  if (runtimeMode && runtimeMode !== thread.runtimeMode) {
+    await threads.setRuntimeMode(threadId, runtimeMode);
+    check();
+  }
   return threads.send(threadId, {
     ...message, ...(modelSelection && { modelSelection }), commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
   });

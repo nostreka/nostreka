@@ -1556,7 +1556,7 @@ pub fn run_session(
     let is_managed_external = managed.as_ref().is_some_and(|m| m.external);
     if !attach_only && !settings.exists() && !is_managed_external {
         let data = serde_json::to_vec(&json!({
-            "defaultRuntimeMode": "approval-required",
+            "defaultRuntimeMode": "auto",
             "sidebarAutoSettleAfterDays": null,
             "sidebarAutoSettleOnMerge": false,
         }))?;

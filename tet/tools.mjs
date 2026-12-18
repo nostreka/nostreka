@@ -7,12 +7,13 @@ const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
 const target = { environmentId: key, threadId: z.string().min(1).max(512), runId: z.string().min(1).max(512) };
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
+const duringQuietHours = z.boolean().optional().describe("Only true if the person agreed to a quiet-hours exception for this schedule.");
 const reminder = z.strictObject({
+  duringQuietHours,
   title: text, at: instant.optional(),
   repeat: z.strictObject({
     days: z.array(z.int().min(1).max(7)).min(1).max(7).describe("Weekdays, Monday 1 to Sunday 7."),
     time: key.describe("Local 24-hour HH:MM."), timeZone: key.describe("IANA time zone."),
-    language: z.enum(["pl", "en"]).describe("Language for a late notice."),
   }).optional(),
 });
 const actions = {
@@ -41,6 +42,8 @@ const actions = {
   call_helper: tool("Run a verified helper by name with the indicated inputs.", { name: key, args }),
   remind: tool("Set a fixed message in the person's language. Use at for one delivery or repeat for the selected days each week. Confirm the local schedule and zone.",
     reminder.shape, true),
+  postpone_reminder: tool("Move the just-delivered reminder card to a future instant. Copy the full eventId beginning with reminder/ from the application event. Keep the agreed text and resume any weekly schedule afterwards.",
+    { eventId: key, at: instant, duringQuietHours }, true),
   watch_release: tool("Watch a configured feed until the next stable release, then return to this request once.",
     { feedId: key }, true),
   monitor: tool("Watch a specific authorized read for an agreed change until a deadline. State the condition in title. A one-time lookup does not qualify.",

@@ -227,7 +227,14 @@ function viewMessage(message, environmentId, item, currentThreadId) {
   if (id.startsWith("async-answer:")) message = { ...message, text: answerText(id, message.text) };
   if (role === "system" && message.createdBy === "system" && message.creationSource === "sdk" &&
       message.applicationEvent?.agentId === "tet") {
-    return { id, ref, role: "assistant", author: "Tet", text: message.text, eventId: message.applicationEvent.eventId,
+    const { eventId } = message.applicationEvent;
+    if (eventId.startsWith("reminder/")) {
+      const due = Date.parse(eventId.split("/")[2]);
+      return { id, ref, role: "system", author: "Reminder", eventId, text: message.text,
+        reminder: { late: Date.parse(iso(createdAt)) - due >= 60_000 },
+        createdAt: iso(createdAt), files: [], streaming: false };
+    }
+    return { id, ref, role: "assistant", author: "Tet", text: message.text, eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }
   const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({

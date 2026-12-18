@@ -191,7 +191,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
         observed.push([row.id, text]);
       }
-      messages.push({ id: row.id, role: row.role === "user" ? "user" : "assistant", text: text.slice(-2000) });
+      const role = row.applicationEvent?.eventId.startsWith("reminder/") ? "reminder" : row.role === "user" ? "user" : "assistant";
+      messages.push({ id: row.id, role, text: text.slice(-2000) });
     }
     const running = projection.runs.some(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
@@ -419,6 +420,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       case "change_matter":
         if (args.action === "edit" && subject.kind !== "reminder") fail(400, "Choose a reminder to edit.");
         return subject.feedId ? watches[args.action](args.id, s) : matters.manage(s, args.id, args.action, args.reminder, subject.revision);
+      case "postpone_reminder": return matters.postpone(s, args);
       case "remind": return matters.add(s, ref, "reminder", args, signal);
       case "monitor": return matters.add(s, ref, "monitor", args, signal);
       case "start_work": {

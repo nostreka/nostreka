@@ -425,7 +425,9 @@ Add one entry with `"taskSource": "kata"` to `integrations` in the private Tet c
 
 On startup and every minute the home discovers active projects. Each becomes a Space with both visibility switches on initially. To limit which projects appear, use Kata's `--projects` instead of `--all-projects`. The task source lets the owner’s devices, including those with Tet access through Connect, read tasks and accept a specific closure proposal. Agents have no Kata write tools.
 
-In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Tasks stay in Kata. The home keeps Space settings and library contents. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
+In the Space chooser, select **Tasks** beside a project to open its tab without moving the conversation. The tab reads live from Kata on open and refresh. Kata limits open and ready results to 100 each. The tab shows up to five recent closures from the last 30 days. Tasks stay in Kata. With `SESZAT_THREAD_ID` set, the Nostreka Kata CLI records the thread in `seszat.threads` on claim, comment and close. Select a linked conversation under a task to open it. Expand a thread in the browser or select it on the web to open its tasks in their project Spaces. The home refreshes links every minute for up to 100 linked open and 100 linked closed tasks per project. Task details read the current links directly from Kata.
+
+The home keeps Space settings and library contents. If you remove the integration, Spaces with local threads or saved items remain available without tasks.
 
 The same tab lists the Space's Markdown notes (`.md`) and HTML pages (`.html`), with `decisions.md` first. They open read-only. Link to another document in the same Space with a relative link such as `[Plan](plan.md)`. Search and `ask_memory` use the current revisions and respect both Space switches. Back up the home database with its library before making it the only copy.
 

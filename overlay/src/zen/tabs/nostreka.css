@@ -218,6 +218,7 @@
 .tabbrowser-tab[nostreka-thread-tab="file"] { --nostreka-tab-icon: url("chrome://browser/skin/zen-icons/selectable/code.svg"); }
 .tabbrowser-tab[nostreka-thread-tab="agent"] { --nostreka-tab-icon: url("chrome://browser/skin/zen-icons/arrow-corner-down-right.svg"); }
 .tabbrowser-tab[nostreka-thread-tab="device"] { --nostreka-tab-icon: url("chrome://browser/skin/device-phone.svg"); }
+.tabbrowser-tab[nostreka-thread-tab="task"] { --nostreka-tab-icon: url("chrome://browser/skin/zen-icons/check.svg"); }
 .tabbrowser-tab[nostreka-thread-tab="changes"] { --nostreka-tab-icon: url("chrome://browser/skin/zen-icons/brackets-curly.svg"); }
 .tabbrowser-tab[nostreka-temporary] .tab-label { font-style: italic; }
 .tabbrowser-tab[nostreka-ended]:not([selected],:hover) .tab-content { opacity: .75; }

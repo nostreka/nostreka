@@ -8,6 +8,17 @@ const groups = {
   closed: t("Recently closed", "Ostatnio zamknięte"),
 };
 
+async function threadLinks(tasks) {
+  const ids = [...new Set(tasks.flatMap(task => task.threadIds ?? []))];
+  if (!ids.length) return;
+  const threads = await request("taskThreads", { ids });
+  for (const task of tasks) {
+    task.links = task.threadIds?.flatMap(id => threads.filter(thread => thread.threadId === id).map(thread =>
+      button(el("span", "truncate", thread.title || t("Untitled", "Bez tytułu")),
+        () => request("openTaskThread", thread), "task-thread", "threads")));
+  }
+}
+
 function proposal({ id, reason, evidence, duplicate }, reload) {
   const heading = duplicate ? t("Close as a duplicate of #", "Zamknąć jako duplikat #") + duplicate + "?" :
     reason === "done" ? t("Close as completed?", "Zamknąć jako wykonane?") :
@@ -38,19 +49,21 @@ async function details(ref, message, current, reload) {
     throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
   });
   if (!current()) return;
+  await threadLinks([task]);
+  if (!current()) return;
   const box = dialog(task.title, el("small", "", "Kata · #" + ref, task.owner && " · " + task.owner),
     task.proposal && proposal(task.proposal, reload),
-    el("p", "passage", task.body), message && el("section", "stack",
+    ...(task.links ?? []), el("p", "passage", task.body), message && el("section", "stack",
       el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
   box.classList.add("task-details");
 }
 
-function row(group, { title, ref, owner, message }, reload) {
+function row(group, { title, ref, owner, message, links }, reload) {
   const entry = button(el("span", "grow", el("span", "task-name", title, el("small", "", "#" + ref)),
     group === "inProgress" && el("small", "accent", owner),
     message && el("small", "", message)), () => details(ref, message, () => entry.isConnected, reload), "task-row " + group);
   entry.prepend(icon(group));
-  return entry;
+  return links?.length ? el("div", "linked-task", entry, ...links) : entry;
 }
 
 function section(group, tasks, reload) {
@@ -84,6 +97,8 @@ export function projectView(main) {
     try {
       const tasks = await request("projectTasks");
       if (before !== revision) return;
+      await threadLinks(Object.keys(groups).flatMap(key => tasks[key]));
+      if (before !== revision) return;
       const sections = Object.keys(groups).filter(key => tasks[key].length).map(key => section(key, tasks[key], load));
       content.replaceChildren(...sections);
       if (!sections.length) content.append(el("p", "muted", t("No tasks to show.", "Brak zadań do wyświetlenia.")));
@@ -104,7 +119,8 @@ export function projectView(main) {
     update(state) {
       const space = currentSpace(state);
       const available = !!space?.kataProject && !space.archived && !state.offline;
-      const next = JSON.stringify([state.accessRevision, space?.kataProject, available]);
+      const next = JSON.stringify([state.accessRevision, space?.kataProject, available, space?.seesOthers,
+        state.spaces.map(s => [s.id, s.visibleToOthers])]);
       if (revision === next) return;
       revision = next;
       active = available;

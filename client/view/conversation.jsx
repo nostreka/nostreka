@@ -66,8 +66,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             </option>)}
           </select>
         </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
-        {space && <button title={space.name + (!tet && state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
-          disabled={offline || !!state.parentThreadId || state.readOnly || (!tet && !!state.threadId && busy)}
+        {tet && space && <span className="truncate">· {space.name}</span>}
+        {!tet && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
+          disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
@@ -244,7 +245,7 @@ function Conversation({ ref, state }) {
   }, []);
   const queue = state.inspectable && !state.archived && !state.readOnly ? messages.filter(m => m.queuedRunId) : [];
   const remaining = [];
-  const events = new Map();
+  const events = new Map(state.unreadEvents?.map(n => [n.eventId, n.id]));
   for (const n of state.notifications ?? []) {
     if (n.readAt) continue;
     if (tet && n.eventId && messages.some(m => m.eventId === n.eventId)) events.set(n.eventId, n.id);
@@ -271,7 +272,7 @@ function Conversation({ ref, state }) {
   const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    threadId: state.threadId, canFork: state.canFork, spaceName: currentSpace(state)?.name };
+    threadId: state.threadId, canFork: state.canFork };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
   const visuals = artifacts.filter(canPreview).reverse();

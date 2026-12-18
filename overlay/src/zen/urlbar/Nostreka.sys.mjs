@@ -12,7 +12,6 @@ import {
   viewOrigin,
   catalog,
   catalogPending,
-  unread,
   host,
   hostFor,
   hostsTopic,
@@ -583,9 +582,10 @@ Services.obs.addObserver(() => {
   }
 }, statusTopic);
 
+// Keep the existing Personal draft and its pending send for the one conversation.
 function key(view) {
   return "nostreka.tetDraft." + encodeURIComponent(view.account || "local") + "." +
-    encodeURIComponent(view.environmentId || "default") + "." + encodeURIComponent(view.spaceId || "personal");
+    encodeURIComponent(view.environmentId || "default") + ".personal";
 }
 
 function persist(entry) {
@@ -1066,8 +1066,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "switchSpace": {
       if (!catalog?.spaces.some(space => space.id === params.spaceId && !space.archived)) break;
-      if (view.mode === "tet") return openTet(win, params.spaceId);
-      if (view.threadId || view.threadTab || view.originRef || view.sending) break;
+      if (view.mode || view.threadId || view.threadTab || view.originRef || view.sending) break;
       view.spaceId = params.spaceId;
       persist(entry);
       push(entry, { type: "state", state: await ready(entry) });
@@ -1157,7 +1156,7 @@ function catalogChanged() {
     const tet = panels.get(win);
     if (tet?.browser && owner && ownerOf(panelViews.get(tet.browser)) !== owner) mountTet(win, tet.browser);
     tet?.status({ offline: !owner?.ready || !catalog?.available,
-      waiting: !!thread?.pendingRuntimeRequest, unread: !!unread, running: !!(thread && busy(thread)) });
+      waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
@@ -1261,7 +1260,6 @@ function clearViews(matches) {
 
 function homeRemoved(previous) {
   clearViews(view => needsHome(view, previous));
-  // The profile can have only one Tet home. Include drafts in inactive Spaces.
   Services.prefs.deleteBranch("nostreka.tetDraft.");
 }
 
@@ -1707,11 +1705,11 @@ function reopenDraft(win, closedId) {
 
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
-function conversationRows(win, scope, contactSpace = scope) {
+function conversationRows(win, scope, contactSpace = scope, waiting = false) {
   const rows = [];
   const id = ref => JSON.stringify([ref.environmentId, ref.threadId]);
   const homes = catalog?.threadSpaces;
-  const history = catalog?.history.filter(row => (!scope || row.spaceId === scope) && !row.isDocument) || [];
+  const history = waiting ? [] : catalog?.history.filter(row => (!scope || row.spaceId === scope) && !row.isDocument) || [];
   const linked = new Map(history.filter(row => row.live).map(row => [id(row.live), row]));
   const local = new Map();
   function collect(view, open, closedId) {
@@ -1733,21 +1731,25 @@ function conversationRows(win, scope, contactSpace = scope) {
       else rows.push({ ...row, spaceId, source: owner.name, refs: [], time: 0 });
     } catch { /* A locked profile still has its thread list. */ }
   }
-  for (const tab of tabs(win)) collect(viewFor(tab), () => focusTab(win, tab));
-  for (const closed of SessionStore.getClosedTabDataForWindow(win)) {
-    const saved = closed.state?.extData?.[sessionKey];
-    if (!saved) continue;
-    try {
-      const view = JSON.parse(saved);
-      collect(view, () => {
-        const owner = ownerOf(view);
-        if (owner && !owner.denied) return reopenDraft(win, closed.closedId);
-      }, closed.closedId);
-    } catch { /* Ignore incomplete session data. */ }
+  // Updating the count must not load closed tabs or decrypt drafts.
+  if (!waiting) {
+    for (const tab of tabs(win)) collect(viewFor(tab), () => focusTab(win, tab));
+    for (const closed of SessionStore.getClosedTabDataForWindow(win)) {
+      const saved = closed.state?.extData?.[sessionKey];
+      if (!saved) continue;
+      try {
+        const view = JSON.parse(saved);
+        collect(view, () => {
+          const owner = ownerOf(view);
+          if (owner && !owner.denied) return reopenDraft(win, closed.closedId);
+        }, closed.closedId);
+      } catch { /* Ignore incomplete session data. */ }
+    }
   }
   for (const owner of allHosts()) {
     if (owner.denied) continue;
     for (const thread of owner.threads.values()) {
+      if (waiting && !thread.pendingRuntimeRequest) continue;
       if (thread.nested || thread.createdBy === "system" || isContactThread(owner, thread.id)) continue;
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
@@ -1780,14 +1782,29 @@ function conversationRows(win, scope, contactSpace = scope) {
   const spaceId = contactSpace;
   const contact = catalog.contact;
   const thread = home.threads.get(contact?.threadId);
+  if (waiting) {
+    for (const job of catalog.waitingJobs ?? []) {
+      const owner = hostFor(job.environmentId);
+      if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
+      rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
+        open: () => openTet(win, job.spaceId) });
+    }
+    for (const { spaceId, title, issue } of catalog.decisions ?? []) {
+      rows.push({ spaceId, title, issue, source: "Kata", refs: [], status: "waiting", time: 0,
+        open: () => openSpace(win, spaceId, { issue }) });
+    }
+    if (!(thread?.pendingRuntimeRequest ?? catalog.contactWaiting)) return rows;
+  }
   const earlier = history.filter(row => row.spaceId === spaceId && row.ref.source === "tet");
   const panel = { account: home.account, environmentId: home.environmentId, spaceId };
   let sample;
-  try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
-  rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: spaceId === "personal" && !!unread,
+  if (!waiting) {
+    try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
+  }
+  rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: !!catalog.unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
-    status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : "",
+    status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
       if (home === homeHost() && !home.denied) openTet(win, spaceId, ref);
@@ -2762,6 +2779,8 @@ export function initWindow(win) {
         if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
       },
       spaces: () => catalog?.spaces ?? [],
+      waitingRows: () => ({ rows: catalogPending ? [] : conversationRows(win, undefined, "personal", true),
+        partial: catalog?.decisionsPartial }),
       entries: (scope, contactSpace) => {
         ensureClient();
         return catalogPending ? [] : conversationRows(win, scope, contactSpace);

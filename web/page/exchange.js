@@ -75,7 +75,8 @@ export function binaryExchange(channel) {
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
-  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread } = home?.nav ?? {};
+  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread,
+    decisions, decisionsPartial, contactWaiting, waitingJobs } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
@@ -110,8 +111,20 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
-    spaces, assignments, history, files, feeds,
+    spaces, assignments, history, files, feeds, decisions, decisionsPartial, contactWaiting, waitingJobs,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
+}
+
+export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [] }) {
+  const rows = threads.filter(row => row.waiting);
+  if (contactWaiting) rows.push({ tet: true, title: "Tet", waiting: true });
+  // Tet can relay a job question even on devices without the worker grant.
+  for (const job of waitingJobs) {
+    if (threads.some(row => row.environmentId === job.environmentId && (row.threadId ?? row.liveThreadId) === job.threadId)) continue;
+    rows.push({ tet: true, spaceId: job.spaceId, title: job.title, waiting: true });
+  }
+  for (const task of decisions) rows.push({ ...task, waiting: true });
+  return rows;
 }
 
 export function searchResults(results, current, hasHome, spaceId = "personal") {

@@ -434,7 +434,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      mode: v.mode, document: v.section, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      mode: v.mode, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
     };
     const archive = v.originRef?.source === "chatgpt";
@@ -468,6 +469,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
       notifications: v.panel.notifications?.filter(visible),
+      unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...choiceFor(v, host).view,
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
@@ -679,7 +681,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
     homeOffline = false;
-    const { owner, ...metadata } = next;
+    const { owner, unreadEvents = [], ...metadata } = next;
     placement.clear();
     for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
     // A shell snapshot can arrive before the catalog. Only a thread included in
@@ -695,7 +697,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
       return { ...space, hue: space.id === "personal" ? 215 : hue };
     });
-    emit("catalog", { catalog: { ...metadata, remote: homeConfig.remote, spaces,
+    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, spaces,
       threadSpaces: listed, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
@@ -710,10 +712,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       panel(v).catch(() => {});
       push(v);
     }
-    // Navigation needs the catalog even if a work host is slow to report its jobs.
-    void library("panel", "personal", {}).then(({ notifications }) => {
-      if (version === current) emit("inbox", { unread: notifications.filter(item => visible(item) && !item.readAt).length });
-    }).catch(() => {});
   }
 
   function scheduleRefresh() {
@@ -750,7 +748,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         else push(v);
       }
       emit("catalog", { catalog: null });
-      emit("inbox", { unread: 0 });
     }
     placement.clear();
     listed = {};
@@ -1720,8 +1717,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         break;
       }
+      case "readNotification": {
+        const event = v.mode === "tet" && catalog?.unreadEvents?.find(row => row.id === params.id);
+        result = await library(method, event?.spaceId ?? space, params, signal);
+        break;
+      }
       case "changeReminder": case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
+      case "helper": case "createSpace": case "editSpace": case "deleteSpace":
         result = await action(method, params);
         break;
       case "previewMove": case "move": case "moveSaved": {

@@ -90,7 +90,6 @@ const remotes = new Map();
 export let viewOrigin = "";
 export let catalog;
 export let catalogPending = false;
-export let unread = 0;
 const credentials = new WeakMap();
 let selectedHome;
 let verified;
@@ -536,10 +535,6 @@ function receive(frame) {
     }
     case "homeOffline":
       if (catalog) catalog.available = false;
-      callbacks.catalog();
-      break;
-    case "inbox":
-      unread = frame.unread;
       callbacks.catalog();
       break;
     case "browserStopped": callbacks.browserStopped(frame); break;

@@ -139,7 +139,6 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
   const firstShell = Promise.withResolvers();
   const primary = tet?.homeEnvironmentId ?? hosts[0].environmentId;
   let catalog;
-  let unread = 0;
   let revision = randomUUID();
   let cachedNavigation;
   const pool = connections({ emit, changed: (...args) => app.changed(...args) });
@@ -182,7 +181,6 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       case "delta": break;
       case "catalog": catalog = data.catalog; break;
       case "homeOffline": catalog = null; break;
-      case "inbox": unread = data.unread; break;
       default: return;
     }
     if (!cachedNavigation) return;
@@ -196,10 +194,15 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     return cachedNavigation ??= buildNavigation();
   }
   function buildNavigation() {
-    if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, unread,
+    const contact = catalog?.contact;
+    const waiting = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId)?.pendingRuntimeRequest;
+    const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
+      decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
+      contactWaiting: waiting ?? catalog?.contactWaiting };
+    if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
       contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
-    return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), unread };
+    return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }
   function check(v) {
     if (!authorized(v.client)) {

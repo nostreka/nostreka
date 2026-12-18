@@ -687,6 +687,11 @@ export function createMatters(db, {
 
   return { list, add, launch, assignment, assignments, controlJob, manage, check, afterMessage, unavailable, initiative, setInitiative,
     respond, contactWork,
+    waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
+      const { work, title } = JSON.parse(row.data);
+      const { environmentId, threadId } = work.ref;
+      return { environmentId, threadId, spaceId: row.spaceId, title };
+    }),
     nextJob: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind='job' AND status='active'`.due,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

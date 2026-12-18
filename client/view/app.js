@@ -41,7 +41,7 @@ function render(state) {
       JSON.stringify(previous.guidanceAccess) !== JSON.stringify(state.guidanceAccess) ||
       JSON.stringify(previous.guidanceTargets) !== JSON.stringify(state.guidanceTargets))) reset();
   const changed = !previous || previous.mode !== state.mode || (state.mode === "space" &&
-    JSON.stringify(previous.document) !== JSON.stringify(state.document)) ||
+    (previous.issue !== state.issue || JSON.stringify(previous.document) !== JSON.stringify(state.document))) ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);
   if (changed) {

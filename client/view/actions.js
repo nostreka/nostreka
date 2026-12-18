@@ -94,8 +94,8 @@ export function menu(state, focus) {
     if (!state.offline && !state.readOnly) {
       if (!active && state.threadId) add("Ask memory", "search", () => task("Ask memory", "Search", "askMemory"));
       if (tet && state.workHosts?.length) add("Start a task in a thread", "add", () => task("New task", "Start task", "startWork", null, state.workHosts));
-      if (tet || !state.threadId || (!active && !state.parentThreadId)) {
-        add(tet || !state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
+      if (!tet && (!state.threadId || (!active && !state.parentThreadId))) {
+        add(!state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
       }
     }
   }

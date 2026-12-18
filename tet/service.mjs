@@ -81,13 +81,15 @@ export function createHome(path, config, changed = () => {}) {
     },
   });
   assistant.attach(watches);
-  let projectTimer;
+  let projectTimer, decisions;
   const projectSync = new AbortController();
   async function discoverProjects() {
     const { signal } = projectSync;
-    const rows = await assistant.kata.projects(signal).catch(() => []);
+    const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
     if (signal.aborted) return;
-    if (lib.linkProjects(rows)) changed();
+    const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions);
+    decisions = result.decisions;
+    if (lib.linkProjects(result.rows) || updated) changed();
     projectTimer = setTimeout(discoverProjects, 60_000).unref();
   }
   const readContact = createContactReader({ home, lib, conversation });
@@ -215,18 +217,29 @@ export function createHome(path, config, changed = () => {}) {
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contact = conversation.contact();
-        let contactLastMessageAt;
+        let contactLastMessageAt, contactWaiting;
         if (contact && home.ready && (home.tetOnly || config.connectTet)) {
           const threads = await listThreads(home);
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
           const thread = threads.find(row => row.id === contact.threadId);
+          contactWaiting = !!thread?.pendingRuntimeRequest;
           contactLastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
         }
         const memoryRevisions = ownerRequest && contact
           ? Object.fromEntries(spaces.map(row => [row.id, assistant.memoryRevision(row.id)]))
           : undefined;
+        const waitingJobs = assistant.background.waitingJobs();
+        for (const job of waitingJobs) {
+          if (!spaces.find(space => space.id === job.spaceId)?.visibleToOthers) delete job.title;
+        }
+        const tasks = decisions?.tasks.flatMap(({ spaceId, title, ref }) => {
+          const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
+          if (!project) return [];
+          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined }];
+        });
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
-          contact, contactLastMessageAt, memoryRevisions, feeds: watches.feeds, available: home.ready };
+          waitingJobs, decisions: tasks, decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();
       case "panel": {

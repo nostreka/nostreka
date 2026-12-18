@@ -59,15 +59,30 @@ async function projectTasks(call, space, issue) {
     closed, truncated: open.truncated || ready.truncated };
 }
 
+async function decisions(call) {
+  await call("kata.load_issue_discovery");
+  const { project, projects, issues, truncated } = await call("kata.list", {
+    status: "open", labels: ["needs-decision"], limit: 100,
+  });
+  const ids = new Map((projects ?? [project]).map(p => [p.name, spaceId(p.uid)]));
+  return { partial: !!truncated, tasks: issues.map(issue => {
+    const { ref, title } = task(issue);
+    const name = project?.name ?? issue.qualified_ref.split("#")[0];
+    return { spaceId: ids.get(name), ref, title };
+  }) };
+}
+
 export function createKata(session) {
   return {
     projects: signal => session(signal, async call => {
       await call("kata.load_projects");
       const { projects } = await call("kata.projects");
-      return projects.filter(p => !p.archived).map(({ uid, name }) => {
+      const rows = projects.filter(p => !p.archived).map(({ uid, name }) => {
         if (!/^[a-z0-9]{26}$/i.test(uid) || typeof name !== "string" || !name.trim()) fail(502, "Invalid Kata project.");
         return { id: spaceId(uid), name };
       });
+      // A failed task read must not disconnect the project Spaces.
+      return { rows, decisions: await decisions(call).catch(() => ({ tasks: [], partial: true })) };
     }),
 
     async tasks(space, issue, signal) {

@@ -2,11 +2,13 @@
 // Carry one granted Seszat host or Tet home over an authenticated Connect channel.
 // The serving side keeps every credential and address. The other side runs the
 // normal client against a placeholder origin. Only the HTTP routes the SDK needs,
-// signed attachment URLs, the RPC socket and Tet's /call are relayed.
+// signed asset and upload URLs, the RPC socket and Tet's /call are relayed.
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
-import { ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
+import {
+  ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
+} from "@seszat/contracts";
 import { tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
@@ -25,25 +27,60 @@ const gzipThreshold = 2048;
 const mediaLimit = 8 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const headers = ["accept", ORCHESTRATION_PROTOCOL_HEADER];
+const assetHeaders = [...headers, "range", "if-none-match", "if-range"];
+const assetResponse = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "content-disposition"];
+const maxJson = 2 * 1024 * 1024;
 
 function decompressText(encoded) {
   return gunzipSync(Buffer.from(encoded, "base64"), { maxOutputLength: maxFile }).toString("utf8");
 }
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
-// [method, path, access]: the grant's bearer, or the claim kind a signed URL must carry.
+const jsonPath = /^\/api\/(projects\/mutate|pull-requests\/diff)$/;
+const assetPath = /^\/api\/assets\/([\w-]+)\.[\w-]+\/([^/]+)$/;
+const assetKinds = new Set([
+  "attachment", "workspace-file", "workspace-file-exact", "media-file-exact", "project-favicon",
+  "project-favicon-external", "native-app-icon", "environment-theme-background", "tool-output-image",
+  "source-control-media", SOURCE_CONTROL_MEDIA_ASSET,
+]);
+// [method, path, access]: signed URLs never receive the host bearer.
 const routes = [
   ["GET", /^\/\.well-known\/seszat\/environment$/],
   ["GET", /^\/api\/auth\/session$/, "bearer"],
   ["POST", ticketPath, "bearer"],
   ["GET", /^\/api\/orchestration\/(shell|threads\/[^/]+(\/(bounded|history|transcript))?)$/, "bearer"],
-  ["GET", /^\/api\/assets\/([\w-]+)\.[\w-]+\/[^/]+$/, "attachment"],
+  ["GET", /^\/api\/projects$/, "bearer"],
+  ["POST", jsonPath, "bearer"],
+  ["GET", assetPath, "asset"],
+  ["HEAD", assetPath, "asset"],
   ["POST", /^\/api\/attachments\/upload\/([\w-]+)\.[\w-]+$/, "attachment-upload"],
 ];
 
-function pick(source) {
+function pick(source, names) {
   const result = {};
-  for (const name of headers) if (typeof source?.[name] === "string") result[name] = source[name];
+  for (const name of names) if (typeof source?.[name] === "string") result[name] = source[name];
   return result;
+}
+
+function assetQuery(params) {
+  const seen = new Set();
+  for (const [name, value] of params) {
+    if (seen.has(name)) return false;
+    seen.add(name);
+    if (name === "v" && /^[\w.-]{1,128}$/.test(value)) continue;
+    if ((name === "fullscreen" || name === "t3-fullscreen") && value === "1") continue;
+    return false;
+  }
+  return true;
+}
+
+async function readBody(stream, max) {
+  const parts = [];
+  let size = 0;
+  for await (const bytes of stream) {
+    if (!(bytes instanceof Uint8Array) || (size += bytes.byteLength) > max) throw new TypeError("fetch failed");
+    if (bytes.length) parts.push(bytes);
+  }
+  return Buffer.concat(parts, size);
 }
 
 // The host verifies the signature and expiry. This only narrows which signed URLs pass.
@@ -266,23 +303,43 @@ export function serveRemote(channel, { host, tet, client, current }) {
     }).finally(() => uploads.delete(id));
   }
 
-  async function relay(id, reply, { method, path, headers }, signal) {
+  async function relay(id, reply, { method, path, headers: input, body: json }, signal) {
     const url = new URL(path, target);
     const [, pattern, access] = routes.find(([m, p]) => m === method && p.test(url.pathname)) ?? [];
-    if (url.origin !== target || !pattern || (method !== "GET" && url.search)) throw new Error();
+    if (url.origin !== target || !pattern || path !== url.pathname + url.search) throw new Error();
+    const asset = access === "asset";
+    if (method === "POST" && url.search) throw new Error();
+    const outgoing = pick(input, asset ? assetHeaders : headers);
+    if (access === "bearer") outgoing.Authorization = "Bearer " + token;
+    const type = input?.["content-type"];
     let body;
-    if (access && access !== "bearer") {
+    if (pattern === jsonPath) {
+      if (typeof type !== "string" || !/^application\/json(?:; *charset=utf-8)?$/i.test(type) ||
+          typeof json !== "string" || Buffer.byteLength(json) > maxJson) throw new Error();
+      JSON.parse(json);
+      outgoing["content-type"] = type;
+      body = json;
+    } else if (asset) {
+      const [, payload, name] = pattern.exec(url.pathname);
+      if (!assetKinds.has(claims(payload)?.kind) || !assetQuery(url.searchParams) ||
+          /[/\\\0]/.test(decodeURIComponent(name))) throw new Error();
+      outgoing["accept-encoding"] = "identity";
+    } else if (access === "attachment-upload") {
       const grant = claims(pattern.exec(url.pathname)[1]);
-      if (grant?.kind !== access || url.search) throw new Error();
-      if (method === "POST") body = binary ? receive(id, [{ size: grant.sizeBytes }], signal)[0].stream :
+      if (grant?.kind !== access) throw new Error();
+      if (type !== undefined && type !== "") {
+        if (typeof type !== "string" || type.length > 256 ||
+            !/^[\w.+-]+\/[\w.+-]+(?:; *[\w.-]+=(?:[\w.+-]+|"[\w.+, -]*"))*$/.test(type)) throw new Error();
+        outgoing["content-type"] = type;
+      }
+      body = binary ? receive(id, [{ size: grant.sizeBytes }], signal)[0].stream :
         await upload(id, grant.sizeBytes, signal);
     }
-    const response = await fetch(url, { method, body, duplex: "half", redirect: "error", signal,
-      headers: { ...pick(headers), ...(access === "bearer" && { Authorization: "Bearer " + token }) },
-    });
-    const type = response.headers.get("content-type");
-    const head = { status: response.status, headers: type ? { "content-type": type } : {} };
-    if (access === "attachment" && response.ok) {
+    const response = await fetch(url, { method, body, duplex: "half", redirect: "error", signal, headers: outgoing });
+    const head = { status: response.status,
+      headers: pick(Object.fromEntries(response.headers), asset ? assetResponse : ["content-type"]) };
+    if (method === "HEAD" || !response.body) return reply(head);
+    if (asset && response.ok) {
       if (Number(response.headers.get("content-length")) > maxFile) throw new Error();
       if (binary) await channel.send({ id, start: head });
       let size = 0;
@@ -590,12 +647,17 @@ export async function remote(channel) {
     if (binary && request.method === "POST" && url.pathname.startsWith("/api/attachments/upload/") && !request.body) {
       throw new TypeError("Missing attachment body.");
     }
-    const body = binary ? request.body : request.body && Buffer.from(await request.arrayBuffer());
-    if (body?.length > maxFile) throw new TypeError("fetch failed");
-    const reply = await exchange({ fetch: {
-      method: request.method, path: url.pathname + url.search, headers: pick(Object.fromEntries(request.headers)),
-    } }, request.signal, body);
-    const bodyless = [101, 204, 205, 304].includes(reply.status);
+    const message = { method: request.method, path: url.pathname + url.search,
+      headers: pick(Object.fromEntries(request.headers), [...assetHeaders, "content-type"]) };
+    let body = request.body;
+    if (request.method === "POST" && jsonPath.test(url.pathname)) {
+      // Small JSON requests travel in the fetch message. File uploads keep their own lane.
+      if (!body) throw new TypeError("fetch failed");
+      message.body = utf8.decode(await readBody(body, maxJson));
+      body = null;
+    } else if (!binary && body) body = await readBody(body, maxFile);
+    const reply = await exchange({ fetch: message }, request.signal, body);
+    const bodyless = request.method === "HEAD" || [101, 204, 205, 304].includes(reply.status);
     let content = bodyless ? null : reply.body;
     if (!bodyless && typeof reply.bodyGzip === "string") {
       try { content = decompressText(reply.bodyGzip); } catch { throw new TypeError("fetch failed"); }

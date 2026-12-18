@@ -2,6 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ORCHESTRATION_V2_WS_METHODS } from "@seszat/contracts";
 import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { childOf } from "./inspection.mjs";
 import { expandTranscript, transcript } from "./transcript.mjs";
 import { expandable, stepId, workSections } from "./work-detail.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
@@ -30,7 +31,7 @@ function reading({ thread, runs }, messages, cursor, page) {
   return { at: new Date(through).toISOString(), earlier: earlier ? page + 1 : undefined, first: unread?.id };
 }
 
-export function follow(host, threadId, focusId, update, resume) {
+export function follow(host, threadId, focusId, update, resume, parentThreadId) {
   const controller = new AbortController();
   const { signal } = controller;
   const { client, environmentId, generation } = host;
@@ -202,7 +203,10 @@ export function follow(host, threadId, focusId, update, resume) {
           if (item.kind === "snapshot" || event?.type === "checkpoint.rollback-requested") invalidate();
           base = next;
           if (!base.projection) continue;
-          if (base.projection.thread.id !== threadId || base.projection.thread.deletedAt) {
+          const { thread } = base.projection;
+          // Only the host's projection can confirm the relationship, never a task or tab ID.
+          if (thread.id !== threadId || thread.deletedAt ||
+              (parentThreadId ? !childOf(thread, parentThreadId) : thread.lineage?.relationshipToParent === "subagent")) {
             controller.abort();
             update({ removed: true });
             return;

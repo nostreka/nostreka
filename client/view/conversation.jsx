@@ -2,7 +2,7 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
@@ -35,7 +35,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
   const subtitle = tet ? offline ? "Offline" : state.loading ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
-    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && (state.modelLocked || state.readOnly) && state.model,
+    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = (state.libraryAvailable || tet) && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
@@ -43,7 +43,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   return <header className="top row">
     {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
       alt="" width="32" height="32" draggable={false} />}
-    {!tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
+    {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
+      !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
       <h1 className="truncate" title={name}>{webThread ?
         <button className="thread-title" title={t("Browse threads", "Pokaż wątki")} onClick={() => request("threads")}>
@@ -66,12 +67,12 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           </select>
         </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
         {space && <button title={space.name + (!tet && state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
-          disabled={offline || state.readOnly || (!tet && !!state.threadId && busy)}
+          disabled={offline || !!state.parentThreadId || state.readOnly || (!tet && !!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!tet && details && !recordKind && (!state.readOnly || state.projectId) &&
-          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || state.readOnly}
+          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
@@ -114,7 +115,9 @@ function Status({ state, isDocument, focus, live }) {
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
-      readOnly ? !error && <p className="muted">{isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
+      readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
+        t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
+        isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.length || live ? null :
           running || state.activeJob ? <p className="working truncate">
             {running ? label : <>{t("In progress", "W toku")} · <bdi>{state.activeJob}</bdi></>}
@@ -139,7 +142,7 @@ function useVisible() {
   return visible;
 }
 
-function openNative(tab, { pinned, beside } = {}) {
+function openThreadTab(tab, { pinned, beside } = {}) {
   return request("openThreadTab", { tab, pinned, beside }).catch(error =>
     report(tab?.job && error.name !== "AbortError" ?
       new Error(t("Job page unavailable.", "Strona zadania jest niedostępna.")) : error));
@@ -155,12 +158,12 @@ function tabLinks(state, open, current) {
       { ...fileTab(position), original } : fileTab(position), { beside: true }),
     openChanges: runId => open({ kind: "changes", title: changesLabel, runId }, { beside: true }),
     openThread: ref => {
+      if (!state.threadTab) return openReference(ref);
       if (ref.environmentId === state.environmentId && !ref.messageId) {
-        if (state.threadTab && ref.threadId === state.threadId) return open(null);
+        if (ref.threadId === state.threadId) return open(null);
         const tab = current.current.threadTabs?.find(t => t.kind === "agent" && t.childId === ref.threadId);
         if (tab) return open(tab, { beside: true });
       }
-      if (!state.threadTab) return openReference(ref);
       throw new Error(t("Open this link from the conversation.", "Otwórz ten link z rozmowy."));
     },
     openPreview: state.threadTabs && (tabId => {
@@ -177,12 +180,12 @@ function NativeThreadTab({ state }) {
   const current = useRef();
   current.current = state;
   const close = () => request("closeThreadTab").catch(report);
-  const links = { ...tabLinks(state, openNative, current), openFile: file => request("openFile", { ref: file.ref }) };
+  const links = { ...tabLinks(state, openThreadTab, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
     (path, line) => request("threadTabComment", { path, line }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
-      close={close} comment={comment} pin={() => openNative(tab, { pinned: true })} /> :
+      close={close} comment={comment} pin={() => openThreadTab(tab, { pinned: true })} /> :
       <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
@@ -219,12 +222,9 @@ function Conversation({ ref, state }) {
   const panelOrigin = useRef(null);
   const native = state.nativeTabs === true && !!state.threadTabs;
   const openTab = useCallback((tab, options) => {
-    // The parent owns answers. A pending question opens here unless the
-    // user explicitly chooses the separate, read-only view beside it.
-    const localAgent = tab?.kind === "agent" && (!tab.childId || (tab.request && !options?.beside));
-    if (tab && native && !localAgent) {
+    if (tab && (tab.kind === "agent" ? tab.childId : native)) {
       if (tab.job) setPanel(null);
-      return openNative(tab, options);
+      return openThreadTab(tab, options);
     }
     panelOrigin.current ??= document.activeElement;
     if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));

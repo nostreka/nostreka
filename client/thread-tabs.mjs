@@ -58,7 +58,7 @@ export function threadTabs(host, notify) {
     const grouped = new Map();
     function add(id, tab) {
       const row = host.threads.get(id);
-      if (!row || row.nested || row.archivedAt || row.settledAt) return;
+      if (!row || row.nested || (tab.kind !== "agent" && (row.archivedAt || row.settledAt))) return;
       if (!grouped.has(id)) grouped.set(id, []);
       grouped.get(id).push(tab);
     }

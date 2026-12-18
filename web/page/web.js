@@ -928,7 +928,7 @@ function chooseProject() {
   });
 }
 
-async function openReference({ ref, spaceId, contact }, signal) {
+async function openReference({ ref, parentThreadId, spaceId, contact }, signal) {
   const focusId = ref.messageId;
   if (ref.source === "library") {
     const active = view;
@@ -941,7 +941,7 @@ async function openReference({ ref, spaceId, contact }, signal) {
     return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
   }
   if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
-  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, focusId });
+  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId });
 }
 
 bind(async (method, params) => {
@@ -967,6 +967,11 @@ bind(async (method, params) => {
       }
       return;
     case "threads": return browse(true);
+    case "openThreadTab": {
+      const { environmentId, threadId, parentThreadId, spaceId } = current;
+      if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
+      return open({ environmentId, threadId: parentThreadId, spaceId });
+    }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
     case "modelFavorites": {

@@ -214,7 +214,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     }
     return reply;
   }
-  async function open(client, { mode = "thread", environmentId, threadId, spaceId = "personal", originRef,
+  async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
     focusId, section, projectId, choice, chatModes, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (contactOnly && (mode !== "tet" || threadId || projectId || (originRef && originRef.source !== "tet") ||
@@ -249,7 +249,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        spaceId, originRef, focusId, section, projectId, choice, chatModes });
+        parentThreadId, spaceId, originRef, focusId, section, projectId, choice, chatModes });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // A quick projection fits in the opening reply. For a slow read, let the
@@ -367,7 +367,7 @@ export function connect({ hosts, tet }, authorized, disconnected) {
       case "project": {
         const { projectId } = params;
         const row = host.threads.get(threadId);
-        if (!host?.ready || mode !== "thread" || readOnly || v.state.running ||
+        if (!host?.ready || mode !== "thread" || v.state.parentThreadId || readOnly || v.state.running ||
             (threadId && (!row || busy(row) || row.settledAt || row.archivedAt || row.worktreePath)) ||
             (projectId !== null && !host.projects.some(p => p.id === projectId && !p.archivedAt))) {
           fail(409, "Cannot change the project in this conversation.");

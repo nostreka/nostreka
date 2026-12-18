@@ -435,6 +435,11 @@ export function Models({ ref, state, disabled, choosing, focus }) {
     document.addEventListener("keydown", shortcut, true);
     return () => document.removeEventListener("keydown", shortcut, true);
   }, [open, available, focus, state.chatModes?.length]);
+  if (state.modelLocked) return <div className="models">
+    <button type="button" className="model-trigger" disabled title={t("Delegated tasks keep their model.", "Model subagenta jest stały.")}>
+      <Lock /><span className="mode-name truncate">{state.model}</span>
+    </button>
+  </div>;
   if (hidden) return null;
   const name = current ? short(current) : t("Choose model", "Wybierz model");
   const speed = current?.controls?.find(c => c.speed);

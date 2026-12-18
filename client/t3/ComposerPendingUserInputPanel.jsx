@@ -40,7 +40,7 @@ function observeOverflow(box) {
 }
 
 export function ComposerPendingUserInputPanel({
-  activeQuestion, field, disabled, child, panel, links, source, answerBoxFocused,
+  activeQuestion, field, disabled, panel, links, source, answerBoxFocused,
   onToggleOption, onAdvance, hint,
 }) {
   const autoAdvanceTimerRef = useRef(null);
@@ -74,7 +74,7 @@ export function ComposerPendingUserInputPanel({
       const target = event.target;
       const box = panel.current;
       if (!box) return;
-      if (child ? !box.contains(target) : target.closest?.(".pro-panel")) return;
+      if (target.closest?.(".pro-panel")) return;
       if (target.closest?.('dialog,[role="dialog"],[aria-modal="true"],[role="menu"],[role="combobox"],[popover]')) return;
       let digit;
       if (box.contains(target) && target.matches?.(".answer-editor textarea")) {
@@ -91,7 +91,7 @@ export function ComposerPendingUserInputPanel({
     };
     ownerDocument.addEventListener("keydown", handler);
     return () => ownerDocument.removeEventListener("keydown", handler);
-  }, [activeQuestion, child, disabled, panel]);
+  }, [activeQuestion, disabled, panel]);
 
   return (
     <article className="question-reveal">

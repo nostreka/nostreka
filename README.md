@@ -59,7 +59,7 @@ On a trusted computer, leave **Unlock Fleet automatically on this computer** sel
 - With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home to allow. You can remember access in a private browser profile or allow one tab for up to 30 minutes.
 - Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
 - Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
-- Expand a conversation or open **Thread tabs** on the web to see shared pages, devices, changes, files and subagents. [Watch the agent, take control or share a signed-in tab](HOST.md#browse-with-an-agent).
+- Expand a conversation or open **Thread tabs** on the web to see shared pages, devices, changes, files and subagents. Open a delegated subagent to chat and answer requests in its own thread. [Watch the agent, take control or share a signed-in tab](HOST.md#browse-with-an-agent).
 - Open [**Threads**](HOST.md#return-to-a-conversation) to find a question or an unread reply. From a conversation, press <kbd>Ctrl</kbd> + <kbd>K</kbd> or <kbd>⌘</kbd> + <kbd>K</kbd> to search titles and messages. Select a match to jump to the passage.
 - Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.
 

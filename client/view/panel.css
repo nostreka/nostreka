@@ -48,19 +48,9 @@
 .pro-panel summary > svg:last-child { margin-left: auto; }
 .pro-panel details { border-bottom: 1px solid var(--line); }
 .plan > div { padding: 2px 14px 9px; }
-.agent-head { padding: 12px 14px 7px; }
-.agent-head > strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-head > .row { font-size: 12px; margin-top: 3px; }
-.pro-panel .agent-history { padding: 5px 14px 14px; gap: 14px; }
-.agent-history .assignment { background: var(--fog); border-radius: 11px; padding: 10px 12px; }
-.agent-history .assignment p { white-space: pre-wrap; }
-.pro-panel .request-stack { padding: 5px 8px; max-height: 65cqh; }
-.pro-panel .question-card { margin-inline: 5px; padding-inline: 4px; }
-.pro-panel .question-scroll { max-height: 37cqh; }
-.pro-panel .question-option kbd { display: none; }
-.pro-panel .answer-editor { box-shadow: none; }
+.pro-panel .task-info { padding: 14px; gap: 14px; }
+.task-info p { white-space: pre-wrap; }
 .pro-panel .writing-to { border-top: 1px solid var(--line); padding: 12px; color: var(--muted); font-size: 12px; }
-.pro-panel .writing-to strong { color: var(--ink); }
 .environment { position: relative; padding: 4px 7px; background: color-mix(in srgb, var(--fog) 75%, var(--paper)); border-top: 1px solid var(--line); }
 .environment > .row { justify-content: space-between; gap: 4px; }
 .environment button { font-size: 12px; min-height: 37px; padding: 5px 7px; gap: 7px; text-align: start; }

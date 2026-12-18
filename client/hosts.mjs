@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isLiveSubagentShell, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
+import { isLiveSubagentShell, isProviderNativeSubagentThread, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
 import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
@@ -23,7 +23,8 @@ function summary(thread) {
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
-    ...(child && { parentId: thread.lineage.parentThreadId, live: isLiveSubagentShell(thread),
+    ...(child && { parentId: thread.lineage.parentThreadId, providerNative: isProviderNativeSubagentThread(thread),
+      live: isLiveSubagentShell(thread),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(thread.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,

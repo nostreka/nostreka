@@ -109,6 +109,32 @@ test("child links resolve through the host's parent even without a tab list", as
   await assert.rejects(app.call("view", "reference", { ref }), { status: 404 });
 });
 
+// A child link must not bypass Tet's refusal to open its parent from another Space.
+test("Space A cannot follow a link to the child of a private thread in Space B", async t => {
+  const environmentId = "host", parent = { source: "seszat", environmentId, threadId: "B" };
+  const ref = { ...parent, threadId: "child", messageId: "msg" };
+  const host = { environmentId, ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
+    threads: new Map([["A", { id: "A" }], ["B", { id: "B" }], ["child", { id: "child", nested: true, parentId: "B" }]]) };
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit() {},
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: host.threads.get(threadId) }) }) });
+  t.after(() => app.dispose());
+  app.setHome({ async request({ method, spaceId, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "catalog") return ok({ spaces: [{ id: "A" }, { id: "B" }], assignments: [{ ref: parent, spaceId: "B" }] });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "reference") {
+      assert.deepEqual(params.ref, parent);
+      return spaceId === "A" ? { status: 404, data: {} } : ok({ ref: parent, spaceId: "B" });
+    }
+    return new Promise(() => {});
+  } });
+  await app.open({ id: "spaces", environmentId, mode: "spaces", spaceId: "A" });
+  await app.open({ id: "view", environmentId, threadId: "A", spaceId: "A" });
+  await assert.rejects(app.call("view", "reference", { ref: parent }), { status: 404 });
+  await assert.rejects(app.call("view", "reference", { ref }), { status: 404 });
+  assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
+});
+
 // A child must show live work and answer its own requests only while the host confirms its parent.
 test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
   const parentThreadId = "parent", threadId = "child", environmentId = "host";

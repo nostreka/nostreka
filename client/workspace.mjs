@@ -97,13 +97,21 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = online(hosts, environmentId);
     const generation = host.generation;
     if (messageId !== undefined && (typeof messageId !== "string" || !messageId)) fail(400, "Invalid message.");
+    const result = { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
     if (host.threads.get(threadId).nested) {
       const parentThreadId = agentParent(host, threadId);
       if (!parentThreadId) fail(404, "Conversation unavailable.");
-      // The child stream verifies lineage before locating the linked message.
-      return { ref: { source: "seszat", environmentId, threadId, messageId }, parentThreadId, spaceId };
-    }
-    if (messageId !== undefined) {
+      result.parentThreadId = parentThreadId;
+      result.spaceId = spaceId;
+      // Tet grants access to the parent. The child stream verifies lineage before locating the message.
+      if (homeConfig && !homeConfig.contactOnly) {
+        const parent = liveRef(environmentId, parentThreadId);
+        const source = await library("reference", spaceId, { ref: parent }, access.signal);
+        if (source.ref?.source !== "seszat" || !same(source.ref, parent) || agentParent(host, threadId) !== parentThreadId)
+          fail(404, "Conversation unavailable.");
+        result.spaceId = source.spaceId;
+      }
+    } else if (messageId !== undefined) {
       try {
         const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
         if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
@@ -113,7 +121,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
     }
     if (!readable(ref) || host !== online(hosts, environmentId) || host.generation !== generation) fail(403, "Access changed.");
-    return { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
+    return result;
   }
   function visibleThreads() {
     return [...hosts.values()].filter(granted).flatMap(host =>
@@ -222,7 +230,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (ref.source === "chatgpt" && catalog && !catalog.contactOnly) {
       return library("reference", spaceId, { ref }, access.signal);
     }
-    return resolve(ref);
+    return resolve(ref, spaceId);
   }
   function needsHome(v) {
     return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";

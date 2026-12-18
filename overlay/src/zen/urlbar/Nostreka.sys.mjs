@@ -1014,7 +1014,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openRef": {
       if (params.ref?.source === "seszat" && params.ref.environmentId === view.environmentId) {
         const agent = threadTabDescriptor(view, { kind: "agent", childId: params.ref.threadId });
-        if (agent) return openThreadTab(entry, { tab: agent, beside: true });
+        if (agent) return openThreadTab(entry, { tab: agent, beside: true, focusId: params.ref.messageId });
       }
       const target = await call("reference", { ref: params.ref });
       if (valid(entry)) return openReference(win, target);
@@ -1313,13 +1313,18 @@ function unavailable() {
   console.warn("Nostreka: could not open the requested item");
 }
 
-async function focusTab(win, tab) {
+async function focusTab(win, tab, focusId) {
   const space = tab.getAttribute("zen-workspace-id");
   if (space && space !== win.gZenWorkspaces.activeWorkspace) {
     await win.gZenWorkspaces.changeWorkspaceWithID(space);
   }
   win.gBrowser.selectedTab = tab;
   tab.linkedBrowser.focus();
+  if (focusId) {
+    const view = viewFor(tab);
+    if (sessions.has(view.id)) await broker("update", { id: view.id, focusId });
+    else view.focusId = focusId;
+  }
 }
 
 function openView(win, view, background = false) {
@@ -1557,7 +1562,7 @@ function splitBeside(win, parent, tab) {
   if (parent.splitView && parent.group === tab.group) besideTabs.set(parent, tab);
 }
 
-async function openThreadTab(entry, { tab: requested, beside, pinned }) {
+async function openThreadTab(entry, { tab: requested, beside, pinned, focusId }) {
   const { win, view } = entry;
   if (requested === null && view.threadTab) return openThread(win, ownerOf(view), view.parentThreadId);
   let parent = view.threadTab ? threadParent(win, view) : entry.tab;
@@ -1592,7 +1597,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned }) {
   root.dismissedTabs?.delete(key);
   const children = threadChildren(parent);
   let tab = children.find(child => threadTabKey(viewFor(child).threadTab) === key);
-  if (tab && viewFor(tab).separateThreadTab) return focusTab(win, tab);
+  if (tab && viewFor(tab).separateThreadTab) return focusTab(win, tab, focusId);
   parent.removeAttribute("nostreka-folded");
   if (descriptor?.kind === "agent" && !descriptor.live) {
     parent.setAttribute("nostreka-show-ended", "true");
@@ -1605,7 +1610,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned }) {
   if (!tab) tab = addThreadTab(parent, ref, ref.kind === "file" && pinned ? true : undefined);
   else if (ref.kind === "file" || ref.kind === "changes") update = updateThreadTab(tab, ref, pinned);
   tab.removeAttribute("nostreka-fold-hidden");
-  await focusTab(win, tab);
+  await focusTab(win, tab, focusId);
   if (beside) splitBeside(win, parent, tab);
   return update;
 }
@@ -1748,13 +1753,7 @@ async function openThread(win, owner, threadId, focusId) {
   const space = tetSpace(owner, threadId);
   if (space) return openTet(win, space, focusId ? { threadId, messageId: focusId } : undefined);
   const existing = openTabFor(win, owner, threadId);
-  if (existing) {
-    await focusTab(win, existing);
-    const view = viewFor(existing);
-    if (focusId && sessions.has(view.id)) await broker("update", { id: view.id, focusId });
-    else if (focusId) view.focusId = focusId;
-    return;
-  }
+  if (existing) return focusTab(win, existing, focusId);
   openView(win, threadView(owner, thread, focusId));
 }
 

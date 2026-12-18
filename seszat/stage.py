@@ -77,6 +77,25 @@ for folder in (pty / 'prebuilds').iterdir():
 if not (pty / 'prebuilds' / key / 'pty.node').is_file():
     raise SystemExit('Missing native node-pty library')
 
+# onnxruntime-node includes all targets, including the Windows DirectML runtime.
+ort = modules / 'onnxruntime-node'
+bindings = ort / 'bin/napi-v6'
+platform, arch = key.split('-')
+for folder in bindings.iterdir():
+    if folder.name != platform:
+        shutil.rmtree(folder)
+for folder in (bindings / platform).iterdir():
+    if folder.name != arch:
+        shutil.rmtree(folder)
+target = bindings / platform / arch
+if mac:
+    (target / 'libonnxruntime.1.31.1.dylib').unlink()
+library = 'libonnxruntime.1.dylib' if mac else 'libonnxruntime.so.1'
+if not (target / 'onnxruntime_binding.node').is_file() or not (target / library).is_file():
+    raise SystemExit(f'Missing ONNX Runtime for {key}')
+for folder in ('script', 'lib'):
+    shutil.rmtree(ort / folder)
+
 # Runtime packages keep their licenses. The engine includes separate notices for
 # bundled code (including fff). The binary-only bindings use the parent license.
 for scope, license_file in [('@koromix', 'koffi/LICENSE.txt'), ('@yuuang', 'ffi-rs/LICENSE')]:

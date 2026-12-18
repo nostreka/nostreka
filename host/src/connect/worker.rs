@@ -119,6 +119,7 @@ impl Worker {
             return Some(process.generation);
         }
         let mut child = Command::new(&self.0.node)
+            .env_remove("NOSTREKA_TET_OPENAI_KEY")
             .arg(&self.0.script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

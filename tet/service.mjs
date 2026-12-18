@@ -70,7 +70,7 @@ export function createHome(path, config, changed = () => {}) {
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
   const work = workHosts(config.connectFile, home, changed, config.connectTet, (...args) => assistant?.people.sync(...args));
-  const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  const lib = createLibrary(db, sourceThread.bind(null, hosts));
   // The local host checks this view on demand. A move changes access in the same transaction.
   db.exec(`
     CREATE VIEW IF NOT EXISTS seszat_personal_threads AS
@@ -195,7 +195,7 @@ export function createHome(path, config, changed = () => {}) {
     switch (method) {
       case "searchSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
-        return embeddings.settings(p);
+        return embeddings.settings(p, signal);
       case "identity": return { owner, homeEnvironmentId };
       case "projectDocuments": {
         const documents = lib.documents(s);
@@ -437,7 +437,7 @@ export function createHome(path, config, changed = () => {}) {
       if (assistant.kata) void discoverProjects();
     },
     async close() {
-      embeddings.close();
+      await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
       work.close();

@@ -103,8 +103,16 @@ async function searchSettings() {
   }
   if (provider === "openai") key.placeholder = t("Replace API key", "Zmień klucz API");
   const save = button(t("Save", "Zapisz"), async () => {
-    await request("searchSettings", { provider: local.checked ? "local" : "openai",
-      apiKey: openai.checked && !homeKey ? key.value.trim() : undefined });
+    try {
+      await request("searchSettings", { provider: local.checked ? "local" : "openai",
+        apiKey: openai.checked && !homeKey ? key.value.trim() : undefined });
+    } catch (error) {
+      if (openai.checked && error.status === 400) {
+        throw new Error(t("Check your OpenAI API key. The settings are unchanged.",
+          "Sprawdź klucz API OpenAI. Ustawienia pozostały bez zmian."));
+      }
+      throw error;
+    }
     box.close();
   }, "primary");
   const box = dialog(searchTitle, options, key, status, el("div", "row end",

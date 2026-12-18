@@ -1279,7 +1279,9 @@ fn serve_headless(
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
                     sys::terminate_child(&mut standalone_library);
                     let mut cmd = Command::new(root.join("nostreka-ai"));
-                    cmd.arg("listen").arg(operator);
+                    cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+                        .arg("listen")
+                        .arg(operator);
                     if *external {
                         cmd.arg("--seszat");
                     }
@@ -1295,7 +1297,8 @@ fn serve_headless(
                     };
                     if lib_dead {
                         let mut cmd = Command::new(root.join("node"));
-                        cmd.arg(root.join("tet/library-main.mjs"))
+                        cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+                            .arg(root.join("tet/library-main.mjs"))
                             .arg(operator)
                             .arg(&host.environment_id)
                             .stdin(Stdio::null())
@@ -1604,7 +1607,8 @@ pub fn run_session(
         && let Some(root) = binary.parent()
     {
         let mut cmd = Command::new(root.join("nostreka-ai"));
-        cmd.arg("listen")
+        cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
+            .arg("listen")
             .arg(&home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

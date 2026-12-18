@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { hash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, rename, rm, open } from "node:fs/promises";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { Tokenizer } from "@huggingface/tokenizers";
@@ -9,25 +10,39 @@ import { InferenceSession, Tensor } from "onnxruntime-node";
 const revision = "761b726dd34fb83930e26aab4e9ac3899aa1fa78";
 const directory = join(workerData, "multilingual-e5-small", revision);
 await mkdir(directory, { recursive: true });
-async function asset(name, digest) {
+async function asset(name, size, digest) {
   const path = join(directory, name.split("/").at(-1));
-  const cached = await readFile(path).catch(() => null);
-  if (cached && hash("sha256", cached) === digest) return cached;
+  async function verify(stream, file) {
+    const hash = createHash("sha256");
+    let bytes = 0;
+    for await (const chunk of stream) {
+      bytes += chunk.length;
+      if (bytes > size) return false;
+      hash.update(chunk);
+      if (file) await file.writeFile(chunk);
+    }
+    return bytes === size && hash.digest("hex") === digest;
+  }
+  if (await verify(createReadStream(path)).catch(() => false)) return path;
   const url = `https://huggingface.co/Xenova/multilingual-e5-small/resolve/${revision}/${name}`;
   const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
   if (!response.ok) throw new Error("Model download failed.");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (hash("sha256", bytes) !== digest) throw new Error("Model checksum failed.");
-  await writeFile(path + ".partial", bytes);
-  await rename(path + ".partial", path);
-  return bytes;
+  const partial = `${path}.${randomUUID()}.partial`;
+  try {
+    const file = await open(partial, "wx");
+    try {
+      if (!await verify(response.body, file)) throw new Error("Model checksum failed.");
+    } finally { await file.close(); }
+    await rename(partial, path);
+  } finally { await rm(partial, { force: true }); }
+  return path;
 }
 
 const tokenizer = new Tokenizer(
-  JSON.parse(await asset("tokenizer.json", "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39")),
-  JSON.parse(await asset("tokenizer_config.json", "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b")));
+  JSON.parse(await readFile(await asset("tokenizer.json", 17082730, "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"))),
+  JSON.parse(await readFile(await asset("tokenizer_config.json", 443, "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b"))));
 const session = await InferenceSession.create(
-  await asset("onnx/model_quantized.onnx", "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193"),
+  await asset("onnx/model_quantized.onnx", 118308185, "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193"),
   { intraOpNumThreads: 4, enableCpuMemArena: false });
 
 // Symmetric retrieval uses the same prefix on both sides. Normalize the masked sum
@@ -54,10 +69,23 @@ async function embed(texts) {
       for (let k = 0; k < vector.length; ++k) vector[k] += data[offset++];
     }
     const norm = Math.hypot(...vector);
-    return vector.map(value => value / norm);
+    for (let k = 0; k < vector.length; ++k) vector[k] /= norm;
+    return vector;
   });
 }
 
-parentPort.on("message", async ({ texts, id }) => {
-  parentPort.postMessage({ id, vectors: await embed(texts) });
+// A query waits for at most the batch already running.
+const queue = [];
+let running = false;
+parentPort.on("message", async request => {
+  if (request.query) queue.unshift(request);
+  else queue.push(request);
+  if (running) return;
+  running = true;
+  while (queue.length) {
+    const { id, texts } = queue.shift();
+    try { parentPort.postMessage({ id, vectors: await embed(texts) }); }
+    catch { parentPort.postMessage({ id, error: "Local embedding failed." }); }
+  }
+  running = false;
 });

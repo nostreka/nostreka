@@ -4,114 +4,258 @@ import { Worker } from "node:worker_threads";
 import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { listed, listThreads, loadThreads, ownsThread } from "./lineage.mjs";
 
-const models = { local: "multilingual-e5-small@761b726d", openai: "text-embedding-3-large" };
+const openai = "text-embedding-3-large";
+const dimensions = { local: 384, openai: 1024 };
+const models = { local: "multilingual-e5-small@761b726d", openai: `${openai}@${dimensions.openai}` };
 
 function encoder(directory, provider, key) {
   const controller = new AbortController();
   const { signal } = controller;
   const pending = new Map();
-  let worker, sequence = 0;
-  async function embed(texts) {
+  let worker, sequence = 0, retryAt = 0, delay = 60_000;
+  async function embed(texts, { query = false, signal: request } = {}) {
     signal.throwIfAborted();
+    request?.throwIfAborted();
     if (provider === "openai") {
-      if (!key) throw new Error("Missing OpenAI key.");
+      if (Date.now() < retryAt) fail(503, "Check your OpenAI API key.");
       const response = await fetch("https://api.openai.com/v1/embeddings", {
-        method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        method: "POST", redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000), ...(request ? [request] : [])]),
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: models.openai, dimensions: 1024, input: texts }),
+        body: JSON.stringify({ model: openai, dimensions: dimensions.openai, input: texts }),
       });
-      if (!response.ok) throw new Error("OpenAI embeddings unavailable.");
+      if (response.status === 401) {
+        retryAt = Date.now() + delay;
+        delay = Math.min(delay * 2, 3_600_000);
+        fail(400, "Check your OpenAI API key.");
+      }
+      if (!response.ok) fail(503, "OpenAI embeddings unavailable.");
       const { data } = await response.json();
-      return data.sort((a, b) => a.index - b.index).map(row => Float32Array.from(row.embedding));
+      if (!Array.isArray(data) || data.length !== texts.length) fail(502, "Incomplete OpenAI embeddings.");
+      delay = 60_000;
+      return data.sort((a, b) => a.index - b.index).map(({ index, embedding }, i) => {
+        if (index !== i || !Array.isArray(embedding) || embedding.length !== dimensions.openai ||
+            !embedding.every(value => Number.isFinite(value) && Number.isFinite(Math.fround(value)))) {
+          fail(502, "Invalid OpenAI embedding.");
+        }
+        return Float32Array.from(embedding);
+      });
     }
     // ONNX and the tokenizer both do synchronous CPU work.
     if (!worker) {
       worker = new Worker(new URL("./local-embeddings.mjs", import.meta.url), { workerData: directory, env: {} });
-      worker.on("message", ({ id, vectors }) => {
-        pending.get(id).resolve(vectors);
-        pending.delete(id);
+      worker.on("message", ({ id, vectors, error }) => {
+        const call = pending.get(id);
+        if (error) call?.reject(new Error(error));
+        else call?.resolve(vectors);
       });
-      worker.on("error", () => {}); // Failed downloads and inference are retried on the next pass.
+      worker.on("error", () => {}); // Retry initialization after the worker exits.
       worker.on("exit", () => {
         worker = null;
         for (const call of pending.values()) call.reject(new Error("Local embeddings unavailable."));
-        pending.clear();
       });
     }
+    const id = ++sequence;
     const call = Promise.withResolvers();
-    pending.set(++sequence, call);
-    worker.postMessage({ texts, id: sequence });
-    return call.promise;
+    pending.set(id, call);
+    const abort = () => call.reject(request.reason);
+    request?.addEventListener("abort", abort, { once: true });
+    try {
+      worker.postMessage({ texts, id, query });
+      return await call.promise;
+    } finally {
+      pending.delete(id);
+      request?.removeEventListener("abort", abort);
+    }
   }
-  return { provider, model: models[provider], embed, signal, close() { controller.abort(); void worker?.terminate(); } };
+  return { provider, model: models[provider], embed, signal, close() { controller.abort(); return worker?.terminate(); } };
+}
+
+// SQLite owns the vectors. A flat matrix keeps the synchronous scan off the database.
+function vectorIndex(sql, width) {
+  const threads = new Map();
+  const free = [];
+  let used = 0;
+  let matrix = new Float32Array(width * sql.get`SELECT count(*) n FROM tet_vectors`.n);
+  function put(thread, id, post, vector) {
+    let group = threads.get(thread);
+    if (!group) {
+      group = { ref: JSON.parse(thread), rows: new Map() };
+      threads.set(thread, group);
+    }
+    const offset = group.rows.get(id)?.offset ?? free.pop() ?? used++ * width;
+    if (offset >= matrix.length) {
+      const larger = new Float32Array(Math.max(width * 256, matrix.length * 2));
+      larger.set(matrix);
+      matrix = larger;
+    }
+    matrix.set(vector, offset);
+    group.rows.set(id, { id, post, offset });
+  }
+  // Cascades and forgetting can delete rows outside the indexer. Consume only committed deletions.
+  function evict() {
+    const removed = sql.all`SELECT thread,messageId FROM tet_evicted`;
+    if (removed.length) sql.run`DELETE FROM tet_evicted`;
+    for (const { thread, messageId } of removed) {
+      const group = threads.get(thread);
+      const row = group?.rows.get(messageId);
+      if (!row) continue;
+      matrix.fill(0, row.offset, row.offset + width);
+      free.push(row.offset);
+      group.rows.delete(messageId);
+      if (!group.rows.size) threads.delete(thread);
+    }
+  }
+  for (const { thread, messageId, post, vector } of sql.iterate`SELECT thread,messageId,post,vector FROM tet_vectors`) {
+    if (vector.byteLength === width * 4) put(thread, messageId, post, new Float32Array(vector.buffer, vector.byteOffset, width));
+  }
+  function scan(space, query, readable, canReadPost) {
+    evict();
+    const hits = [];
+    for (const [thread, { ref, rows }] of threads) {
+      let revision;
+      if (ref.source === "seszat") {
+        if (!readable(ref)) continue;
+      } else if (ref.source === "library") {
+        revision = sql.get`SELECT revisionId FROM lib_revisions WHERE id=${ref.threadId}
+          AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space}) ORDER BY seq DESC LIMIT 1`?.revisionId;
+        if (!revision) continue;
+      } else if (!sql.get`SELECT 1 FROM lib_threads WHERE key=${thread}
+        AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space})`) continue;
+      for (const { id, offset, post } of rows.values()) {
+        if ((revision && revision !== id) || (post && !canReadPost?.(post))) continue;
+        let score = 0;
+        for (let i = 0; i < width; ++i) score += query[i] * matrix[offset + i];
+        if (hits.length === 30 && score <= hits[29].score) continue;
+        let at = hits.length;
+        while (at && score > hits[at - 1].score) --at;
+        hits.splice(at, 0, { ref: { ...ref, messageId: id }, score });
+        if (hits.length > 30) hits.pop();
+      }
+    }
+    return hits;
+  }
+  function postFor({ environmentId, threadId, messageId }) {
+    return threads.get(JSON.stringify(liveRef(environmentId, threadId)))?.rows.get(messageId)?.post;
+  }
+  return { put, evict, scan, postFor };
 }
 
 export function createEmbeddings(db, { lib, hosts, home, contact, directory, config }) {
   const sql = db.createTagStore();
   db.exec(`
-    CREATE TABLE IF NOT EXISTS tet_search (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT, apiKey TEXT);
+    CREATE TABLE IF NOT EXISTS tet_search (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT, model TEXT, apiKey TEXT, ready INTEGER);
     CREATE TABLE IF NOT EXISTS tet_vectors (
-      thread TEXT, messageId TEXT, post TEXT, digest TEXT, provider TEXT, model TEXT, vector BLOB,
+      thread TEXT, messageId TEXT, post TEXT, digest TEXT, provider TEXT, model TEXT, vector BLOB NOT NULL,
       message INTEGER UNIQUE REFERENCES lib_messages(seq) ON DELETE CASCADE,
       revision INTEGER UNIQUE REFERENCES lib_revisions(seq) ON DELETE CASCADE,
       PRIMARY KEY(thread,messageId));
+    CREATE TABLE IF NOT EXISTS tet_delegations (thread TEXT PRIMARY KEY, parent TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS tet_forget_vector AFTER INSERT ON lib_removed
     WHEN new.key->>'source'='seszat' AND new.key->>'fileId' IS NULL BEGIN
-      DELETE FROM tet_vectors WHERE thread=json_remove(new.key,'$.messageId')
-        AND (new.key->>'messageId' IS NULL OR messageId=new.key->>'messageId');
+      DELETE FROM tet_vectors WHERE thread IN (
+        WITH RECURSIVE forgotten(thread) AS (
+          SELECT json_remove(new.key,'$.messageId') UNION
+          SELECT d.thread FROM tet_delegations d JOIN forgotten f ON d.parent=f.thread
+          WHERE new.key->>'messageId' IS NULL
+        ) SELECT thread FROM forgotten
+      ) AND (new.key->>'messageId' IS NULL OR messageId=new.key->>'messageId');
+    END;
+    CREATE TEMP TABLE IF NOT EXISTS tet_evicted(thread TEXT, messageId TEXT);
+    CREATE TEMP TRIGGER IF NOT EXISTS tet_evict AFTER DELETE ON main.tet_vectors BEGIN
+      INSERT INTO tet_evicted VALUES(old.thread, old.messageId);
     END;
   `);
   const configured = process.env.NOSTREKA_TET_EMBEDDINGS ?? config.embeddings?.provider;
   const secret = process.env.NOSTREKA_TET_OPENAI_KEY ?? config.embeddings?.apiKey;
   const saved = sql.get`SELECT * FROM tet_search`;
-  let current, timer, ready = false, failed = false;
+  const provider = configured ?? saved?.provider ?? "local";
+  const key = provider === "openai" ? secret ?? saved?.apiKey : null;
+  if (!["local", "openai"].includes(provider)) fail(400, "Choose local or OpenAI embeddings.");
+  if (provider === "openai" && !validKey(key)) fail(400, "Configure an OpenAI API key for Tet embeddings.");
+  let current = encoder(directory, provider, key);
+  let timer, resident, switching, ready = false, failed = false;
   const stamps = new Map();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
+  const sameModel = saved?.model === current.model && saved.provider === provider;
+  // A configuration change also needs a successful probe before discarding a working index.
+  if (provider === "local" || sameModel || !saved) activate(current, key);
 
-  function use(provider, key) {
-    if (!["local", "openai"].includes(provider)) fail(400, "Choose local or OpenAI embeddings.");
-    clearTimeout(timer);
-    current?.close();
-    ready = failed = false;
-    stamps.clear();
-    current = encoder(directory, provider, key);
-    sql.run`DELETE FROM tet_vectors WHERE provider!=${provider} OR model!=${current.model}`;
+  function validKey(value) {
+    return typeof value === "string" && /^[!-~]{1,512}$/.test(value);
   }
-  use(configured ?? saved?.provider ?? "local", secret ?? saved?.apiKey);
 
-  function settings({ provider, apiKey } = {}) {
-    if (provider !== undefined) {
-      if (configured !== undefined || !["local", "openai"].includes(provider)) fail(400, "Check the home configuration.");
-      const key = provider === "openai" ? secret ?? apiKey?.trim() : null;
-      if (provider === "openai" && (!key || !/^[!-~]{1,512}$/.test(key))) fail(400, "Enter your OpenAI API key.");
-      sql.run`INSERT OR REPLACE INTO tet_search VALUES (1,${provider},${secret ? null : key})`;
-      use(provider, key);
-      schedule(0);
+  function activate(engine, key) {
+    const { provider, model } = engine;
+    const keep = sql.get`SELECT ready FROM tet_search WHERE provider=${provider} AND model=${model}`;
+    ready = !!keep?.ready;
+    failed = false;
+    stamps.clear();
+    const savedKey = secret ? null : key;
+    sql.run`INSERT OR REPLACE INTO tet_search VALUES(1,${provider},${model},${savedKey},${Number(ready)})`;
+    sql.run`DELETE FROM tet_vectors WHERE provider!=${provider} OR model!=${model} OR length(vector)!=${dimensions[provider] * 4}`;
+    sql.run`DELETE FROM tet_evicted`;
+    purgeRevoked();
+    current = engine;
+    resident = vectorIndex(sql, dimensions[provider]);
+  }
+
+  function settings({ provider, apiKey } = {}, signal) {
+    if (provider === undefined) {
+      return { provider: current.provider, managed: configured !== undefined, homeKey: !!secret, ready, failed };
     }
-    return { provider: current.provider, managed: configured !== undefined, homeKey: !!secret, ready, failed };
+    if (configured !== undefined || !["local", "openai"].includes(provider)) fail(400, "Check the home configuration.");
+    if (switching) fail(409, "A provider change is in progress.");
+    const key = provider === "openai" ? secret ?? (typeof apiKey === "string" ? apiKey.trim() : null) : null;
+    if (provider === "openai" && !validKey(key)) fail(400, "Enter your OpenAI API key.");
+    switching = encoder(directory, provider, key);
+    return change(switching, key, signal);
+  }
+
+  async function change(engine, key, signal) {
+    try {
+      if (engine.provider === "openai") await engine.embed(["Tet"], { signal });
+      signal?.throwIfAborted();
+      engine.signal.throwIfAborted();
+      clearTimeout(timer);
+      await current.close();
+      engine.signal.throwIfAborted();
+      activate(engine, key);
+      schedule(0);
+      return settings();
+    } finally { switching = null; }
   }
 
   async function index(engine, rows, allowed) {
-    // Group similar lengths to limit padding, and bound OpenAI input even for non-ASCII text.
+    // Group similar lengths to limit padding. Long inputs need quadratic attention buffers.
     rows.sort((a, b) => a.text.length - b.text.length);
-    // Keep local batches small because attention buffers grow quadratically with input length.
-    const size = engine.provider === "local" ? 4 : 16;
-    for (let i = 0; i < rows.length; i += size) {
-      engine.signal.throwIfAborted();
-      const batch = rows.slice(i, i + size).filter(allowed);
-      if (!batch.length) continue;
-      const vectors = await engine.embed(batch.map(row => engine.provider === "local" ? row.text.slice(0, 6000) :
-        Buffer.from(row.text.slice(0, 8000)).subarray(0, 8000).toString()));
-      engine.signal.throwIfAborted();
+    const local = engine.provider === "local";
+    for (let i = 0; i < rows.length; i += 64) {
+      const group = rows.slice(i, i + 64);
+      const writes = [];
+      for (let j = 0; j < group.length;) {
+        engine.signal.throwIfAborted();
+        const size = !local ? 64 : group[Math.min(j + 15, group.length - 1)].text.length <= 256 ? 16 : 4;
+        const batch = group.slice(j, j + size).filter(allowed);
+        j += size;
+        if (!batch.length) continue;
+        const vectors = await engine.embed(batch.map(row => local ? row.text.slice(0, 2500) :
+          Buffer.from(row.text.slice(0, 8000)).subarray(0, 8000).toString()));
+        engine.signal.throwIfAborted();
+        batch.forEach((row, k) => writes.push({ row, vector: vectors[k] }));
+      }
+      const accepted = writes.filter(({ row }) => allowed(row));
+      if (!accepted.length) continue;
       db.exec("BEGIN");
       try {
-        for (const [j, row] of batch.entries()) {
-          if (!allowed(row)) continue;
+        for (const { row, vector } of accepted) {
           sql.run`INSERT OR REPLACE INTO tet_vectors VALUES (${row.thread},${row.id},${row.post ?? null},
-            ${row.digest ?? null},${engine.provider},${engine.model},${vectors[j]},${row.message ?? null},${row.revision ?? null})`;
+            ${row.digest ?? null},${engine.provider},${engine.model},${vector},${row.message ?? null},${row.revision ?? null})`;
         }
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
+      resident.evict();
+      for (const { row, vector } of accepted) resident.put(row.thread, row.id, row.post, vector);
     }
   }
 
@@ -150,14 +294,17 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       const tet = host === home && contact()?.threadId === shell.id;
       if ((home.tetOnly && host === home && !tet) || !active(ref)) continue;
       const thread = JSON.stringify(ref);
-      threads.add(thread);
-      const stamp = JSON.stringify([shell.updatedAt, shell.itemCount, tet]);
-      if (stamps.get(thread) === stamp) continue;
+      const parent = host.lineage.parents.get(shell.id);
+      const stamp = JSON.stringify([shell.updatedAt, shell.itemCount, tet, parent]);
+      if (stamps.get(thread) === stamp) { threads.add(thread); continue; }
+      if (parent) sql.run`INSERT OR REPLACE INTO tet_delegations VALUES(${thread},${JSON.stringify(parent)})`;
+      else sql.run`DELETE FROM tet_delegations WHERE thread=${thread}`;
       const snapshot = await client.threads.getSnapshot(shell.id).catch(() => null);
       engine.signal.throwIfAborted();
-      if (!snapshot) { complete = false; continue; }
+      if (!snapshot) { complete = false; threads.add(thread); continue; }
       const { projection } = snapshot;
       if (!active(ref) || projection.thread.id !== shell.id || projection.thread.deletedAt || !ownsThread(host, projection.thread)) continue;
+      threads.add(thread);
       const users = new Map(projection.runs.map(run => [run.id, run.userMessageId]));
       const messages = new Map(projection.messages.filter(row => row.threadId === shell.id).map(row => [row.id, row]));
       const previous = new Map(sql.all`SELECT messageId,digest FROM tet_vectors WHERE thread=${thread}`
@@ -180,7 +327,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       for (const id of previous.keys()) sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId=${id}`;
       await index(engine, rows, row => active({ ...ref, messageId: row.id }));
       engine.signal.throwIfAborted();
-      if (active(ref)) stamps.set(thread, stamp);
+      if (active(ref) && !projection.messages.some(row => row.streaming) &&
+          !projection.visibleTurnItems.some(row => row.item.streaming)) stamps.set(thread, stamp);
+      else stamps.delete(thread);
     }
     if (host.config !== config || !granted(host) || !host.ready) return;
     for (const { thread } of sql.all`SELECT DISTINCT thread FROM tet_vectors
@@ -192,10 +341,25 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     return complete;
   }
 
+  function purgeRevoked() {
+    for (const { thread } of sql.all`SELECT DISTINCT thread FROM tet_vectors WHERE thread->>'source'='seszat'`) {
+      if (granted(hosts.get(JSON.parse(thread).environmentId))) continue;
+      sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
+      stamps.delete(thread);
+    }
+  }
+
   async function sync() {
     clearTimeout(timer);
     const engine = current;
     try {
+      if (!resident) {
+        await engine.embed(["Tet"]);
+        engine.signal.throwIfAborted();
+        activate(engine, key);
+      }
+      purgeRevoked();
+      resident.evict();
       await library(engine);
       let complete = true;
       for (const host of hosts.values()) {
@@ -203,8 +367,12 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         if (host.ready && granted(host) && !await live(engine, host)) complete = false;
       }
       if (!engine.signal.aborted) {
+        resident.evict();
         failed = !complete;
-        ready ||= complete && (home.ready || !hosts.size);
+        if (!ready && complete && (home.ready || !hosts.size)) {
+          sql.run`UPDATE tet_search SET ready=1`;
+          ready = true;
+        }
       }
     } catch {
       if (!engine.signal.aborted) failed = true;
@@ -213,25 +381,19 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     }
   }
 
-  async function search(space, question, readable) {
-    if (!ready || !sql.get`SELECT 1 FROM tet_vectors LIMIT 1`) return;
+  async function search(space, question, readable, canReadPost, signal) {
+    if (!ready) return;
+    resident.evict();
+    if (!sql.get`SELECT 1 FROM tet_vectors LIMIT 1`) return;
     const engine = current;
-    const [query] = await engine.embed([question]);
+    const [query] = await engine.embed([question], { query: true, signal });
     engine.signal.throwIfAborted();
-    const hits = [];
-    for (const row of sql.iterate`SELECT v.thread,v.messageId,v.post,v.vector FROM tet_vectors v
-      LEFT JOIN lib_threads t ON t.key=v.thread LEFT JOIN lib_revisions r ON r.seq=v.revision
-      WHERE (v.message IS NULL AND v.revision IS NULL)
-        OR (coalesce(r.spaceId,t.spaceId) IN (SELECT source FROM lib_access WHERE reader=${space})
-          AND (v.revision IS NULL OR NOT EXISTS (SELECT 1 FROM lib_revisions newer WHERE newer.id=r.id AND newer.seq>r.seq)))`) {
-      const ref = { ...JSON.parse(row.thread), messageId: row.messageId };
-      if (ref.source === "seszat" && !readable(ref, row.post)) continue;
-      const vector = new Float32Array(row.vector.buffer, row.vector.byteOffset, query.length);
-      let score = 0;
-      for (let i = 0; i < query.length; i++) score += query[i] * vector[i];
-      hits.push({ ref, score });
-    }
-    return hits.sort((a, b) => b.score - a.score).slice(0, 30);
+    signal?.throwIfAborted();
+    return resident.scan(space, query, readable, canReadPost);
   }
-  return { sync, settings, search, close() { clearTimeout(timer); current.close(); } };
+  async function close() {
+    clearTimeout(timer);
+    await Promise.all([switching?.close(), current.close()]);
+  }
+  return { sync, settings, search, close, postFor: ref => resident?.postFor(ref) };
 }

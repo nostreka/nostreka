@@ -229,11 +229,15 @@ test("semantic history filters the shared Tet thread before ranking and after th
   const lib = createLibrary(db, ref => sourceThread(hosts, ref));
   for (const id of ids) insert.run(id === "bench" ? "personal" : "private", id);
   t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
-    data: JSON.parse(body).input.map((text, index) => ({ index, embedding: text === "bench" ? [0, 1] : [1, 0] })),
+    data: JSON.parse(body).input.map((text, index) => {
+      const embedding = Array(1024).fill(0);
+      embedding[text === "bench" ? 1 : 0] = 1;
+      return { index, embedding };
+    }),
   }) }));
   const embeddings = createEmbeddings(db, { lib, hosts, home, contact: () => contact, config: {} });
   t.after(() => embeddings.close());
-  embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
   const memory = createMemory({ lib, hosts, home, embeddings });
   const search = () => memory.history("personal", ["akumulator"], { question: "Jakie akumulatory?", contact,
     visibleThreads: [contact], canReadPost: id => id === "bench" && !revoked });
@@ -256,22 +260,34 @@ test("library vectors follow deletion and provider selection without returning t
   const ref = { source: "chatgpt", environmentId: "home", threadId: "birds" };
   lib.importConversation({ ...ref, title: "Birds", messages: ["user", "assistant", "system"].map(role =>
     ({ id: role, role, author: role, text: role, createdAt: new Date().toISOString() })) });
-  const embeddings = createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  const start = () => createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  let embeddings = start();
   t.after(() => embeddings.close());
   assert.equal(embeddings.settings().provider, "local");
+  let valid = false;
   t.mock.method(globalThis, "fetch", async (url, { body, redirect }) => {
     assert.equal(url, "https://api.openai.com/v1/embeddings");
     assert.equal(redirect, "error");
-    return { ok: true, json: async () => ({ data: JSON.parse(body).input.map((_, index) => ({ index, embedding: [1] })) }) };
+    const embedding = valid ? Array(1024).fill(0) : [1];
+    return { ok: true, json: async () => ({ data: JSON.parse(body).input.map((_, index) => ({ index, embedding })) }) };
   });
   const count = () => db.prepare("SELECT count(*) n FROM tet_vectors").get().n;
-  assert.equal(JSON.stringify(embeddings.settings({ provider: "openai", apiKey: "test-key" })).includes("test-key"), false);
+  const select = () => embeddings.settings({ provider: "openai", apiKey: "test-key" });
+  await assert.rejects(select(), /Invalid OpenAI embedding/);
+  assert.equal(embeddings.settings().provider, "local");
+  valid = true;
+  assert.equal(JSON.stringify(await select()).includes("test-key"), false);
   await embeddings.sync();
   assert.equal(count(), 3);
+  await embeddings.close();
+  embeddings = start();
+  assert.equal(embeddings.settings().ready, true);
+  assert.equal((await embeddings.search("personal", "birds")).length, 3);
   lib.remove({ ...ref, messageId: "user" });
   assert.equal(count(), 2);
   lib.undo("personal", note.id, note.revisionId);
   assert.equal(count(), 1);
-  assert.equal(embeddings.settings({ provider: "local" }).ready, false);
+  assert.equal((await embeddings.search("personal", "birds")).length, 1);
+  assert.equal((await embeddings.settings({ provider: "local" })).ready, false);
   assert.equal(count(), 0);
 });

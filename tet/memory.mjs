@@ -183,7 +183,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question }, manual = false) {
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question }, mode) {
+    const manual = mode === 'manual';
     signal?.throwIfAborted();
     const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
     const terms = queries.map(fold);
@@ -202,9 +203,9 @@ export function createMemory({ lib, hosts, home, embeddings }) {
         session.auth === host.auth && session.config === host.config &&
         (inContact(ref) ? !!lib.spaceOf(ref) : lib.canRead(spaceId, ref));
     }
-    function candidate(ref, rank, date, index = 0) {
+    function candidate(ref, rank, date, index = 0, snippet) {
       if (ref.messageId && canRead(ref) && (candidates.get(key(ref))?.rank ?? -1) < rank) {
-        candidates.set(key(ref), { ref, rank, index, date: Date.parse(date) });
+        candidates.set(key(ref), { ref, rank, index, date: Date.parse(date), snippet });
       }
     }
     // The public host ignores threadIds on search. Find only in allowed threads
@@ -294,7 +295,12 @@ export function createMemory({ lib, hosts, home, embeddings }) {
         for (const [index, matches] of searches.entries()) {
           for (const row of matches) {
             const ref = { ...liveRef(environmentId, row.threadId), messageId: row.messageId };
-            if (threadIds.has(row.threadId)) candidate(ref, row.quality ?? 1, row.createdAt, index);
+            if (!threadIds.has(row.threadId)) continue;
+            if (inContact(ref)) {
+              const post = row.source === 'user' ? row.messageId : embeddings?.postFor(ref);
+              if (post && !canReadPost(post)) continue;
+            }
+            candidate(ref, row.quality ?? 1, row.createdAt, index, row.snippet);
           }
         }
       } catch {
@@ -317,20 +323,37 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     }
     signal?.throwIfAborted();
     if (candidates.size > limit) gaps.add(`Only the top ${limit} matching Seszat messages were checked.`);
-    const ranked = [...candidates.values()].filter(row => canRead(row.ref))
+    let ranked = [...candidates.values()].filter(row => canRead(row.ref))
       .sort((a, b) => b.rank - a.rank || a.index - b.index || b.date - a.date).slice(0, limit);
-    let meaning = [];
-    if (question) {
-      const allowed = (ref, post) => permittedThreads.has(key(liveRef(ref.environmentId, ref.threadId))) &&
-        canRead(ref) && (!inContact(ref) || (post && canReadPost(post)));
-      const matches = await embeddings?.search(spaceId, question, allowed).catch(() => undefined);
+    let shortlist, startsWithTerm;
+    if (mode === 'history') {
+      const allowed = ref => permittedThreads.has(key(ref)) && canRead(ref);
+      const meaning = question && await embeddings?.search(spaceId, question, allowed, canReadPost, signal).catch(() => undefined);
       signal?.throwIfAborted();
-      if (!matches) gaps.add('Word matches only. Semantic search is not ready or unavailable.');
-      else {
-        meaning = matches;
-        const seen = new Set(ranked.map(row => key(row.ref)));
-        ranked.push(...meaning.filter(row => row.ref.source === 'seszat' && !seen.has(key(row.ref))));
+      if (question && !meaning) gaps.add('Word matches only. Semantic search is not ready or unavailable.');
+      // Rank the SDK snippets and local matches first. Only the eight winners need neighbours.
+      const prefix = new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.map(RegExp.escape).join('|')})`, 'u');
+      startsWithTerm = hit => [hit.text, hit.title, hit.author, ...hit.files.map(file => file.name)]
+        .some(value => prefix.test(fold(value)));
+      const local = localHits(lib, spaceId, queries, thread, { before: 0, after: 0 }, terms);
+      const words = local.filter(startsWithTerm).map(hit =>
+        ({ ref: hit.ref, rank: score(hit, terms), date: Date.parse(hit.createdAt) }));
+      for (const { ref, date, snippet, index } of ranked) {
+        if (!canRead(ref)) continue;
+        const hit = { text: snippet ?? '', title: '', author: '', files: [] };
+        if (snippet && !startsWithTerm(hit)) continue;
+        words.push({ ref, date, rank: snippet ? score(hit, terms) : 4 * terms.length - index });
       }
+      words.sort((a, b) => b.rank - a.rank || b.date - a.date);
+      const fused = new Map();
+      for (const list of [words.slice(0, limit), meaning ?? []]) {
+        for (const [i, { ref }] of list.entries()) {
+          const id = key(ref);
+          fused.set(id, { ref, rank: (fused.get(id)?.rank ?? 0) + 1 / (61 + i), semantic: list === meaning });
+        }
+      }
+      shortlist = [...fused.values()].sort((a, b) => b.rank - a.rank).slice(0, 8);
+      ranked = shortlist.filter(row => row.ref.source === 'seszat');
     }
     async function passageFor({ ref }, signal) {
       if (!canRead(ref)) return;
@@ -364,18 +387,20 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       if (!results.some(other => other.ref.environmentId === hit.ref.environmentId &&
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
     }
-    const local = localHits(lib, spaceId, queries, thread, around, terms);
-    const byKey = new Map([...results, ...local].map(hit => [key(hit.ref), hit]));
-    const semantic = [];
-    for (const { ref } of meaning) {
-      const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : localHit(lib.readHit(spaceId, ref, around), terms);
-      if (!hit) continue;
-      semantic.push(hit);
-      byKey.set(key(ref), hit);
+    let hits;
+    if (shortlist) {
+      const byKey = new Map(results.map(hit => [key(hit.ref), hit]));
+      hits = [];
+      for (const { ref, semantic } of shortlist) {
+        const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : localHit(lib.readHit(spaceId, ref, around), terms);
+        if (hit && (semantic || startsWithTerm(hit))) hits.push(hit);
+      }
+    } else {
+      const local = localHits(lib, spaceId, queries, thread, around, terms);
+      hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
+        .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
+        .slice(0, limit).map(row => row.hit);
     }
-    const hits = [...byKey.values()].map(hit => ({ hit, rank: score(hit, terms) }))
-      .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
-      .slice(0, limit).map(row => row.hit);
     if (hits.some(hit => [hit, ...hit.before, ...hit.after].some(row => row.files.some(file => file.missing)))) {
       gaps.add('Some attachments are missing.');
     }
@@ -392,11 +417,11 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
         ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around), terms)));
     }
-    return { hits, semantic, gaps: [...gaps], terms, recheck };
+    return { hits, gaps: [...gaps], terms, recheck };
   }
 
   async function search(spaceId, query, options = {}) {
-    const { hits, gaps } = await interruptible(retrieve(spaceId, [checkQuery(query)], options, true), options.signal);
+    const { hits, gaps } = await interruptible(retrieve(spaceId, [checkQuery(query)], options, 'manual'), options.signal);
     options.signal?.throwIfAborted();
     return { hits, gaps };
   }
@@ -406,19 +431,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     // Both indexes already fold accents and match substrings.
     const queries = [...new Set(input.map(word => fold(checkQuery(word))
       .replace(/^(\p{L}{5,})[auiey]$/u, '$1')))];
-    const { hits, semantic, terms, gaps } = await interruptible(retrieve(spaceId, queries, options), options.signal);
+    const { hits: matches, terms, gaps } = await interruptible(retrieve(spaceId, queries, options, 'history'), options.signal);
     options.signal?.throwIfAborted();
-    const prefix = new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.map(RegExp.escape).join('|')})`, 'u');
-    const words = hits.filter(hit => [hit.text, hit.title, hit.author, ...hit.files.map(file => file.name)]
-      .some(value => prefix.test(fold(value))));
-    const fused = new Map();
-    for (const list of [words, semantic]) {
-      for (const [i, hit] of list.entries()) {
-        const id = key(hit.ref);
-        fused.set(id, { hit, rank: (fused.get(id)?.rank ?? 0) + 1 / (61 + i) });
-      }
-    }
-    const matches = [...fused.values()].sort((a, b) => b.rank - a.rank).slice(0, 8).map(row => row.hit);
     const { originals, evidence } = evidenceFor(matches, terms);
     const passages = evidence.map((row, i) => ({ ...row, ref: originals[i].ref,
       files: row.files.slice(0, 5), match: i < matches.length }));

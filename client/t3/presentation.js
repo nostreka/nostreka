@@ -31,10 +31,7 @@ function changedFiles(entries) {
   const paths = new Set();
   let omitted = 0;
   for (const { files, total } of entries) {
-    for (const { path } of files) {
-      if (path === "Private file") omitted++;
-      else paths.add(path);
-    }
+    for (const { path } of files) paths.add(path);
     omitted += total - files.length;
   }
   return paths.size + omitted;

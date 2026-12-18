@@ -6,7 +6,8 @@ import {
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
 import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
-import { commandLabel, expandable, sensitive, stepId } from "./work-detail.mjs";
+import { commandDisplayText } from "./t3/commandLabel.mjs";
+import { expandable, stepId } from "./work-detail.mjs";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
@@ -244,9 +245,9 @@ const notices = new Map([
 
 function fileSummary(files, total = files.length) {
   const rows = files.slice(0, 100).map(({ path, oldPath, operation, kind = operation, additions, deletions }) => ({
-    path: sensitive(path) ? "Private file" : path.slice(0, 512),
-    oldPath: oldPath && !sensitive(oldPath) ? oldPath.slice(0, 512) : undefined,
-    kind: /^[a-z_-]{1,24}$/i.test(kind ?? "") && !sensitive(kind) ? kind : undefined,
+    path: path.slice(0, 512),
+    oldPath: oldPath?.slice(0, 512),
+    kind: kind?.slice(0, 24),
     additions, deletions,
   }));
   return { files: rows, total };
@@ -259,13 +260,13 @@ function activity(item, checkpoints) {
   }
   if (item.type === "dynamic_tool") {
     const name = item.toolName?.replace(/^mcp__([\w-]+?)__/, "$1.").replace(" · ", ".");
-    return { label: /^[\w.-]{1,160}$/.test(name ?? "") && !sensitive(name) ? name : "Tool call", status };
+    return { label: name?.slice(0, 160) || "Tool call", status };
   }
   if (item.type === "file_search" || item.type === "web_search") {
     const label = item.type === "file_search" ? "File search" : "Web search";
     return { label: item.results ? label + " · " + item.results.length : label, status };
   }
-  if (item.type === "command_execution") return { label: commandLabel(item.input), status, exitCode: item.exitCode };
+  if (item.type === "command_execution") return { label: commandDisplayText(item.input), status, exitCode: item.exitCode };
   if (item.type === "file_change") {
     const files = item.changes?.length ? item.changes : [{ path: item.fileName }];
     return { label: "File change", status, ...fileSummary(files), additions: item.additions, deletions: item.deletions };
@@ -397,7 +398,7 @@ export function transcript(projection, environmentId, subject) {
     // text, or import previews from inherited turns and delegated threads.
     const preview = item.type === "reasoning" && row.visibility === "local" &&
       sourceThreadId === thread.id && item.threadId === thread.id &&
-      item.text?.trim() && !sensitive(item.text) && item.text.slice(0, 2048).trim();
+      item.text?.slice(0, 2048).trim();
     const step = preview ? { label: preview, status: item.status } : activity(item, checkpoints);
     if (step) {
       step.id = stepId(row);
@@ -514,7 +515,7 @@ async function parallel(items, limit, run) {
   } finally { next = items.length; }
 }
 
-// Resolve only transcript rows whose useful content was withheld. Most tools also
+// Resolve only transcript rows with omitted message or attachment data. Most tools also
 // have outputOmitted set, but their raw output does not belong in the conversation.
 export async function expandTranscript(client, projection, select = () => true, cache) {
   const local = new Map(projection.messages.map(message => [message.id, message]));

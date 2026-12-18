@@ -8,28 +8,7 @@ const sectionLimit = 16384;
 
 export function expandable({ visibility, sourceThreadId, sourceItemId, item }, threadId) {
   return visibility === "local" && sourceThreadId === threadId && item.threadId === threadId &&
-    sourceItemId === item.id && types.has(item.type) && !sensitive(item.toolName);
-}
-
-// Withhold the whole result of a sensitive operation. A credential in stdout
-// need not have any identifying prefix of its own.
-export function sensitive(text) {
-  return /secret|password|passwd|passphrase|credential|api[-_ ]?key|token|authorization|bearer\b|cookie|private[-_ ]?key/i.test(text) ||
-    /\.env\b|\.pem\b|id_(rsa|ed25519)|\b(?:op|op-agent|sops)\s|\bprintenv\b|(?:^|[\s"'|;])env(?:$|["'|;])/i.test(text) ||
-    /\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|:\/\/[^/:\s]+:[^/\s]+@|[?&](?:key|sig|signature)=/i.test(text);
-}
-
-// Only known program and operation names may cross in the initial state.
-const programs = new Set("rg ls cat sed grep find pwd head tail echo printf curl node python python3 make".split(" "));
-const tools = new Set("git npm pnpm yarn bun cargo go docker vp".split(" "));
-const operations = new Set("status diff log show add commit push fetch checkout branch grep ls-files test build run install check lint".split(" "));
-
-export function commandLabel(input) {
-  const command = input.slice(0, 160).trimStart().replace(/^(?:\/[\w/-]+\/)?(?:ba|z|fi)?sh\s+-l?c\s+['"]?/, "");
-  const [path, verb] = command.split(/[\s'";|&]+/, 2);
-  const name = path.split("/").at(-1);
-  if (tools.has(name)) return operations.has(verb) ? name + " " + verb : name;
-  return programs.has(name) ? name : "Command";
+    sourceItemId === item.id && types.has(item.type);
 }
 
 // MCP envelopes can also carry images, app data and provider metadata.
@@ -70,26 +49,17 @@ export function workSections(id, item) {
     if (!value || value.includes("\0")) return;
     const text = stripVTControlCharacters(value);
     if (!text.trim()) return;
-    if (sensitive(text)) {
-      result.withheld = true;
-      return;
-    }
     if (text.length > sectionLimit || text.includes("… output truncated for transport")) result.truncated = true;
     result.sections.push({ label, text: text.slice(0, sectionLimit).toWellFormed(), ...(diff && { diff }) });
   }
   if (item.type === "command_execution" || item.type === "dynamic_tool") {
     const command = item.type === "command_execution";
-    if (sensitive(item.toolName) || sensitive(command ? item.input : JSON.stringify(item.input)))
-      return { ...result, withheld: true };
     add(command ? "Command" : "Input", command ? item.input : toolText(item.input, result));
     add("Output", command ? item.output : toolText(item.output, result));
   } else if (item.type === "file_change") {
-    if (sensitive(item.fileName) || item.changes?.some(file => sensitive(file.path) || sensitive(file.oldPath)))
-      return { ...result, withheld: true };
     add("Diff", fileDiff(item), true);
   } else if (item.type === "file_search" || item.type === "web_search") {
     add("Search", item.pattern ?? item.patterns?.join("\n"));
-    if (result.withheld) return result;
     add("Results", item.results?.slice(0, 50).map(row => row.fileName ?? row.title ?? row.url).join("\n"));
     if (item.results?.length > 50) result.truncated = true;
   }

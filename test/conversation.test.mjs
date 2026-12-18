@@ -64,24 +64,21 @@ test("commentary separates work groups and the live group keeps its own disclosu
   };
   const [clock, first] = rows();
   assert.equal(clock.createdAt, at);
-  assert.equal(first.entry.label, "python3");
+  assert.equal(first.entry.label, "python3 file");
   items[0].status = "completed";
   items.push({ type: "command_execution", input: "git diff" },
     { type: "assistant_message", messageId: "progress", phase: "commentary", text: "Checking" },
-    { type: "reasoning", text: "Checking files" }, { type: "dynamic_tool", toolName: "check", status: "running" });
+    { type: "reasoning", text: "Checking token usage" }, { type: "dynamic_tool", toolName: "check", status: "running" });
   const [, earlier, progress, live] = rows();
   assert.equal(earlier.id, first.id);
   assert.equal(earlier.kind, "work-toggle");
   assert.equal(summarizeToolGroup(earlier.entries, (_, pl) => pl).label, "Wykonano 2 polecenia");
   assert.equal(progress.text, "Checking");
-  assert.equal(live.thought.label, "Checking files");
+  assert.equal(live.thought.label, "Checking token usage");
   assert.equal(live.entry.label, "check");
   const open = new Set([live.id]);
   assert.equal(rows(open)[1].expanded, false);
   assert.deepEqual(rows(open)[4].entries, live.entries);
-  items[3].text = "password";
-  assert.equal(rows()[3].thought, undefined);
-  items[3].text = "Checking files";
   items[4].status = "completed";
   items.push({ type: "compaction" }, { type: "command_execution", input: "cat missing", exitCode: 1 },
     { type: "assistant_message", messageId: "answer", phase: "final_answer", text: "Done" });

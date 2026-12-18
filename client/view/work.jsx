@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { memo, useEffect, useState } from "react";
 import { Brain, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDashed, Clock, FileDiff, Files, ListChecks,
-  LockKeyhole, Search, Terminal, Wrench } from "lucide-react";
+  Search, Terminal, Wrench } from "lucide-react";
 import { request, t } from "./ui.js";
 import { CopyText } from "./controls.jsx";
+import { commandProgramName } from "../t3/commandLabel.mjs";
 import { WorkLogButton, WorkLogRow } from "../t3/WorkLog.jsx";
 
 function failure(entry) {
@@ -54,8 +55,7 @@ export const Output = memo(function Output({ id, comment }) {
         <CopyText label={t("Copy " + label.toLowerCase(), "Kopiuj · " + sectionNames[label])} text={text} /></div>
       <pre tabIndex={0} className={diff ? "diff" : ""}>{diff ? <Diff text={text} comment={comment} /> : text}</pre>
     </div>)}
-    {detail.withheld ? <small className="row"><LockKeyhole />{t("Sensitive content hidden.", "Ukryto dane wrażliwe.")}</small> :
-      !detail.sections.length && <small>{t("No details available.", "Brak szczegółów.")}</small>}
+    {!detail.sections.length && <small>{t("No details available.", "Brak szczegółów.")}</small>}
     {detail.truncated && <small>{t("Only part of this output is available.", "Dostępna jest tylko część wyniku.")}</small>}
   </>;
 });
@@ -63,7 +63,7 @@ export const Output = memo(function Output({ id, comment }) {
 export const icons = { command_execution: Terminal, dynamic_tool: Wrench, file_change: FileDiff,
   todo_list: ListChecks, file_search: Search, web_search: Search, checkpoint: Files };
 const labels = new Map(Object.entries({
-  Command: "Polecenie", "File change": "Zmiana pliku", "Tool call": "Wywołanie narzędzia",
+  "File change": "Zmiana pliku", "Tool call": "Wywołanie narzędzia",
   "File search": "Wyszukiwanie plików", "Web search": "Wyszukiwanie w sieci", Checkpoint: "Punkt kontrolny",
   Subagent: "Podagent", "Task list": "Lista zadań", "Context compaction": "Skracanie kontekstu",
   Handoff: "Przekazanie", Fork: "Odgałęzienie", "New thread": "Nowy wątek",
@@ -78,10 +78,6 @@ const labels = new Map(Object.entries({
 function translated(label) {
   const [name, count] = label.split(" · ");
   return t(label, labels.has(name) ? labels.get(name) + (count ? " · " + count : "") : label);
-}
-
-function filePath(path) {
-  return path === "Private file" ? t("Private file", "Plik prywatny") : path;
 }
 
 function Path({ path }) {
@@ -108,8 +104,8 @@ function Step({ item, expanded, toggle, offline, team }) {
   if (type === "reasoning") return <WorkLogRow icon={<Brain />} label={summary(label)} wrapLabel />;
   const Icon = icons[type] || Wrench;
   const file = files?.length === 1 && type === "file_change" ? files[0] : null;
-  const description = translated(label);
-  const props = { icon: <Icon />, label: file ? <Path path={filePath(file.path)} /> :
+  const description = type === "command_execution" ? label || t("Command", "Polecenie") : translated(label);
+  const props = { icon: <Icon />, label: file ? <Path path={file.path} /> :
     <bdi title={description}>{description}</bdi>, trailing: <>
       {files?.length > 1 && <span>{t("Files", "Pliki")} · {item.total || files.length}</span>}
       <Counts item={file && item.additions == null && item.deletions == null ? file : item} />
@@ -123,7 +119,7 @@ function Step({ item, expanded, toggle, offline, team }) {
     {expanded && <div className="step-body">
       {files?.map((change, index) => <div className="row change" key={index}>
         {change.kind && <span>{translated(change.kind)}</span>}
-        <bdi className="grow">{change.oldPath && change.oldPath + " → "}{filePath(change.path)}</bdi>
+        <bdi className="grow">{change.oldPath && change.oldPath + " → "}{change.path}</bdi>
         {!file && <Counts item={change} />}
       </div>)}
       {item.total > files?.length && <small>{t(`Showing ${files.length} of ${item.total} files`,
@@ -156,12 +152,15 @@ function summary(text) {
 
 export function activityLabel(item) {
   if (item.type === "reasoning") return t("Thinking", "Myślę");
-  const name = translated(item.label);
   const running = item.status === "running";
-  if (item.type === "command_execution") return (running ? t("Running ", "Uruchamiam ") : t("Ran ", "Wykonano ")) + name;
+  if (item.type === "command_execution") {
+    const program = commandProgramName(item.label) || t("command", "polecenie");
+    return (running ? t("Running ", "Uruchamiam ") : t("Ran ", "Wykonano ")) + program;
+  }
+  const name = translated(item.label);
   if (item.type === "dynamic_tool") return (running ? t("Using ", "Używam ") : t("Used ", "Użyto ")) + name;
   if (item.type === "file_change" && item.files?.length === 1)
-    return (running ? t("Editing ", "Edytuję ") : t("Edited ", "Zmieniono ")) + filePath(item.files[0].path).split(/[\\/]/).at(-1);
+    return (running ? t("Editing ", "Edytuję ") : t("Edited ", "Zmieniono ")) + item.files[0].path.split(/[\\/]/).at(-1);
   return name;
 }
 

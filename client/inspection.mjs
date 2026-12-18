@@ -2,10 +2,8 @@
 import { AuthOrchestrationOperateScope, managedRuntimeModeDenial, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { controls, fail } from "../shared/seszat.mjs";
 import { expandTranscript, pendingRequests, transcript } from "./transcript.mjs";
-import { sensitive } from "./work-detail.mjs";
 
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
-const text = value => value && !sensitive(value) ? value : undefined;
 const childOf = (thread, parent) => thread.lineage?.relationshipToParent === "subagent" &&
   thread.lineage.parentThreadId === parent && !thread.deletedAt && !thread.lineage.sideChat && !thread.lineage.workflowStep;
 
@@ -89,18 +87,18 @@ function agents(host, projection, children) {
   function add(id, task, shell) {
     const item = items.get(id);
     const selection = shell?.modelSelection ?? task?.modelSelection;
-    const prompt = text(task?.prompt || item?.prompt);
-    const progress = text(task?.progress || item?.progress);
+    const prompt = task?.prompt || item?.prompt;
+    const progress = task?.progress || item?.progress;
     const request = shell?.pendingRuntimeRequest;
     const key = shell?.id ?? id;
     const previous = result.get(key);
     const startedAt = shell?.activityRunStartedAt ?? shell?.latestRunStartedAt ?? task?.startedAt ?? shell?.createdAt;
     if (previous && Date.parse(previous.startedAt) > Date.parse(startedAt)) return;
-    result.set(key, { id: key, childId: shell?.id, title: text(task?.title || shell?.title || item?.title) || prompt?.slice(0, 100),
+    result.set(key, { id: key, childId: shell?.id, title: task?.title || shell?.title || item?.title || prompt?.slice(0, 100),
       model: modelLabel(host.config, selection) || task?.executedModel || task?.model,
       status: shell?.activityRunStatus || shell?.latestRunStatus || task?.status || shell?.status,
       request: request?.kind, startedAt, completedAt: shell?.activeRunId ? null : shell?.latestRunCompletedAt || task?.completedAt,
-      prompt, progress, result: text(task?.result || item?.result) });
+      prompt, progress, result: task?.result || item?.result });
   }
   for (const [id, task] of tasks) add(id, task, children.get(task.childThreadId));
   for (const [id, shell] of children) if (!result.has(id)) add(id, null, shell);
@@ -121,7 +119,7 @@ export async function inspect(host, projection, childId, writable, signal) {
   const child = children.has(childId) ? await conversation(host, thread.id, childId) : undefined;
   const locations = attached?.threadId === thread.id ? attached.attachments
     .filter(({ attachment }) => !attachment.detachedAt && attachment.threadId === thread.id)
-    .map(({ attachment, location, branch }) => ({ path: text(location.cwd), role: attachment.role, branch: text(branch) })) : null;
+    .map(({ attachment, location, branch }) => ({ path: location.cwd, role: attachment.role, branch })) : null;
   const { cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes } = resources ?? {};
   return { agents: agents(host, projection, children), child, locations, modes, partial: !family,
     cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes };

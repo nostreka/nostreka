@@ -88,19 +88,10 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   assert.equal(agent.guidance("work").entries.find(row => row.name === "offer").instructions, "Check VAT");
   assert.throws(() => edit({ ...skill, name: "compare" }), /Built-in/);
 
-  // Without a Tet post for an asynchronous answer, only a matching answered question may restore context.
-  const item = { threadId: "tet", type: "user_input_request", runId: "third", requestId: "format",
-    questionAnswer: { requestId: "format", answers: { format: "Tabela" } } };
-  const reply = { threadId: "tet", id: "next", userMessageId: "async-answer:format", ordinal: 4 };
-  home.client.threads.getSnapshot = (_, { bounded }) => ({ historyCursor: bounded && "older",
-    projection: { thread: { id: "tet" }, turnItems: bounded ? [] : [item],
-      runs: [{ threadId: "tet", id: "third", userMessageId: "third", ordinal: 3 }, reply] } });
-  edit({ action: "save", kind: "instruction", name: "unit", instructions: "Use PLN" });
-  const context = () => invoke({ threadId: "tet", runId: reply.id, userMessageId: reply.userMessageId,
-    name: "seszat_turn_context", arguments: {}, signal });
-  assert.equal(JSON.parse(await context()).instructions[0].instructions, "Use PLN");
-  item.questionAnswer.requestId = "other";
-  await assert.rejects(context(), /original request/);
+  // Neither a forged choice nor a different run of a known message may use Tet's tools.
+  await assert.rejects(read("async-answer:format"), /Unknown Tet run/);
+  await assert.rejects(invoke({ threadId: "tet", runId: "other", userMessageId: "third",
+    name: "home", arguments: {}, signal }), /Unknown Tet run/);
 });
 
 // A stale device must neither overwrite a concurrent change nor revive a deleted or revoked share.

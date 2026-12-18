@@ -9,6 +9,21 @@ export function available(value) {
   return value;
 }
 
+// Seszat excludes async answers from search and readMessageContext. A choice
+// can still be the source of a job or reminder long after it left the recent window.
+export async function messageContext(host, { threadId, messageId }) {
+  if (!messageId.startsWith("async-answer:")) {
+    return host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+  }
+  for (const bounded of [true, false]) {
+    const { projection, historyCursor } = await host.client.threads.getSnapshot(threadId, { bounded });
+    const message = projection.messages.find(row => row.threadId === threadId && row.id === messageId);
+    if (message) return { thread: projection.thread, target: { ...message, messageId } };
+    if (!historyCursor) break;
+  }
+  fail(404, "This answer is unavailable.");
+}
+
 function saved(row) {
   const { id, revisionId, name, kind, createdAt, text, statement, spaceId } = row;
   return { id, revisionId, title: name, createdAt, spaceId, text, statement: statement?.text,
@@ -35,7 +50,7 @@ export function createCatalog(lib, hosts) {
     const host = await checkSource(spaceId, ref);
     if (!host) return available(lib.open(spaceId, ref, { before: 0, after: 0 })?.messages[0]);
     const { threadId, messageId } = ref;
-    const { target, thread } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+    const { target, thread } = await messageContext(host, ref);
     requireAccess(spaceId, ref);
     available(thread.id === threadId && ownsThread(host, thread) && target.messageId === messageId);
     return { id: messageId, text: target.text, role: target.role,

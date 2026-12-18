@@ -13,7 +13,9 @@ export function personLink(client, { pair, token, peer }, current, ready, receiv
   async function send(message) {
     if (!active() || !remote) return;
     const box = await client.wrap(peer, `${pair}/${nonce}/${remote}`, message);
-    if (active()) socket.send(Buffer.from(box, "base64url"));
+    if (!active()) return;
+    socket.send(Buffer.from(box, "base64url"));
+    return true;
   }
   socket.onopen = () => {
     if (!active()) return close();

@@ -46,7 +46,8 @@ test("contact answers keep the original question and attachment binding across t
         respondToRequest(id, response) { replies.push({ id, response }); request.status = "resolved"; },
       } },
   };
-  const read = createContactReader({ home, lib, conversation: { contact: () => ref } });
+  const read = createContactReader({ home, lib, conversation: { contact: () => ref,
+    answer: (ref, question, response) => home.client.threads.respondToRequest(ref.threadId, response) } });
   const a = { binary: true, async send(data) { b.onmessage(data); } };
   const b = { binary: true, async send(data) { a.onmessage(data); }, sendBinary: (id, data) => a.onbinary(id, data) };
   serveRemote(a, { tet: { owner: "owner", homeEnvironmentId: "home", async request({ method, params }, signal) {
@@ -160,7 +161,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
     environmentId: "home", ready: true, generation: 1,
     config: { environment: { capabilities: { ephemeralGeneration: true, threadModelRouting: true } } },
     client: {
-      rpc: async () => ({ output: { allowed: true } }),
+      rpc: () => assert.fail("A reminder must not call a second model"),
       applicationAgents: {
         register(_options, callback) {
           invoke = callback;
@@ -181,10 +182,12 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
               runId: initialMessage.messageId, role: "user", text: initialMessage.text, createdAt: new Date().toISOString() });
           }
         },
-        async send(threadId, { messageId, text }) {
+        async send(threadId, { messageId, text, delivery }) {
+          assert.equal(delivery, "queue");
           messages.set(messageId, { threadId, messageId, runId: messageId, role: "user", text, createdAt: new Date().toISOString() });
         },
         async readMessageContext({ threadId, messageId }) {
+          assert.ok(!messageId.startsWith("async-answer:"));
           const target = messages.get(messageId);
           return { thread: threads.get(threadId), target };
         },
@@ -200,21 +203,35 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   const workshop = lib.createSpace({ name: "Workshop", seesOthers: false, visibleToOthers: false });
   const catalog = createCatalog(lib, hosts);
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
-  const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {}, work: { list: () => [] },
-    config: {}, changed() {}, call: () => {}, control: () => {} });
+  const starts = [];
+  const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {},
+    work: { list: () => [{ environmentId: "laptop", ready: true, result: true }] },
+    config: {}, changed() {}, call(method, space, params) {
+      starts.push({ method, space, params });
+      return { ref: { source: "seszat", environmentId: "laptop", threadId: "job" }, messageId: "work" };
+    } });
   assistant.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(() => assistant.close());
-  const read = createContactReader({ home, lib, conversation });
+  const read = createContactReader({ home, lib, conversation, assistant });
 
   const first = await conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Hello" }, signal, assistant);
-  const second = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Remind me about the lathe" }, signal, assistant);
+  const tool = (id, name, args = {}) => invoke({ threadId: first.ref.threadId, runId: messages.get(id).runId,
+    userMessageId: id, name, arguments: args, signal });
+  await assert.rejects(tool(first.messageId, "home"), /Unknown Tet run/);
+  await tool(first.messageId, "seszat_turn_context");
+  const second = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Przypomnij mi jutro o 8" }, signal, assistant);
+  // A queued correction must stop the earlier action, without blocking the next turn.
+  await assert.rejects(tool(first.messageId, "remind", { title: "Too early", at: new Date().toISOString() }), /newer message/);
+  assert.match(JSON.parse(await tool(second.messageId, "seszat_turn_context")).followUp, /both/);
   assert.equal(second.ref.threadId, first.ref.threadId);
   assert.equal(conversation.history(workshop.id, {}).live.threadId, first.ref.threadId);
   assert.equal((await read("contact", workshop, {}, signal)).ref.threadId, first.ref.threadId);
 
-  const due = new Date(Date.now() + 1000).toISOString();
-  const created = await invoke({ threadId: second.ref.threadId, runId: second.messageId, userMessageId: second.messageId,
-    name: "remind", arguments: { title: "Check lathe", at: due }, signal });
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(8, 0, 0, 0);
+  const created = await tool(second.messageId, "remind", { title: "Check lathe", at: tomorrow.toISOString() });
+  assert.equal(created.at, tomorrow.toISOString());
   assert.equal(assistant.background.list(workshop.id)[0].id, created.id);
   assert.equal(assistant.background.list("personal").length, 0);
   db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(created.id);
@@ -223,9 +240,29 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   assert.equal(notifications[0].threadId, first.ref.threadId);
   assert.equal(notifications[0].text, "Check lathe");
 
+  const secondReminder = await tool(second.messageId, "remind",
+    { title: "Oil spindle", at: new Date(Date.now() + 2000).toISOString() });
+
+  // Answering a choice from another Space starts work in the question's original Space.
+  const threadId = first.ref.threadId;
+  const requestId = "choose";
+  home.client.threads.getSnapshot = () => ({ projection: { thread: threads.get(threadId),
+    messages: [...messages.values()].map(row => ({ ...row, id: row.messageId })),
+    runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", responseCapability: { type: "message" } }],
+    turnItems: [{ type: "user_input_request", requestId, threadId, runId: second.messageId,
+      questions: [{ id: "task", question: "Zacząć?", options: [{ label: "Tak" }] }] }] } });
+  const answer = "async-answer:" + requestId;
+  home.client.threads.respondToRequest = async () => {
+    messages.set(answer, { threadId, messageId: answer, runId: "choice", role: "user", text: "Zacząć?\nTak", createdAt: new Date() });
+    await tool(answer, "seszat_turn_context");
+    await tool(answer, "start_work", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport",
+      waiting: "Czekam", stopped: "Przerwano" });
+  };
+  await read("respondTet", { id: "personal" }, { targetThreadId: threadId, requestId, answers: { task: "Tak" } }, signal, true);
+  assert.deepEqual(starts.map(({ method, space }) => [method, space]), [["startWork", workshop.id]]);
+  assert.equal(db.prepare("SELECT kind FROM tet_runs WHERE runId='choice'").get().kind, "answer");
+
   // Archiving the agreed Space must still block delivery of its reminders.
-  const secondReminder = await invoke({ threadId: second.ref.threadId, runId: second.messageId, userMessageId: second.messageId,
-    name: "remind", arguments: { title: "Oil spindle", at: new Date(Date.now() + 2000).toISOString() }, signal });
   lib.updateSpace(workshop.id, { archived: true });
   db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(secondReminder.id);
   await assistant.background.check(signal);

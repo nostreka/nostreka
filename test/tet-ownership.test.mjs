@@ -187,9 +187,11 @@ test("search_history applies the request Space and turn allowlist without genera
   post.run("personal", "private");
   const agent = createAssistant(db, { home, lib, memory: createMemory({ lib, hosts, home }),
     config: {}, changed() {}, work: { list: () => [] }, conversation: { contact: () => ref } });
+  agent.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await agent.close(); db.close(); });
   const signal = AbortSignal.timeout(5000);
   await agent.prepare(id, { ...ref, messageId: "work" }, false, user("work").text, [], signal);
+  await invoke({ threadId: "tet", runId: "work", userMessageId: "work", name: "seszat_turn_context", arguments: {}, signal });
   const { passages } = await invoke({ threadId: "tet", runId: "work", userMessageId: "work",
     name: "search_history", arguments: { terms: ["wiertark"] }, signal });
   assert.deepEqual(searched, [["tet"]]);

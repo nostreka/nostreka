@@ -1185,7 +1185,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const uploads = await Promise.all(files.map(({ name, mime, base64, size, stream }) =>
       pickedFile({ name, mime, base64, size, stream })));
     check();
-    if (v.contactOnly) {
+    if (v.mode === "tet") {
       return library("respondTet", space, { targetThreadId: threadId, requestId, answers,
         questionIds, files: uploads, dismiss }, signal);
     }
@@ -1622,7 +1622,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             runId: targetRunId, text: text + original.text.slice(message.text.length) });
           return;
         }
-        if (v.contactOnly) return action("cancelQueuedTet", { targetRunId, messageId });
+        if (v.mode === "tet") return action("cancelQueuedTet", { targetRunId, messageId });
         await thread().cancelQueuedRun(v.ref.threadId, targetRunId);
         return;
       }

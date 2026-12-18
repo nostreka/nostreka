@@ -11,20 +11,38 @@ export function createPeople(db, { home, memory, conversation, deliver, guidance
   db.exec(`CREATE TABLE IF NOT EXISTS tet_people (
     pair TEXT, incoming INTEGER, messageId TEXT, space TEXT, thread TEXT, question TEXT,
     answer TEXT, ownerPrompt TEXT, notified INTEGER DEFAULT 0,
-    PRIMARY KEY(pair,incoming,messageId))`);
+    PRIMARY KEY(pair,incoming,messageId));
+    CREATE TABLE IF NOT EXISTS tet_people_sent (
+      pair TEXT, incoming INTEGER, messageId TEXT, person TEXT, posted INTEGER DEFAULT 0,
+      PRIMARY KEY(pair,incoming,messageId))`);
   const sql = db.createTagStore();
   const contacts = new Map();
   const tasks = new Set();
   const current = c => !!c && contacts.get(c.pair) === c && c.authorized() && granted(home);
   const active = () => [...contacts.values()].filter(current);
   const original = row => row.incoming || conversation.contact()?.threadId === row.thread;
-  const send = (c, row) => c.link.send({ type: row.incoming ? "answer" : "ask",
-    messageId: row.messageId, text: row.incoming ? row.answer : row.question });
+  async function send(c, row) {
+    const { messageId } = row;
+    const incoming = row.incoming ? 1 : 0;
+    const outgoing = { type: incoming ? "answer" : "ask", messageId, text: incoming ? row.answer : row.question };
+    if (!await c.link.send(outgoing) || !current(c)) return;
+    // An offline question can be retransmitted. Post the exact relay payload once.
+    sql.run`INSERT OR IGNORE INTO tet_people_sent(pair,incoming,messageId,person)
+      VALUES (${c.pair},${incoming},${messageId},${c.name})`;
+    drain(c);
+  }
 
   async function handle(c, row) {
     const { messageId, incoming, space } = row;
     const { signal } = c.stop;
     const live = () => current(c) && original(row);
+    if (row.person) {
+      const type = incoming ? "answer" : "ask";
+      const text = incoming ? row.answer : row.question;
+      await deliver(space, `sent-${type}:${row.rowid}`, `${row.person}\n${text}`, signal, live);
+      sql.run`UPDATE tet_people_sent SET posted=1 WHERE pair=${c.pair} AND incoming=${incoming} AND messageId=${messageId}`;
+      return;
+    }
     if (incoming && !row.ownerPrompt) {
       // Only a tool-free answer can leave Personal. Never return the retrieval
       // object, transcripts, citations, model errors or an executable command.
@@ -55,8 +73,10 @@ Never perform, promise or confirm an action.`, { person: c.name, question: row.q
   // One worker per contact. A restart or failed delivery resumes from SQLite.
   function drain(c) {
     if (c.processing || !current(c) || !home.ready) return;
-    const row = sql.all`SELECT rowid,* FROM tet_people WHERE pair=${c.pair} AND notified=0
-      AND ((incoming=1 AND answer IS NULL) OR (incoming=0 AND answer IS NOT NULL)) ORDER BY rowid`.find(original);
+    const row = sql.get`SELECT p.rowid,p.*,s.person FROM tet_people_sent s JOIN tet_people p USING(pair,incoming,messageId)
+      WHERE pair=${c.pair} AND posted=0 ORDER BY s.rowid LIMIT 1` ??
+      sql.all`SELECT rowid,* FROM tet_people WHERE pair=${c.pair} AND notified=0
+        AND ((incoming=1 AND answer IS NULL) OR (incoming=0 AND answer IS NOT NULL)) ORDER BY rowid`.find(original);
     if (!row) return;
     c.processing = true;
     const task = handle(c, row).finally(() => { tasks.delete(task); c.processing = false; });

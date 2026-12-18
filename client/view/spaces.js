@@ -123,7 +123,7 @@ export function notifications(state) {
 
 const weekdays = t(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"]);
 
-function editReminder({ title, repeat, at }, change) {
+function editReminder({ title, repeat, at, duringQuietHours }, change) {
   const message = field(t("Reminder", "Przypomnienie"), true, title);
   const time = field(t("Time", "Godzina"));
   const fields = [message, time];
@@ -148,7 +148,7 @@ function editReminder({ title, repeat, at }, change) {
       }
       const selected = days.flatMap((day, i) => day.checked ? [i + 1] : []);
       if (!selected.length) throw new Error(t("Choose a weekday.", "Wybierz dzień tygodnia."));
-      return { repeat: { ...repeat, time: time.value, timeZone, days: selected } };
+      return { repeat: { time: time.value, timeZone, days: selected } };
     };
   } else {
     time.type = "datetime-local";
@@ -165,10 +165,14 @@ function editReminder({ title, repeat, at }, change) {
       return { at: date.toISOString() };
     };
   }
+  const exception = el("input");
+  exception.type = "checkbox";
+  exception.checked = !!duringQuietHours;
+  fields.push(el("label", "row", exception, t("Allow this reminder during quiet hours", "Zezwól na to przypomnienie w godzinach ciszy")));
   const box = confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
     if (!message.value.trim() || !time.value)
       throw new Error(t("Enter a message and schedule.", "Podaj treść i termin."));
-    await change("edit", { title: message.value.trim(), ...schedule() });
+    await change("edit", { title: message.value.trim(), ...schedule(), duringQuietHours: exception.checked });
   });
   fields.at(-1).after(box.querySelector("[role=alert]"));
 }

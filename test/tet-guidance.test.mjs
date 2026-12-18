@@ -14,7 +14,7 @@ import { homeGrant } from "../build/seszat/shared/remote.mjs";
 // A queued turn must take the latest private context without letting an unverified turn edit it.
 test("Tet previews the next instruction and reads the selected skill only on demand", async t => {
   const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered)");
+  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered); CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   const signal = AbortSignal.timeout(5000);
   let invoke;
@@ -28,21 +28,26 @@ test("Tet previews the next instruction and reads the selected skill only on dem
       invoke = callback;
       return { bind() {}, close() {} };
     } },
-    threads: { readMessageContext: ({ threadId, messageId }) => ({
-      thread: { id: threadId }, target: { messageId, runId: messageId, role: "user", text: "Compare" },
-    }) },
+    threads: {
+      getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages: [], runs: [], runtimeRequests: [] } }),
+      readMessageContext: ({ threadId, messageId }) => ({
+        thread: { id: threadId }, target: { messageId, runId: messageId, role: "user", text: "Compare" },
+      }),
+    },
   } };
   const lib = { spaces: () => [{ id: "work", name: "Work" }], spaceOf: () => "work" };
-  const agent = createAssistant(db, { home, lib, config: {}, changed() {}, work: { list: () => [] },
+  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, config: {}, changed() {}, work: { list: () => [] },
     conversation: { contact: () => ref } });
-  agent.attach({ feeds: [] });
+  agent.attach({ feeds: [], list: async () => [] });
   t.after(async () => { await agent.close(); db.close(); });
   async function send(messageId, owner = false, beforeStart = () => {}) {
     db.prepare("INSERT INTO tet_posts VALUES ('work','tet','tet',?,1)").run(messageId);
     assert.equal(await agent.prepare("work", { ...ref, messageId }, false, "Compare", [], signal, owner), "tet");
     beforeStart();
-    return JSON.parse(await invoke({ threadId: "tet", runId: messageId, userMessageId: messageId,
-      name: "seszat_turn_context", arguments: {}, signal }));
+    const result = await invoke({ threadId: "tet", runId: messageId, userMessageId: messageId,
+      name: "seszat_turn_context", arguments: {}, signal });
+    assert.match(result.messageTail, /^\[Local time: .+\]$/);
+    return JSON.parse(result.context);
   }
   const read = id => invoke({ threadId: "tet", runId: id, userMessageId: id,
     name: "read_skill", arguments: { name: "offer" }, signal });

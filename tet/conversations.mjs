@@ -271,18 +271,27 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (asking) {
       const result = await memory.ask(s, text, { signal, visibleThreads: params.visibleThreads });
       check();
+      if (kind === "tet") assistant.recordReadThreads(result.citations?.map(c => c.ref), messageId);
       context.push(["memory", "Answer and sources", memoryContext(result)]);
     }
     if (reply) context.push(["selection", "Reply", reply]);
-    if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
+    if (quote || source) {
+      if (kind === "tet" && source?.source === "seszat") assistant.recordReadThreads([source], messageId);
+      context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
+    }
     if (preview) context.push(["selection", "Preview feedback", preview]);
     if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files);
     const message = contextMessage(text, context);
     message.attachments = await outgoing(files, home, signal);
     check();
+    let freshContext = false;
+    if (kind === "tet" && !create) {
+      freshContext = await assistant.shouldStartFresh(s, ref, { signal });
+      check();
+    }
     try {
       await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-        delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+        freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;

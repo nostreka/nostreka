@@ -170,6 +170,7 @@ test("search_history applies the request Space and turn allowlist without genera
       } },
       threads: {
         list: () => [thread, { id: "unlisted", title: "Other" }],
+        getSnapshot: () => ({ projection: { thread, messages: [], runs: [], runtimeRequests: [] } }),
         search({ threadIds }) {
           searched.push(threadIds);
           return { matches: ["work", "private"].map(messageId => ({ threadId: "tet", messageId, createdAt })) };
@@ -186,9 +187,9 @@ test("search_history applies the request Space and turn allowlist without genera
   const post = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?, 1)");
   post.run(id, "work");
   post.run("personal", "private");
-  const agent = createAssistant(db, { home, lib, memory: createMemory({ lib, hosts, home }),
+  const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ lib, hosts, home }),
     config: {}, changed() {}, work: { list: () => [] }, conversation: { contact: () => ref } });
-  agent.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+  agent.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await agent.close(); db.close(); });
   const signal = AbortSignal.timeout(5000);
   await agent.prepare(id, { ...ref, messageId: "work" }, false, user("work").text, [], signal);

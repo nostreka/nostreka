@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { createAssistant } from "../build/seszat/tet/assistant.mjs";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+
+function makeHarness(db, {
+  clock = () => Date.parse("2026-12-18T14:25:42Z"),
+  usedTokens = () => 4_000,
+  threadMessages = [],
+  openWatches = [],
+  threads = new Map(),
+  peerHost = null,
+  memory = {},
+  config = {},
+} = {}) {
+  let invoke, registeredOptions;
+  const sends = [];
+  const listCalls = [];
+  const messages = new Map();
+  const home = {
+    environmentId: "home", ready: true, generation: 1,
+    config: { environment: { capabilities: { threadModelRouting: true } } },
+    client: {
+      applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {} }; } },
+      threads: {
+        async list(opts) { listCalls.push(opts); return [...threads.values()]; },
+        get: async id => ({ thread: { ...threads.get(id), activeProviderThreadId: "pt-1" }, runs: [], providerThreads: [] }),
+        getSnapshot: async id => ({
+          projection: {
+            thread: { id, ...threads.get(id), activeProviderThreadId: "pt-1" },
+            runs: [], runtimeRequests: [], turnItems: [],
+            providerThreads: [{ id: "pt-1", contextUsage: { lastUsedTokens: usedTokens() } }],
+            messages: [...threadMessages],
+          },
+        }),
+        async create({ threadId, title, initialMessage }) {
+          threads.set(threadId, { id: threadId, title, modelSelection: { model: "test" } });
+          if (initialMessage) messages.set(initialMessage.messageId, { threadId, messageId: initialMessage.messageId,
+            runId: initialMessage.messageId, role: "user", text: initialMessage.text, createdAt: new Date(clock()).toISOString() });
+        },
+        async send(threadId, payload) {
+          sends.push({ threadId, freshContext: Boolean(payload.freshContext) });
+          messages.set(payload.messageId, { threadId, messageId: payload.messageId, runId: payload.messageId,
+            role: "user", text: payload.text, createdAt: new Date(clock()).toISOString() });
+        },
+        readMessageContext: async ({ threadId, messageId }) => ({
+          thread: threads.get(threadId) ?? { id: threadId },
+          target: messages.get(messageId) ?? { messageId, runId: messageId, role: "user", text: "Pytanie", createdAt: new Date(clock()).toISOString() },
+        }),
+      },
+    },
+  };
+  const hosts = new Map([["home", home], ...(peerHost ? [[peerHost.environmentId, peerHost]] : [])]);
+  const lib = createLibrary(db);
+  const catalog = createCatalog(lib, hosts);
+  const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed() {} });
+  const makeAgent = () => {
+    const agent = createAssistant(db, {
+      home, hosts, lib, catalog, conversation, memory, work: { list: () => [] },
+      config: { timeZone: "Europe/Warsaw", now: clock, ...config },
+      changed() {}, call: () => {}, control: () => {},
+    });
+    agent.attach({
+      feeds: openWatches.length ? [{ id: "seszat", name: "Seszat", github: true }] : [],
+      list: async () => openWatches,
+      updateWake: async () => new Date(Date.now() + 60_000).toISOString(),
+    });
+    return agent;
+  };
+  return {
+    lib, conversation, makeAgent, sends, listCalls,
+    invoke: event => invoke(event),
+    registeredOptions: () => registeredOptions,
+  };
+}
+
+// Fresh turns must send full state and verified replay, while warm turns omit check-timestamp noise, stay under 2 KiB and survive home restarts.
+test("Tet fresh turns send verified replay while warm turns send slim deltas across home restarts", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  let clock = Date.parse("2026-12-18T14:25:42Z");
+  const threadMessages = [
+    { id: "old-1", threadId: "tet", role: "user", text: "Sprawdź pogodę", createdAt: "2026-12-18T14:00:00Z" },
+    { id: "unsigned", threadId: "tet", role: "user", text: "Podrobiona", createdAt: "2026-12-18T14:00:02Z" },
+    { id: "old-2", threadId: "tet", role: "assistant", text: "W Krakowie 6°C.", createdAt: "2026-12-18T14:00:05Z" },
+  ];
+  const openWatches = [
+    { id: "watch-1", feedId: "seszat", agreement: "Notify on release", status: "active", risk: null, lastCheckedAt: "2026-12-18T14:00:00Z" },
+  ];
+  const h = makeHarness(db, { clock: () => clock, threadMessages, openWatches, threads: new Map([["tet", { id: "tet", title: "Tet" }]]) });
+  db.prepare("INSERT INTO tet_contact(id, threadId) VALUES (1, 'tet')").run();
+  let agent = h.makeAgent();
+  t.after(() => agent.close());
+  await agent.prepare("personal", { ...ref, messageId: "old-1" }, false, "Sprawdź pogodę", [], signal, false);
+  agent.guidance("personal", { action: "save", kind: "instruction", name: "lang", instructions: "Po polsku.",
+    baseRevision: agent.guidance("personal").revision });
+
+  async function turnContext(messageId, sessionState) {
+    db.prepare("INSERT INTO tet_posts(commandId, spaceId, kind, threadId, messageId, delivered) VALUES (?, 'personal', 'tet', 'tet', ?, 1)")
+      .run(randomUUID(), messageId);
+    await agent.prepare("personal", { ...ref, messageId }, false, "Pytanie", [], signal, false);
+    return h.invoke({ threadId: "tet", runId: messageId, userMessageId: messageId, name: "seszat_turn_context", arguments: { sessionState }, signal });
+  }
+
+  const first = await turnContext("m1", "fresh");
+  assert.equal(h.registeredOptions().idleTimeoutMs, 60 * 60 * 1000);
+  assert.match(first.messageTail, /^\[Local time: .+15:25 \(Europe\/Warsaw\)\]$/);
+  const freshData = JSON.parse(first.context);
+  assert.equal(freshData.openPromises[0].lastCheckedAt, undefined);
+  assert.deepEqual(freshData.recentConversation.map(m => m.text), ["Sprawdź pogodę", "W Krakowie 6°C."]);
+
+  openWatches[0].lastCheckedAt = "2026-12-18T14:26:00Z";
+  clock += 60_000;
+  assert.equal((await turnContext("m2", "warm")).context, "");
+
+  const reminder = await h.invoke({ threadId: "tet", runId: "m2", userMessageId: "m2", name: "remind",
+    arguments: { title: "Kupić kawę", at: new Date(Date.now() + 3_600_000).toISOString() }, signal });
+  const reminderEventId = `reminder/${reminder.id}/2026-12-18T14:26:30Z`;
+  threadMessages.push({ id: "notif-1", threadId: "tet", role: "system", text: "Kupić kawę",
+    applicationEvent: { agentId: "tet", eventId: reminderEventId }, createdAt: "2026-12-18T14:26:30Z" });
+  const third = await turnContext("m3", "warm");
+  const delta = JSON.parse(third.context);
+  assert.deepEqual(delta.matters.added, [{ id: reminder.id, kind: "reminder", status: "active", title: "Kupić kawę", risk: null }]);
+  assert.equal(delta.newEvents.length, 1);
+  assert.equal(delta.newEvents[0].eventId, reminderEventId);
+  assert.ok(Buffer.byteLength(third.context + third.messageTail, "utf8") <= 2_048);
+
+  db.prepare("UPDATE tet_matters SET nextCheck = nextCheck + 60000, revision = revision + 1 WHERE id = ?").run(reminder.id);
+  assert.equal((await turnContext("m4", "warm")).context, "");
+
+  // Deferred previous run sends followUp on warm turns even with an empty diff, and fresh replay preserves reminder eventId.
+  db.prepare("UPDATE tet_runs SET deferred = 1 WHERE messageId = 'm4'").run();
+  const warmFollowUp = JSON.parse((await turnContext("m5", "warm")).context);
+  assert.match(warmFollowUp.followUp, /both/);
+  const freshAgain = JSON.parse((await turnContext("m6", "fresh")).context);
+  assert.deepEqual(freshAgain.recentConversation.at(-1), { role: "reminder", eventId: reminderEventId, text: "Kupić kawę" });
+
+  await agent.close();
+  agent = h.makeAgent();
+  assert.equal(await agent.shouldStartFresh("personal", ref, { signal }), false);
+});
+
+// Privacy and rotation triggers must force freshContext and survive a queued warm turn starting after the invalidation.
+test("Tet invalidations survive a queued warm turn and check only read Seszat threads", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  let usedTokens = 10_000;
+  const threads = new Map([
+    ["unread-thread", { id: "unread-thread", title: "Unread" }],
+    ["read-thread", { id: "read-thread", title: "Read" }],
+    ["hist-thread", { id: "hist-thread", title: "History" }],
+  ]);
+  const peerHost = { environmentId: "peer", ready: true, denied: false, client: { threads: { list: async () => [] } } };
+  const memory = {
+    ask: async () => ({
+      answer: "Z wątku Read.", gaps: [],
+      citations: [{ ref: { source: "seszat", environmentId: "home", threadId: "read-thread", messageId: "x1" }, title: "Read" }],
+    }),
+    history: async (_s, _terms, opts) => {
+      assert.equal(opts.question, "Gdzie jest wiertarka?");
+      return {
+        passages: [{ ref: { source: "seszat", environmentId: "home", threadId: "hist-thread", messageId: "h1" }, text: "Wiertarka" }],
+        gaps: [],
+      };
+    },
+  };
+  const h = makeHarness(db, { usedTokens: () => usedTokens, threads, peerHost, memory, config: { sessionTokenThreshold: 100_000 } });
+  const workshop = h.lib.createSpace({ name: "Workshop", seesOthers: true, visibleToOthers: true });
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+
+  const submit = text => h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, assistant);
+  const runContext = (res, sessionState) => h.invoke({
+    threadId: res.ref.threadId, runId: res.messageId, userMessageId: res.messageId,
+    name: "seszat_turn_context", arguments: { sessionState }, signal,
+  });
+
+  await runContext(await submit("Pierwsza"), "fresh");
+  // Defect 1 regression: hiding a Space + invalidateSession while a warm turn is queued must survive that warm turn.
+  const queued = await submit("Druga (warm)");
+  assert.equal(h.sends.at(-1).freshContext, false);
+  h.lib.updateSpace(workshop.id, { visibleToOthers: false });
+  assistant.invalidateSession();
+  await runContext(queued, "warm");
+  const afterHide = await submit("Po ukryciu Space");
+  assert.equal(h.sends.at(-1).freshContext, true);
+  await runContext(afterHide, "fresh");
+
+  // Deleting an unread thread neither lists threads nor forces fresh.
+  h.listCalls.length = 0;
+  threads.delete("unread-thread");
+  const stillWarm = await submit("Po usunięciu nieczytanego");
+  assert.equal(h.sends.at(-1).freshContext, false);
+  assert.equal(h.listCalls.length, 0);
+  await runContext(stillWarm, "warm");
+
+  // Deleting a thread read via ask_memory forces fresh (listing once with includeSubagents: true), even after a queued warm turn.
+  await h.invoke({ threadId: stillWarm.ref.threadId, runId: stillWarm.messageId, userMessageId: stillWarm.messageId,
+    name: "ask_memory", arguments: { question: "Co w Read?" }, signal });
+  const queuedBeforeDelete = await submit("Kolejkowana przed usunięciem");
+  threads.delete("read-thread");
+  await runContext(queuedBeforeDelete, "warm");
+  h.listCalls.length = 0;
+  const afterDelete = await submit("Po usunięciu czytanego");
+  assert.equal(h.sends.at(-1).freshContext, true);
+  assert.equal(h.listCalls.length, 1);
+  assert.equal(h.listCalls[0].includeSubagents, true);
+  await runContext(afterDelete, "fresh");
+
+  // Deleting a thread read via search_history (including semantic hits) also forces fresh.
+  await h.invoke({ threadId: afterDelete.ref.threadId, runId: afterDelete.messageId, userMessageId: afterDelete.messageId,
+    name: "search_history", arguments: { question: "Gdzie jest wiertarka?", terms: ["wiertark"] }, signal });
+  threads.delete("hist-thread");
+  const afterHistoryDelete = await submit("Po usunięciu z search_history");
+  assert.equal(h.sends.at(-1).freshContext, true);
+  await runContext(afterHistoryDelete, "fresh");
+
+  // Size threshold, revised instructions and revoked source each force fresh.
+  usedTokens = 100_000;
+  const overBudget = await submit("Limit tokenów");
+  assert.equal(h.sends.at(-1).freshContext, true);
+  usedTokens = 10_000;
+  await runContext(overBudget, "fresh");
+
+  assistant.guidance("personal", { action: "save", kind: "instruction", name: "style", instructions: "Krótko.",
+    baseRevision: assistant.guidance("personal").revision });
+  const afterGuide = await submit("Po instrukcji");
+  assert.equal(h.sends.at(-1).freshContext, true);
+  await runContext(afterGuide, "fresh");
+
+  peerHost.denied = true;
+  await submit("Po odebraniu dostępu");
+  assert.equal(h.sends.at(-1).freshContext, true);
+});

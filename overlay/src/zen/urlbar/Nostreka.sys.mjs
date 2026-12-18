@@ -538,7 +538,7 @@ function draftHosts({ view, tab }) {
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.mode === "tet") view.jobPages = state.threadTabs;
-  if (view.threadTab) {
+  if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
     state.separateThreadTab = !!view.separateThreadTab;
     return;
@@ -676,7 +676,7 @@ async function native(frame) {
   const entry = sessions.get(frame.id);
   if (!valid(entry)) throw new Error("View changed");
   const { view } = entry;
-  if (view.threadTab) throw new Error("Read-only thread tab");
+  if (view.threadTab && view.threadTab.kind !== "agent") throw new Error("Read-only thread tab");
   if (frame.action === "checkpoint") {
     view.sealedPending = protectLocal(frame.pending);
     view.sending = frame.pending.kind === "work" ? true : frame.pending.ref?.threadId || true;
@@ -686,7 +686,7 @@ async function native(frame) {
       if (pending?.commandId !== frame.recovered) throw new Error("Send changed");
       if (pending.edited) frame.clearDraft = false;
     }
-    if (frame.ref) {
+    if (frame.ref && !view.threadTab) {
       view.inspecting = false;
       view.threadId = frame.ref.threadId;
       view.environmentId = frame.ref.environmentId;
@@ -748,9 +748,9 @@ function ready(entry) {
   const { id, threadId, mode, projectId, originRef, focusId, section, query, item } = view;
   const environmentId = view.environmentId = owner.environmentId;
   const spaceId = spaceOf(view);
-  if (view.threadTab) {
-    const threadTab = threadTabDescriptor(view);
-    if (!threadTab) throw new Error("Thread tab unavailable");
+  const threadTab = view.threadTab && threadTabDescriptor(view);
+  if (view.threadTab && !threadTab) throw new Error("Thread tab unavailable");
+  if (threadTab && threadTab.kind !== "agent") {
     return broker("open", { id, environmentId, threadId: view.parentThreadId, spaceId, threadTab }).then(state => {
       if (!valid(entry) || !threadTabDescriptor(view)) throw new Error("This view changed");
       decorateState(entry, state);
@@ -771,10 +771,11 @@ function ready(entry) {
   }
   const pending = view.sealedPending && readLocal(view.sealedPending);
   const pinned = mode === "tet" && panels.get(win)?.pinned;
-  return broker("open", { id, environmentId, threadId, mode, spaceId, projectId, pinned,
+  return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
+    parentThreadId: view.parentThreadId, mode, spaceId, projectId, pinned,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
-    if (!valid(entry)) throw new Error("This view changed");
+    if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
     return { ...state, draft: publicDraft(view) };
@@ -862,7 +863,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     }
     if (!threadTabDescriptor(view)) throw new Error("This item is unavailable");
-    // Keep this an allowlist. New composer actions must stay on the root.
+  }
+  if (view.threadTab && view.threadTab.kind !== "agent") {
+    // Only conversations have a composer.
     switch (method) {
       case "visit": return;
       case "separateThreadTab": {
@@ -971,7 +974,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "attachTab": if (!tab) return attachPage(entry); break;
     case "switchComputer": {
       const target = hostFor(params.environmentId);
-      if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.originRef ||
+      if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.threadTab || view.originRef ||
           view.sending || entry.submitting || view.sealedPending || closing.has(view) ||
           !canDraft(target) || !allHosts().includes(target)) break;
       if (target === owner) return;
@@ -984,7 +987,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       load(tab.linkedBrowser, next);
       return;
     }
-    case "chooseProject": if (tab && !view.originRef) return chooseProject(owner, context, tab, view); break;
+    case "chooseProject": if (tab && !view.threadTab && !view.originRef) return chooseProject(owner, context, tab, view); break;
     case "pin": if (!tab) tet.pin(!!params.pinned); return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
@@ -1026,7 +1029,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const { ref } = target;
       const source = ref.source === "seszat" && !target.contact ? hostFor(ref.environmentId) : homeHost();
       if (ref.source === "seszat" && source?.byVersion.has(ref.fileId)) {
-        return openResult(win, ref.fileId, source, { view: view.threadTab ? { threadId: view.parentThreadId } : view });
+        return openResult(win, ref.fileId, source, { view: view.threadTab ? { threadId: view.threadTab.childId || view.parentThreadId } : view });
       }
       return viewFile(win, source, { fileRef: ref, spaceId: target.spaceId,
         attachmentId: ref.fileId || ref.messageId });
@@ -1034,7 +1037,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "switchSpace": {
       if (!catalog?.spaces.some(space => space.id === params.spaceId && !space.archived)) break;
       if (view.mode === "tet") return openTet(win, params.spaceId);
-      if (view.threadId || view.originRef || view.sending) break;
+      if (view.threadId || view.threadTab || view.originRef || view.sending) break;
       view.spaceId = params.spaceId;
       persist(entry);
       push(entry, { type: "state", state: await ready(entry) });
@@ -1359,7 +1362,7 @@ function openTabFor(win, owner, threadId, except) {
   );
 }
 
-// Only the conversation owns a threadId, a draft and the right to settle it.
+// Agent tabs have their own drafts. Only the root tab settles a conversation.
 // Children keep a local reference. Titles, preview URLs and access come from
 // the current host snapshot, never a restored tab or a page request.
 function threadTabRef({ kind, tabId, hostId, deviceId, childId, runId }) {

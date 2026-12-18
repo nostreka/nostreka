@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
   AgentAttachmentCreateUploadUrlInput, AuthOrchestrationReadScope, ChatAttachmentId,
-  getProviderAttachmentLimitError, isProviderSendTurnSupportedImageMimeType,
+  getProviderAttachmentLimitError, isProviderNativeSubagentThread, isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES, sessionGrantsScope, WS_METHODS,
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
@@ -482,7 +482,8 @@ export function transcript(projection, environmentId, subject) {
     runs.find(r => r.threadId === thread.id && r.status === "queued");
   const archived = thread.archivedAt != null;
   const start = run?.workStartedAt ?? run?.startedAt;
-  const readOnly = (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
+  const providerNative = !!thread.lineage && isProviderNativeSubagentThread(thread);
+  const readOnly = providerNative || (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
@@ -494,6 +495,7 @@ export function transcript(projection, environmentId, subject) {
     activity: runActivity(projection, run), model: thread.modelSelection.model,
     activeModel: run?.modelSelection,
     modelSelection: thread.modelSelection, modelLocked: thread.lineage?.relationshipToParent === "subagent",
+    providerNative,
     title: thread.title, projectId: thread.projectId, archived, readOnly,
     files: [...new Set(documents.values())].map(({ threadId, title, fileId, versions }) => ({
       threadId, title, fileId,

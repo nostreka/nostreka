@@ -46,7 +46,7 @@ test("host updates only the owning thread and reconciles events arriving during 
 });
 
 // A tab from another thread or a stale viewer must never receive pixels after access changes.
-test("native child views cannot send messages or keep a stream after the tab disappears", async t => {
+test("native preview tabs cannot send messages or keep a stream after the tab disappears", async t => {
   const tab = { kind: "preview", tabId: "page" }, row = { id: "thread", tabs: [tab] };
   const host = { environmentId: "host", ready: true, generation: 1, controller: new AbortController(),
     threads: new Map([[row.id, row]]), projects: [], config: { environment: { capabilities: {} }, providers: [], settings: {} } };
@@ -84,4 +84,53 @@ test("closeThreadTab removes only the local child", async () => {
     assert.equal(removed.pop(), tab);
   }
   assert.equal(removed.length, 0);
+});
+
+// A child must show live work and answer its own requests only while the host confirms its parent.
+test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
+  const parentThreadId = "parent", threadId = "child", environmentId = "host";
+  const spec = { id: "view", environmentId, threadId, parentThreadId };
+  const thread = { id: threadId, modelSelection: { model: "test" }, creationSource: "mcp",
+    lineage: { relationshipToParent: "subagent", parentThreadId } };
+  const item = { id: "tool", threadId, type: "command_execution", input: "pwd", status: "completed", updatedAt: "2026-01-01T00:00:00Z" };
+  const projection = { thread, messages: [], runs: [], subagents: [],
+    visibleTurnItems: [{ sourceThreadId: threadId, sourceItemId: item.id, visibility: "local", item }],
+    turnItems: [item, { type: "user_input_request", threadId, requestId: "q", questions: [{ id: "color" }] }],
+    runtimeRequests: [{ id: "q", status: "pending", kind: "user_input", responseCapability: { type: "live" } }] };
+  let answer, update;
+  const client = { threads: { respondToRequest(id, params) { answer = [id, params.answers]; } },
+    async *subscribe(method, input, { signal }) {
+      assert.equal(input.threadId, threadId);
+      yield { kind: "snapshot", snapshotSequence: 1, projection };
+      yield { kind: "synchronized" };
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+    } };
+  const host = { environmentId, client, ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
+    threads: new Map([[parentThreadId, { id: parentThreadId }], [threadId, { id: threadId, parentId: parentThreadId, nested: true }]]) };
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+    if (type === "view") update.resolve(data.update);
+  } });
+  t.after(() => app.dispose());
+  async function open() {
+    update = Promise.withResolvers();
+    await app.open(spec);
+    return update.promise;
+  }
+  await assert.rejects(app.open({ ...spec, parentThreadId: undefined }), { status: 404 });
+  await assert.rejects(app.open({ ...spec, threadId: "task" }), { status: 404 });
+  const { state } = await open();
+  assert.equal(state.workLog[0].entries[0].label, "pwd");
+  assert.equal(state.modelLocked, true);
+  assert.equal(state.readOnly, false);
+  await assert.rejects(app.call(spec.id, "chooseModel", { id: "" }), { status: 409 });
+  const reply = { threadId, requestId: state.requests[0].id, answers: { color: "Blue" } };
+  await app.call(spec.id, "respond", reply);
+  assert.deepEqual(answer, [threadId, reply.answers]);
+  thread.creationSource = "provider";
+  const provider = await open();
+  assert.equal(provider.state.readOnly, true);
+  assert.deepEqual(provider.state.workLog, state.workLog);
+  await assert.rejects(app.call(spec.id, "send", { text: "Hello" }), { status: 409 });
+  thread.lineage.parentThreadId = "another";
+  assert.equal((await open()).type, "clear");
 });

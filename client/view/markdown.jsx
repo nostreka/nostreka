@@ -59,7 +59,7 @@ function target(href, links) {
     let slug;
     try { slug = decodeURIComponent(href.slice(1)); } catch { return; }
     return { action: event => {
-      const heading = [...event.currentTarget.closest("article, .agent-history").querySelectorAll("[data-slug]")]
+      const heading = [...event.currentTarget.closest("article").querySelectorAll("[data-slug]")]
         .find(node => node.dataset.slug === slug);
       heading?.scrollIntoView({ block: "start" });
     } };

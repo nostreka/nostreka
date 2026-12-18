@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { AuthOrchestrationOperateScope, managedRuntimeModeDenial, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { controls, fail } from "../shared/seszat.mjs";
-import { expandTranscript, pendingRequests, transcript } from "./transcript.mjs";
 
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
-const childOf = (thread, parent) => thread.lineage?.relationshipToParent === "subagent" &&
+export const childOf = (thread, parent) => thread.lineage?.relationshipToParent === "subagent" &&
   thread.lineage.parentThreadId === parent && !thread.deletedAt && !thread.lineage.sideChat && !thread.lineage.workflowStep;
 
 // Project at the host before encryption and again when reading a peer's response.
@@ -47,32 +46,6 @@ export async function allowedModes(host, thread, signal) {
     !managedRuntimeModeDenial(config.managedPolicy, mode) && !limits.some(limit => limit.mode === mode));
 }
 
-// A task ID or provider-supplied child ID alone never grants access to another conversation.
-async function childProjection(host, parent, childId) {
-  const { projection } = await host.client.threads.getSnapshot(childId, { bounded: true });
-  if (projection.thread.id !== childId || !childOf(projection.thread, parent))
-    fail(404, "Subagent conversation unavailable.");
-  return projection;
-}
-
-export async function childRequests(host, parent, childId) {
-  const { threads } = await host.client.threads.getFamily(parent);
-  if (!threads.some(row => row.id === childId && childOf(row, parent))) fail(404, "Subagent unavailable.");
-  const projection = await childProjection(host, parent, childId);
-  if (projection.thread.archivedAt || projection.thread.handoff?.state === "departed" ||
-      projection.thread.handoff?.state === "departing") fail(409, "Subagent unavailable.");
-  return pendingRequests(projection);
-}
-
-async function conversation(host, parent, childId) {
-  const projection = await childProjection(host, parent, childId);
-  const visibleTurnItems = projection.visibleTurnItems.filter(row => row.sourceThreadId === childId);
-  const expanded = await expandTranscript(host.client, { ...projection, visibleTurnItems });
-  const { messages, requests, archived, readOnly } = transcript(expanded, host.environmentId);
-  return { threadId: childId, requests, readOnly: readOnly || archived,
-    messages: messages.map(({ id, role, text, files }) => ({ id, role, text, files: files.map(f => f.name) })) };
-}
-
 function agents(host, projection, children) {
   const tasks = new Map();
   const items = new Map();
@@ -86,26 +59,24 @@ function agents(host, projection, children) {
   const result = new Map();
   function add(id, task, shell) {
     const item = items.get(id);
-    const selection = shell?.modelSelection ?? task?.modelSelection;
     const prompt = task?.prompt || item?.prompt;
-    const progress = task?.progress || item?.progress;
     const request = shell?.pendingRuntimeRequest;
     const key = shell?.id ?? id;
     const previous = result.get(key);
     const startedAt = shell?.activityRunStartedAt ?? shell?.latestRunStartedAt ?? task?.startedAt ?? shell?.createdAt;
     if (previous && Date.parse(previous.startedAt) > Date.parse(startedAt)) return;
     result.set(key, { id: key, childId: shell?.id, title: task?.title || shell?.title || item?.title || prompt?.slice(0, 100),
-      model: modelLabel(host.config, selection) || task?.executedModel || task?.model,
       status: shell?.activityRunStatus || shell?.latestRunStatus || task?.status || shell?.status,
-      request: request?.kind, startedAt, completedAt: shell?.activeRunId ? null : shell?.latestRunCompletedAt || task?.completedAt,
-      prompt, progress, result: task?.result || item?.result });
+      request: request?.kind, startedAt,
+      ...(!shell && { model: modelLabel(host.config, task.modelSelection) || task.executedModel || task.model,
+        prompt, progress: task.progress || item?.progress, result: task.result || item?.result }) });
   }
   for (const [id, task] of tasks) add(id, task, children.get(task.childThreadId));
   for (const [id, shell] of children) if (!result.has(id)) add(id, null, shell);
   return [...result.values()];
 }
 
-export async function inspect(host, projection, childId, writable, signal) {
+export async function inspect(host, projection, writable, signal) {
   const { thread } = projection;
   const { client } = host;
   const [family, resources, attached, modes] = await Promise.all([
@@ -116,11 +87,10 @@ export async function inspect(host, projection, childId, writable, signal) {
   ]);
   signal.throwIfAborted();
   const children = new Map(family?.threads.filter(row => childOf(row, thread.id)).map(row => [row.id, row]));
-  const child = children.has(childId) ? await conversation(host, thread.id, childId) : undefined;
   const locations = attached?.threadId === thread.id ? attached.attachments
     .filter(({ attachment }) => !attachment.detachedAt && attachment.threadId === thread.id)
     .map(({ attachment, location, branch }) => ({ path: location.cwd, role: attachment.role, branch })) : null;
   const { cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes } = resources ?? {};
-  return { agents: agents(host, projection, children), child, locations, modes, partial: !family,
+  return { agents: agents(host, projection, children), locations, modes, partial: !family,
     cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes };
 }

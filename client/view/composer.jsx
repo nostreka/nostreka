@@ -388,7 +388,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
         </Tool> : null,
     }}
     onChooseModel={showModels ? () => models.current?.open() : undefined}
-    controls={showModels && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+    controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
     actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!steer)}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}

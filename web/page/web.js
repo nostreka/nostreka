@@ -967,6 +967,11 @@ bind(async (method, params) => {
       }
       return;
     case "threads": return browse(true);
+    case "openThreadTab": {
+      const { environmentId, threadId, parentThreadId, spaceId } = current;
+      if (!params.tab && parentThreadId) return open({ environmentId, threadId: parentThreadId, spaceId });
+      return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
+    }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
     case "modelFavorites": {

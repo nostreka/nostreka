@@ -94,18 +94,29 @@ test("Space switches control searches, links and who gains access after a move",
   assert.deepEqual((await catalog.move(dispute, { ref, to: "personal" }, false)).readers, ["Personal"]);
 });
 
-// Reopening an upgraded home must not expose isolated Spaces or reset later edits.
+// A lone Personal must stay visible, but a missing reader must never gain access on upgrade.
 test("legacy links determine initial visibility only once", () => {
-  using db = new DatabaseSync(":memory:");
-  db.exec(`
+  const schema = `
     CREATE TABLE lib_spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0);
-    INSERT INTO lib_spaces VALUES ('personal','Personal',0), ('case','Case',0), ('old','Old',1);
+    INSERT INTO lib_spaces VALUES ('personal','Personal',0);
     CREATE TABLE lib_links(reader TEXT, source TEXT, PRIMARY KEY(reader,source));
-    INSERT INTO lib_links VALUES ('case','personal'), ('old','personal');
     CREATE VIEW lib_access AS SELECT id reader,id source FROM lib_spaces UNION ALL SELECT reader,source FROM lib_links;
+  `;
+  using single = new DatabaseSync(":memory:");
+  single.exec(schema);
+  const home = createLibrary(single);
+  assert.equal(home.spaces()[0].visibleToOthers, true);
+  const lease = home.note("personal", { name: "Lease", text: "Deposit" });
+  const project = home.createSpace({ name: "Project" });
+  assert.equal(home.item(project.id, lease.id).name, "Lease");
+
+  using db = new DatabaseSync(":memory:");
+  db.exec(schema + `
+    INSERT INTO lib_spaces VALUES ('case','Case',0), ('travel','Travel',0);
+    INSERT INTO lib_links VALUES ('case','personal'), ('personal','travel'), ('case','travel');
   `);
   const lib = createLibrary(db);
-  assert.deepEqual(lib.spaces().map(s => [s.seesOthers, s.visibleToOthers]), [[true, true], [true, false], [true, false]]);
+  assert.deepEqual(lib.spaces().map(s => [s.seesOthers, s.visibleToOthers]), [[true, false], [true, false], [true, true]]);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lib_links'").get(), undefined);
   const edited = lib.updateSpace("case", { seesOthers: false, visibleToOthers: true });
   assert.deepEqual(createLibrary(db).spaces()[1], edited);

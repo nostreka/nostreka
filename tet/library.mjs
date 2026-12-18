@@ -54,13 +54,14 @@ export function createLibrary(db, sourceThread = ref => ref) {
   const sql = db.createTagStore();
   atomic(() => {
     if (sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_links'`) {
-      // Keep Spaces hidden if nobody else could read them before the upgrade.
+      // Hide a Space if any other Space previously lacked access to it.
       db.exec(`
         DROP VIEW IF EXISTS lib_access;
         ALTER TABLE lib_spaces ADD COLUMN seesOthers INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE lib_spaces ADD COLUMN visibleToOthers INTEGER NOT NULL DEFAULT 1;
-        UPDATE lib_spaces SET visibleToOthers=0 WHERE NOT EXISTS (
-          SELECT 1 FROM lib_links WHERE source=lib_spaces.id AND reader<>source);
+        UPDATE lib_spaces AS s SET visibleToOthers=0 WHERE EXISTS (
+          SELECT 1 FROM lib_spaces r WHERE r.id<>s.id AND NOT EXISTS (
+            SELECT 1 FROM lib_links WHERE reader=r.id AND source=s.id));
         DROP TABLE lib_links;
       `);
     }

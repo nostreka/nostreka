@@ -248,7 +248,7 @@ export NOSTREKA_HOME=/path/to/host
 ./nostreka-ai serve --config /path/to/config.json # Tet with an existing private configuration
 ```
 
-`serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `approval-required` with automatic settlement after inactivity or a merge disabled. Existing settings stay unchanged.
+`serve` prints the host’s loopback origin. If it started the host, it runs until you press Ctrl+C. If the host is already running, it reports the origin and exits. The project must be an existing directory. A new host defaults to `auto` with automatic settlement after inactivity or a merge disabled. If a provider doesn’t support the requested mode, the client uses the highest mode it supports without exceeding the request. Existing settings stay unchanged.
 
 Use one home per person. The default `serve` also accepts ordinary threads and work on this computer. For a dedicated home, start with a fresh `NOSTREKA_HOME` and keep using `--tet-only` on restart. The launcher refuses to convert an existing execution host with outstanding grants or expose a dedicated home as a worker. Keep the engine on loopback. Pair the home with `nostreka-ai connect pair --tet "$NOSTREKA_HOME/userdata/secrets/tet/config.json" --origin ORIGIN`. A Tet grant opens your Tet conversation, Spaces, thread assignments, saved items and their revisions, and history. If configured, project Spaces also show read-only tasks. Opening a host conversation or starting work requires a separate host grant. When a worker disconnects, its jobs stay there.
 

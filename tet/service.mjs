@@ -51,7 +51,7 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
   return { environmentId, threadId };
 }
 
-export function createHome(path, config, changed = () => {}) {
+export function createHome(path, config, changed = () => {}, tasks = null) {
   const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
@@ -84,7 +84,7 @@ export function createHome(path, config, changed = () => {}) {
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control });
+  assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control, tasks });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
@@ -99,20 +99,35 @@ export function createHome(path, config, changed = () => {}) {
     },
   });
   assistant.attach(watches);
-  let projectTimer, decisions, links;
+  let projectTimer, projectDiscovery, projectRefreshQueued = false, decisions, links;
   const projectSync = new AbortController();
   async function discoverProjects() {
-    const { signal } = projectSync;
-    const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
-    if (signal.aborted) return;
-    const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
-      JSON.stringify(links) !== JSON.stringify(result.links);
-    links = result.links;
-    decisions = result.decisions;
-    if (lib.linkProjects(result.rows) || updated) changed();
-    await assistant.taskReviews.refresh(signal).catch(() => {});
-    if (signal.aborted) return;
-    projectTimer = setTimeout(discoverProjects, 60_000).unref();
+    if (projectDiscovery) {
+      projectRefreshQueued = true;
+      return projectDiscovery;
+    }
+    clearTimeout(projectTimer);
+    projectTimer = null;
+    projectDiscovery = (async () => {
+      const { signal } = projectSync;
+      const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
+      if (signal.aborted) return;
+      const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
+        JSON.stringify(links) !== JSON.stringify(result.links);
+      links = result.links;
+      decisions = result.decisions;
+      if (lib.linkProjects(result.rows) || updated) changed();
+      await assistant.taskReviews.refresh(signal).catch(() => {});
+      if (signal.aborted) return;
+      projectTimer = setTimeout(discoverProjects, 60_000).unref();
+    })().finally(() => {
+      projectDiscovery = null;
+      if (projectRefreshQueued && !projectSync.signal.aborted) {
+        projectRefreshQueued = false;
+        void discoverProjects();
+      }
+    });
+    return projectDiscovery;
   }
   const readContact = createContactReader({ home, lib, conversation, assistant });
   function requireWorker() {
@@ -203,17 +218,17 @@ export function createHome(path, config, changed = () => {}) {
       }
       case "projectTasks":
       case "resolveTaskProposal": {
-        available(space.kataProject && !space.archived);
+        available(assistant.taskReviews && space.kataProject && !space.archived);
         const request = method === "projectTasks" ? assistant.taskReviews.tasks(space, p.issue, signal)
           : assistant.taskReviews.resolve(space, p, signal);
-        const tasks = await request.catch(error => {
-          // A rejected integration token must not revoke the browser's Tet grant.
-          if (error.status === 401) fail(502, "Kata needs sign-in.");
+        const tasksResult = await request.catch(error => {
+          // A rejected tasks credential must not revoke the browser's Tet grant.
+          if (error.status === 401) fail(502, "Tasks ledger is unavailable.");
           throw error;
         });
         signal.throwIfAborted();
         available(granted(home) && lib.spaces().some(row => row.id === s && !row.archived && row.kataProject === space.kataProject));
-        return tasks;
+        return tasksResult;
       }
       case "preparePost": case "postOutcome": {
         const { kind, commandId, targetEnvironmentId } = p;
@@ -429,6 +444,9 @@ export function createHome(path, config, changed = () => {}) {
       if (tool === "read_document") return documents.read(name);
       if (tool === "write_document") return modified(documents.write(args));
       fail(400, "Unknown document tool.");
+    },
+    refreshProjects() {
+      if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },
     start() {
       void embeddings.sync();

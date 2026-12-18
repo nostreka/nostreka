@@ -3,31 +3,47 @@ import { fail } from "../shared/seszat.mjs";
 
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
 const spaceId = uid => "kata-" + uid.toLowerCase();
+const LIST_LIMIT = 100;
 
-function task({ ref, title, owner, metadata }) {
+function task(issue) {
+  const ref = issue?.short_id ?? issue?.ref;
+  const { title, owner, metadata } = issue ?? {};
   if (!validRef(ref) || typeof title !== "string" || (owner != null && typeof owner !== "string"))
-    fail(502, "Invalid Kata task.");
+    fail(502, "Invalid Tasks issue.");
   const row = { ref, title, owner };
   const ids = metadata?.["seszat.threads"];
   if (Array.isArray(ids)) row.threadIds = [...new Set(ids.filter(id => typeof id === "string" && id && id.length <= 512))];
   return row;
 }
 
+function normalizeLink(issueUid, link) {
+  const outgoing = link?.from?.uid === issueUid;
+  const peer = outgoing ? link?.to : link?.from;
+  if (!peer?.qualified_id) return null;
+  return {
+    type: link.type,
+    direction: outgoing ? "outgoing" : "incoming",
+    qualified_ref: peer.qualified_id,
+    status: peer.status,
+  };
+}
+
 // Close records arrive oldest first. Use the latest close per task and skip reopened work.
-async function recent(read, show) {
+async function recent(tasks, project, show, signal) {
   const since = new Date(Date.now() - 30 * 86400_000).toISOString();
+  const { data } = await tasks.request(
+    "GET",
+    `/api/v1/audit/closes?project_id=${project.id}&since=${encodeURIComponent(since)}`,
+    { signal },
+  );
   const closed = new Map();
-  let cursor;
-  do {
-    const page = await read("kata.audit_closes", { since, limit: 100, cursor });
-    for (const { issue, message } of page.rows) {
-      if (!validRef(issue) || typeof message !== "string") continue;
-      closed.delete(issue);
-      closed.set(issue, message);
-      if (closed.size > 5) closed.delete(closed.keys().next().value);
-    }
-    cursor = page.next_cursor;
-  } while (cursor);
+  for (const { issue, message } of data?.rows ?? []) {
+    if (!validRef(issue)) continue;
+    const text = typeof message === "string" ? message : "";
+    closed.delete(issue);
+    closed.set(issue, text);
+    if (closed.size > 5) closed.delete(closed.keys().next().value);
+  }
   const rows = [...closed].reverse();
   const issues = await Promise.all(rows.map(async ([ref, message]) => {
     const issue = await show(ref);
@@ -36,132 +52,197 @@ async function recent(read, show) {
   return issues.filter(Boolean);
 }
 
-function projectReader(call, space) {
-  const project = space.kataProject;
-  return async (name, args) => {
-    const data = await call(name, name === "kata.show" ? args : { project, ...args });
-    if (data === null) return null;
-    // The name might have been reused between project discovery and this read.
-    if (spaceId(data.project.uid) !== space.id) fail(404, "Kata project unavailable.");
-    return data;
-  };
-}
-
-async function projectTasks(call, space, issue, linked) {
-  const project = space.kataProject;
-  const read = projectReader(call, space);
-  const show = async ref => (await read("kata.show", { ref: project + "#" + ref }))?.issue;
-  await call("kata.load_issue_discovery");
-  if (issue !== undefined) return show(issue);
-  await call("kata.load_issue_lifecycle");
-  const [open, ready, closed] = await Promise.all([
-    read("kata.list", { status: "open", limit: 100 }),
-    read("kata.ready", { unowned: true, limit: 100 }),
-    recent(read, show),
-  ]);
-  function summary(row) {
-    const link = linked.get(row.uid);
-    return link?.spaceId === space.id ? { ...task(row), threadIds: link.threadIds } : task(row);
-  }
-  return { inProgress: open.issues.filter(row => row.owner).map(summary), ready: ready.issues.map(summary),
-    closed, truncated: open.truncated || ready.truncated };
-}
-
-async function decisions(call) {
-  await call("kata.load_issue_discovery");
-  const { project, projects, issues, truncated } = await call("kata.list", {
-    status: "open", labels: ["needs-decision"], limit: 100,
-  });
-  const ids = new Map((projects ?? [project]).map(p => [p.name, spaceId(p.uid)]));
-  return { partial: !!truncated, tasks: issues.map(issue => {
-    const { ref, title } = task(issue);
-    const name = project?.name ?? issue.qualified_ref.split("#")[0];
-    return { spaceId: ids.get(name), ref, title };
-  }) };
-}
-
-// List summaries omit metadata. Read only linked issues, and only when their revision changes.
-async function links(call, projects, previous) {
-  const list = filters => call("kata.list", { ...filters, metadata: ["seszat.threads"], limit: 100 });
-  const page = await list({});
-  // Once the global list fills, one busy project must not crowd out the others.
-  const issues = page.truncated ? [] : page.issues;
-  if (page.truncated) {
-    for (const { name: project } of projects) {
-      for (const status of ["open", "closed"]) issues.push(...(await list({ project, status })).issues);
-    }
-  }
-  const next = new Map();
-  for (const { uid, revision, qualified_ref } of issues) {
-    const cached = previous.get(uid);
-    if (cached && cached.revision === revision) {
-      next.set(uid, cached);
-      continue;
-    }
-    const result = await call("kata.show", { ref: qualified_ref, comment_limit: 1 }).catch(() => null);
-    if (!result || result.issue.uid !== uid) continue;
-    const { ref, title, threadIds } = task(result.issue);
-    if (threadIds?.length) next.set(uid, { revision, spaceId: spaceId(result.project.uid), ref, title, threadIds });
-  }
-  return next;
-}
-
-export function createKata(session) {
+export function createKata(tasks) {
   let linked = new Map();
+
+  async function activeProjects(signal) {
+    const { data } = await tasks.request("GET", "/api/v1/projects", { signal });
+    if (!Array.isArray(data?.projects)) fail(502, "Invalid Tasks projects list.");
+    return data.projects.filter(p => !p.deleted_at && !p.archived).map(p => {
+      if (!Number.isSafeInteger(p.id) || p.id <= 0 || !/^[a-z0-9]{26}$/i.test(p.uid) ||
+          typeof p.name !== "string" || !p.name.trim()) {
+        fail(502, "Invalid Tasks project.");
+      }
+      return { id: p.id, uid: p.uid, name: p.name };
+    });
+  }
+
+  async function resolveProject(space, signal) {
+    const active = await activeProjects(signal);
+    // Match both UID (Space ID) and current name so a reused name cannot cross Spaces.
+    const found = active.find(p => spaceId(p.uid) === space.id && p.name === space.kataProject);
+    if (!found) fail(404, "Tasks project unavailable.");
+    return found;
+  }
+
+  async function showIssue(project, ref, signal) {
+    const res = await tasks.request(
+      "GET",
+      `/api/v1/projects/${project.id}/issues/${encodeURIComponent(ref)}`,
+      { signal },
+    );
+    if (res.status === 404 || !res.data?.issue) return null;
+    const { issue, comments = [], links = [] } = res.data;
+    if ((issue.project_uid && spaceId(issue.project_uid) !== spaceId(project.uid)) ||
+        (issue.project_id != null && issue.project_id !== project.id)) {
+      fail(404, "Tasks project unavailable.");
+    }
+    return {
+      ...issue,
+      ref: issue.short_id ?? issue.ref,
+      body: typeof issue.body === "string" ? issue.body : "",
+      comments: Array.isArray(comments) ? comments.slice(-5) : [],
+      links: Array.isArray(links) ? links.map(link => normalizeLink(issue.uid, link)).filter(Boolean) : [],
+    };
+  }
+
+  async function decisions(active, signal) {
+    const byId = new Map(active.map(p => [p.id, spaceId(p.uid)]));
+    const byName = new Map(active.map(p => [p.name, spaceId(p.uid)]));
+    const { data } = await tasks.request(
+      "GET",
+      `/api/v1/issues?status=open&label=needs-decision&limit=${LIST_LIMIT + 1}`,
+      { signal },
+    );
+    const raw = Array.isArray(data?.issues) ? data.issues : [];
+    return {
+      partial: raw.length > LIST_LIMIT,
+      tasks: raw.slice(0, LIST_LIMIT).map(issue => {
+        const { ref, title } = task(issue);
+        const sid = byId.get(issue.project_id) ?? byName.get(issue.project_name);
+        return sid ? { spaceId: sid, ref, title } : null;
+      }).filter(Boolean),
+    };
+  }
+
+  async function links(active, signal) {
+    const byId = new Map(active.map(p => [p.id, spaceId(p.uid)]));
+    const byName = new Map(active.map(p => [p.name, spaceId(p.uid)]));
+    const page = await tasks.request(
+      "GET",
+      `/api/v1/issues?meta=seszat.threads&limit=${LIST_LIMIT + 1}`,
+      { signal },
+    );
+    const raw = Array.isArray(page.data?.issues) ? page.data.issues : [];
+    const truncated = raw.length > LIST_LIMIT;
+    // Once the global list fills, one busy project must not crowd out the others.
+    const issues = truncated ? [] : raw;
+    if (truncated) {
+      for (const project of active) {
+        for (const status of ["open", "closed"]) {
+          const perProject = await tasks.request(
+            "GET",
+            `/api/v1/projects/${project.id}/issues?status=${status}&meta=seszat.threads&limit=${LIST_LIMIT}`,
+            { signal },
+          );
+          for (const row of perProject.data?.issues ?? []) {
+            issues.push({ ...row, project_id: project.id, project_name: project.name });
+          }
+        }
+      }
+    }
+    const next = new Map();
+    for (const issue of issues) {
+      if (!issue?.uid) continue;
+      const sid = byId.get(issue.project_id) ?? byName.get(issue.project_name);
+      if (!sid) continue;
+      const { ref, title, threadIds } = task(issue);
+      if (threadIds?.length) next.set(issue.uid, { revision: issue.revision, spaceId: sid, ref, title, threadIds });
+    }
+    return next;
+  }
+
   return {
-    projects: signal => session(signal, async call => {
-      await call("kata.load_projects");
-      const { projects } = await call("kata.projects");
-      const rows = projects.filter(p => !p.archived).map(({ uid, name }) => {
-        if (!/^[a-z0-9]{26}$/i.test(uid) || typeof name !== "string" || !name.trim()) fail(502, "Invalid Kata project.");
-        return { id: spaceId(uid), name };
-      });
+    async projects(signal) {
+      const active = await activeProjects(signal);
+      const rows = active.map(({ uid, name }) => ({ id: spaceId(uid), name }));
       // A failed task read must not disconnect the project Spaces.
-      const waiting = await decisions(call).catch(() => ({ tasks: [], partial: true }));
-      linked = await links(call, rows, linked).catch(() => new Map());
+      const waiting = await decisions(active, signal).catch(() => ({ tasks: [], partial: true }));
+      linked = await links(active, signal).catch(() => new Map());
       return { rows, decisions: waiting, links: [...linked.values()] };
-    }),
+    },
 
     async tasks(space, issue, signal, proposal) {
       if (issue !== undefined && !validRef(issue)) fail(400, "Invalid task reference.");
-      const result = await session(signal, call => projectTasks(call, space, issue, linked));
-      if (issue === undefined) return result;
-      const pending = proposal(result);
-      if (!result) fail(404, "Task unavailable.");
-      return { ...task(result), body: result.body, proposal: pending };
+      const project = await resolveProject(space, signal);
+      const show = ref => showIssue(project, ref, signal);
+      if (issue !== undefined) {
+        const result = await show(issue);
+        const pending = proposal(result);
+        if (!result) fail(404, "Task unavailable.");
+        return { ...task(result), body: result.body, proposal: pending };
+      }
+      const [openRes, readyRes, closed] = await Promise.all([
+        tasks.request("GET", `/api/v1/projects/${project.id}/issues?status=open&limit=${LIST_LIMIT + 1}`, { signal }),
+        tasks.request("GET", `/api/v1/projects/${project.id}/ready?unowned=true&limit=${LIST_LIMIT + 1}`, { signal }),
+        recent(tasks, project, show, signal),
+      ]);
+      const openAll = Array.isArray(openRes.data?.issues) ? openRes.data.issues : [];
+      const readyAll = Array.isArray(readyRes.data?.issues) ? readyRes.data.issues : [];
+      const openIssues = openAll.slice(0, LIST_LIMIT);
+      const readyIssues = readyAll.slice(0, LIST_LIMIT);
+      function summary(row) {
+        const rowTask = task(row);
+        if (rowTask.threadIds?.length) return rowTask;
+        const link = linked.get(row.uid);
+        return link?.spaceId === space.id ? { ...rowTask, threadIds: link.threadIds } : rowTask;
+      }
+      return {
+        inProgress: openIssues.filter(row => row.owner).map(summary),
+        ready: readyIssues.map(summary),
+        closed,
+        truncated: openAll.length > LIST_LIMIT || readyAll.length > LIST_LIMIT,
+      };
     },
 
-    candidates(space, select, signal) {
-      return session(signal, async call => {
-        const read = projectReader(call, space);
-        await call("kata.load_issue_discovery");
-        const { issues } = await read("kata.list", { status: "open", limit: 100 });
-        const selected = select(issues);
-        if (!selected.length) return;
-        const details = await Promise.all(selected.map(async ({ ref }) =>
-          (await read("kata.show", { ref: space.kataProject + "#" + ref, comment_limit: 5 }))?.issue));
-        return { issues, details };
-      });
+    async candidates(space, select, signal) {
+      const project = await resolveProject(space, signal);
+      const { data } = await tasks.request(
+        "GET",
+        `/api/v1/projects/${project.id}/issues?status=open&limit=${LIST_LIMIT}`,
+        { signal },
+      );
+      const issues = (Array.isArray(data?.issues) ? data.issues : []).map(row => ({
+        ...row,
+        ref: row.short_id ?? row.ref,
+      }));
+      const selected = select(issues);
+      if (!selected.length) return;
+      const details = await Promise.all(selected.map(({ ref }) => showIssue(project, ref, signal)));
+      return { issues, details };
     },
 
-    resolve(space, proposal, action, current, signal) {
-      return session(signal, async (call, close) => {
-        if (action === "close") await call("kata.load_issue_lifecycle");
-        const { ref, reason, evidence, duplicate } = proposal;
-        const project = space.kataProject + "#";
-        if (action === "close" && duplicate) {
-          const target = await projectTasks(call, space, duplicate);
-          if (target?.status !== "open" || target.uid !== proposal.duplicateUid) return false;
-        }
-        const issue = await projectTasks(call, space, ref);
-        if (!current(issue)) return false;
-        if (action !== "close") return true;
-        const result = await close({ ref: project + ref, reason, message: evidence,
-          evidence: reason === "done" ? [{ type: "external", account: evidence }] :
-            reason === "duplicate" ? [{ type: "duplicate-of", issue_ref: project + duplicate }] : [] });
-        if (result.issue.uid !== issue.uid || result.issue.status !== "closed") fail(502, "Unconfirmed Kata close.");
-        return true;
-      });
+    async resolve(space, proposal, action, current, signal) {
+      const project = await resolveProject(space, signal);
+      const { ref, reason, evidence, duplicate } = proposal;
+      if (action === "close" && duplicate) {
+        const target = await showIssue(project, duplicate, signal);
+        if (target?.status !== "open" || target.uid !== proposal.duplicateUid) return false;
+      }
+      const issue = await showIssue(project, ref, signal);
+      if (!current(issue)) return false;
+      if (action !== "close") return true;
+      const { data } = await tasks.request(
+        "POST",
+        `/api/v1/projects/${project.id}/issues/${encodeURIComponent(ref)}/actions/close`,
+        {
+          signal,
+          body: {
+            actor: "tet",
+            reason,
+            message: evidence,
+            evidence: reason === "done"
+              ? [{ type: "external", account: evidence }]
+              : reason === "duplicate"
+                ? [{ type: "duplicate-of", issue_ref: `${space.kataProject}#${duplicate}` }]
+                : [],
+          },
+        },
+      );
+      if (data?.issue?.uid !== issue.uid || data?.issue?.status !== "closed") {
+        fail(502, "Unconfirmed Tasks close.");
+      }
+      return true;
     },
   };
 }

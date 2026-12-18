@@ -396,13 +396,14 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
         fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    for exe in ["node", "seszat"] {
+    for exe in ["node", "ntsk", "seszat"] {
         let p = dest.join(exe);
         fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     }
     for file in [
         "tet/main.mjs",
+        "tet/tasks.mjs",
         "tet/library-main.mjs",
         "shared/library-store.mjs",
         "shared/owner-library.mjs",
@@ -473,10 +474,12 @@ fn activate_pruning_and_legacy_signed_upgrade() {
     stage_pkg(&pkg_95, &m95, "i95\n", Some(bin_nostreka_ai()), false);
     stage_pkg(&pkg_96, &m96, "i96\n", Some(bin_nostreka_ai()), false);
 
+    let bin_dir = tmp.path().join("bin");
     assert!(
         !Command::new(pkg_dev.join("nostreka-ai"))
             .arg("install")
             .env("XDG_DATA_HOME", &xdg)
+            .env("NOSTREKA_BIN_DIR", &bin_dir)
             .status()
             .unwrap()
             .success()
@@ -484,12 +487,21 @@ fn activate_pruning_and_legacy_signed_upgrade() {
     let ok = Command::new(pkg_95.join("nostreka-ai"))
         .arg("install")
         .env("XDG_DATA_HOME", &xdg)
+        .env("NOSTREKA_BIN_DIR", &bin_dir)
         .output()
         .unwrap();
     assert!(
         ok.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        fs::read_link(bin_dir.join("nostreka-ai")).unwrap(),
+        base.join("ai/nostreka-ai")
+    );
+    assert_eq!(
+        fs::read_link(bin_dir.join("ntsk")).unwrap(),
+        base.join("ai/ntsk")
     );
     let cur95 = format!(
         "ai-{}",
@@ -501,6 +513,7 @@ fn activate_pruning_and_legacy_signed_upgrade() {
         !Command::new(pkg_96.join("nostreka-ai"))
             .arg("install")
             .env("XDG_DATA_HOME", &xdg)
+            .env("NOSTREKA_BIN_DIR", &bin_dir)
             .status()
             .unwrap()
             .success()

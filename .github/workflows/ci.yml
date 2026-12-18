@@ -42,7 +42,7 @@ jobs:
           path: |
             ${{ steps.pnpm-store.outputs.path }}
             upstream
-          key: darwin-seszat-inputs-${{ hashFiles('seszat/SHA256SUMS') }}
+          key: darwin-seszat-inputs-${{ hashFiles('seszat/SHA256SUMS', 'tasks/SHA256SUMS') }}
           restore-keys: darwin-seszat-inputs-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -80,6 +80,8 @@ jobs:
             mkdir -p "$NOSTREKA_HOME"
             cd "$smoke/nostreka-ai"
             ./nostreka-ai --help >/dev/null
+            ./ntsk --version
+            test -s tasks/LICENSE && test -s tasks/NOTICE
             ./seszat --version
             ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
           )
@@ -122,7 +124,7 @@ jobs:
           path: |
             ${{ steps.pnpm-store.outputs.path }}
             upstream
-          key: linux-seszat-inputs-${{ hashFiles('seszat/SHA256SUMS') }}
+          key: linux-seszat-inputs-${{ hashFiles('seszat/SHA256SUMS', 'tasks/SHA256SUMS') }}
           restore-keys: linux-seszat-inputs-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -163,6 +165,8 @@ jobs:
             mkdir -p "$NOSTREKA_HOME"
             cd "$smoke/nostreka-ai"
             ./nostreka-ai --help >/dev/null
+            ./ntsk --version
+            test -s tasks/LICENSE && test -s tasks/NOTICE
             ./seszat --version
             ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
           )
@@ -205,6 +209,8 @@ jobs:
               test "$(cat /opt/nostreka-ai/platform)" = linux-x64
               ! touch /work/.ro-check 2>/dev/null
               seszat --version
+              ntsk --version
+              test -s /opt/nostreka-ai/tasks/LICENSE && test -s /opt/nostreka-ai/tasks/NOTICE
               ! command -v python3 >/dev/null
               nostreka-ai --help >/dev/null
               cd /opt/nostreka-ai

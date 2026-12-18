@@ -205,11 +205,13 @@ def setup_temp_keychain(work: Path, p12: Path, p12_password: str) -> tuple[Path,
 def sign_binaries(root: Path, binaries: list[Path], identity: str, keychain: Path, work: Path) -> None:
     node_path = root / "node"
     host_path = root / "nostreka-ai"
-    if node_path not in binaries or host_path not in binaries:
-        raise SystemExit("Expected both node and nostreka-ai Mach-O executables in archive")
+    ntsk_path = root / "ntsk"
+    if node_path not in binaries or host_path not in binaries or ntsk_path not in binaries:
+        raise SystemExit("Expected node, nostreka-ai and ntsk Mach-O executables in archive")
 
     run("lipo", str(node_path), "-verify_arch", "arm64")
     run("lipo", str(host_path), "-verify_arch", "arm64")
+    run("lipo", str(ntsk_path), "-verify_arch", "arm64")
 
     node_entitlements = work / "node.entitlements.plist"
     node_entitlements.write_bytes(
@@ -356,6 +358,7 @@ def smoke_test_quarantined(archive: Path, work: Path) -> None:
     env["NOSTREKA_HOME"] = str(host_home)
 
     run(str(root / "nostreka-ai"), "--help", cwd=str(root), env=env, stdout=subprocess.DEVNULL)
+    run(str(root / "ntsk"), "--version", cwd=str(root), env=env)
     run(str(root / "seszat"), "--version", cwd=str(root), env=env)
 
     addon_check = r"""

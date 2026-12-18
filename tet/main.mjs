@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MPL-2.0
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
@@ -10,10 +11,19 @@ import { fail } from "../shared/seszat.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
 import { serveDocuments } from "./documents.mjs";
 import { createHome } from "./service.mjs";
+import { proxyTasksRequest, startTasksDaemon } from "./tasks.mjs";
+
+function writePrivateJsonAtomic(path, data) {
+  const temp = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
+  chmodSync(temp, 0o600);
+  renameSync(temp, path);
+}
 
 async function main(path) {
   process.umask(0o077);
   path = resolve(path);
+  const tetDir = dirname(path);
   const config = readConfig(path);
   const { port, socket, devices, bind = "127.0.0.1" } = config;
   if (bind !== "127.0.0.1" && (socket || bind !== "0.0.0.0")) {
@@ -33,6 +43,13 @@ async function main(path) {
   if (token && (!/^[a-zA-Z0-9_-]{32,128}$/.test(token) || devices.includes(token) ||
       config.hosts.some(host => host.auth?.token === token))) fail(400, "Use a separate document grant.");
   const documentGrant = token && grantDigest(config, "Bearer " + token);
+  const tasksToken = process.env.NOSTREKA_TASKS_TOKEN;
+  if (tasksToken && (!/^[a-zA-Z0-9_-]{32,128}$/.test(tasksToken) || devices.includes(tasksToken) ||
+      tasksToken === token || config.hosts.some(host => host.auth?.token === tasksToken))) {
+    fail(400, "Use a separate tasks grant.");
+  }
+  const tasksGrant = tasksToken && grantDigest(config, "Bearer " + tasksToken);
+
   let revision = randomUUID();
   const waiting = new Set();
   function changed() {
@@ -65,135 +82,222 @@ async function main(path) {
     return home.call(method, spaceId, params, signal);
   }
 
-  const database = join(dirname(path), "tet.sqlite");
+  const database = join(tetDir, "tet.sqlite");
   // Both the standalone and supervised entry points can reach this home.
-  // Claim it before opening the library or registering any scheduled work.
+  // Claim it before opening the library, starting the ledger or registering any scheduled work.
   const owner = new DatabaseSync(database + ".lock", { timeout: 0 });
   owner.exec("BEGIN EXCLUSIVE");
-  // A separately served home can be paired while it is running. It never
-  // needs to export a local API token or copy a managed browser session.
-  if (!config.connectFile) {
-    config.connectFile = join(dirname(path), "connect.json");
-    async function request({ method, spaceId, params = {} }, signal, ownerRequest) {
-      try {
-        const value = await call(method, spaceId, params, signal, ownerRequest);
-        return { status: 200, data: { value, revision } };
-      } catch (error) {
-        const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
-        return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
+
+  let home, tasksDaemon, localTasksFile;
+  const servers = [];
+  let closing;
+  async function close() {
+    if (closing) return closing;
+    closing = (async () => {
+      if (localTasksFile) rmSync(localTasksFile, { force: true });
+      for (const server of servers) {
+        server.close();
+        server.closeAllConnections();
       }
-    }
-    config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-      // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, or resolve proposals.
-      request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
-      guidance: (input, signal) => request(input, signal, true),
-    };
-  }
-  const home = createHome(database, config, changed);
-  const connectGrants = config.connect === true ? openDevices(path, home.db) : null;
-  if (documentGrant && connectGrants?.has(documentGrant)) fail(400, "Use a separate document grant.");
-  const active = new Set();
-  let timer, version;
-  function watch(revoked) {
-    if (!active.size) {
-      // Read before the first grant check so a concurrent revocation cannot be missed.
-      version = connectGrants.version();
-      timer = setInterval(() => {
-        try {
-          const next = connectGrants.version();
-          if (next === version) return;
-          version = next;
-        } catch { /* Recheck every grant if the change counter is unavailable. */ }
-        for (const check of active) check();
-      }, 500);
-    }
-    active.add(revoked);
-  }
-  function unwatch(revoked) {
-    if (active.delete(revoked) && !active.size) clearInterval(timer);
+      changed();
+      if (home) await home.close();
+      if (tasksDaemon) await tasksDaemon.close();
+      owner.close();
+    })();
+    return closing;
   }
 
-  async function handle(request, response, localSocket) {
-    if (request.method === "GET" && request.url === "/healthz") {
-      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      return response.end('{"ok":true}');
+  try {
+    // A separately served home can be paired while it is running. It never
+    // needs to export a local API token or copy a managed browser session.
+    if (!config.connectFile) {
+      config.connectFile = join(tetDir, "connect.json");
+      async function request({ method, spaceId, params = {} }, signal, ownerRequest) {
+        try {
+          const value = await call(method, spaceId, params, signal, ownerRequest);
+          return { status: 200, data: { value, revision } };
+        } catch (error) {
+          const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+          return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
+        }
+      }
+      config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
+        // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, or resolve proposals.
+        request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory", "resolveGuidanceProposal"].includes(input.method)),
+        guidance: (input, signal) => request(input, signal, true),
+      };
     }
-    const controller = new AbortController();
-    const { signal } = controller;
-    response.on("close", () => controller.abort());
-    response.setHeader("Content-Type", "application/json");
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    let device;
-    function revoked() {
-      if (signal.aborted) return true;
+
+    tasksDaemon = await startTasksDaemon({ dir: tetDir });
+    home = createHome(database, config, changed, tasksDaemon);
+    const connectGrants = config.connect === true ? openDevices(path, home.db) : null;
+    if (documentGrant && connectGrants?.has(documentGrant)) fail(400, "Use a separate document grant.");
+    if (tasksGrant && connectGrants?.has(tasksGrant)) fail(400, "Use a separate tasks grant.");
+
+    const active = new Set();
+    let timer, version;
+    function watch(revoked) {
+      if (!active.size) {
+        // Read before the first grant check so a concurrent revocation cannot be missed.
+        version = connectGrants.version();
+        timer = setInterval(() => {
+          try {
+            const next = connectGrants.version();
+            if (next === version) return;
+            version = next;
+          } catch { /* Recheck every grant if the change counter is unavailable. */ }
+          for (const check of active) check();
+        }, 500);
+      }
+      active.add(revoked);
+    }
+    function unwatch(revoked) {
+      if (active.delete(revoked) && !active.size) clearInterval(timer);
+    }
+
+    async function handleTasksProxy(request, response, expectedGrant) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      response.on("close", () => controller.abort());
       try {
-        if (!device || connectGrants.has(device)) return false;
-      } catch { /* Deny access if the database becomes unavailable. */ }
-      controller.abort();
-      response.statusCode = 401;
-      response.end(JSON.stringify({ error: "Reconnect to Tet." }));
-      return true;
+        const { authorization } = request.headers;
+        if (!authorization || request.headers.origin || request.headers["sec-fetch-site"]) {
+          fail(401, "Tasks access denied.");
+        }
+        const provided = grantDigest(config, authorization);
+        if (!expectedGrant || !timingSafeEqual(provided, expectedGrant)) {
+          fail(401, "Tasks access denied.");
+        }
+        return await proxyTasksRequest(request, response, tasksDaemon, {
+          signal,
+          prefix: "/tasks",
+          onProjectMutation: () => home.refreshProjects(),
+        });
+      } catch (error) {
+        if (signal.aborted || response.writableEnded) return;
+        const safe = [400, 401, 403, 404, 409, 413, 502, 503, 504].includes(error.status);
+        if (!response.headersSent) {
+          response.writeHead(safe ? error.status : 502, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+        }
+        response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
+      }
     }
-    try {
-      const { authorization } = request.headers;
-      if (!authorization || request.headers.origin || request.headers["sec-fetch-site"]) fail(401, "Reconnect to Tet.");
-      const provided = grantDigest(config, authorization);
-      const documents = request.url === "/mcp";
-      if (documents) {
-        if (!documentGrant || !timingSafeEqual(provided, documentGrant)) fail(401, "Document access denied.");
-        if (request.method !== "POST") return response.writeHead(405, { Allow: "POST" }).end();
-      } else if (!grants.some(grant => timingSafeEqual(provided, grant))) {
-        if (!connectGrants) fail(401, "Reconnect to Tet.");
-        device = provided;
-        watch(revoked);
-        signal.addEventListener("abort", () => unwatch(revoked), { once: true });
+
+    async function handle(request, response, localSocket) {
+      if (request.method === "GET" && request.url === "/healthz") {
+        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        return response.end('{"ok":true}');
+      }
+      const rawUrl = request.url ?? "";
+      if (rawUrl === "/tasks" || rawUrl.startsWith("/tasks/") || rawUrl.startsWith("/tasks?")) {
+        return handleTasksProxy(request, response, tasksGrant);
+      }
+      const controller = new AbortController();
+      const { signal } = controller;
+      response.on("close", () => controller.abort());
+      response.setHeader("Content-Type", "application/json");
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      let device;
+      function revoked() {
+        if (signal.aborted) return true;
+        try {
+          if (!device || connectGrants.has(device)) return false;
+        } catch { /* Deny access if the database becomes unavailable. */ }
+        controller.abort();
+        response.statusCode = 401;
+        response.end(JSON.stringify({ error: "Reconnect to Tet." }));
+        return true;
+      }
+      try {
+        const { authorization } = request.headers;
+        if (!authorization || request.headers.origin || request.headers["sec-fetch-site"]) fail(401, "Reconnect to Tet.");
+        const provided = grantDigest(config, authorization);
+        const documents = request.url === "/mcp";
+        if (documents) {
+          if (!documentGrant || !timingSafeEqual(provided, documentGrant)) fail(401, "Document access denied.");
+          if (request.method !== "POST") return response.writeHead(405, { Allow: "POST" }).end();
+        } else if (!grants.some(grant => timingSafeEqual(provided, grant))) {
+          if (!connectGrants) fail(401, "Reconnect to Tet.");
+          device = provided;
+          watch(revoked);
+          signal.addEventListener("abort", () => unwatch(revoked), { once: true });
+          if (revoked()) return;
+        }
+        if (!documents && (request.method !== "POST" || request.url !== "/call" ||
+            request.headers["content-type"] !== "application/json")) fail(400, "Invalid request.");
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of request) {
+          if (signal.aborted) return;
+          size += chunk.length;
+          if (size > 75 * 1024 * 1024) fail(413, "The attachment is too large.");
+          chunks.push(chunk);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString());
         if (revoked()) return;
+        if (documents) return await serveDocuments(request, response, body, home);
+        const { method, spaceId = "personal", params = {} } = body;
+        // Connect devices can use the same socket with a separate, revocable grant.
+        const value = await call(method, spaceId, params, signal, localSocket && !device);
+        if (!revoked()) response.end(JSON.stringify({ value, revision }));
+      } catch (error) {
+        // Upstream errors can include prompts or signed URLs. Only send our own errors.
+        if (revoked()) return;
+        const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+        response.statusCode = safe ? error.status : 502;
+        response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
+      } finally {
+        unwatch(revoked);
       }
-      if (!documents && (request.method !== "POST" || request.url !== "/call" ||
-          request.headers["content-type"] !== "application/json")) fail(400, "Invalid request.");
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of request) {
-        if (signal.aborted) return;
-        size += chunk.length;
-        if (size > 75 * 1024 * 1024) fail(413, "The attachment is too large.");
-        chunks.push(chunk);
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString());
-      if (revoked()) return;
-      if (documents) return await serveDocuments(request, response, body, home);
-      const { method, spaceId = "personal", params = {} } = body;
-      // Connect devices can use the same socket with a separate, revocable grant.
-      const value = await call(method, spaceId, params, signal, localSocket && !device);
-      if (!revoked()) response.end(JSON.stringify({ value, revision }));
-    } catch (error) {
-      // Upstream errors can include prompts or signed URLs. Only send our own errors.
-      if (revoked()) return;
-      const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
-      response.statusCode = safe ? error.status : 502;
-      response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
-    } finally {
-      unwatch(revoked);
     }
-  }
-  const servers = addresses.map(address =>
-    createServer({ maxHeaderSize: 4096, requestTimeout: 60000 },
-      (req, res) => handle(req, res, !!address.path)).listen(address));
-  await Promise.all(servers.map(server => once(server, "listening")));
-  home.start();
-  async function close() {
-    for (const server of servers) {
-      server.close();
-      server.closeAllConnections();
+
+    for (const address of addresses) {
+      const server = createServer(
+        { maxHeaderSize: 4096, requestTimeout: 60000 },
+        (req, res) => handle(req, res, !!address.path),
+      ).listen(address);
+      servers.push(server);
     }
-    changed();
-    await home.close();
-    owner.close();
+
+    // Single-computer local installs expose the same allowlisted /tasks/ proxy on
+    // an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
+    let localTasksServer, localTasksToken;
+    if (socket && config.tetOnly !== true) {
+      localTasksToken = randomBytes(32).toString("base64url");
+      const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);
+      localTasksServer = createServer(
+        { maxHeaderSize: 4096, requestTimeout: 60000 },
+        (req, res) => handleTasksProxy(req, res, localTasksGrant),
+      ).listen({ host: "127.0.0.1", port: 0 });
+      servers.push(localTasksServer);
+    }
+
+    await Promise.all(servers.map(server => once(server, "listening")));
+
+    if (localTasksServer) {
+      const addr = localTasksServer.address();
+      localTasksFile = join(tetDir, "tasks-local.json");
+      writePrivateJsonAtomic(localTasksFile, {
+        url: `http://127.0.0.1:${addr.port}/tasks`,
+        token: localTasksToken,
+        author: "seszat",
+        pid: process.pid,
+      });
+    }
+
+    home.start();
+    process.once("SIGTERM", close);
+    process.once("SIGINT", close);
+    console.log("Tet is listening.");
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
   }
-  process.once("SIGTERM", close);
-  process.once("SIGINT", close);
-  console.log("Tet is listening.");
 }
 
 main(process.argv[2]).catch(error => {

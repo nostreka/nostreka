@@ -43,6 +43,17 @@ function TurnChanges({ changes, time, links }) {
 
 export const Message = memo(function Message({ message, flags, links, focus }) {
   const { files, historical, quote, text, memory, citations, streaming, point } = message;
+  if (message.reminder) {
+    const label = t("Reminder", "Przypomnienie");
+    return <article className="reminder-card" tabIndex={-1} data-message={message.id} aria-label={label}>
+      <div className="row wrap">
+        <Bell size={16} aria-hidden="true" /><strong>{label}</strong>
+        {message.reminder.late && <span>{t("· late", "· spóźnione")}</span>}
+        <TimelineRowTimestamp createdAt={message.createdAt} />
+      </div>
+      <div dir="auto">{text}</div>
+    </article>;
+  }
   const group = historical && flags.recordKind === "group-chat";
   const active = !historical && !flags.isDocument;
   const kind = flags.isDocument ? "document-part" : group ? "participant" :

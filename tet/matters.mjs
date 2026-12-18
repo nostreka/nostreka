@@ -31,11 +31,14 @@ function occurrence({ days, time, timeZone }, now) {
   fail(400, "Choose at least one weekday.");
 }
 
-function scheduleReminder(data, now) {
+function scheduleReminder(data, now, quietHours) {
   if (!data || !!data.at === !!data.repeat) fail(400, "Choose a single time or a repeating schedule.");
   const due = data.repeat ? occurrence(data.repeat, now) : Date.parse(data.at);
   if (!(due > now)) fail(400, "Choose a future time.");
-  return { ...data, at: iso(due) };
+  if (isQuietTime(quietHours, due) && !data.duringQuietHours) {
+    fail(400, "That time falls in quiet hours. Agree on an exception or another time before saving.");
+  }
+  return { ...data, at: iso(due), lastEventId: null };
 }
 
 function jobLink(data, target) {
@@ -66,9 +69,10 @@ function statusMessage(data, result) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, hasEvent, now = Date.now,
 }) {
   const sql = db.createTagStore();
+  const startedAt = now();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
   const spaces = new Map(initiativeSpaces.map(entry => [entry.spaceId, entry]));
   function readRevision(s) {
@@ -92,8 +96,9 @@ export function createMatters(db, {
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, repeat, until, everyMinutes, work, integration } = JSON.parse(row.data);
-    return { id, kind, status, title, risk, revision: row.revision, at, repeat, until, everyMinutes, work, integration,
+    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration } = JSON.parse(row.data);
+    if (repeat) delete repeat.language;
+    return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
   function list(s) {
@@ -283,7 +288,7 @@ export function createMatters(db, {
     let checkpoint = null;
     let due = now();
     if (kind === "reminder") {
-      data = scheduleReminder(data, now());
+      data = scheduleReminder(data, now(), quietHours);
       due = Date.parse(data.at);
     } else if (kind === "monitor") {
       if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
@@ -307,6 +312,20 @@ export function createMatters(db, {
     } finally { changed(); }
   }
 
+  async function postpone(s, { eventId, at, duringQuietHours }) {
+    const [, id] = eventId.split("/");
+    const row = id && get(id);
+    if (row?.kind !== "reminder" || row.spaceId !== s || !["delivered", "active"].includes(row.status)) {
+      fail(404, "Reminder unavailable.");
+    }
+    const { title, repeat, lastEventId, duringQuietHours: agreed } = JSON.parse(row.data);
+    // The card may already be visible when the acknowledgement is lost.
+    if ((JSON.parse(row.checkpoint)?.id ?? lastEventId) !== eventId) fail(409, "The reminder changed.");
+    const replacement = scheduleReminder({ title, at, duringQuietHours }, now(), quietHours);
+    if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
+    return reschedule(row, "active", { ...replacement, repeat, duringQuietHours: duringQuietHours || !!(repeat && agreed) });
+  }
+
   async function manage(s, id, action, reminder, revision) {
     const row = get(id);
     if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit"].includes(action)) {
@@ -325,8 +344,13 @@ export function createMatters(db, {
       }
     }
     const saved = JSON.parse(row.data);
-    const replacement = editing ? scheduleReminder(reminder, now()) :
+    const replacement = editing ? scheduleReminder(reminder, now(), quietHours) :
       action === "resume" && saved.repeat ? { ...saved, at: iso(occurrence(saved.repeat, now())) } : null;
+    return reschedule(row, status, replacement);
+  }
+
+  async function reschedule(row, status, replacement) {
+    const { id } = row;
     const update = sql.run`UPDATE tet_matters SET status=${status},risk=NULL,revision=revision+1,
       data=${replacement ? JSON.stringify(replacement) : row.data}, checkpoint=${replacement ? "null" : row.checkpoint},
       nextCheck=${replacement ? Date.parse(replacement.at) : row.nextCheck}
@@ -458,35 +482,44 @@ export function createMatters(db, {
       signal.throwIfAborted();
       return active() && await allowed(s, origin) && active();
     };
-    if (isQuietTime(quietHours, now())) return;
+    const quiet = () => isQuietTime(quietHours, now()) &&
+      !(kind === "reminder" && data.duringQuietHours && isQuietTime(quietHours, Date.parse(data.at)));
+    if (quiet()) {
+      // A missed reminder waits for the next minute, not a tight overdue timer.
+      if (kind === "reminder") return advance(row, "active", minute - now() % minute, previous, row.risk);
+      return;
+    }
     if (!await valid()) return advance(row, "active", heartbeat ? period : 5 * minute, heartbeat ? now() : previous, unknown);
     const post = async (id, message, verify, delivery) => {
       if (sql.get`SELECT 1 FROM tet_delivered WHERE id=${id}`) return;
-      if (!await valid() || isQuietTime(quietHours, now())) throw new Error("Delivery deferred.");
+      if (!await valid() || quiet()) throw new Error("Delivery deferred.");
       await deliver(s, id, message, signal, async () =>
-        (!verify || await verify()) && active() && !isQuietTime(quietHours, now()), delivery);
+        (!verify || await verify()) && active() && !quiet(), delivery);
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
     if (kind === "reminder") {
-      if (!data.repeat) {
-        await post(row.id, data.title);
-        return advance(row, "delivered");
+      const at = Date.parse(data.at);
+      const eventId = `reminder/${row.id}/${data.at}`;
+      // Older one-time sends used the reminder ID without a checkpoint. Reconcile
+      // any in-flight delivery before switching to an attributed occurrence.
+      const legacy = previous?.id ?? (!data.repeat && data.lastEventId === undefined && at <= startedAt && row.id);
+      if (legacy && legacy !== eventId && await hasEvent(legacy)) {
+        data.lastEventId = legacy;
+      } else {
+        // Save the exact event before notifying. Seszat deduplicates identical retries.
+        const event = previous?.id === eventId ? previous : { id: eventId, message: data.title };
+        if (event !== previous) {
+          if (!advance(row, "active", 0, event)) return false;
+          Object.assign(row, get(row.id));
+        }
+        await post(event.id, event.message);
+        data.lastEventId = event.id;
       }
-      // Preserve the exact event across restarts and lost acknowledgements.
-      let event = previous;
-      if (!event) {
-        const at = Date.parse(data.at);
-        const late = now() - at >= minute;
-        const prefix = data.repeat.language === "pl" ? "Spóźnione przypomnienie" : "Late reminder";
-        event = { id: hash([row.id, at]), at, message: late ? prefix + " · " + data.title : data.title };
-        if (!advance(row, "active", 0, event)) return false;
-        Object.assign(row, get(row.id));
-      }
-      await post(event.id, event.message);
-      const next = occurrence(data.repeat, Math.max(event.at, now()));
-      data.at = iso(next);
+      const next = data.repeat ? occurrence(data.repeat, Math.max(at, now())) : null;
+      if (next) data.at = iso(next);
       return sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},checkpoint='null',
-        risk=NULL,revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
+        status=${next ? "active" : "delivered"},risk=NULL,revision=revision+1
+        WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
     }
     if (kind === "job") {
       if (!data.work) {
@@ -661,14 +694,14 @@ export function createMatters(db, {
   }
 
   const checking = new Set();
-  async function check(signal, jobsOnly = false) {
+  async function check(signal, timedOnly = false) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
       ORDER BY kind='reminder' DESC,kind IN ('source','conversation','heartbeat'),kind='heartbeat',
         CASE WHEN kind='heartbeat' THEN CAST(checkpoint AS INTEGER) END,nextCheck`;
     let mutated = false;
     for (const row of rows) {
       if (signal.aborted) break;
-      if ((jobsOnly && row.kind !== "job") || checking.has(row.id) || !current(row)) continue;
+      if ((timedOnly && row.kind !== "job" && row.kind !== "reminder") || checking.has(row.id) || !current(row)) continue;
       checking.add(row.id);
       try {
         const checkSignal = !checkable(row) ? AbortSignal.any([signal, AbortSignal.timeout(minute)]) : signal;
@@ -686,13 +719,14 @@ export function createMatters(db, {
     return mutated;
   }
 
-  return { list, add, launch, assignment, assignments, controlJob, manage, check, afterMessage, unavailable, initiative, setInitiative,
+  return { list, add, launch, assignment, assignments, controlJob, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
     respond, contactWork,
     waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;
       return { environmentId, threadId, spaceId: row.spaceId, title };
     }),
-    nextJob: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind='job' AND status='active'`.due,
+    nextTimer: () => sql.get`SELECT MIN(CASE WHEN kind='job' THEN MIN(nextCheck,${now() + jobInterval}) ELSE nextCheck END) AS due
+      FROM tet_matters WHERE kind IN ('job','reminder') AND status='active'`.due,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

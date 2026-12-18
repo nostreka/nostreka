@@ -12,6 +12,15 @@
 .person-receipt { border-inline-start: 2px solid var(--line); padding-inline-start: 12px; overflow-wrap: anywhere; }
 .person-receipt small { font-weight: 550; color: var(--muted); }
 .person-receipt div { white-space: pre-wrap; }
+.messages .reminder-card {
+  --reminder: light-dark(#85510a, #ffd487);
+  width: fit-content; max-width: 100%; padding: 12px 16px; border-radius: 12px;
+  background: light-dark(#fff8e9, #342d21); border: 1px solid light-dark(#eedbb5, #5f4c2b);
+  font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.reminder-card > .row { color: var(--reminder); font-size: 13px; gap: 6px; margin-bottom: 5px; }
+.reminder-card time { margin-inline-start: 10px; }
+.reminder-card > [dir] { white-space: pre-wrap; }
 .messages article.assistant { padding: 2px 4px; }
 .messages article:is(.user, .peer) { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .messages.chat-content-lane { container: message-lane / inline-size; }

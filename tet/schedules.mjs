@@ -183,13 +183,13 @@ export function createFollowUps(db, {
     forget.run(scheduleId);
   }
 
-  // The durable signal has a one-minute floor. While a job is active, the
-  // running home can check it sooner without scheduling model turns.
+  // The durable signal has a one-minute floor. A running home can poll jobs
+  // and deliver reminders at their agreed instant without a model turn.
   let timer, checking;
-  function watchJobs() {
+  function watchTimers() {
     clearTimeout(timer);
     if (!homeReady() || checking || !session) return;
-    const due = background?.nextJob?.();
+    const due = background?.nextTimer?.();
     if (due == null) return;
     timer = setTimeout(async () => {
       const stop = rpcSignal();
@@ -203,14 +203,14 @@ export function createFollowUps(db, {
         if (!stop.aborted) background.unavailable();
       } finally {
         checking = null;
-        watchJobs();
+        watchTimers();
       }
-    }, Math.max(1000, Math.min(3000, due - Date.now()))).unref();
+    }, due <= Date.now() ? 1000 : Math.min(86_400_000, due - Date.now())).unref();
   }
 
   let wakeChange = Promise.resolve();
   function updateWake() {
-    watchJobs();
+    watchTimers();
     const update = async () => {
       const nextDue = background?.nextDue();
       if (nextDue == null) {

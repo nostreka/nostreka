@@ -240,7 +240,20 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   assert.equal(notifications[0].threadId, first.ref.threadId);
   assert.equal(notifications[0].text, "Check lathe");
 
-  const secondReminder = await tool(second.messageId, "remind",
+  // Only the registered next turn can move the card after it leaves the active list.
+  const reply = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Przełóż na jutro" }, signal, assistant);
+  const nextDay = new Date(tomorrow);
+  nextDay.setDate(nextDay.getDate() + 1);
+  const postpone = { eventId: notifications[0].eventId, at: nextDay.toISOString() };
+  await assert.rejects(tool(second.messageId, "postpone_reminder", postpone), /newer message/);
+  await assert.rejects(tool(reply.messageId, "postpone_reminder", postpone), /Unknown Tet run/);
+  await tool(reply.messageId, "seszat_turn_context");
+  const moved = await tool(reply.messageId, "postpone_reminder", postpone);
+  assert.equal(moved.id, created.id);
+  assert.equal(moved.at, postpone.at);
+  assert.equal(moved.title, "Check lathe");
+
+  const secondReminder = await tool(reply.messageId, "remind",
     { title: "Oil spindle", at: new Date(Date.now() + 2000).toISOString() });
 
   // Answering a choice from another Space starts work in the question's original Space.
@@ -249,7 +262,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   home.client.threads.getSnapshot = () => ({ projection: { thread: threads.get(threadId),
     messages: [...messages.values()].map(row => ({ ...row, id: row.messageId })),
     runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", responseCapability: { type: "message" } }],
-    turnItems: [{ type: "user_input_request", requestId, threadId, runId: second.messageId,
+    turnItems: [{ type: "user_input_request", requestId, threadId, runId: reply.messageId,
       questions: [{ id: "task", question: "Zacząć?", options: [{ label: "Tak" }] }] }] } });
   const answer = "async-answer:" + requestId;
   home.client.threads.respondToRequest = async () => {
@@ -291,6 +304,7 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   const origin = { ...workshopRef, messageId: "msg-1" };
   db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status, nextCheck) VALUES ('rem-1', ?, 'reminder', ?, ?, 'active', 0)")
     .run(workshop.id, JSON.stringify(origin), JSON.stringify({ title: "Order belt", at: new Date(0).toISOString() }));
+  db.exec("INSERT INTO tet_matters SELECT 'rem-2',spaceId,kind,origin,data,status,nextCheck,revision,checkpoint,risk FROM tet_matters WHERE id='rem-1'");
   db.prepare("INSERT INTO tet_watches(id, spaceId, ref, feedId, agreement, status, knownIds, evidence, lastCheckedAt, delivery) VALUES ('watch-1', ?, ?, 'feed', 'Ping me', 'active', '[]', 'ev', '2026-01-01T00:00:00Z', ?)")
     .run(workshop.id, JSON.stringify(origin), JSON.stringify({ destination: workshopRef, feedKey: "k" }));
 
@@ -307,6 +321,9 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
       },
       threads: {
         list: async () => [...threads.values()],
+        getSnapshot: async threadId => ({ projection: { messages: [
+          { threadId, applicationEvent: { agentId: "tet", eventId: "rem-2" } },
+        ] } }),
         readMessageContext: async ({ threadId, messageId }) => ({
           thread: threads.get(threadId),
           target: { messageId, role: "user", text: "Order belt", createdAt: new Date().toISOString() },
@@ -341,6 +358,8 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].threadId, personalRef.threadId);
   assert.equal(notifications[0].text, "Order belt");
+  assert.match(notifications[0].eventId, /^reminder\/rem-1\//);
+  assert.equal(assistant.background.list(workshop.id).length, 0);
 
   // Without a Personal contact, migration keeps the oldest contact thread and moves it to Personal.
   using noPersonal = new DatabaseSync(":memory:");

@@ -93,7 +93,7 @@ export function portalNavigation(executors, homes, names) {
     if (!space) return;
     if (space.visibleToOthers === false) {
       delete row.title;
-      delete row.agents;
+      if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
   }

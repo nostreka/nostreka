@@ -1501,11 +1501,11 @@ function taskTabs(view, thread) {
   if (!catalog?.taskLinks || catalogPending || !thread) return [];
   const id = catalog.threadSpaces[JSON.stringify([view.environmentId, thread.id])];
   const space = catalog.spaces.find(s => s.id === id);
-  if (!space?.visibleToOthers) return [];
+  if (!space) return [];
   const ids = new Set([thread.id, ...(thread.tabs ?? []).filter(t => t.kind === "agent").map(t => t.childId)]);
   return catalog.taskLinks.flatMap(({ spaceId, issue, title, threadIds }) =>
-    title && (id === spaceId || space.seesOthers) && threadIds.some(key => ids.has(key))
-      ? [{ kind: "task", spaceId, issue, title: "#" + issue + " · " + title }] : []);
+    (id === spaceId || (space.seesOthers && title)) && threadIds.some(key => ids.has(key))
+      ? [{ kind: "task", spaceId, issue, title: "#" + issue + (title ? " · " + title : "") }] : []);
 }
 
 function threadTabDescriptor(view, ref = view.threadTab) {

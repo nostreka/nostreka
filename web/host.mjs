@@ -99,7 +99,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (home && !space) return;
     if (space?.visibleToOthers === false) {
       delete row.title;
-      delete row.agents;
+      if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
   }

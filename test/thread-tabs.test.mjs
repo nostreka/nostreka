@@ -123,6 +123,11 @@ test("agent conversations require matching lineage and keep provider children re
   assert.equal(state.modelLocked, true);
   assert.equal(state.readOnly, false);
   await assert.rejects(app.call(spec.id, "chooseModel", { id: "" }), { status: 409 });
+  // A sibling's attachment must be as inaccessible to send as it is to preview.
+  host.threads.set("sibling", { id: "sibling", parentId: parentThreadId, nested: true });
+  const ref = { source: "seszat", environmentId, threadId: "sibling", messageId: "m", fileId: "attachment" };
+  await assert.rejects(app.call(spec.id, "previewFile", { ref }), { status: 404 });
+  await assert.rejects(app.call(spec.id, "send", { files: [{ ref }] }), { status: 404 });
   const reply = { threadId, requestId: state.requests[0].id, answers: { color: "Blue" } };
   await app.call(spec.id, "respond", reply);
   assert.deepEqual(answer, [threadId, reply.answers]);

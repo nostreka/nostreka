@@ -997,7 +997,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
       for (const entry of files) {
-        attachments.push(entry.ref ? await file({ ref: entry.ref, spaceId }) : await pickedFile(entry, !contact && !archive));
+        attachments.push(entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
+          await pickedFile(entry, !contact && !archive));
       }
       check();
       let ref;

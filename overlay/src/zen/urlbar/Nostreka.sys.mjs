@@ -1458,7 +1458,9 @@ function closeThreadTabs(tab, view) {
   const win = tab.ownerDocument.defaultView;
   if (openTabFor(win, ownerOf(view), view.threadId, tab)) return;
   for (const child of threadChildren(tab)) {
-    if (!viewFor(child).separateThreadTab) win.gBrowser.removeTab(child, { animate: false, skipSessionStore: true });
+    const current = viewFor(child);
+    if (current.separateThreadTab || current.sealedDraft || current.sealedPending) continue;
+    win.gBrowser.removeTab(child, { animate: false, skipSessionStore: true });
   }
 }
 
@@ -1551,6 +1553,7 @@ function splitBeside(win, parent, tab) {
 
 async function openThreadTab(entry, { tab: requested, beside, pinned }) {
   const { win, view } = entry;
+  if (requested === null && view.threadTab) return openThread(win, ownerOf(view), view.parentThreadId);
   let parent = view.threadTab ? threadParent(win, view) : entry.tab;
   if (view.mode === "tet") {
     const page = view.jobPages?.find(t => t.tabId === requested?.tabId && t.kind === "preview");

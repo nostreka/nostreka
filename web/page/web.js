@@ -928,6 +928,11 @@ function chooseProject() {
   });
 }
 
+function openAgent(childId, focusId) {
+  const { environmentId, threadId, spaceId } = current;
+  return open({ environmentId, threadId: childId, parentThreadId: threadId, spaceId, focusId });
+}
+
 async function openReference({ ref, spaceId, contact }, signal) {
   const focusId = ref.messageId;
   if (ref.source === "library") {
@@ -968,9 +973,9 @@ bind(async (method, params) => {
       return;
     case "threads": return browse(true);
     case "openThreadTab": {
-      const { environmentId, threadId, parentThreadId, spaceId } = current;
-      if (!params.tab && parentThreadId) return open({ environmentId, threadId: parentThreadId, spaceId });
-      return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
+      if (params.tab) return openAgent(params.tab.childId);
+      const { environmentId, parentThreadId, spaceId } = current;
+      return open({ environmentId, threadId: parentThreadId, spaceId });
     }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
@@ -1075,7 +1080,14 @@ bind(async (method, params) => {
     case "forkThread":
       publish({ type: "flushDraft" });
       return openReference(await call(method, params));
-    case "openRef": return openReference(await call("reference", { ref: params.ref }));
+    case "openRef": {
+      const { ref } = params;
+      if (ref.source === "seszat" && ref.environmentId === current.environmentId &&
+          current.threadTabs?.some(tab => tab.kind === "agent" && tab.childId === ref.threadId)) {
+        return openAgent(ref.threadId, ref.messageId);
+      }
+      return openReference(await call("reference", { ref }));
+    }
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();
     default: return call(method, params);

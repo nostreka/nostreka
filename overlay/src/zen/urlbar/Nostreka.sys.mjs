@@ -81,7 +81,7 @@ function spaceOf(view) {
 
 function needsHome(view, source = catalog) {
   const threadId = view?.parentThreadId || view?.threadId;
-  return view && (view.mode === "tet" || view.mode === "spaces" || view.originRef || view.item ||
+  return view && (view.threadTab?.kind === "task" || view.mode === "tet" || view.mode === "spaces" || view.originRef || view.item ||
     (view.fileRef && view.fileRef.source !== "seszat") || (view.spaceId && view.spaceId !== "personal") ||
     (threadId && source?.assignments.some(({ ref, spaceId }) => spaceId !== "personal" && ref.threadId === threadId &&
       ref.environmentId === view.environmentId)));
@@ -515,6 +515,7 @@ export function hostLabel(browser, uri) {
   const current = browser.browsingContext?.currentWindowGlobal;
   if (!current || !uri?.equals(current.documentURI) ||
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
+  if (view.threadTab?.kind === "task") return spaceAddress(view.threadTab.spaceId);
   if (view.mode === "space") return spaceAddress(view.spaceId);
   return view.attachmentId ? "Files · " + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
@@ -557,6 +558,7 @@ function draftHosts({ view, tab }) {
 
 function decorateState(entry, state) {
   const { view } = entry;
+  if (view.threadTab?.kind === "task") return;
   if (view.mode === "tet") view.jobPages = state.threadTabs;
   if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
@@ -774,6 +776,13 @@ function ready(entry) {
   const spaceId = spaceOf(view);
   const threadTab = view.threadTab && threadTabDescriptor(view);
   if (view.threadTab && !threadTab) throw new Error("Thread tab unavailable");
+  if (threadTab?.kind === "task") {
+    return broker("open", { id, environmentId: homeHost().environmentId, mode: "space",
+      spaceId: threadTab.spaceId, section: { issue: threadTab.issue } }).then(state => {
+      if (!valid(entry) || !threadTabDescriptor(view)) throw new Error("This view changed");
+      return state;
+    });
+  }
   if (threadTab && threadTab.kind !== "agent") {
     return broker("open", { id, environmentId, threadId: view.parentThreadId, spaceId, threadTab }).then(state => {
       if (!valid(entry) || !threadTabDescriptor(view)) throw new Error("This view changed");
@@ -882,9 +891,21 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
-  if (view.mode === "space") {
+  if (view.mode === "space" || view.threadTab?.kind === "task") {
+    const spaceId = view.threadTab?.spaceId ?? view.spaceId;
+    if (view.threadTab && !threadTabDescriptor(view)) throw new Error("Task unavailable");
+    if (method === "taskThreads") return taskThreads(spaceId, params.ids);
+    if (method === "openTaskThread") {
+      const match = taskThreads(spaceId, [params.threadId]).find(t => t.environmentId === params.environmentId);
+      if (!match) throw new Error("Thread unavailable");
+      const host = hostFor(match.environmentId);
+      if (!match.parentThreadId) return openThread(win, host, match.threadId);
+      const parent = openTabFor(win, host, match.parentThreadId) ??
+        openView(win, threadView(host, host.threads.get(match.parentThreadId)), true);
+      return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: match.threadId } });
+    }
     if (["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method)) return call(method, params);
-    if (method === "openSpace") return openSpace(win, view.spaceId, params.document);
+    if (method === "openSpace") return openSpace(win, spaceId, params.document);
     if (method !== "openLink") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1441,8 +1462,9 @@ function openTabFor(win, owner, threadId, except) {
 // Agent tabs have their own drafts. Only the root tab settles a conversation.
 // Children keep a local reference. Titles, preview URLs and access come from
 // the current host snapshot, never a restored tab or a page request.
-function threadTabRef({ kind, tabId, hostId, deviceId, childId, runId }) {
+function threadTabRef({ kind, tabId, hostId, deviceId, childId, runId, spaceId, issue }) {
   switch (kind) {
+    case "task": return { kind, spaceId, issue };
     case "agent": return { kind, childId };
     case "preview": return { kind, tabId };
     case "device": return { kind, hostId, deviceId };
@@ -1456,10 +1478,41 @@ function threadTabKey(tab) {
   return JSON.stringify(threadTabRef(tab));
 }
 
+function taskThreads(spaceId, ids) {
+  const project = projectSpace(spaceId);
+  if (!project || catalogPending) return [];
+  return allHosts().flatMap(owner => {
+    if (!owner.ready || owner.denied) return [];
+    const { environmentId, threads } = owner;
+    return ids.flatMap(threadId => {
+      const row = threads.get(threadId);
+      if (!row || (row.nested && !row.parentId)) return [];
+      const root = row.parentId || threadId;
+      if (!threads.has(root) || threads.get(root).nested || isContactThread(owner, root)) return [];
+      const id = catalog.threadSpaces[JSON.stringify([environmentId, root])];
+      const space = catalog.spaces.find(s => s.id === id);
+      if (!space || (id !== spaceId && !(project.seesOthers && space.visibleToOthers))) return [];
+      return [{ environmentId, threadId, parentThreadId: row.parentId, title: row.title }];
+    });
+  });
+}
+
+function taskTabs(view, thread) {
+  if (!catalog?.taskLinks || catalogPending || !thread) return [];
+  const id = catalog.threadSpaces[JSON.stringify([view.environmentId, thread.id])];
+  const space = catalog.spaces.find(s => s.id === id);
+  if (!space) return [];
+  const ids = new Set([thread.id, ...(thread.tabs ?? []).filter(t => t.kind === "agent").map(t => t.childId)]);
+  return catalog.taskLinks.flatMap(({ spaceId, issue, title, threadIds }) =>
+    (id === spaceId || (space.seesOthers && title)) && threadIds.some(key => ids.has(key))
+      ? [{ kind: "task", spaceId, issue, title: "#" + issue + (title ? " · " + title : "") }] : []);
+}
+
 function threadTabDescriptor(view, ref = view.threadTab) {
   const thread = threadFor(view);
   const owner = ownerOf(view);
   if (!thread || thread.nested || !owner?.ready || (!catalog && needsHome(view))) return;
+  if (ref.kind === "task") return taskTabs(view, thread).find(tab => tab.spaceId === ref.spaceId && tab.issue === ref.issue);
   if (ref.kind === "agent") {
     const child = owner.threads.get(ref.childId);
     if (!child || child.parentId !== thread.id) return;
@@ -1593,6 +1646,7 @@ function scheduleThreadTabs(parent, revealEnded = false) {
       if (item.kind === "preview" && (thread.settledAt || thread.archivedAt)) continue;
       wanted.set(threadTabKey(item), item);
     }
+    for (const task of taskTabs(view, thread)) wanted.set(threadTabKey(task), task);
     const dismissed = view.dismissedTabs;
     for (const key of dismissed || []) if (!wanted.has(key)) dismissed.delete(key);
     const children = threadChildren(parent);
@@ -2718,7 +2772,11 @@ export function initWindow(win) {
       event,
       native,
       catalog() {
-        for (const window of windows) for (const tab of tabs(window)) if (tab.hasAttribute("nostreka-thread")) mark(tab);
+        for (const window of windows) for (const tab of tabs(window)) {
+          if (!tab.hasAttribute("nostreka-thread")) continue;
+          mark(tab);
+          if (viewFor(tab)?.threadId && !catalogPending) scheduleThreadTabs(tab);
+        }
         catalogChanged();
       },
       homeRemoved,

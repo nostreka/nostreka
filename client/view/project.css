@@ -29,6 +29,11 @@
   letter-spacing: -.015em;
 }
 .task-row > svg { margin-top: 2px; color: var(--muted); }
+.linked-task { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.linked-task .task-row { border-bottom: 0; padding-bottom: 4px; }
+.task-thread { justify-content: flex-start; max-width: 100%; padding: 5px 0; color: var(--blue); font-size: 13px; }
+.linked-task .task-thread { padding-inline-start: 28px; }
+.task-thread svg { width: 15px; height: 15px; }
 .task-row.inProgress > svg, .task-row:hover .task-name { color: var(--blue); }
 .task-row.closed > svg { color: light-dark(#137b51, #80dcb2); }
 .task-name { display: flex; justify-content: space-between; gap: 8px; }

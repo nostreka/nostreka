@@ -95,13 +95,15 @@ export function createHome(path, config, changed = () => {}) {
     },
   });
   assistant.attach(watches);
-  let projectTimer, decisions;
+  let projectTimer, decisions, links;
   const projectSync = new AbortController();
   async function discoverProjects() {
     const { signal } = projectSync;
     const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
     if (signal.aborted) return;
-    const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions);
+    const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
+      JSON.stringify(links) !== JSON.stringify(result.links);
+    links = result.links;
     decisions = result.decisions;
     if (lib.linkProjects(result.rows) || updated) changed();
     await assistant.taskReviews.refresh(signal).catch(() => {});
@@ -273,14 +275,15 @@ export function createHome(path, config, changed = () => {}) {
         for (const task of assistant.taskReviews?.waiting() ?? []) {
           if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
         }
-        const tasks = waiting.flatMap(({ spaceId, title, ref }) => {
+        const projectTask = ({ spaceId, title, ref, threadIds }) => {
           const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
           if (!project) return [];
-          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined }];
-        });
+          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }) }];
+        };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
           guidanceSync: ownerRequest ? work.syncOptions() : undefined,
-          waitingJobs, decisions: tasks, decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
+          decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();

@@ -280,6 +280,21 @@ function included(row) {
   return waiting ? row.waiting : !selectedSpaces.size || selectedSpaces.has(row.spaceId);
 }
 
+function taskThreads(ids) {
+  const project = nav.spaces.find(s => s.id === current.spaceId);
+  return nav.threads.flatMap(row => {
+    const { environmentId, spaceId, space, title } = row;
+    const threadId = row.threadId || row.liveThreadId;
+    if (!nav.environments.some(h => h.environmentId === environmentId && h.ready)) return [];
+    if (!threadId || !space || !project || (spaceId !== project.id && !(project.seesOthers && space.visibleToOthers))) return [];
+    const result = ids.includes(threadId) ? [{ environmentId, threadId, spaceId, title }] : [];
+    for (const agent of row.agents ?? []) {
+      if (ids.includes(agent.threadId)) result.push({ ...agent, environmentId, spaceId, parentThreadId: threadId });
+    }
+    return result;
+  });
+}
+
 function recent() {
   const desk = get("desk");
   if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
@@ -297,7 +312,7 @@ function recent() {
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.environmentId, view.route.originRef?.threadId]);
+  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = threads;
@@ -309,7 +324,7 @@ function recent() {
       const { environmentId, threadId, originRef, spaceId, space } = row;
       const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : { environmentId, threadId, originRef, spaceId }));
-      if ((threadId && threadId === current.threadId && environmentId === current.environmentId) ||
+      if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
       const status = row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
@@ -345,6 +360,17 @@ function recent() {
         b.ariaLabel = b.title;
       }
       list.append(b);
+      if (!waiting && b.ariaCurrent === "page" && (threadId || row.liveThreadId)) {
+        const ids = [threadId || row.liveThreadId, ...(row.agents ?? []).map(agent => agent.threadId)];
+        for (const task of nav.taskLinks ?? []) {
+          if (!ids.some(id => task.threadIds.includes(id)) ||
+              (task.spaceId !== spaceId && !(space?.seesOthers && task.title))) continue;
+          const link = button(el("span", "truncate", task.title || "#" + task.issue),
+            () => open({ mode: "space", spaceId: task.spaceId, section: { issue: task.issue } }), "thread-task", "ready");
+          link.title = "#" + task.issue + (task.title ? " · " + task.title : "");
+          list.append(link);
+        }
+      }
     }
     offset += 40;
     if (offset < rows.length) {
@@ -567,7 +593,7 @@ function renderNav(data) {
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
-  const signature = JSON.stringify([hosts, data.spaces, data.threads, data.decisions, data.decisionsPartial,
+  const signature = JSON.stringify([hosts, data.spaces, data.threads, data.taskLinks, data.decisions, data.decisionsPartial,
     data.contactWaiting, data.waitingJobs]);
   if (threadSignature !== signature) {
     threadSignature = signature;
@@ -1064,6 +1090,13 @@ bind(async (method, params) => {
         return call(method, params);
       }
       return;
+    case "taskThreads": return taskThreads(params.ids);
+    case "openTaskThread": {
+      const match = taskThreads([params.threadId]).find(row => row.environmentId === params.environmentId);
+      if (!match) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
+      const { environmentId, threadId, parentThreadId, spaceId } = match;
+      return open({ environmentId, threadId, parentThreadId, spaceId });
+    }
     case "threads": return browse(true);
     case "openThreadTab": {
       const { environmentId, threadId, parentThreadId, spaceId } = current;

@@ -97,7 +97,10 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   function add(row) {
     const space = byId.get(row.spaceId);
     if (home && !space) return;
-    if (space?.visibleToOthers === false) delete row.title;
+    if (space?.visibleToOthers === false) {
+      delete row.title;
+      if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
+    }
     threads.push(row);
   }
   for (const host of hosts.values()) {
@@ -112,6 +115,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       if (row.nested || linked.has(row.id)) continue;
       const spaceId = catalog?.threadSpaces[JSON.stringify([environmentId, row.id])];
       add({ environmentId, threadId: row.id, spaceId, title: row.title, date: row.lastMessageAt,
+        agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
         unread: row.unread, archived: !!row.archivedAt });
     }
@@ -198,7 +202,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     const contact = catalog?.contact;
     const waiting = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId)?.pendingRuntimeRequest;
     const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
-      decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
+      taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
       contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments,

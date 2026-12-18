@@ -4,10 +4,13 @@ import { fail } from "../shared/seszat.mjs";
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
 const spaceId = uid => "kata-" + uid.toLowerCase();
 
-function task({ ref, title, owner }) {
+function task({ ref, title, owner, metadata }) {
   if (!validRef(ref) || typeof title !== "string" || (owner != null && typeof owner !== "string"))
     fail(502, "Invalid Kata task.");
-  return { ref, title, owner };
+  const row = { ref, title, owner };
+  const ids = metadata?.["seszat.threads"];
+  if (Array.isArray(ids)) row.threadIds = [...new Set(ids.filter(id => typeof id === "string" && id && id.length <= 512))];
+  return row;
 }
 
 // Close records arrive oldest first. Use the latest close per task and skip reopened work.
@@ -44,7 +47,7 @@ function projectReader(call, space) {
   };
 }
 
-async function projectTasks(call, space, issue) {
+async function projectTasks(call, space, issue, linked) {
   const project = space.kataProject;
   const read = projectReader(call, space);
   const show = async ref => (await read("kata.show", { ref: project + "#" + ref }))?.issue;
@@ -56,7 +59,11 @@ async function projectTasks(call, space, issue) {
     read("kata.ready", { unowned: true, limit: 100 }),
     recent(read, show),
   ]);
-  return { inProgress: open.issues.filter(row => row.owner).map(task), ready: ready.issues.map(task),
+  function summary(row) {
+    const link = linked.get(row.uid);
+    return link?.spaceId === space.id ? { ...task(row), threadIds: link.threadIds } : task(row);
+  }
+  return { inProgress: open.issues.filter(row => row.owner).map(summary), ready: ready.issues.map(summary),
     closed, truncated: open.truncated || ready.truncated };
 }
 
@@ -73,7 +80,34 @@ async function decisions(call) {
   }) };
 }
 
+// List summaries omit metadata. Read only linked issues, and only when their revision changes.
+async function links(call, projects, previous) {
+  const list = filters => call("kata.list", { ...filters, metadata: ["seszat.threads"], limit: 100 });
+  const page = await list({});
+  // Once the global list fills, one busy project must not crowd out the others.
+  const issues = page.truncated ? [] : page.issues;
+  if (page.truncated) {
+    for (const { name: project } of projects) {
+      for (const status of ["open", "closed"]) issues.push(...(await list({ project, status })).issues);
+    }
+  }
+  const next = new Map();
+  for (const { uid, revision, qualified_ref } of issues) {
+    const cached = previous.get(uid);
+    if (cached && cached.revision === revision) {
+      next.set(uid, cached);
+      continue;
+    }
+    const result = await call("kata.show", { ref: qualified_ref, comment_limit: 1 }).catch(() => null);
+    if (!result || result.issue.uid !== uid) continue;
+    const { ref, title, threadIds } = task(result.issue);
+    if (threadIds?.length) next.set(uid, { revision, spaceId: spaceId(result.project.uid), ref, title, threadIds });
+  }
+  return next;
+}
+
 export function createKata(session) {
+  let linked = new Map();
   return {
     projects: signal => session(signal, async call => {
       await call("kata.load_projects");
@@ -83,12 +117,14 @@ export function createKata(session) {
         return { id: spaceId(uid), name };
       });
       // A failed task read must not disconnect the project Spaces.
-      return { rows, decisions: await decisions(call).catch(() => ({ tasks: [], partial: true })) };
+      const waiting = await decisions(call).catch(() => ({ tasks: [], partial: true }));
+      linked = await links(call, rows, linked).catch(() => new Map());
+      return { rows, decisions: waiting, links: [...linked.values()] };
     }),
 
     async tasks(space, issue, signal, proposal) {
       if (issue !== undefined && !validRef(issue)) fail(400, "Invalid task reference.");
-      const result = await session(signal, call => projectTasks(call, space, issue));
+      const result = await session(signal, call => projectTasks(call, space, issue, linked));
       if (issue === undefined) return result;
       const pending = proposal(result);
       if (!result) fail(404, "Task unavailable.");

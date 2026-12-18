@@ -75,7 +75,7 @@ export function field(placeholder, multiline = false, value = "") {
   return input;
 }
 
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const dateTime = new Intl.DateTimeFormat(pl ? "pl" : "en", { dateStyle: "medium", timeStyle: "short" });
 export function date(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";

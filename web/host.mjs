@@ -147,7 +147,8 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     hosts: pool.hosts,
     pickedFile: upload,
     standaloneLibrary,
-    localOwner: host => Boolean(standaloneLibrary && host?.environmentId === standaloneLibrary.environmentId),
+    localOwner: host => Boolean(host && (host.environmentId === standaloneLibrary?.environmentId ||
+      (tet?.socket && host.environmentId === tet.homeEnvironmentId))),
   });
   try {
     for (const { environmentId, name, url, auth, person, local, readThreadResource } of hosts) {
@@ -415,9 +416,13 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");
         return call(method, params);
+      case "getGuidance": case "editGuidance": case "undoGuidance":
+        if (!v.state.guidanceTargets?.some(target => target.unified) || params.sharing) fail(403, "Editing unavailable.");
+        return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
+      case "resolveGuidanceProposal":
       case "contactMemory": case "reminders": case "changeReminder":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":

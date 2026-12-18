@@ -16,6 +16,8 @@ const isMessage = item => item.type === "user_message" || item.type === "assista
 
 function visibleTool(item) {
   if (item.type !== "dynamic_tool" || item.status !== "completed") return;
+  if (/^(?:(?:mcp__)?(?:seszat(?:[-_]direct)?|tet)(?:__|[.:/]| · ))?(?:seszat_)?edit_guidance$/i.test(item.toolName))
+    return "edit_guidance";
   if (item.toolName === "execute") return "execute";
   return /^(?:(?:mcp__)?(?:seszat|t3[-_]?code)(?:[-_]direct)?(?:__|[.:/]| · ))?(html_render|send_to_user|seszat_attachment_publish|t3_attachment_publish)$/i
     .exec(item.toolName)?.[1].toLowerCase();
@@ -38,9 +40,24 @@ function resultOf(value, depth = 0) {
     }
   } else if (data.structuredContent || data.content) {
     return resultOf(data.structuredContent ?? data.content, depth + 1);
-  } else if (data.htmlRender || data.sentMessage || data.publishedFile) {
+  } else if (data.htmlRender || data.sentMessage || data.publishedFile || data.undoRevision || data.proposalId) {
     return data;
   }
+}
+
+// Accept only a completed native write. Prose, tool arguments and requests for approval
+// cannot establish a change, even if they contain a perfectly formed result.
+function guidanceWrite(item) {
+  if (visibleTool(item) !== "edit_guidance") return;
+  const { status, kind, name, revision, undoRevision, before, after } = resultOf(item.output) ?? {};
+  if (!["saved", "removed", "enabled", "disabled"].includes(status) ||
+      !["instruction", "skill"].includes(kind) || typeof name !== "string" || !name.trim() ||
+      !Number.isSafeInteger(revision) || revision <= 0 || revision !== undoRevision) return;
+  const valid = row => typeof row?.instructions === "string" &&
+    (row.purpose == null || typeof row.purpose === "string") &&
+    Object.values(row.files ?? {}).every(text => typeof text === "string");
+  if (status === "removed" ? !valid(before) || after != null : !valid(after) || (before != null && !valid(before))) return;
+  return { status, kind, name, revision, undoRevision, before, after };
 }
 
 export function renderedPage(item) {
@@ -61,7 +78,7 @@ export function publishedFile(item, threadId) {
 
 function publication(item, threadId, documents) {
   const tool = visibleTool(item);
-  if (!tool) return;
+  if (!tool || tool === "edit_guidance") return;
   const file = publishedFile(item, threadId);
   if (file) return { role: "assistant", text: "", attachments: [file] };
   const result = resultOf(item.output);
@@ -408,7 +425,8 @@ export function transcript(projection, environmentId, subject) {
       timeline.push({ step, fold: folds.get(item), attempt: attempts.get(item), runId: item.runId, sourceThreadId,
         createdAt: iso(item.startedAt ?? item.updatedAt) });
     }
-    let result = publication(item, sourceThreadId, documents);
+    const guidance = sourceThreadId === thread.id && item.threadId === thread.id && guidanceWrite(item);
+    let result = guidance ? { role: "assistant", text: "" } : publication(item, sourceThreadId, documents);
     if (item.type === "system_notice" || item.type === "run_interrupt_result")
       result = { role: "system", text: item.message };
     if (item.type === "error") result = { role: "system", text: item.failure.message };
@@ -422,6 +440,7 @@ export function transcript(projection, environmentId, subject) {
     if (result) {
       const message = viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
         createdAt: item.completedAt ?? item.startedAt ?? item.updatedAt }, environmentId);
+      if (guidance) message.guidance = guidance;
       if (result.publishedHeight) message.files[0].publishedHeight = result.publishedHeight;
       timeline.push(message);
     }
@@ -529,7 +548,8 @@ export async function expandTranscript(client, projection, select = () => true, 
     const tool = visibleTool(item);
     const omitted = isMessage(item) && item.textOmitted;
     const result = tool && resultOf(item.output);
-    const needsOutput = tool && tool !== "execute" && item.outputOmitted && !result;
+    const needsOutput = tool && tool !== "execute" && item.outputOmitted && !result &&
+      (tool !== "edit_guidance" || sourceThreadId === projection.thread.id && projection.thread.applicationAgent?.agentId !== "tet");
     const needsRevision = result?.htmlRender && !result.htmlRender.fileId && item.input?.truncated;
     if (!select(row) || !(omitted || needsOutput || needsRevision)) continue;
     const message = omitted && sourceThreadId === projection.thread.id && local.get(item.messageId);

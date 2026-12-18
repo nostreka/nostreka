@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
 import { Bell, Bookmark, GitFork, Layers, MapPin, Smile } from "lucide-react";
 import { el, request, run, t } from "./ui.js";
@@ -117,7 +118,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   </>;
 
   let row;
-  if (active && kind === "assistant" && page?.publishedHeight && !page.missing) {
+  if (active && message.guidance) {
+    row = <GuidanceCard change={message.guidance} state={links.guidanceState()} />;
+  } else if (active && kind === "assistant" && page?.publishedHeight && !page.missing) {
     row = <InlinePage file={page} links={links} save={save} writable={writable} />;
   } else if (active && (kind === "user" || kind === "peer")) {
     row = <UserTimelineRow message={message} links={links} focus={focus} before={before} media={media}

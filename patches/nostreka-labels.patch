@@ -435,18 +435,30 @@ diff --git a/src/zen/settings/ZenSettingsWindow.mjs b/src/zen/settings/ZenSettin
  const kSubDialogStyleSheets = [
    "chrome://browser/skin/preferences/dialog.css",
    "chrome://browser/skin/preferences/preferences.css",
-@@ -410,7 +409,6 @@
+@@ -410,9 +409,18 @@
      };
      const actions = {
        "open-about": () => this.#openAboutAsChild(),
 -      "open-donate": () => window.openTrustedLinkIn(kDonateURL, "tab"),
++      "open-guidance": () => {
++        browser.Nostreka.openGuidanceSettings(browser);
++        window.close();
++      },
        "open-sync-settings": () => window.openPreferences("paneSync"),
      };
++    const browser = Services.wm.getMostRecentWindow("navigator:browser");
++    const guidance = document.querySelector('[data-action="open-guidance"]');
++    guidance.hidden = !browser?.Nostreka || browser.isPrivate;
++    guidance.querySelector("span").textContent = /^pl\b/i.test(Services.locale.requestedLocale)
++      ? "Zasady i umiejętności"
++      : "Rules & Skills";
      for (const [action, pane] of Object.entries(preferencesPanes)) {
+       actions[action] = () => {
+         window.openPreferences(pane);
 diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.xhtml
 --- a/src/zen/settings/sidebar.inc.xhtml
 +++ b/src/zen/settings/sidebar.inc.xhtml
-@@ -77,10 +77,6 @@
+@@ -77,10 +77,10 @@
            <html:img src="chrome://browser/skin/zen-icons/menu.svg" alt=""/>
            <html:span data-l10n-id="zen-settings-window-link-more"/>
          </html:button>
@@ -454,6 +466,10 @@ diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.x
 -          <html:img src="chrome://browser/skin/zen-icons/heart.svg" alt=""/>
 -          <html:span data-l10n-id="zen-settings-window-link-donate"/>
 -        </html:button>
++        <html:button class="zen-settings-category" data-action="open-guidance">
++          <html:img src="chrome://browser/skin/zen-icons/settings.svg" alt=""/>
++          <html:span/>
++        </html:button>
          <html:button class="zen-settings-category" data-action="open-about">
            <html:img src="chrome://browser/skin/zen-icons/info.svg" alt=""/>
            <html:span data-l10n-id="zen-settings-window-link-about"/>

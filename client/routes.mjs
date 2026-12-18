@@ -197,7 +197,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       }
     } else channel.close();
   }, (route, removed) => {
-    if (route.service === "guidance") return app.setGuidance(route.id, null);
+    if (route.service === "guidance") return app.setGuidance(route.id, null, !removed);
     const entry = services.get(route.id);
     if (entry) clearTimeout(entry.idle);
     if (removed) services.delete(route.id);

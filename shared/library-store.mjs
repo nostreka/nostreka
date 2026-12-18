@@ -161,6 +161,10 @@ export function initLibraryTables(db) {
     PRIMARY KEY(spaceId, kind, name)
   );
   CREATE TABLE IF NOT EXISTS tet_guide_undo (spaceId TEXT PRIMARY KEY, revision INTEGER, change TEXT);
+  CREATE TABLE IF NOT EXISTS tet_guide_writes (
+    spaceId TEXT, environmentId TEXT, threadId TEXT, runId TEXT, messageId TEXT, revision INTEGER, result TEXT,
+    PRIMARY KEY(spaceId, environmentId, threadId, revision)
+  );
   CREATE TABLE IF NOT EXISTS tet_guide_proposals (
     id TEXT PRIMARY KEY,
     spaceId TEXT NOT NULL,
@@ -235,9 +239,11 @@ export function createLibraryStore(db) {
     return rawRows(s).map(formatEntry);
   }
 
-  function listProposals(s = DEFAULT_SPACE) {
+  function listProposals(s = DEFAULT_SPACE, context) {
+    if (!context?.environmentId || !context.threadId) return [];
     return sql.all`SELECT id, spaceId, threadId, runId, kind, name, action, payload_json, reason, base_revision, created_at
-      FROM tet_guide_proposals WHERE spaceId=${s} ORDER BY created_at DESC`.map(row => ({
+      FROM tet_guide_proposals WHERE spaceId=${s} AND threadId=${context.threadId}
+        AND payload_json->>'environmentId'=${context.environmentId} ORDER BY created_at DESC`.map(row => ({
       id: row.id,
       spaceId: row.spaceId,
       threadId: row.threadId,
@@ -295,6 +301,7 @@ export function createLibraryStore(db) {
     return {
       revision: revision(s),
       entries: all,
+      activeIds: active.filter(row => effectiveRoleMode(row, "tet")).map(row => row.id),
       context: {
         skills: skills.map(({ name, purpose }) => ({ name, purpose })),
         instructions: instructions.map(({ name, instructions }) => ({ name, instructions })),
@@ -411,6 +418,8 @@ export function createLibraryStore(db) {
       revision: String(rev),
       numericRevision: rev,
       rules,
+      instructions: activeEntries.filter(row => effectiveRoleMode(row, "work") === "always")
+        .map(({ name, instructions }) => ({ name, instructions })),
       skills: skillSummaries,
       entries: activeEntries,
       readSkill(skillName, path) {
@@ -564,7 +573,23 @@ export function createLibraryStore(db) {
     return { saved: name, kind, name, revision: now + 1 };
   }
 
-  function edit(s = DEFAULT_SPACE, messageId, args, baseRevision, restoring = false) {
+  // Private Tet tools deliberately omit output in SDK history. Keep confirmed writes
+  // with their owner message, separately from the single replaceable Undo record.
+  function writes(s, { environmentId, threadId, messageIds } = {}) {
+    if (!environmentId || !threadId || !Array.isArray(messageIds) || !messageIds.length) return [];
+    return sql.all`SELECT messageId, result FROM tet_guide_writes
+      WHERE spaceId=${s} AND environmentId=${environmentId} AND threadId=${threadId}
+        AND messageId IN (SELECT value FROM json_each(${JSON.stringify(messageIds)}))
+      ORDER BY revision`.map(row => ({ messageId: row.messageId, ...JSON.parse(row.result) }));
+  }
+
+  function wroteAnotherEntry(s, { environmentId, threadId, runId }, kind, name) {
+    if (!environmentId || !threadId || !runId) return false;
+    return !!sql.get`SELECT 1 FROM tet_guide_writes WHERE spaceId=${s} AND environmentId=${environmentId}
+      AND threadId=${threadId} AND runId=${runId} AND (result->>'kind'!=${kind} OR result->>'name'!=${name}) LIMIT 1`;
+  }
+
+  function edit(s = DEFAULT_SPACE, messageId, args, baseRevision, { restoring = false, environmentId, threadId, runId } = {}) {
     const { kind, name, action } = args ?? {};
     db.exec("SAVEPOINT edit_guidance");
     try {
@@ -594,12 +619,19 @@ export function createLibraryStore(db) {
           }
         : undefined;
       sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;
-      if (messageId) {
+      if (!restoring) {
         const change = JSON.stringify({ kind, name, action, before, after });
         sql.run`INSERT INTO tet_guide_undo VALUES (${s}, ${revision(s)}, ${change})`;
       }
+      const status = { save: "saved", remove: "removed", enable: "enabled", disable: "disabled" }[action];
+      const confirmed = { ...result, before, after, status, undoRevision: restoring ? undefined : result.revision };
+      if (environmentId && threadId && messageId) {
+        const receipt = JSON.stringify(confirmed);
+        sql.run`INSERT INTO tet_guide_writes VALUES (${s},${environmentId},${threadId},${runId ?? null},
+          ${messageId},${result.revision},${receipt})`;
+      }
       db.exec("RELEASE edit_guidance");
-      return { ...result, before, after };
+      return confirmed;
     } catch (error) {
       db.exec("ROLLBACK TO edit_guidance; RELEASE edit_guidance");
       throw error;
@@ -631,13 +663,14 @@ export function createLibraryStore(db) {
           }
         : { kind, name, action: "remove" },
       expected,
-      true,
+      { restoring: true },
     );
   }
 
-  function createProposal({ spaceId = DEFAULT_SPACE, threadId = null, runId = null, kind, name, action, purpose, instructions, files, reason, before, baseRevision }) {
+  function createProposal({ spaceId = DEFAULT_SPACE, environmentId, threadId = null, runId = null, messageId, kind, name, action, purpose, instructions, files, reason, before, baseRevision }) {
     const id = randomBytes(16).toString("hex");
     const payload = {
+      environmentId, messageId,
       purpose: purpose ?? "",
       instructions: instructions ?? "",
       ...(files ? { files } : {}),
@@ -653,14 +686,16 @@ export function createLibraryStore(db) {
     return id;
   }
 
-  function resolveProposal(spaceId = DEFAULT_SPACE, proposalId, approve) {
+  function resolveProposal(spaceId = DEFAULT_SPACE, proposalId, approve, context) {
     const row = sql.get`SELECT * FROM tet_guide_proposals WHERE spaceId=${spaceId} AND id=${proposalId}`;
     if (!row) fail(404, "Proposal is no longer available.");
+    const payload = parseJsonOr(row.payload_json, {});
+    if (context && (context.threadId !== row.threadId || context.environmentId !== payload.environmentId))
+      fail(404, "Proposal is no longer available.");
     if (!approve) {
       sql.run`DELETE FROM tet_guide_proposals WHERE id=${proposalId}`;
       return { dismissed: proposalId };
     }
-    const payload = parseJsonOr(row.payload_json, {});
     const args = {
       action: row.action,
       kind: row.kind,
@@ -673,7 +708,8 @@ export function createLibraryStore(db) {
           }
         : {}),
     };
-    const result = edit(spaceId, row.runId || proposalId, args, row.base_revision);
+    const result = edit(spaceId, payload.messageId || row.runId || proposalId, args, row.base_revision,
+      { environmentId: payload.environmentId, threadId: row.threadId, runId: row.runId });
     sql.run`DELETE FROM tet_guide_proposals WHERE id=${proposalId}`;
     return result;
   }
@@ -962,7 +998,7 @@ export function createLibraryStore(db) {
     edit,
     undo,
     createProposal,
-    listProposals,
+    listProposals, writes, wroteAnotherEntry,
     resolveProposal,
     isInstanceMigrated,
     importLegacyLocalGuidance,

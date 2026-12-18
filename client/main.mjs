@@ -171,6 +171,7 @@ async function command(method, args) {
       if (local) {
         const host = pool.hosts.get(args.host.environmentId);
         localService = { home: args.home, root: args.root, host };
+        app.setStandalone(args.standaloneLibrary);
       }
       if (args.tet && !selectedHome) {
         localHome = args.host.environmentId;
@@ -182,7 +183,10 @@ async function command(method, args) {
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
-      if (args.environmentId === localService?.host.environmentId) localService = undefined;
+      if (args.environmentId === localService?.host.environmentId) {
+        localService = undefined;
+        app.setStandalone(null);
+      }
       if (args.environmentId === localHome) {
         localHome = undefined;
         if (!selectedHome) app.setHome(null);

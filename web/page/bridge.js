@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
+export let guidanceDrafts;
 let handle;
 let receive;
 
-export function bind(handler) { handle = handler; }
+export function bind(handler, storage) { handle = handler; guidanceDrafts = storage; }
 export function call(method, params = {}) { return handle(method, params); }
 export function subscribe(observer) { receive = observer; }
 export function publish(update) { receive?.(update); }
+
+export function forgetGuidance(storage, keys, grant) {
+  const prefix = "nostreka.guidance.";
+  for (const key of keys) {
+    if (!key.startsWith(prefix + "[")) continue;
+    const [, , editor, contact] = JSON.parse(key.slice(prefix.length));
+    if (!grant || grant === editor || grant === contact) storage.removeItem(key);
+  }
+}
 
 function applyFields(previous, { set, remove, append }) {
   const next = { ...previous, ...set };

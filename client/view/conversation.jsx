@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
@@ -7,6 +7,8 @@ import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
+import { withGuidance } from "./guidance-data.js";
+import { GuidanceRequests } from "./guidance-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -192,9 +194,14 @@ function NativeThreadTab({ state }) {
   </div>;
 }
 
+const emptyGuidance = () => undefined;
+const noSubscription = () => () => {};
+
 function Conversation({ ref, state }) {
   const container = useRef(null);
-  const { messages, requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
+  const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
+  const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
+  const messages = withGuidance(state.messages, snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const focusComposer = () => composer.current?.focus();
@@ -325,10 +332,11 @@ function Conversation({ ref, state }) {
     if (selection.shown && !preview) setSelection({});
   }, [selection.shown, preview]);
   const current = useRef();
-  current.current = { messages, artifacts, threadTabs: state.threadTabs };
+  current.current = { messages, artifacts, threadTabs: state.threadTabs, state };
   const links = useMemo(() => ({
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
+    guidanceState: () => current.current.state,
     reply: !readOnly && (reply => composer.current?.reply(reply)),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
@@ -344,7 +352,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
+  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
   function select(show) {
     if (show === details) return;
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
@@ -532,6 +540,7 @@ function Conversation({ ref, state }) {
               if (preview) hidePreview();
               if (overlay) closePanel(false);
             }} />
+          {state.guidance && <GuidanceRequests state={state} />}
           {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>

@@ -11,7 +11,7 @@ const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsi
 const serviceNames = {
   host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
-  guidance: t("Instructions and skills", "Instrukcje i skille"),
+  guidance: t("Rules & Skills", "Zasady i umiejętności"),
 };
 
 function element(tag, value) {
@@ -208,6 +208,59 @@ window.addEventListener("DOMContentLoaded", () => {
     get("passphrase").value = get("repeatPhrase").value = "";
   }
 
+  // The new computer advertises sync only after pairing and connecting its tools to Tet.
+  // Never infer support from the advertised services at the start of pairing.
+  let guidanceKey;
+  function renderGuidance(fleet) {
+    const panel = get("guidanceSync");
+    const { guidanceSync: options, homeEnvironmentId } = Hosts.catalog ?? {};
+    const source = fleet?.hosts.find(h => h.id === options?.host && h.services.includes("tet"));
+    const key = JSON.stringify([fleet?.hosts, options, homeEnvironmentId, fleet?.recipient]);
+    if (guidanceKey === key) return;
+    guidanceKey = key;
+    panel.replaceChildren();
+    panel.hidden = true;
+    if (!source || !homeEnvironmentId) return;
+    const { syncHosts, syncGrants } = options;
+    for (const { device, environmentId } of syncHosts) {
+      const computer = fleet.hosts.find(h => h.id === device && h.services.includes("tools"));
+      if (!computer || syncGrants.some(g => g.device === device && g.environmentId === environmentId)) continue;
+      const cache = element("input");
+      cache.type = "checkbox";
+      const label = element("label");
+      label.className = "choice";
+      label.append(cache, t("Keep a dated offline copy", "Zachowaj kopię offline z datą"));
+      const start = button(t("Start syncing", "Włącz synchronizację"), () => {
+        const keep = cache.checked;
+        const question = keep ? t("Sync and keep a dated offline copy?", "Synchronizować i zachować kopię offline z datą?") :
+          t("Sync while Tet is online?", "Synchronizować, gdy Tet jest dostępny?");
+        if (!window.confirm([serviceNames.guidance, source.name + " → " + computer.name, question].join("\n"))) return;
+        run(async () => {
+          const current = sync.fleet;
+          const latest = Hosts.catalog?.guidanceSync;
+          if (!start.isConnected || !current || current.recipient !== fleet.recipient ||
+              Hosts.catalog?.homeEnvironmentId !== homeEnvironmentId || latest?.host !== source.id ||
+              !current.hosts.some(h => h.id === source.id && h.name === source.name && h.services.includes("tet")) ||
+              !current.hosts.some(h => h.id === device && h.name === computer.name && h.services.includes("tools")) ||
+              !latest.syncHosts.some(h => h.device === device && h.environmentId === environmentId) ||
+              latest.syncGrants.some(g => g.device === device && g.environmentId === environmentId)) return;
+          await sync.syncGuidance({ fleet: current, host: source.id, recipient: device,
+            guidance: { access: "sync", spaceId: "personal", homeEnvironmentId, environmentId, cache: keep } });
+          start.disabled = true;
+        });
+      });
+      const row = element("details");
+      const pref = "nostreka.guidance.offered." + source.id + "." + device;
+      if (!Services.prefs.getBoolPref(pref, false)) {
+        row.open = true;
+        Services.prefs.setBoolPref(pref, true);
+      }
+      row.append(element("summary", serviceNames.guidance + " · " + computer.name), label, start);
+      panel.hidden = false;
+      panel.append(row);
+    }
+  }
+
   let fleetKey;
   const pins = [];
   const scopes = [];
@@ -216,6 +269,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
     const fleet = id && sync.fleet?.recipient === id ? sync.fleet : null;
     renderPairing(fleet);
+    renderGuidance(!pending && !get("computers").hidden ? fleet : null);
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
@@ -557,6 +611,9 @@ window.addEventListener("DOMContentLoaded", () => {
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
         if (!local) ownerFields(pairPanel);
+        if (services.includes("tools")) pairPanel.append(element("p",
+          t("After connecting tools to Tet, you can turn on Rules & Skills sync below on supported computers.",
+            "Po połączeniu narzędzi z Tetem możesz poniżej włączyć synchronizację zasad i umiejętności na obsługiwanych komputerach.")));
         pairActions(t("Back to Fleet", "Wróć do Fleet"), () => pairPage(), null);
       }, t("Adding computer…", "Dodaję komputer…"), pairingFailure);
     }, local ? cancelHere : undefined);

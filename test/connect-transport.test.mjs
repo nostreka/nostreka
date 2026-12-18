@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import test from "node:test";
-import { encryptedChannel } from "../shared/channel.mjs";
+import { encryptedChannel, guidanceSession } from "../shared/channel.mjs";
 
 const random = () => randomBytes(32).toString("base64url");
 
@@ -306,4 +306,124 @@ test("remote scopes signed assets, uploads and bounded project and diff requests
     await rejectRaw({ method: "POST", path: upload, headers: { "content-type": type } });
   }
   assert.equal(upstream.mock.callCount(), count);
+});
+
+// The bridge registers its window listener once at module load.
+const browserWindow = new EventTarget();
+async function guidanceBrowser(t) {
+  globalThis.window = browserWindow;
+  globalThis.document = { documentElement: {} };
+  const storage = globalThis.sessionStorage = {
+    getItem(key) { return this[key]; },
+    setItem(key, value) { this[key] = value; },
+    removeItem(key) { delete this[key]; },
+  };
+  t.after(() => { delete globalThis.window; delete globalThis.document; delete globalThis.sessionStorage; });
+  const { createGuidance } = await import("../client/view/guidance-session.js");
+  const state = { spaceId: "personal", environmentId: "office", guidanceHome: { remote: true },
+    guidanceAccess: { grant: "editor" } };
+  return { createGuidance, state, storage };
+}
+
+function guidanceAccess(access, revoked) {
+  window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+    id: "nostreka", message: { event: { type: "guidanceAccess", access, revoked } },
+  } }));
+}
+
+// Zen must keep drafts across a broker detach and clear only the confirmed revoked editor until lock.
+test("Zen distinguishes a missing editor from revocation and lock", async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  const other = { ...state, guidanceAccess: { grant: "other" } };
+  const local = { ...state, guidanceHome: { remote: false }, guidanceAccess: undefined };
+  for (const owner of [state, other, local]) {
+    const session = createGuidance({ ...owner, offline: true }, {});
+    try {
+      await session.edit({ action: "save", name: "Dates", kind: "instruction", instructions: "ISO", baseRevision: 3 });
+      guidanceAccess(undefined);
+    } finally { session.close(); }
+  }
+  const drafts = owner => createGuidance(owner, {}).snapshot().drafts.length;
+  guidanceAccess(state.guidanceAccess);
+  assert.equal(drafts(state), 1);
+  guidanceAccess(undefined);
+  guidanceAccess(undefined, "editor");
+  assert.deepEqual([state, other, local].map(drafts), [0, 1, 1]);
+  guidanceAccess(undefined, null);
+  assert.deepEqual([state, other, local].map(drafts), [0, 0, 1]);
+});
+
+// A dropped edit must survive as a local draft, while a revoked connection must clear it.
+test("guidance queues an interrupted save only on transient channel loss", { timeout: 5000 }, async t => {
+  const { createGuidance, state, storage } = await guidanceBrowser(t);
+  const draft = { action: "save", kind: "instruction", name: "test", instructions: "Run tests.", baseRevision: 3 };
+  for (const code of [1006, 4003]) {
+    const { host, device } = await pair(t);
+    const grant = guidanceSession(device.channel, {}, () => true);
+    host.channel.onmessage = () => device.stop(code);
+    window.addEventListener("WebChannelMessageToChrome", event => {
+      const { requestId, method, params } = JSON.parse(event.detail).message;
+      grant.request({ method, params }).catch(error => {
+        window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+          id: "nostreka", message: { requestId, error: error.message, status: error.status },
+        } }));
+      });
+    }, { once: true });
+    const session = createGuidance(state, {});
+    try {
+      if (code === 1006) {
+        assert.equal(await session.edit(draft), false);
+        assert.equal(session.snapshot().drafts[0].baseRevision, 3);
+      } else {
+        assert.equal(session.snapshot().drafts.length, 1);
+        await assert.rejects(session.edit(draft), { status: 403 });
+        assert.equal(session.snapshot().drafts.length, 0);
+        guidanceAccess(undefined, "editor");
+        assert.equal(Object.keys(storage).some(key => key.startsWith("nostreka.guidance.")), false);
+        await assert.rejects(grant.request({ method: "getGuidance" }), { status: 403 });
+      }
+    } finally { session.close(); }
+  }
+});
+
+// Denial for one work thread must not erase a queued Tet draft in the same Space.
+test("thread-scoped 403 hides the denied view but keeps the owner's drafts", { timeout: 5000 }, async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  const tet = createGuidance({ ...state, mode: "tet", offline: true }, {});
+  try {
+    await tet.edit({ action: "save", kind: "instruction", name: "language", instructions: "Use Polish.", baseRevision: 3 });
+  } finally { tet.close(); }
+  window.addEventListener("WebChannelMessageToChrome", event => {
+    const { requestId } = JSON.parse(event.detail).message;
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+      id: "nostreka", message: { requestId, status: 403, error: "Work unavailable here." },
+    } }));
+  }, { once: true });
+  const denied = createGuidance({ ...state, mode: "thread", threadId: "unassigned" }, {});
+  await assert.rejects(denied.refresh(), { status: 403 });
+  assert.equal(denied.snapshot().denied, true);
+  denied.close();
+  const reopened = createGuidance({ ...state, mode: "tet" }, {});
+  assert.equal(reopened.snapshot().drafts[0].name, "language");
+  reopened.close();
+});
+
+// Opening Settings before any Tet post must actually request the owner's existing list.
+test("a contact without a thread still loads read-only Settings", { timeout: 5000 }, async t => {
+  const { createGuidance, state } = await guidanceBrowser(t);
+  window.addEventListener("WebChannelMessageToChrome", event => {
+    const { method, requestId, params } = JSON.parse(event.detail).message;
+    assert.equal(method, "contactMemory");
+    assert.equal(params.targetThreadId, undefined);
+    const value = { entries: [{ kind: "skill", name: "plan", active: false, enabled: false }],
+      revision: 3, preview: '{"instructions":[],"skills":[]}' };
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+      id: "nostreka", message: { requestId, value },
+    } }));
+  }, { once: true });
+  const session = createGuidance({ ...state, mode: "tet" });
+  const data = await session.refresh();
+  assert.equal(data.limited, true);
+  assert.equal(data.entries[0].name, "plan");
+  session.close();
 });

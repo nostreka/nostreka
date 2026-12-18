@@ -41,7 +41,8 @@ function servePage(channel, device, host, tet, current) {
   const client = { id: device };
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
-  const app = connect({ hosts: host ? [host] : [], tet: tet && homeGrant(tet) }, authorized, channel.close);
+  const home = tet && homeGrant(tet);
+  const app = connect({ hosts: host ? [host] : [], tet: home }, authorized, channel.close);
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
@@ -52,6 +53,12 @@ function servePage(channel, device, host, tet, current) {
     }
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
+    if (action === "reserve" && home) {
+      const { status, data: reply } = await home.request({ method: "reserve", spaceId: data.spaceId,
+        params: { environmentId: data.environmentId } }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if (action === "hostLoad") {
       if (!host || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
         fail(403, "Host access unavailable.");

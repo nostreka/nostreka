@@ -122,7 +122,7 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
   if (!editor) return null;
   return <button type="button" role={state.mode === "tet" ? undefined : "menuitem"} className="guidance-trigger" title={editor.label} aria-label={editor.label}
     disabled={disabled} onClick={event => run(event.currentTarget, editor.open)}>
-    <NotebookText aria-hidden="true" /><span>{state.mode === "tet" ? editor.label : t("Instructions", "Instrukcje")}</span>
+    <NotebookText aria-hidden="true" /><span>{editor.label}</span>
   </button>;
 }
 

@@ -72,6 +72,13 @@ export function binaryExchange(channel) {
   });
 }
 
+// A host's Personal default is only for navigation. Guidance requires an explicit home assignment.
+export function guidanceSpace(nav, state) {
+  const id = state.mode === "thread" ? nav.assignments?.find(({ ref }) =>
+    ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.spaceId : state.spaceId;
+  return id && nav.spaces.find(space => space.id === id && !space.archived);
+}
+
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
@@ -100,7 +107,7 @@ export function portalNavigation(executors, homes, names) {
         threads.push(row);
         continue;
       }
-      // A full catalog only includes non-personal assignments.
+      // Older unassigned threads are still visible in the Personal list.
       const id = key(row);
       add({ ...row, spaceId: placement.has(id) ? placement.get(id) : "personal" });
     }

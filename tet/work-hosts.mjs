@@ -144,8 +144,16 @@ export function workHosts(file, home, changed, tet, people) {
     }
   }
   if (file) void refresh();
+  function syncHosts() {
+    return [...targets.values()].filter(t => t.ready && t.guidanceSync === true)
+      .map(({ device, environmentId }) => ({ device, environmentId }));
+  }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    syncOptions() {
+      const scope = directory?.guidanceFor("personal");
+      if (scope) return { host: scope.host, syncGrants: scope.syncGrants, syncHosts: syncHosts() };
+    },
     async sharing(spaceId) {
       const current = directory;
       const scope = current?.guidanceFor(spaceId);
@@ -165,10 +173,7 @@ export function workHosts(file, home, changed, tet, people) {
       if (current !== directory || JSON.stringify(scope) !== JSON.stringify(current.guidanceFor(spaceId))) {
         fail(409, "Sharing changed. Reopen this list.");
       }
-      const syncHosts = [...targets.values()]
-        .filter(t => t.ready && t.guidanceSync === true)
-        .map(({ device, environmentId, name }) => ({ device, environmentId, name }));
-      return { ...scope, recipients, syncHosts };
+      return { ...scope, recipients, syncHosts: syncHosts() };
     },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result }) =>

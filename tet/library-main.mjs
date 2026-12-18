@@ -36,7 +36,8 @@ function formatGuidanceResponse(store, environmentId, hostName, viewContext, las
       activeIds: workCompiled.entries.map(e => e.id),
     },
     lastChange: store.lastChange(DEFAULT_SPACE),
-    proposals: store.listProposals(DEFAULT_SPACE),
+    writes: store.writes(DEFAULT_SPACE, { ...viewContext, environmentId }),
+    proposals: store.listProposals(DEFAULT_SPACE, { ...viewContext, environmentId }),
     ...(lastEdit ? { change: lastEdit } : {}),
   };
 }
@@ -151,7 +152,8 @@ async function main() {
         return reply(200, { value: formatGuidanceResponse(store, environmentId, hostName, params.context) });
       }
       if (method === "resolveGuidanceProposal") {
-        const result = store.resolveProposal(DEFAULT_SPACE, params.proposalId, params.approve === true);
+        const result = store.resolveProposal(DEFAULT_SPACE, params.proposalId, params.approve === true,
+          { environmentId, threadId: params.threadId });
         return reply(200, { value: { result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
       }
       return reply(400, { error: "Unsupported standalone library method." });

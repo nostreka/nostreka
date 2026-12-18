@@ -552,17 +552,26 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
   return {
     kata: integrations.kata,
     memoryRevision: skills.revision,
-    contactMemory(s, undoRevision) {
+    contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {
         skills.undo(s, undoRevision);
         changed();
       }
-      const { context, revision } = skills.snapshot(s);
+      const work = viewContext?.workPreview;
+      const { entries, context, activeIds, revision } = skills.snapshot(s);
+      const compiled = work && skills.compileForWork({
+        spaceId: s, driver: work.driver, host: work.host, environmentId: viewContext.environmentId,
+      });
+      const active = new Set(compiled ? compiled.entries.map(row => row.id) : activeIds);
+      const last = skills.lastChange(s);
       return {
-        preview: JSON.stringify(context),
+        preview: JSON.stringify(compiled ? { instructions: compiled.instructions, skills: compiled.skills } : context),
+        entries: entries.map(({ id, kind, name, enabled, source }) =>
+          ({ kind, name, enabled, active: active.has(id), editable: source === "native" })),
         revision,
-        change: skills.lastChange(s),
-        proposals: skills.listProposals(s),
+        change: last && { kind: last.kind, name: last.name, action: last.action, revision: last.revision },
+        writes: skills.writes(s, viewContext),
+        proposals: skills.listProposals(s, viewContext),
       };
     },
     guidance(s, edit, viewContext) {
@@ -588,7 +597,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
           activeIds: workCompiled.entries.map(e => e.id),
         },
         lastChange: skills.lastChange(s),
-        proposals: skills.listProposals(s),
+        writes: skills.writes(s, viewContext),
+        proposals: skills.listProposals(s, viewContext),
         ...(lastEdit ? { change: lastEdit } : {}),
       };
     },
@@ -609,7 +619,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
         entries,
       };
     },
-    async agentEditGuidance(s, input, signal) {
+    async agentEditGuidance(s, input, signal, beforeCommit) {
       const result = await evaluateAgentGuidanceEdit(home, skills, {
         spaceId: s,
         role: "work",
@@ -617,6 +627,7 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
           environmentId: input?.environmentId,
           hostName: input?.hostName,
         },
+        beforeCommit,
         threadId: input?.threadId ?? null,
         runId: input?.runId ?? null,
         messageId: input?.userMessageId ?? input?.runId ?? null,
@@ -640,8 +651,8 @@ export function createAssistant(db, { home, lib, catalog, conversation, memory, 
       changed?.();
       return this.guidance(s);
     },
-    resolveGuidanceProposal(s, proposalId, approve) {
-      const result = skills.resolveProposal(s, proposalId, approve);
+    resolveGuidanceProposal(s, proposalId, approve, context) {
+      const result = skills.resolveProposal(s, proposalId, approve, context);
       changed?.();
       return { result, ...this.guidance(s) };
     },

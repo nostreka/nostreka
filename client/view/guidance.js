@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, dialog, el, field, icon, request, t, tool } from "./ui.js";
-import tetIcon from "../../overlay/src/zen/images/tet.svg";
+import { button, dialog, el, field, icon, report, request, t, tool } from "./ui.js";
+import { activeEntries, sameEntry } from "./guidance-data.js";
+import { cachedLabel, changedLabel, guidanceTitle, pendingLabel } from "./guidance-session.js";
 
-const guidanceTitle = t("Instructions and skills", "Instrukcje i skille");
-const skill = "Skill";
-const instruction = t("Instruction", "Instrukcja");
+const skill = t("Skill", "Umiejętność");
+const instruction = t("Rule", "Zasada");
 const remove = t("Remove", "Usuń");
 const cancel = t("Cancel", "Anuluj");
+const edit = t("Edit", "Edytuj");
+const applies = () => el("small", "", t("Changes apply from your next message. Work already in progress won’t change.",
+  "Zmiany obowiązują od następnej wiadomości. Trwająca praca się nie zmieni."));
 
 function choice(name, detail, symbol, action) {
   const row = button("", action, "choice guidance-entry", symbol);
@@ -14,306 +17,328 @@ function choice(name, detail, symbol, action) {
   return row;
 }
 
-function applies(tet) {
-  return el("p", "muted", tet ?
-    t("Changes apply from your next message to Tet in this Space. They won’t affect work already in progress.",
-      "Zmiany obowiązują od następnej wiadomości do Teta w tej przestrzeni. Bieżąca praca się nie zmieni.") :
-    t("This agent starts its next turn with the updated instructions and fresh context. History stays here. You may need to repeat older details or attach photos again.",
-      "Agent zacznie następną turę z nowymi instrukcjami i świeżym kontekstem. Historia zostanie tutaj. Może być potrzebne przypomnienie szczegółów lub ponowne dołączenie zdjęć."));
+function details(label, ...children) {
+  return el("details", "guidance-preview", el("summary", "", label), ...children);
 }
 
-function preview(tet, text) {
-  const panel = el("details", "guidance-preview", el("summary", "", t("What applies here?", "Co tu obowiązuje?")),
-    applies(tet), el("p", "muted", t("Skill steps are read on demand.", "Kroki skilla są pobierane na żądanie.")));
-  if (tet) {
-    const { instructions, skills } = JSON.parse(text);
-    for (const row of [...instructions, ...skills]) {
-      panel.append(el("section", "", el("strong", "", row.name), el("p", "passage", row.instructions ?? row.purpose)));
+function entryText(row, label) {
+  const block = el("section", "guidance-text", label && el("small", "", label),
+    row.purpose && el("p", "passage", row.purpose), el("p", "passage", row.instructions));
+  for (const [path, text] of Object.entries(row.files ?? {}))
+    block.append(details(path, el("p", "passage", text)));
+  return block;
+}
+
+export function changeText({ before, after, action, status }, proposed = false) {
+  const parts = [];
+  if (status === "disabled" || status === "enabled" || action === "disable" || action === "enable") {
+    const disable = action === "disable" || status === "disabled";
+    if (proposed) return entryText(before ?? {}, disable ? t("Disable", "Wyłącz") : t("Enable", "Włącz"));
+    return el("small", "", disable ? t("Enabled → Disabled", "Włączono → Wyłączono") :
+      t("Disabled → Enabled", "Wyłączono → Włączono"));
+  }
+  if (before) parts.push(entryText(before, t("Before", "Przed zmianą")));
+  if (after) parts.push(entryText(after, proposed ? t("Proposed", "Propozycja") : t("Saved", "Zapisano")));
+  if (action === "remove") parts.push(el("p", "", proposed ? remove : t("Removed", "Usunięto")));
+  return !proposed && parts.some(p => p.textContent.length > 240 || p.querySelector("details")) ?
+    details(t("Show changes", "Pokaż zmiany"), ...parts) : parts;
+}
+
+function preview(data, tet, active) {
+  const panel = details(t("What applies here?", "Co tu obowiązuje?"), applies());
+  if (tet || data.limited) {
+    const { instructions, skills } = JSON.parse(data.preview);
+    for (const row of [...instructions, ...skills]) panel.append(entryText(row, row.name));
+  } else {
+    for (const row of active) {
+      const mode = row.forRoles?.work ?? (row.kind === "skill" ? "skill" : "always");
+      panel.append(entryText(mode === "skill" ? { purpose: row.purpose || row.name } : row, row.name));
     }
-  } else panel.append(text ? el("pre", "", text) : el("p", "", t("No local entries.", "Brak lokalnych wpisów.")));
+  }
+  if (panel.childElementCount === 2) panel.append(el("p", "muted", t("No active entries.", "Brak aktywnych wpisów.")));
   return panel;
 }
 
-export const memoryTitle = t("Memory", "Pamięć");
-
-export async function memory(targetThreadId) {
-  const content = el("div", "stack", t("Loading…", "Wczytywanie…"));
-  const box = dialog(memoryTitle, content);
-  box.className = "guidance";
-  let latest = 0, shown;
-  box.memoryChanged = revision => {
-    latest = Math.max(latest, revision ?? 0);
-    if (shown === undefined || shown >= latest) return;
-    shown = undefined;
-    const refresh = button(t("Refresh", "Odśwież"), () => show(), "secondary");
-    const focus = content.contains(document.activeElement);
-    content.replaceChildren(Object.assign(el("p", "", t("Memory changed.", "Pamięć się zmieniła.")), { role: "status" }), refresh);
-    if (focus) refresh.focus();
-  };
-  async function show(undoRevision) {
-    let data;
-    try { data = await request("contactMemory", { targetThreadId, undoRevision }); }
-    catch (error) {
-      if (undoRevision === undefined || error.status === 409) content.replaceChildren();
-      if (error.status === 409) throw new Error(t("Memory changed. Reopen Memory to review it.",
-        "Pamięć się zmieniła. Otwórz ją ponownie, żeby sprawdzić aktualną wersję."));
-      throw error;
-    }
-    if (!box.open) return;
-    const { change, revision } = data;
-    shown = revision;
-    if (shown < latest) return box.memoryChanged(latest);
-    const focus = content.contains(document.activeElement);
-    const current = preview(true, data.preview);
-    current.open = true;
-    content.replaceChildren();
-    if (change) {
-      const entry = row => el("p", "passage", row.purpose && row.purpose + "\n", row.instructions);
-      const { name, before, after } = change;
-      content.append(el("h3", "", t("Last change", "Ostatnia zmiana"), " · ", name));
-      if (before) content.append(el("small", "", t("Before", "Przed zmianą")), entry(before));
-      if (after) content.append(el("small", "", t("Saved", "Zapisano")), entry(after));
-      else content.append(el("small", "", t("Removed", "Usunięto")));
-      content.append(button(t("Undo change", "Cofnij zmianę"), () => show(revision), "secondary"));
-    }
-    if (undoRevision !== undefined)
-      content.append(Object.assign(el("p", "accent", t("Change undone.", "Cofnięto zmianę.")), { role: "status" }));
-    content.append(current);
-    if (focus || undoRevision !== undefined) current.querySelector("summary").focus();
-  }
-  await show();
+export function guidanceAction(state, settings = false, intent) {
+  if (state?.guidance) return { label: guidanceTitle, open: () => guidance(state, settings, intent) };
 }
 
-export function guidanceAction(state) {
-  const { mode, guidanceAccess: access, guidanceTargets, offline, readOnly, contactOnly, spaceId } = state;
-  if (offline || readOnly) return;
-  if (mode === "tet" && contactOnly && !access?.grant) {
-    if (access) return { label: t("Enable instruction editing…", "Włącz edycję instrukcji…"),
-      open: () => request("allowGuidance", { spaceId }) };
-    return;
-  }
-  if (guidanceTargets?.some(target => !target.unavailable))
-    return { label: guidanceTitle, open: () => guidance(state) };
-}
-
-function guidance(state) {
-  const { mode, environmentId, spaceId, guidanceTargets, host, guidanceAccess: access } = state;
-  const tet = mode === "tet";
+async function guidance(state, settings, intent) {
+  const { guidance: session, guidanceAccess: access } = state;
+  const spaceId = access?.spaceId ?? state.spaceId;
+  const tet = state.mode === "tet";
   const web = state.platform === "web";
-  const content = el("div", "stack");
+  const content = el("div", "stack", t("Loading…", "Wczytywanie…"));
   const box = dialog(guidanceTitle, content);
   box.className = "guidance";
   const warning = box.querySelector("[role=alert]");
+  let listing = false;
   function show(...children) {
+    if (!box.open) return;
+    listing = false;
     warning.textContent = "";
     content.replaceChildren(...children.filter(Boolean));
     box.scrollTop = 0;
     content.querySelector("input:not([readonly]), textarea, select, button:enabled, summary")?.focus({ preventScroll: true });
   }
-  function choose(current) {
-    const choices = el("fieldset", "choices");
-    for (const target of guidanceTargets) {
-      const row = choice(label(target), target.unavailable ? t("Editor unavailable", "Edytor niedostępny") :
-        t("This computer · Personal", "Ten komputer · Osobiste"), "terminal", () => open(target));
-      row.disabled = !!target.unavailable;
-      if (target === current) row.setAttribute("aria-current", "true");
-      choices.append(row);
-    }
-    show(el("h3", "", t("Instance on this computer", "Instancja na tym komputerze")),
-      el("p", "muted", host, t(" · Changes apply to conversations with the selected instance.",
-        " · Zmiany dotyczą rozmów z wybraną instancją.")), choices);
-  }
-  function label({ name, instanceId }) {
-    if (tet) return "Tet · " + name;
-    return name.toLowerCase() === instanceId.toLowerCase() ? name : name + " · " + instanceId;
-  }
-  async function open(target) {
-    const recipient = { environmentId, spaceId, instanceId: target.instanceId };
-    function scope(change = false) {
-      const detail = !tet ? t("This computer · Conversations with this instance", "Ten komputer · Rozmowy z tą instancją") :
-        !access?.grant ? t("Editing in this Space", "Edycja w tej przestrzeni") :
-        web ? t("Editing in this tab", "Edycja w tej karcie") : t("Editing in this browser", "Edycja w tej przeglądarce");
-      return el("div", "row guidance-recipient",
-        tet ? Object.assign(el("img"), { src: tetIcon, alt: "" }) : icon("terminal"),
-        el("div", "grow", el("strong", "", label(target)), el("small", "", tet && (access?.host || host) + " · ", detail)),
-        change && !tet && guidanceTargets.length > 1 && button(t("Change", "Zmień"), () => choose(target), "accent"));
-    }
-    async function send(method, input) {
-      try { return await request(method, input); }
-      catch (error) {
-        if ([401, 403].includes(error.status)) box.close();
-        if (error.status === 503) throw new Error(t("Can’t reach the host. Try again when it’s online.",
-          "Brak połączenia z hostem. Spróbuj ponownie, gdy będzie dostępny."));
-        throw error;
-      }
-    }
-    const targets = content.querySelector("fieldset");
-    if (targets) targets.disabled = true;
-    let data;
+  async function unlock(intent) {
+    state.unlockGuidance(settings, intent);
     try {
-      data = await send("getGuidance", recipient);
+      if (await request("allowGuidance", { spaceId }) === false) state.unlockGuidance();
     } catch (error) {
-      if (box.open && !targets) show(scope(), button(t("Retry", "Ponów"), () => open(target), "secondary"));
+      state.unlockGuidance();
       throw error;
-    } finally { if (targets) targets.disabled = false; }
-    const sharingTitle = t("Share with an agent", "Udostępnij agentowi");
-    async function sharing() {
-      const { revision, entries } = data;
-      const back = button(t("Back", "Wróć"), () => list(), "guidance-back", "down");
-      const loading = el("p", "muted", t("Loading…", "Wczytywanie…"));
-      show(back, el("h3", "", sharingTitle), scope(), loading);
-      const { grants, recipients } = await send("guidanceOptions", { spaceId, revision }).finally(() => loading.remove());
-      if (!back.isConnected || !box.open) return;
-      const settings = el("div", "stack");
-      if (grants.length) settings.append(el("h3", "", t("Shared", "Udostępnione")));
-      for (const grant of grants) {
-        const names = grant.entryIds.map(id => entries.find(r => r.id === id)?.name ?? t("Removed entry", "Usunięty wpis"));
-        settings.append(el("section", "row wrap guidance-grant",
-          el("div", "", el("strong", "", grant.label), el("small", "", names.join(" · "))),
-          button(t("Stop sharing…", "Przestań udostępniać…"), async () => {
-            if (await send("unshareGuidance", { spaceId, revision, id: grant.id }) && back.isConnected)
-              list(t("Revocation requested. The host will apply it on reconnect.",
-                "Wysłano cofnięcie dostępu. Host zastosuje je po połączeniu."));
-          }, "accent")));
-      }
-      if (grants.length) settings.append(el("p", "muted", t("To change a selection, stop sharing with that agent first.",
-        "Aby zmienić wybór, najpierw zakończ udostępnianie temu agentowi.")));
-      const available = recipients.filter(r => !grants.some(g => g.device === r.device && g.environmentId === r.environmentId &&
-        g.driver === r.driver && g.instanceId === r.instanceId));
-      if (available.length && entries.length) {
-        const select = el("select");
-        select.append(el("option", "", t("Choose an agent", "Wybierz agenta")), ...available.map(r => el("option", "", r.label)));
-        const checks = entries.map(row => {
-          const check = Object.assign(el("input"), { type: "checkbox" });
-          return { check, id: row.id, label: el("label", "row guidance-check", check,
-            el("span", "", el("strong", "", row.name), el("small", "", row.kind === "skill" ? skill : instruction))) };
-        });
-        const share = button(t("Review and share…", "Sprawdź i udostępnij…"), async () => {
-          const target = available[select.selectedIndex - 1];
-          const entryIds = checks.filter(c => c.check.checked).map(c => c.id);
-          if (!target || !entryIds.length) return;
-          if (await send("shareGuidance", { spaceId, revision, target, entryIds }) && back.isConnected)
-            list(t("Shared for future tasks from Tet.", "Udostępniono do kolejnych zadań od Teta."));
-        }, "primary");
-        share.disabled = true;
-        const fields = el("fieldset", "stack", el("label", "stack", t("Recipient", "Odbiorca"), select),
-          ...checks.map(c => c.label), share);
-        fields.onchange = () => { share.disabled = !select.selectedIndex || !checks.some(c => c.check.checked); };
-        settings.append(fields);
-      } else if (!entries.length) {
-        settings.append(el("p", "muted", t("Add an entry to Tet’s instructions or skills first.",
-          "Najpierw dodaj wpis w instrukcjach lub skillach Teta.")));
-      } else if (!grants.length) settings.append(el("p", "muted", t("Connect an online work host with Codex or Claude Code to Tet in Fleet.",
-        "W Fleet połącz z Tetem dostępny host pracy z Codexem lub Claude Code.")));
-      content.append(el("p", "muted", t("Tet includes the latest version of the selected entries in each new task sent to this agent from this Space.",
-        "Gdy Tet z tej przestrzeni zleci agentowi zadanie, dołączy aktualną wersję wybranych wpisów.")), settings);
     }
-    function section(kind, heading, addLabel) {
-      const rows = data.entries.filter(row => row.kind === kind);
-      const add = () => editor(kind);
-      return el("section", "guidance-section",
-        el("div", "row", el("h3", "grow", heading), rows.length ? tool(addLabel, "add", add) : button(addLabel, add, "accent", "add")),
-        ...rows.map(row => choice(row.name, kind === "skill" ? row.purpose : row.instructions,
-          kind === "skill" ? "spaces" : "file", () => editor(kind, row))));
+  }
+  const back = () => button(t("Back", "Wróć"), () => list(), "guidance-back", "down");
+  const writable = row => session.limited ? row.editable : row.source === "native";
+  const editable = !session.limited || !!access || !web && session.remote;
+  function section(rows, kind, add) {
+    const isSkill = kind === "skill";
+    const title = isSkill ? t("Skills", "Umiejętności") : t("Rules", "Zasady");
+    const label = isSkill ? t("Add skill", "Dodaj umiejętność") : t("Add rule", "Dodaj zasadę");
+    const entries = rows.filter(row => row.kind === kind);
+    if (!entries.length && !add) return;
+    return el("section", "guidance-section",
+      el("div", "row", el("h3", "grow", title), add && editable &&
+        tool(label, "add", session.limited ? () => unlock({ kind }) : () => editor(kind))),
+      ...entries.map(row => {
+        const description = isSkill ? row.purpose : row.instructions;
+        const status = row.enabled === false ? t("Disabled", "Wyłączono") :
+          row.active === false && t("Not used here", "Nie obowiązuje tutaj");
+        return choice(row.name, [status, description].filter(Boolean).join(" · "),
+          isSkill ? "spaces" : "file", () => inspect(row));
+      }));
+  }
+  function inspect(row) {
+    const controls = el("div", "row wrap end");
+    const baseRevision = session.snapshot().data.revision;
+    function actions() {
+      const toggle = row.enabled === false ? "enable" : "disable";
+      controls.replaceChildren(button(remove, () => {
+        controls.replaceChildren(el("strong", "grow", t("Remove this entry?", "Usunąć ten wpis?")),
+          button(cancel, actions, "secondary"), button(remove, () => change("remove"), "danger"));
+        controls.querySelector("button").focus();
+      }, "danger"), el("span", "grow"),
+      button(toggle === "disable" ? t("Disable", "Wyłącz") : t("Enable", "Włącz"), () => change(toggle), "secondary"),
+      button(edit, () => editor(row.kind, row, baseRevision), "primary"));
     }
-    function list(status) {
-      if (!box.open) return;
-      const message = el("small", "accent", status);
-      message.role = "status";
-      const share = tet && access?.sharing && choice(sharingTitle + "…",
-        t("For tasks from Tet · ", "Do zadań od Teta · ") + target.name, "panel", sharing);
-      if (share) share.classList.add("guidance-share");
-      show(scope(true), status && message, preview(tet, data.preview),
-        section("instruction", t("Instructions", "Instrukcje"), t("Add instruction", "Dodaj instrukcję")),
-        section("skill", t("Skills", "Skille"), t("Add skill", "Dodaj skill")),
-        share, tet && access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
-          t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
-          if (await send("revokeGuidance", { spaceId, grant: access.grant })) box.close();
-        }, "guidance-revoke"));
+    const change = action => save({ action, kind: row.kind, name: row.name, baseRevision });
+    if (editable && writable(row)) {
+      if (session.limited) controls.append(button(edit, () => unlock({ kind: row.kind, name: row.name }), "primary"));
+      else actions();
+    } else controls.append(el("small", "", t("Read only", "Tylko do odczytu")));
+    const body = session.limited && !row.active ?
+      el("small", "", row.enabled ? t("Not used here", "Nie obowiązuje tutaj") : t("Disabled", "Wyłączono")) :
+      entryText(row);
+    show(back(), el("h3", "", row.name), body, applies(), controls);
+  }
+  async function save(change, draft) {
+    const group = content.querySelector("fieldset");
+    if (group) group.disabled = true;
+    try {
+      const saved = await session.edit(change, draft);
+      list(saved && ({ save: t("Saved", "Zapisano"), remove: t("Removed", "Usunięto"),
+        enable: t("Enabled", "Włączono"), disable: t("Disabled", "Wyłączono") })[change.action]);
+      if (draft && saved) session.reconcile().catch(report);
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      const latest = await session.refresh();
+      if (latest.revision <= change.baseRevision) throw error;
+      compare(change, draft);
+    } finally { if (group) group.disabled = false; }
+  }
+  function compare(change, draft) {
+    const { data } = session.snapshot();
+    const row = data.entries.find(row => sameEntry(row, change));
+    const action = { save: t("Replace with draft", "Zastąp szkicem"), remove,
+      enable: t("Enable", "Włącz"), disable: t("Disable", "Wyłącz") }[change.action];
+    const retry = { ...change, baseRevision: data.revision };
+    delete retry.id;
+    show(el("h3", "", change.name), el("small", "", changedLabel),
+      el("div", "guidance-compare",
+        row ? entryText(row, t("Current version", "Obecna wersja")) : el("p", "", t("Removed", "Usunięto")),
+        change.action === "save" ? entryText(change, t("Your draft", "Twój szkic")) : el("p", "", action)),
+      el("div", "row wrap end", button(t("Discard draft", "Porzuć szkic"), () => {
+        if (draft) session.discard(draft);
+        list();
+      }, "secondary"), (row || change.action === "save") &&
+        button(row ? action : t("Create again", "Utwórz ponownie"), () => save(retry, draft), "primary")));
+  }
+  function editor(kind, original, baseRevision = session.snapshot().data.revision) {
+    const isSkill = kind === "skill";
+    const fields = el("fieldset", "stack");
+    function input(caption, value, limit) {
+      const node = field(caption, !limit, value);
+      node.required = true;
+      node.placeholder = "";
+      if (limit) node.maxLength = limit;
+      else node.rows = 6;
+      fields.append(el("label", "stack", caption, node));
+      return node;
     }
-    function editor(kind, original) {
-      const isSkill = kind === "skill";
-      const fields = el("fieldset", "stack");
-      function input(key, caption, limit, multiline = false) {
-        const value = field(caption, multiline, original?.[key] ?? "");
-        value.required = true;
-        value.placeholder = "";
-        value.oninput = () => value.setCustomValidity(value.value.length > limit ?
-          t("Character limit", "Limit znaków") + " · " + limit : "");
-        if (multiline) value.rows = 6;
-        fields.append(el("label", "stack", caption, value));
-        return value;
+    const name = input(t("Name", "Nazwa"), original?.name, 160);
+    name.readOnly = !!original;
+    const purpose = isSkill && input(t("When to use", "Kiedy używać"), original?.purpose, 1024);
+    const instructions = input(isSkill ? t("Steps", "Kroki") : t("Content", "Treść"), original?.instructions);
+    const files = Object.entries(original?.files ?? {}).map(([path, text]) => {
+      const node = field(path, true, text);
+      fields.append(details(path, node));
+      return [path, node];
+    });
+    const submit = button(t("Save", "Zapisz"), () => {
+      const change = { action: "save", kind, name: name.value.trim(), instructions: instructions.value, baseRevision };
+      if (!original && session.snapshot().data.entries.some(row => sameEntry(row, change)))
+        throw new Error(t("Edit the existing entry with this name.", "Edytuj istniejący wpis o tej nazwie."));
+      if (isSkill) {
+        change.purpose = purpose.value.trim();
+        change.files = Object.fromEntries(files.map(([path, node]) => [path, node.value]));
       }
-      const name = input("name", t("Name", "Nazwa"), 160);
-      name.readOnly = !!original;
-      const purpose = isSkill && input("purpose", t("When to use this skill", "Kiedy używać skilla"), 320);
-      const instructions = input("instructions", isSkill ? t("Steps · Markdown", "Kroki · Markdown") : t("Content", "Treść"), 4000, true);
-      const conflict = el("div", "stack");
-      conflict.hidden = true;
-      async function change(action) {
-        const save = action === "save";
-        const edit = { ...recipient, action, kind, name: name.value.trim() };
-        if (save) {
-          for (const input of [name, purpose, instructions]) {
-            if (input && input.validity.customError) return input.reportValidity();
-            if (input && !input.value.trim()) {
-              input.focus();
-              throw new Error(t("Fill in the missing field.", "Uzupełnij puste pole."));
-            }
-          }
-          if (!original && data.entries.some(row => row.kind === kind && row.name === edit.name))
-            throw new Error(t("This name already exists. Edit the existing entry.", "Ta nazwa już istnieje. Edytuj istniejący wpis."));
-          if (isSkill) edit.purpose = purpose.value.trim();
-          edit.instructions = instructions.value;
-        }
-        fields.disabled = true;
-        try {
-          if (tet) edit.baseRevision = data.revision;
-          data = await send("editGuidance", edit);
-          list(save ? t("Saved", "Zapisano") : t("Removed", "Usunięto"));
-        } catch (error) {
-          if (!tet || error.status !== 409) throw error;
-          const latest = await send("getGuidance", recipient);
-          const row = latest.entries.find(r => r.kind === kind && r.name === edit.name);
-          if (latest.revision <= edit.baseRevision || (row && row.revision <= edit.baseRevision)) throw error;
-          data = latest;
-          original = row;
-          name.readOnly = true;
-          conflict.hidden = false;
-          conflict.replaceChildren(el("strong", "", row ?
-            t("This entry changed. Current version", "Wpis się zmienił. Obecna wersja") :
-            t("This entry was removed.", "Ten wpis został usunięty.")));
-          if (row) conflict.append(el("p", "passage", row.purpose), el("p", "passage", row.instructions));
-          controls.replaceChildren(button(t("Discard draft", "Porzuć szkic"), () => list(), "secondary"),
-            button(row ? t("Replace with draft", "Zastąp szkicem") : t("Create again", "Utwórz ponownie"),
-              () => change("save"), "primary"));
-          if (!save && row) controls.append(button(t("Remove current version", "Usuń obecną wersję"),
-            () => change("remove"), "danger"));
-          conflict.scrollIntoView({ block: "nearest" });
-        } finally { fields.disabled = false; }
-      }
-      const controls = el("div", "row wrap end");
-      const saveButton = button(t("Save", "Zapisz"), () => change("save"), "primary");
-      fields.oninput = () => {
-        saveButton.disabled = !name.value.trim() || !instructions.value.trim() || (isSkill && !purpose.value.trim());
-      };
-      fields.oninput();
-      function actions() {
-        controls.replaceChildren();
-        if (original) controls.append(button(remove, () => {
-          controls.replaceChildren(el("strong", "grow", t("Remove this entry?", "Usunąć ten wpis?")),
-            button(cancel, actions, "secondary"), button(remove, () => change("remove"), "danger"));
-          controls.querySelector("button").focus();
-        }, "danger"), el("span", "grow"));
-        controls.append(button(cancel, () => list()), saveButton);
-      }
-      actions();
-      fields.append(applies(tet), conflict, controls);
-      show(el("h3", "", isSkill ? skill : instruction), scope(), fields);
+      return save(change);
+    }, "primary");
+    fields.oninput = () => {
+      submit.disabled = !name.value.trim() || !instructions.value.trim() || (isSkill && !purpose.value.trim());
+    };
+    fields.oninput();
+    fields.append(applies(), el("div", "row end", button(cancel, () => list()), submit));
+    show(el("h3", "", isSkill ? skill : instruction), fields);
+  }
+  const sharingTitle = t("Share with an agent", "Udostępnij agentowi");
+  async function sharing() {
+    const { revision, entries } = session.snapshot().data;
+    const back = button(t("Back", "Wróć"), () => list(), "guidance-back", "down");
+    const loading = el("p", "muted", t("Loading…", "Wczytywanie…"));
+    show(back, el("h3", "", sharingTitle), loading);
+    const { grants, recipients } = await request("guidanceOptions", { spaceId, revision }).finally(() => loading.remove());
+    if (!back.isConnected || !box.open) return;
+    const settings = el("div", "stack");
+    if (grants.length) settings.append(el("h3", "", t("Shared", "Udostępnione")));
+    for (const grant of grants) {
+      const names = grant.entryIds.map(id => entries.find(r => r.id === id)?.name ?? t("Removed entry", "Usunięty wpis"));
+      settings.append(el("section", "row wrap guidance-grant",
+        el("div", "", el("strong", "", grant.label), el("small", "", names.join(" · "))),
+        button(t("Stop sharing…", "Przestań udostępniać…"), async () => {
+          if (await request("unshareGuidance", { spaceId, revision, id: grant.id }) && back.isConnected)
+            list(t("Revocation requested. The computer will apply it on reconnect.",
+              "Wysłano cofnięcie dostępu. Komputer zastosuje je po połączeniu."));
+        }, "accent")));
+    }
+    if (grants.length) settings.append(el("p", "muted", t("To change a selection, stop sharing with that agent first.",
+      "Aby zmienić wybór, najpierw zakończ udostępnianie temu agentowi.")));
+    const available = recipients.filter(r => !grants.some(g => g.device === r.device && g.environmentId === r.environmentId &&
+      g.driver === r.driver && g.instanceId === r.instanceId));
+    if (available.length && entries.length) {
+      const select = el("select");
+      select.append(el("option", "", t("Choose an agent", "Wybierz agenta")), ...available.map(r => el("option", "", r.label)));
+      const checks = entries.map(row => {
+        const check = Object.assign(el("input"), { type: "checkbox" });
+        return { check, id: row.id, label: el("label", "row guidance-check", check,
+          el("span", "", el("strong", "", row.name), el("small", "", row.kind === "skill" ? skill : instruction))) };
+      });
+      const share = button(t("Review and share…", "Sprawdź i udostępnij…"), async () => {
+        const target = available[select.selectedIndex - 1];
+        const entryIds = checks.filter(c => c.check.checked).map(c => c.id);
+        if (!target || !entryIds.length) return;
+        if (await request("shareGuidance", { spaceId, revision, target, entryIds }) && back.isConnected)
+          list(t("Shared for future tasks from Tet.", "Udostępniono do kolejnych zadań od Teta."));
+      }, "primary");
+      share.disabled = true;
+      const fields = el("fieldset", "stack", el("label", "stack", t("Recipient", "Odbiorca"), select),
+        ...checks.map(c => c.label), share);
+      fields.onchange = () => { share.disabled = !select.selectedIndex || !checks.some(c => c.check.checked); };
+      settings.append(fields);
+    } else if (!entries.length) {
+      settings.append(el("p", "muted", t("Add a rule or skill first.",
+        "Najpierw dodaj zasadę lub umiejętność.")));
+    } else if (!grants.length) settings.append(el("p", "muted", t("Connect a computer with Codex or Claude Code to Tet.",
+      "Połącz z Tetem komputer z Codexem lub Claude Code.")));
+    content.append(el("p", "muted", t("Tet includes the latest version of the selected entries in each new task sent to this agent from this Space.",
+      "Gdy Tet z tej przestrzeni zleci agentowi zadanie, dołączy aktualną wersję wybranych wpisów.")), settings);
+  }
+
+  async function syncOptions(panel, revision) {
+    const { syncGrants = [], syncHosts = [] } = await request("guidanceOptions", { spaceId, revision });
+    if (!panel.isConnected) return;
+    const available = syncHosts.filter(host => !syncGrants.some(row =>
+      row.device === host.device && row.environmentId === host.environmentId));
+    if (!available.length && !syncGrants.length) return;
+    const controls = details(t("Sync with computers", "Synchronizacja z komputerami"));
+    for (const { id, label } of syncGrants) {
+      controls.append(el("section", "row wrap guidance-grant", el("strong", "", label),
+        button(t("Stop syncing", "Zatrzymaj synchronizację"), async () => {
+          if (await request("unsyncGuidance", { spaceId, revision, id }))
+            list(t("Sync will stop on reconnect.", "Synchronizacja zakończy się po połączeniu."));
+        }, "accent")));
+    }
+    for (const { device, environmentId, label } of available) {
+      const cache = Object.assign(el("input"), { type: "checkbox" });
+      controls.append(el("section", "stack", el("strong", "", label),
+        el("label", "row guidance-check", cache, t("Keep a dated offline copy", "Zachowaj kopię offline z datą")),
+        button(t("Start syncing", "Włącz synchronizację"), async () => {
+          if (await request("syncGuidance", { spaceId, revision, target: { device, environmentId }, cache: cache.checked }))
+            list(t("Sync requested.", "Wysłano prośbę o synchronizację."));
+        }, "secondary")));
+    }
+    panel.append(controls);
+  }
+
+  function list(status) {
+    if (!box.open) return;
+    const { data, offline, at, drafts, conflict } = session.snapshot();
+    if (!data) return box.close();
+    const active = activeEntries(data, tet);
+    const rows = settings ? data.entries : active;
+    const other = settings ? [] : data.entries.filter(row => !active.includes(row));
+    const message = Object.assign(el("small", "accent", status), { role: "status" });
+    const last = data.lastChange;
+    const undo = button(t("Undo change", "Cofnij zmianę"), async () => {
+      await session.undo(last.revision);
+      list(t("Change undone.", "Cofnięto zmianę."));
+    }, "accent");
+    undo.disabled = offline;
+    const sync = access?.sharing && !offline && !data.limited && spaceId === "personal" && el("div", "guidance-sync");
+    const share = access?.sharing && !offline && !data.limited && choice(sharingTitle + "…",
+      t("For tasks from Tet", "Do zadań od Teta"), "panel", sharing);
+    if (share) share.classList.add("guidance-share");
+    const lastChange = last && details(t("Last change", "Ostatnia zmiana") + " · " + last.name,
+      ...[changeText(last)].flat(), undo);
+    show(status && message, offline && el("small", "", cachedLabel(at)),
+      ...drafts.map(draft => choice(draft.name, draft.id === conflict?.id ? changedLabel : pendingLabel, "file",
+        () => offline ? show(back(), el("h3", "", draft.name), entryText(draft), el("small", "", pendingLabel),
+          button(t("Discard draft", "Porzuć szkic"), () => { session.discard(draft); list(); }, "secondary")) :
+          compare(draft, draft))),
+      lastChange, preview(data, tet, active),
+      section(rows, "instruction", true), section(rows, "skill", true),
+      other.length && details(t("Show all", "Pokaż wszystkie"),
+        section(other, "instruction"), section(other, "skill")),
+      data.limited && editable && button(edit, () => unlock(), "secondary"),
+      sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
+        t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
+        if (await request("revokeGuidance", { spaceId, grant: access.grant })) box.close();
+      }, "guidance-revoke"));
+    listing = true;
+    if (sync) syncOptions(sync, data.revision).catch(() => sync.remove());
+  }
+  let previous;
+  const unsubscribe = session.subscribe(() => {
+    const next = session.snapshot();
+    if (next.denied) return box.close();
+    if (listing && (previous?.offline !== next.offline || previous?.data?.revision !== next.data?.revision ||
+        previous?.conflict !== next.conflict || previous?.drafts.length !== next.drafts.length)) list();
+    previous = next;
+  });
+  box.addEventListener("close", unsubscribe, { once: true });
+  try {
+    if (!session.snapshot().offline || !session.snapshot().data) await session.refresh();
+    previous = session.snapshot();
+    if (intent && !session.limited) {
+      if (!intent.name) return editor(intent.kind);
+      const row = previous.data.entries.find(entry => sameEntry(entry, intent));
+      if (row && writable(row)) return editor(row.kind, row);
     }
     list();
+  } catch (error) {
+    show(button(t("Retry", "Ponów"), () => guidance(state, settings, intent), "secondary"));
+    throw error;
   }
-  if (!tet && guidanceTargets.length > 1) return choose();
-  content.append(el("p", "muted", t("Loading…", "Wczytywanie…")));
-  return open(guidanceTargets[0]);
 }

@@ -3,14 +3,14 @@ import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
 import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, searchResults } from "./exchange.js";
+import { binaryExchange, portalNavigation, searchResults } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
 const ended = () => failure(410, "Reopen this conversation.");
-const serviceFor = route => route.mode === "tet" || route.mode === "space" ? "tet" : "host";
+const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
 export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
   const hosts = new Map();
@@ -94,23 +94,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function navigation() {
-    const executors = grants("host");
-    const homes = grants("tet");
-    const home = homes.length === 1 && homes[0].nav ? homes[0] : null;
-    const homeId = home?.nav.homeId;
-    const contact = home?.nav.contact ?? null;
-    const linked = contact ? new Set([contact.threadId]) : new Set();
-    const environments = [], threads = [];
-    for (const host of executors) {
-      if (!host.nav) continue;
-      for (const row of host.nav.environments) {
-        environments.push({ ...row, name: names.get(host.route.host) ?? row.name,
-          ready: !!host.request && row.ready });
-      }
-      threads.push(...host.nav.threads.filter(row => row.environmentId !== homeId || !linked.has(row.threadId)));
-    }
-    return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread: home?.nav.unread,
-      defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
+    return portalNavigation(grants("host"), grants("tet"), names);
   }
 
   function executor(environmentId) {
@@ -122,9 +106,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function target(route) {
     const nav = navigation();
-    if (route.mode === "spaces" || (route.originRef && (route.mode !== "tet" || route.originRef.source !== "tet"))) {
-      throw failure(403, "Only the Tet contact is available.");
-    }
     if (serviceFor(route) === "tet") {
       if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
@@ -141,7 +122,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     route.grant = host.route.grant;
   }
 
-  // The host and the contact can live on different computers. Ask each
+  // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
   async function search({ query, spaceId }, signal) {
     const nav = navigation();
@@ -150,7 +131,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const request = host.request;
       if (!request || !host.nav) throw offline();
       try {
-        const { session, value } = await limited(() => request("search", { query, spaceId }, deadline));
+        const scope = host.route.service === "tet" ? { query, spaceId } : { query };
+        const { session, value } = await limited(() => request("search", scope, deadline));
         return { host, request, session, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
@@ -159,7 +141,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal);
     signal?.throwIfAborted();
     const current = navigation();
-    return searchResults(results, current, !!grants("tet").length);
+    return searchResults(results, current, !!grants("tet").length, spaceId);
   }
 
   async function post(action, data, signal) {
@@ -170,7 +152,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       let value;
       if (action === "search") value = await search(body, signal);
       else {
-        const source = contact ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
+        const source = contact || body.ref.source === "chatgpt"
+          ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
         if (!source?.request) throw ended();
         const request = source.request;
         value = await request("resolve", { ref: body.ref, spaceId: body.spaceId, contact }, signal);
@@ -181,7 +164,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     const host = action === "open" ? grants(serviceFor(body)).find(h => h.route.host === operator) : view?.host;
     if (!host?.request) throw action === "poll" ? ended() : offline();
-    if (action === "open") body.seen = host.nav?.revision;
+    if (action === "open") {
+      body.seen = host.nav?.revision;
+      // A host channel has no home. Sending the placement would make its view wait for Tet.
+      if (host.route.service === "host") delete body.spaceId;
+    }
     if (view) body.id = view.id;
     if (action === "close") views.delete(data.id);
     const request = host.request;

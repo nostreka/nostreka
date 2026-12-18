@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
-import { contactGrant } from "../build/seszat/shared/remote.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
 // A queued turn must take the latest private context without letting an unverified turn edit it.
 test("Tet previews the next instruction and reads the selected skill only on demand", async t => {
@@ -104,9 +104,9 @@ test("Tet edits conflict per entry and only a live recipient can read shared ste
     } catch (error) { return { status: error.status, data: { error: error.message } }; }
   } };
   const get = { method: "getGuidance", spaceId };
-  const contact = contactGrant({ ...tet, request: tet.guidance });
+  const home = homeGrant({ ...tet, request: tet.guidance });
   for (const method of ["getGuidance", "editGuidance", "readSkill"]) {
-    assert.equal((await contact.request({ method, spaceId })).status, 403);
+    assert.equal((await home.request({ method, spaceId })).status, 403);
   }
   const controller = new AbortController();
   const grant = (device, scope, current = () => true) => guidanceGrant(tet, { device, current,

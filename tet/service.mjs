@@ -190,8 +190,8 @@ export function createHome(path, config, changed = () => {}) {
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
-        const assignments = [];
         const refs = home.tetOnly ? [] : p.threads ?? [];
+        const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
         for (const { environmentId, threadId } of refs) {
           if (!hosts.has(environmentId)) continue;
@@ -304,7 +304,7 @@ export function createHome(path, config, changed = () => {}) {
             !lib.spaces().some(row => row.id === s && !row.archived)) fail(403, "Conversation unavailable.");
         return assistant.contactMemory(s, p.undoRevision);
       }
-      case "sendContact": case "sendTet":
+      case "sendTet":
         return conversation.submit(s, "tet", p, signal, assistant, ownerRequest);
       case "continueArchive":
         requireWorker();

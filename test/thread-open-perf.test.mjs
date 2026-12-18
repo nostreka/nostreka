@@ -104,7 +104,7 @@ test("workspace warm hands off live thread data to open and drops on host discon
     },
   });
   // Attach a slow Tet home whose catalog never resolves during open(); direct thread open must not wait for it.
-  app.setHome({ owner: "kacper", homeEnvironmentId: "home-1", contactOnly: true, request: () => new Promise(() => {}) });
+  app.setHome({ owner: "owner", homeEnvironmentId: "home-1", remote: true, request: () => new Promise(() => {}) });
 
   assert.equal(app.warm({ environmentId: "env-1", threadId: "t-1" }), true);
   assert.equal(follows, 1);

@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./host.mjs";
 import { serveGuidance } from "../connect/guidance.mjs";
-import { contactGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
+import { homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
 
 export async function serveContact(channel, route, home, tet, active) {
@@ -41,7 +41,7 @@ function servePage(channel, device, host, tet, current) {
   const client = { id: device };
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
-  const app = connect({ hosts: host ? [host] : [], tet: tet && contactGrant(tet) }, authorized, channel.close);
+  const app = connect({ hosts: host ? [host] : [], tet: tet && homeGrant(tet) }, authorized, channel.close);
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
@@ -50,6 +50,7 @@ function servePage(channel, device, host, tet, current) {
       signal.throwIfAborted();
       if (!ready) fail(503, "This host is offline.");
     }
+    if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "hostLoad") {
       if (!host || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {

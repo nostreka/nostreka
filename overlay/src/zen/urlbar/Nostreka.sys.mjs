@@ -1106,7 +1106,7 @@ function listening() {
   }
 }
 
-// Contact access includes read-only project Spaces, but never a worker session.
+// A Tet home can own read-only project Spaces without a worker session.
 let contactOwner;
 function homeHost() {
   return contactOwner || hostFor(catalog?.homeEnvironmentId);
@@ -1115,7 +1115,7 @@ function homeHost() {
 function catalogChanged() {
   const previous = contactOwner;
   const executor = hostFor(catalog?.homeEnvironmentId);
-  if (catalog && (catalog.contactOnly || catalog.tetOnly || !executor || executor.denied)) {
+  if (catalog && (catalog.remote || catalog.tetOnly || !executor || executor.denied)) {
     if (contactOwner?.account !== catalog.account) {
       contactOwner = { name: "Tet", account: catalog.account, environmentId: catalog.homeEnvironmentId,
         threads: new Map(), files: [], byVersion: new Map() };
@@ -1125,7 +1125,7 @@ function catalogChanged() {
   const owner = homeHost();
   const thread = owner?.threads.get(catalog?.contact?.threadId);
   for (const win of windows) {
-    // Restored tabs can predate the first catalog from a contact-only home.
+    // Restored tabs can predate the first catalog from a remote home.
     if (contactOwner && contactOwner !== previous) {
       for (const tab of tabs(win)) if (viewFor(tab)?.mode === "space") restore(tab, contactOwner);
     }
@@ -3097,7 +3097,7 @@ export function conversationActions(context, win) {
       });
     }
   }
-  if (catalog && !catalog.contactOnly) {
+  if (catalog) {
     actions.push({ label: query.trim() ? "Search conversation history" : "Spaces",
       icon, command: window => openSpaces(window, "personal", "history", query.trim()),
       extraPayload: { prettyName: query.trim() ? "Search in Spaces" : "History, notes and files" } });

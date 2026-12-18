@@ -109,7 +109,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     // service channel on demand to fetch the actual contact or library state.
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
-    return { owner, homeEnvironmentId, contactOnly: true,
+    return { owner, homeEnvironmentId, remote: true,
       async request(call, signal) {
         signal.throwIfAborted();
         if (call.method !== "changes") return use(service, () => service.tet.request(call, signal));

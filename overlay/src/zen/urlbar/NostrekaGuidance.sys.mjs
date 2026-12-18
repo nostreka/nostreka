@@ -15,7 +15,7 @@ function scope(view) {
       catalog.homeEnvironmentId !== environmentId) return;
   const space = catalog.spaces.find(s => s.id === spaceId && !s.archived);
   if (!space) return;
-  if (catalog.contactOnly) {
+  if (catalog.remote) {
     const editor = sync.tetEditor(environmentId, spaceId);
     if (editor) return { fleet, space, ...editor };
   } else if (host.ready && host.environmentId === environmentId) return { fleet, space };

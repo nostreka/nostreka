@@ -322,10 +322,10 @@ export function connect({ hosts, tet }, authorized, disconnected) {
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (mode === "space") {
-      if (method !== "projectTasks") fail(403, "Read-only project view.");
-      const tasks = await call(method, { issue: params.issue });
+      if (!["projectTasks", "projectDocuments"].includes(method)) fail(403, "Read-only project view.");
+      const result = await call(method, params);
       check(v);
-      return tasks;
+      return result;
     }
     if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose"].includes(method) ||
         (params.tab && params.tab.kind !== "preview")))

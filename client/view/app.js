@@ -6,6 +6,7 @@ import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
 import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
+import { documentView } from "./document.jsx";
 import { button, el, report, request, reset, t } from "./ui.js";
 
 let main = document.querySelector("main");
@@ -39,7 +40,8 @@ function render(state) {
       state.accessRevision !== previous.accessRevision ||
       JSON.stringify(previous.guidanceAccess) !== JSON.stringify(state.guidanceAccess) ||
       JSON.stringify(previous.guidanceTargets) !== JSON.stringify(state.guidanceTargets))) reset();
-  const changed = !previous || previous.mode !== state.mode ||
+  const changed = !previous || previous.mode !== state.mode || (state.mode === "space" &&
+    JSON.stringify(previous.document) !== JSON.stringify(state.document)) ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);
   if (changed) {
@@ -48,10 +50,11 @@ function render(state) {
     const draft = sameThread ? view.currentDraft() : null;
     replace();
     main.className = state.mode;
-    view = state.mode === "space" ? projectView(main) : state.mode === "spaces" ? spacesView(main, state) : conversation(main);
+    view = state.mode === "space" ? (state.document ? documentView(main) : projectView(main)) :
+      state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
-  document.title = state.mode === "space" ? state.spaces.find(s => s.id === state.spaceId)?.name || "Space" :
+  document.title = state.mode === "space" ? state.document?.name || state.spaces.find(s => s.id === state.spaceId)?.name || "Space" :
     state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
     state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ?
       t("New thread", "Nowy wątek") : state.title || t("Untitled", "Bez tytułu");

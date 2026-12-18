@@ -38,3 +38,18 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .task-details header { align-items: start; }
 .task-details h2 { font-size: 22px; }
 .task-details p { line-height: 1.65; }
+
+.project-documents:empty { display: none; }
+.project-columns { display: grid; gap: 32px; }
+@container (min-width: 700px) {
+  .project-page:has(.project-file) { width: min(100%, 1060px); }
+  .project-columns:has(.project-file) { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 5cqw; }
+}
+.project-file { justify-content: flex-start; width: 100%; padding: 10px 0; text-align: start; font-size: 14px; }
+.project-file svg, .document-heading > svg { color: var(--muted); }
+.project-file:hover:enabled { color: var(--blue); }
+.document-heading { gap: 8px; color: var(--muted); font-size: 14px; }
+.document-heading .accent { max-width: 42%; }
+.space > iframe { flex: 1; width: 100%; border: 0; }
+.space .document-reader .chat-markdown { font-size: 16px; }
+.space .document-reader h1 { font-size: clamp(24px, 4cqw, 30px); }

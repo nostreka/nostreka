@@ -118,7 +118,10 @@ function spaceRoute() {
 }
 
 function savedRoute() {
-  return spaceRoute() ?? JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+  const space = spaceRoute();
+  const saved = JSON.parse(sessionStorage.getItem(slot + ".route") || "{}");
+  if (space && (saved.mode !== "space" || saved.spaceId !== space.spaceId)) return space;
+  return saved;
 }
 
 async function signIn(begin) {
@@ -941,8 +944,9 @@ function chooseProject() {
   });
 }
 
-async function openReference({ ref, parentThreadId, spaceId, contact }, signal) {
+async function openReference({ ref, parentThreadId, spaceId, contact, document }, signal) {
   const focusId = ref.messageId;
+  if (document) return open({ mode: "space", spaceId, section: document });
   if (ref.source === "library") {
     const active = view;
     const params = { id: ref.threadId, versionId: focusId };
@@ -1074,7 +1078,7 @@ bind(async (method, params) => {
     }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
-    case "openSpace": return open({ mode: "space", spaceId: params.spaceId });
+    case "openSpace": return open({ mode: "space", spaceId: params.spaceId, section: params.document });
     case "switchSpace": {
       publish({ type: "flushDraft" });
       const content = draft();

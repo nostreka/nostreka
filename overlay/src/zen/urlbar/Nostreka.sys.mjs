@@ -130,6 +130,7 @@ function remember(tab, view) {
       sourceId,
       attachmentId,
       hostName: view.hostName,
+      sealedDocument: view.sealedDocument,
       sealedDraft: view.sealedDraft,
       sealedPending: view.sealedPending,
       mode: view.mode,
@@ -455,7 +456,7 @@ function mark(tab) {
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
-    let title = thread?.title || (view.mode === "space" ? projectSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
+    let title = thread?.title || (view.mode === "space" ? view.title || projectSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
       source ? archive?.title || "History" : "New conversation");
     if (!thread && view.sealedDraft) title = "Draft · " + hostName;
     else if (state === "offline") title = hostName + " offline" + (thread?.title ? " · " + thread.title : "");
@@ -769,12 +770,14 @@ function ready(entry) {
       return file;
     });
   }
+  const position = view.sealedDocument && readLocal(view.sealedDocument);
+  if (position) view.title = position.name;
   const pending = view.sealedPending && readLocal(view.sealedPending);
   const pinned = mode === "tet" && panels.get(win)?.pinned;
   return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
     parentThreadId: view.parentThreadId, mode, spaceId, projectId, pinned,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
-    pending, choice: draft(view).choice ?? null, originRef, focusId, section, query }).then(state => {
+    pending, choice: draft(view).choice ?? null, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
@@ -857,8 +860,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
   if (view.mode === "space") {
-    if (method === "projectTasks") return call(method, params);
-    throw new Error("Read-only project view");
+    if (method === "projectTasks" || method === "projectDocuments") return call(method, params);
+    if (method === "openSpace") return openSpace(win, view.spaceId, params.document);
+    if (method !== "openLink") throw new Error("Read-only project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
   if (view.threadTab) {
@@ -1354,10 +1358,11 @@ function openSpaces(win, spaceId = "personal", section = "history", query) {
 const spaceAddress = id => "nostreka://space/" + id;
 const projectSpace = id => catalog?.spaces.find(s => s.id === id && s.kataProject && !s.archived);
 
-function openSpace(win, spaceId) {
+function openSpace(win, spaceId, position) {
   const owner = homeHost();
   if (!owner || !projectSpace(spaceId)) throw new Error("Project unavailable");
-  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId });
+  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
+    title: position?.name, sealedDocument: position && protectLocal(position) });
 }
 
 function viewFile(win, owner, values) {
@@ -1365,8 +1370,9 @@ function viewFile(win, owner, values) {
   openView(win, { environmentId: owner.environmentId, account: owner.account, ...values });
 }
 
-async function openReference(win, { ref, spaceId, contact }) {
+async function openReference(win, { ref, spaceId, contact, document }) {
   if (contact || ref.source === "tet") return openTet(win, spaceId, ref);
+  if (document) return openSpace(win, spaceId, document);
   if (ref.source === "library") {
     return viewFile(win, homeHost(), { spaceId, attachmentId: "saved-" + ref.messageId,
       item: { id: ref.threadId, versionId: ref.messageId } });

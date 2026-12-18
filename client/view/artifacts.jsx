@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
-import { attachmentPosition, Markdown } from "./markdown.jsx";
+import { attachmentPosition, documentLink, Markdown } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
 import { hostImageUrl } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
@@ -130,7 +130,7 @@ export function Attachment({ file, links, save, reply }) {
   </div>;
 }
 
-function Page({ file, html, frame, resize, close, ready, offset }) {
+export function Page({ file, html, frame, resize, close, ready, offset, openDocument }) {
   const sent = useRef(false);
   useLayoutEffect(() => {
     const node = frame.current;
@@ -142,19 +142,24 @@ function Page({ file, html, frame, resize, close, ready, offset }) {
       if (Number.isFinite(height) && height > 0) resize?.(Math.min(20000, Math.max(80, Math.ceil(height))));
       if (document.activeElement !== node || document.querySelector("dialog[open]")) return;
       if (escape) close?.();
-      if (typeof link !== "string" || link.length > 8192 || !URL.canParse(link)) return;
+      if (typeof link !== "string" || link.length > 8192) return;
+      if (openDocument) {
+        const position = documentLink(link);
+        if (position) return run(node, () => openDocument(position));
+      }
+      if (!URL.canParse(link)) return;
       const url = new URL(link);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
       confirm(t("Open link?", "Otworzyć link?"), [el("p", "", url.href)], t("Open", "Otwórz"), () => request("openLink", { url: url.href }));
     }
     window.addEventListener("message", update);
     return () => window.removeEventListener("message", update);
-  }, [frame, resize, close, ready, offset]);
+  }, [frame, resize, close, ready, offset, openDocument]);
   return <iframe ref={frame} title={file.name} src="./preview.html" sandbox="allow-scripts" referrerPolicy="no-referrer"
     onLoad={event => {
       if (sent.current) return;
       sent.current = true;
-      event.currentTarget.contentWindow.postMessage({ html, interactive: !!file.publishedHeight, inline: !!resize }, "*");
+      event.currentTarget.contentWindow.postMessage({ html, interactive: !!openDocument || !!file.publishedHeight, project: !!openDocument, inline: !!resize }, "*");
     }} />;
 }
 
@@ -178,7 +183,7 @@ export function InlinePage({ file, links, save, writable }) {
   </section>;
 }
 
-function DocumentText({ file, text, truncated, position, links, comment }) {
+export function DocumentText({ file, text, truncated, position, links, comment }) {
   const article = useRef(null);
   const { line, endLine, anchor } = position || {};
   const lines = line ? text.split("\n") : null;

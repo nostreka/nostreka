@@ -6,7 +6,7 @@ import { available, createCatalog } from "./catalog.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
-import { createLibrary } from "./library.mjs";
+import { createLibrary, projectDocument } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
@@ -147,6 +147,10 @@ export function createHome(path, config, changed = () => {}) {
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
       case "identity": return { owner, homeEnvironmentId };
+      case "projectDocuments": {
+        const documents = lib.documents(s);
+        return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
+      }
       case "projectTasks": {
         available(space.kataProject && !space.archived);
         const tasks = await assistant.kata.tasks(space, p.issue, signal).catch(error => {
@@ -231,7 +235,9 @@ export function createHome(path, config, changed = () => {}) {
         const { ref } = p;
         if (ref.source === "library") {
           const item = available(lib.versions(s, ref.threadId).find(row => row.revisionId === ref.messageId));
-          return { spaceId: item.spaceId, ref };
+          const project = spaces.find(row => row.id === item.spaceId && row.kataProject && !row.archived);
+          const document = project && projectDocument(item) ? { name: item.name, revisionId: item.revisionId } : undefined;
+          return { spaceId: item.spaceId, ref, ...(document && { document }) };
         }
         if (ref.source === "seszat" && conversation.isContact(ref)) {
           return readContact("contactReference", space, p, signal);
@@ -330,7 +336,16 @@ export function createHome(path, config, changed = () => {}) {
   }
 
   return {
-    db, call, start() {
+    db, call,
+    documentTool(tool, { space, name, text, baseRevisionId }) {
+      const project = available(lib.spaces().find(row => row.kataProject === space));
+      const documents = lib.documents(project.id);
+      if (tool === "list_documents") return documents.list();
+      if (tool === "read_document") return documents.read(name);
+      if (tool === "write_document") return modified(documents.write(name, text, baseRevisionId));
+      fail(400, "Unknown document tool.");
+    },
+    start() {
       assistant.sync();
       watches.start();
       if (assistant.kata) void discoverProjects();

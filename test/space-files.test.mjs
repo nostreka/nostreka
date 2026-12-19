@@ -397,7 +397,8 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
   const source = await lib.spaceFiles.write(personal, "oldfolder/oldname.md", { text: "uniquecontent" });
   lib.spaceFiles.move(personal, source.path, "oldfolder/newname.html");
   const renamed = lib.spaceFiles.stat(personal, "oldfolder/newname.html");
-  lib.spaceFiles.move(personal, "oldfolder", "newfolder");
+  const folder = lib.spaceFiles.stat(personal, "oldfolder");
+  lib.spaceFiles.move(personal, "oldfolder", "newfolder", { baseRevisionId: folder.revisionId });
   assert.equal(lib.spaceFiles.stat(personal, "newfolder/newname.html").revisionId, renamed.revisionId);
   lib.reconcileSpaceFiles(personal.id);
   const indexed = db.prepare("SELECT mime, kind, searchable FROM lib_space_files WHERE itemId=?").get(source.itemId);
@@ -406,6 +407,24 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
   for (const word of ["newfolder", "newname", "uniquecontent"]) assert.equal(lib.search(personal.id, word).length, 1);
   lib.spaceFiles.move(personal, "newfolder/newname.html", "newfolder/newname.bin");
   assert.equal(lib.search(personal.id, "uniquecontent").length, 0);
+
+  // An unchanged binary citation must survive both a parent rename and a direct move, without hiding external edits.
+  const image = await lib.spaceFiles.write(personal, "A/diagram.png", { bytes: randomBytes(32) });
+  const a = lib.spaceFiles.stat(personal, "A");
+  lib.spaceFiles.move(personal, "A", "B", { baseRevisionId: a.revisionId });
+  const metadata = db.prepare("SELECT revisionId, sha256 FROM lib_space_files WHERE itemId=?");
+  const original = { revisionId: image.revisionId, sha256: image.sha256 };
+  assert.deepEqual({ ...metadata.get(image.itemId) }, original);
+  assert.equal(lib.item(personal.id, image.itemId, image.revisionId).name, "B/diagram.png");
+  lib.spaceFiles.move(personal, "B/diagram.png", "B/renamed.png", { baseRevisionId: image.revisionId });
+  lib.reconcileSpaceFiles(personal.id);
+  assert.deepEqual({ ...metadata.get(image.itemId) }, original);
+  const replaced = join(tetDir, "spaces", personal.folderName, "B/renamed.png");
+  fs.writeFileSync(replaced, randomBytes(32));
+  fs.utimesSync(replaced, 1, 1);
+  const b = lib.spaceFiles.stat(personal, "B");
+  lib.spaceFiles.move(personal, "B", "C", { baseRevisionId: b.revisionId });
+  assert.equal(lib.item(personal.id, image.itemId, image.revisionId), null);
 
   // Undo retention keeps at least UNDO_MIN_KEEP (20) versions even when older than 30 days.
   let rev = restored.revisionId;

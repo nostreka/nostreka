@@ -183,7 +183,9 @@ export function spaceFiles(container, space, initial = "") {
       if (!move && (!value || /[/\\]/.test(value))) throw new Error(t("Enter a name.", "Podaj nazwę."));
       if (text && !value.includes(".")) value += ".txt";
       const path = move ? childPath(value.replace(/\/$/, ""), entry.name) : childPath(folder, value);
-      if (entry) await request("spaceFilesMove", { from: entry.path, to: path, baseRevisionId: entry.revisionId });
+      if (entry) await request("spaceFilesMove", {
+        from: entry.path, to: path, baseRevisionId: entry.revisionId, expectedKind: entry.kind === "directory" ? "folder" : "file",
+      });
       else if (directory) await request("spaceFilesMkdir", { path });
       else await request("spaceFilesWrite", { path, text: text.value, baseRevisionId: null });
       if (undoPath && (undoPath === path || (entry?.kind === "directory" && undoPath.startsWith(entry.path + "/")))) {

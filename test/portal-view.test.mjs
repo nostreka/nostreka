@@ -103,12 +103,15 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   await call("spaceFilesMkdir", { path: "swap" });
   const [folder] = (await call("spaceFilesList")).entries;
   const deletion = { path: folder.path, expectedKind: "folder", baseRevisionId: folder.revisionId, recursive: true };
-  await call("spaceFilesMove", { from: "swap", to: "original" });
+  const move = { from: "swap", to: "original", expectedKind: "folder", baseRevisionId: folder.revisionId };
+  await call("spaceFilesMove", move);
   await call("spaceFilesMkdir", { path: "swap" });
+  await assert.rejects(call("spaceFilesMove", { ...move, to: "moved" }), { status: 409 });
   await assert.rejects(call("spaceFilesRemove", deletion), { status: 409 });
   const replacement = await call("spaceFilesStat", { path: "swap" });
   await call("spaceFilesRemove", { ...deletion, baseRevisionId: replacement.revisionId });
   await call("spaceFilesWrite", { path: "swap", text: "replacement" });
+  await assert.rejects(call("spaceFilesMove", { ...move, to: "moved" }), { status: 409 });
   await assert.rejects(call("spaceFilesRemove", deletion), { status: 409 });
   assert.equal((await call("spaceFilesRead", { path: "swap" })).size, 11);
   const path = "nested/large #1.bin";

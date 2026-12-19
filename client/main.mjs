@@ -6,7 +6,6 @@ import { pipeline } from "node:stream/promises";
 import { downloadStream } from "./space-download.mjs";
 import { randomUUID } from "node:crypto";
 import { openProviders } from "../shared/providers.mjs";
-import { WS_METHODS } from "@seszat/contracts";
 import { pages } from "./pages.mjs";
 import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";

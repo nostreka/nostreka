@@ -1441,20 +1441,46 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // A PTY sends a screen transcript. Keep the latest text of each redrawn line.
   function terminalText(output) {
-    const text = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, "")
-      .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
-      .replace(/\x1b[()][A-Za-z0-9]|\x1b[@-_]|[\x00-\x07\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")
-      .replace(/\r\n/g, "\n");
-    const lines = [], line = [];
-    for (const char of text) {
-      if (char === "\n") {
-        lines.push(line.join(""));
-        line.length = 0;
-      } else if (char === "\r") line.length = 0;
-      else if (char === "\b") line.pop();
-      else line.push(char);
+    const lines = [];
+    let row = 0, col = 0;
+    // Consume control strings and other escapes whole, bounding cursor jumps to Seszat's PTY size.
+    const tokens = /(?:\x1b\[|\x9b)([0-?]*)[ -/]*([@-~])|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)|\x1b[ -/]*[0-~]|./gsu;
+    for (const [char, params, command] of output.matchAll(tokens)) {
+      if (command) {
+        const [mode, x] = params.split(";").map(Number);
+        const n = mode || 1;
+        switch (command) {
+          case "A": case "F": row = Math.max(0, row - n); break;
+          case "B": case "E": row = Math.min(499, row + n); break;
+          case "C": col = Math.min(499, col + n); break;
+          case "D": col = Math.max(0, col - n); break;
+          case "G": col = Math.min(499, n - 1); break;
+          case "H": case "f": row = Math.min(499, n - 1); col = Math.min(499, (x || 1) - 1); break;
+          case "K":
+            if (mode === 0) lines[row]?.splice(col);
+            if (mode === 1) lines[row]?.fill(" ", 0, col + 1);
+            if (mode === 2) lines[row] = [];
+            break;
+          case "J":
+            if (mode === 0) { lines[row]?.splice(col); lines.splice(row + 1); }
+            if (mode === 2 || mode === 3) lines.length = 0;
+            break;
+          case "h":
+            if (params === "?1049") { lines.length = 0; row = col = 0; }
+            break;
+        }
+        if (command === "E" || command === "F") col = 0;
+      } else if (char === "\r") col = 0;
+      else if (char === "\n") row++;
+      else if (char === "\b") col = Math.max(0, col - 1);
+      else if (char === "\t") col += 8 - col % 8;
+      else if (!/^[\x00-\x1f\x7f-\x9f]/.test(char)) {
+        const line = lines[row] ??= [];
+        while (line.length < col) line.push(" ");
+        line[col++] = char;
+      }
     }
-    return [...lines, line.join("")].join("\n");
+    return lines.map(line => line.join("").trimEnd()).join("\n").replace(/\n+$/, "");
   }
 
   function renderAuth(state) {
@@ -1471,7 +1497,10 @@ window.addEventListener("DOMContentLoaded", () => {
     actions.className = "actions";
     const call = (action, data = {}) => providerAction("provider.auth." + action, { instanceId, flowId, ...data }, false);
     const respond = response => call("respond", { interactionId: interaction.id, response });
-    const cancel = button(t("Cancel", "Anuluj"), () => flowId && !finished ? call("cancel") : endAuth());
+    const cancel = button(t("Cancel", "Anuluj"), async () => {
+      if (!flowId || finished) return endAuth();
+      if (!await call("cancel") && auth?.box === box) endAuth();
+    });
     if (!auth.started && (!flowId || finished)) {
       box.replaceChildren();
       if (["starting", "waiting", "verifying"].includes(phase)) {

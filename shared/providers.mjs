@@ -99,9 +99,14 @@ export function providerManager(client, notify, local = false) {
       case "provider.auth.logout":
         check(!flow && !starting);
         return rpc(method, { instanceId });
+      case "provider.auth.cancel":
+        check(flow && flow.instanceId === instanceId && flow.flowId === flowId);
+        try { return await rpc(method, { instanceId, flowId }); }
+        finally {
+          if (flow?.instanceId === instanceId && flow.flowId === flowId) flow = null;
+        }
       case "provider.auth.respond":
       case "provider.auth.complete":
-      case "provider.auth.cancel":
         check(flow && flow.instanceId === instanceId && flow.flowId === flowId);
         return observe(await rpc(method, { instanceId, flowId,
           ...(method === "provider.auth.respond" && { interactionId, response }),

@@ -124,6 +124,22 @@ test("only the starting panel owns a flow and stream loss cancels it before retr
   assert.deepEqual(cancellations, [own, own]);
 });
 
+// A flow that expired on the host must not block starting another sign-in after cancellation fails.
+test("rejected cancellation releases the owned provider flow", async () => {
+  const instanceId = "codex";
+  const manager = providerManager({
+    async rpc(method) {
+      if (method === "provider.auth.cancel") throw new Error("Expired");
+      return { instanceId, flowId: "owned", phase: "waiting" };
+    },
+    async close() {},
+  }, () => {});
+  await manager.request("provider.auth.start", { instanceId });
+  await assert.rejects(manager.request("provider.auth.cancel", { instanceId, flowId: "owned" }), /Expired/);
+  await manager.request("provider.auth.start", { instanceId });
+  await manager.close();
+});
+
 // A Tet-only contact may use its own personal engine, never an external installation or another person's data.
 test("Tet-only management checks the local binding, grant and personal engine", async t => {
   const home = { tetOnly: true }, tet = { operatorHome: "/personal" };

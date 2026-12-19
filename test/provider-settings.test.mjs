@@ -37,6 +37,7 @@ async function providers() {
       if (method === "listProviders") return input.refresh ? refresh.promise : rows;
       if (method === "provider.auth.subscribe") notify({ phase: "idle" });
       if (method === "provider.auth.respond") keys.push(input.response.data);
+      if (method === "provider.auth.cancel") throw new Error("Expired");
     },
   };
   const Hosts = { allHosts: () => [], host: {}, providerPanel(id, listener) {
@@ -108,7 +109,7 @@ test("stream failure resets sign-in, and a retried PTY accepts raw keys", async 
   await ui.button("Sign in").click();
   await ui.button("Continue").click();
   ui.notify({ phase: "waiting", flowId: "new", interaction: { id: "pty", type: "terminal",
-    output: "\x1b]0;title\x07\x1b[31mLoading\x1b[0m\rNext\r\nYex\bs" } });
+    output: "\x1b]0;title\x07\x1b[31mLoading\x1b[0m\rNext\x1b[K\r\nYex\bs" } });
   const pre = ui.list.querySelectorAll("pre")[0];
   assert.equal(pre.textContent, "Next\nYes");
   for (const key of ["y", "Enter", "ArrowLeft", "Escape", "Backspace", "c", "Tab"]) {
@@ -116,4 +117,19 @@ test("stream failure resets sign-in, and a retried PTY accepts raw keys", async 
   }
   pre.keydown({ key: "x", isComposing: true });
   assert.deepEqual(ui.keys, ["y", "\r", "\x1b[D", "\x1b", "\x7f", "\x03"]);
+  await ui.button("Cancel").click();
+  assert.equal(ui.button("Sign in").disabled, false);
+  assert.equal(ui.list.querySelectorAll("pre").length, 0);
+});
+
+// Returning the cursor must preserve the prompt, while a menu redraw must remove stale choices.
+test("terminal auth preserves prompts and applies PTY cursor and erase commands", () => {
+  const terminalText = runInNewContext("(" + source.match(/^  function terminalText\([\s\S]*?^  }/m)[0] + ")");
+  assert.equal(terminalText("Continue? [y/N]\r"), "Continue? [y/N]");
+  assert.equal(terminalText("Progress 10%\rProgress 50%"), "Progress 50%");
+  assert.equal(terminalText("Pick:\r\n> Browser\r\n  Code\r\n  More\r\x1b[2A\x1b[2K  Code\r\n> API\x1b[J"), "Pick:\n  Code\n> API");
+  assert.equal(terminalText("Old menu\r\nUnused\x1b[2J\x1b[HNew"), "New");
+  assert.equal(terminalText("Old\x1b[?1049habc\x1b[2D!\x1b[2C?"), "a!c ?");
+  assert.equal(terminalText("1234\x1b[2G\x1b[1K\x1b[Esecond\x1b[F!"), "! 34\nsecond");
+  assert.equal(terminalText("Old\x1b[3J\x1b[2;3fY\x1b[BZ"), "\n  Y\n   Z");
 });

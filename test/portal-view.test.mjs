@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { documentLink, documentImage } from "../client/view/space-path.js";
+import { downloadStream } from "../client/space-download.mjs";
+import { uploadFile } from "../client/view/space-upload.js";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -17,11 +24,107 @@ const wire = message => JSON.parse(JSON.stringify(message));
 function webContact(t, tet) {
   const server = { binary: true, sendBinary: (id, bytes) => browser.onbinary(id, bytes),
     async send(message) { browser.onmessage(wire(message)); } };
-  const browser = { async send(message) { server.onmessage(wire(message)); } };
+  const browser = { async send(message) { server.onmessage(wire(message)); },
+    sendBinary: (id, bytes) => server.onbinary(id, bytes) };
   serveDevice(server, "device", { tet, web: true }, () => true);
   t.after(() => server.onclose());
   return binaryExchange(browser);
 }
+
+// Nested HTML and Markdown must resolve from the containing folder without escaping the Space.
+test("Space links allow siblings, parents and anchors but reject encoded traversal", () => {
+  const page = "docs/index.md";
+  assert.deepEqual(documentLink("sub/spec%20A.md#part%202", page), { name: "docs/sub/spec A.md", anchor: "part 2" });
+  assert.equal(documentImage("../diagram.png", page).name, "diagram.png");
+  assert.equal(documentImage("./img.svg", page).name, "docs/img.svg");
+  for (const path of ["../../outside.md", "%2e%2e/../x", "..%2fother.md", "/root", "%5cname", "https://x", "file:x", "%zz"])
+    assert.equal(documentLink(path, page), undefined, path);
+});
+
+// A sync copy must offer Compare and Delete without showing up as an ordinary file or causing a content read.
+test("Space conflict banner keeps cloud placeholders and backup copies unopened", async t => {
+  function node() {
+    return { className: "", children: [], isConnected: true, setAttribute() {}, addEventListener() {},
+      get lastChild() { return this.children.at(-1); },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = items; },
+      toString() { return this.children.join(" "); } };
+  }
+  globalThis.document = { createElement: node, createElementNS: node, documentElement: {} };
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const calls = [];
+  window.addEventListener("WebChannelMessageToChrome", event => {
+    const { message: { requestId, method } } = JSON.parse(event.detail);
+    calls.push(method);
+    const value = { conflicts: [{ name: "note-safeBackup-1.md" }],
+      entries: [{ kind: "file", name: "note.md", dataless: true, size: 10, mtimeMs: 1 }] };
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", {
+      detail: { id: "nostreka", message: { requestId, value } },
+    }));
+  });
+  const { spaceFiles } = await import("../client/view/space-files.js");
+  const container = node();
+  await spaceFiles(container, { id: "personal", name: "Personal" })();
+  const children = container.children[0].children;
+  const banner = children.find(child => child.className.includes("file-conflicts"));
+  const list = children.find(child => child.className === "file-list");
+  assert.match(String(banner), /note-safeBackup-1.md.*(Compare|Porównaj).*(Delete|Usuń)/);
+  assert.doesNotMatch(String(list), /safeBackup/);
+  assert.match(String(list), /note.md.*(Cloud only|Tylko w chmurze)/);
+  assert.deepEqual(calls, ["spaceFilesList"]);
+});
+
+// The portal must keep large transfers binary and confined to the open Space, including when a client supplies another ID.
+test("ordinary Spaces transfer large files, separate sync copies and undo externally edited text", async t => {
+  const storageDir = mkdtempSync(join(tmpdir(), "space-view-"));
+  const home = createHome(":memory:", { owner: "owner", homeEnvironmentId: "home", storageDir,
+    hosts: [{ environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } }] });
+  t.after(async () => { await home.close(); rmSync(storageDir, { recursive: true, force: true }); });
+  const local = (method, params) => home.call(method, "personal", params, t.signal);
+  const space = await local("createSpace", { name: "Custom" });
+  const archived = await local("createSpace", { name: "Archived" });
+  await local("editSpace", { ...archived, archived: true });
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
+    if (method === "changes") return new Promise(() => {});
+    return { status: 200, data: { value: await home.call(method, spaceId, params, signal) } };
+  } });
+  const open = async spaceId => {
+    const { id } = await request("open", { mode: "space", spaceId });
+    return (method, params) => request("call", { id, method, params });
+  };
+  const call = await open(space.id);
+  for (const method of ["projectTasks", "resolveTaskProposal", "spaceFilesChanges", "send", "openFile"])
+    await assert.rejects(call(method, {}), { status: 403 });
+  const closed = await open(archived.id);
+  assert.deepEqual((await closed("spaceFilesList")).entries, []);
+  await assert.rejects(closed("spaceFilesMkdir", { path: "oops" }), { status: 403 });
+  const path = "nested/large #1.bin";
+  const bytes = randomBytes(17 * 1024 * 1024 + 1);
+  await call("spaceFilesMkdir", { path: "nested", spaceId: "personal" });
+  const send = (method, { file, ...params }) => call(method, file ? { ...params, files: [{ file }] } : params);
+  await uploadFile(send, path, new Blob([bytes]), () => {});
+  let offset = 0;
+  const stat = await call("spaceFilesStat", { path });
+  await assert.rejects(downloadStream(call, { ...stat, revisionId: "old" }).getReader().read(), /File changed/);
+  for await (const chunk of downloadStream(call, stat)) {
+    assert.ok(chunk.length <= 2 * 1024 * 1024);
+    assert.ok(bytes.subarray(offset, offset + chunk.length).equals(chunk));
+    offset += chunk.length;
+  }
+  assert.equal(offset, bytes.length);
+  assert.deepEqual((await (await open("personal"))("spaceFilesList")).entries, []);
+  const dir = join(storageDir, "spaces", space.folderName, "nested");
+  writeFileSync(join(dir, "note.md"), "edited on disk");
+  writeFileSync(join(dir, "note-safeBackup-1.md"), "other");
+  const { entries, conflicts } = await call("spaceFilesList", { path: "nested" });
+  assert.deepEqual(entries.map(row => row.name), ["large #1.bin", "note.md"]);
+  assert.deepEqual(conflicts.map(row => row.name), ["note-safeBackup-1.md"]);
+  const note = entries[1];
+  const result = await call("spaceFilesRemove", { path: note.path, baseRevisionId: note.revisionId });
+  await call("spaceFilesUndoRestore", { path: note.path, revisionId: result.undoRevisionId, baseRevisionId: null });
+  assert.equal((await call("spaceFilesRead", { path: note.path })).text, "edited on disk");
+});
 
 // A home grant must expose the full library without letting a device use the home's work session.
 test("a Tet channel opens Spaces, history and saved revisions but cannot dispatch to a host", async t => {

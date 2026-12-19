@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, dialog, el, icon, report, request, reset, t, tool } from "./ui.js";
 import { storageView } from "./storage.js";
+import { spaceFiles } from "./space-files.js";
 import { currentSpace } from "./spaces.js";
 
 const groups = {
@@ -84,23 +85,15 @@ export function projectView(main) {
   const page = el("div", "project-page", el("header", "row", title, refresh), storage.bar,
     el("div", "project-columns", content, documents));
   main.append(el("div", "scroll", page));
-  let revision, active, spaceId;
+  let revision, files, tasksAvailable;
 
   async function load() {
-    if (!active || refresh.disabled) return;
+    if (!files || refresh.disabled) return;
     refresh.disabled = true;
     const before = revision;
-    const files = request("projectDocuments").then(names => {
-      if (before !== revision) return;
-      documents.replaceChildren();
-      if (names.length) documents.append(el("section", "", el("h2", "row", t("Documents", "Dokumenty"),
-        el("small", "", names.length)), ...names.map(({ name }) => button(name,
-        () => request("openSpace", { spaceId, document: { name } }), "project-file", "file"))));
-    }).catch(error => {
-      if (before === revision && error.name !== "AbortError")
-        documents.replaceChildren(el("p", "warning", t("Couldn’t load documents.", "Nie udało się pobrać dokumentów.")));
-    });
+    const listing = files();
     try {
+      if (!tasksAvailable) return;
       const tasks = await request("projectTasks");
       if (before !== revision) return;
       await threadLinks(Object.keys(groups).flatMap(key => tasks[key]));
@@ -113,7 +106,7 @@ export function projectView(main) {
       if (before === revision && error.name !== "AbortError")
         content.replaceChildren(el("p", "warning", t("Couldn’t load tasks from Kata.", "Nie udało się pobrać zadań z Kata.")));
     } finally {
-      await files;
+      await listing;
       if (before === revision) refresh.disabled = false;
     }
   }
@@ -124,24 +117,25 @@ export function projectView(main) {
     dispose() { storage.dispose(); document.removeEventListener("visibilitychange", resume); },
     update(state) {
       const space = currentSpace(state);
-      const available = !!space?.kataProject && !space.archived && !state.offline;
-      const next = JSON.stringify([state.accessRevision, space?.kataProject, available, space?.seesOthers,
+      const available = !!space && !state.offline;
+      const next = JSON.stringify([state.accessRevision, space, available, state.folder,
         state.spaces.map(s => [s.id, s.visibleToOthers])]);
       if (revision === next) return storage.update(state);
       revision = next;
-      active = available;
-      spaceId = state.spaceId;
+      tasksAvailable = available && !!space.kataProject && !space.archived;
+      content.hidden = available && !tasksAvailable;
       documents.replaceChildren();
+      files = available && spaceFiles(documents, space, state.folder);
       reset();
       storage.update(state);
       title.textContent = space?.name || "Space";
       refresh.hidden = !available;
       refresh.disabled = false;
       content.replaceChildren(el("p", "muted", available ? t("Loading…", "Wczytywanie…") :
-        t("Project unavailable.", "Projekt jest niedostępny.")));
+        t("Space unavailable.", "Space jest niedostępny.")));
       if (available) {
         void load();
-        if (state.issue) void details(state.issue, null, () => page.isConnected && revision === next, load).catch(report);
+        if (tasksAvailable && state.issue) void details(state.issue, null, () => page.isConnected && revision === next, load).catch(report);
       }
     },
   };

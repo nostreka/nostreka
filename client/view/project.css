@@ -49,9 +49,45 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 
 .project-documents:empty { display: none; }
 .project-columns { display: grid; gap: 32px; }
-@container (min-width: 700px) {
-  .project-page:has(.project-file) { width: min(100%, 1060px); }
-  .project-columns:has(.project-file) { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 5cqw; }
+@container (min-width: 860px) {
+  .project-page:has(.project-columns > :first-child:not([hidden])) { width: min(100%, 1180px); }
+  .project-columns:has(> :first-child:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 5cqw; }
+}
+@container (max-width: 859px) {
+  .project-documents { order: -1; }
+}
+.project-documents { container-type: inline-size; }
+.file-path { gap: 4px; color: var(--muted); padding: 0; border: 0; }
+.file-path button { padding: 4px; font-size: 15px; }
+.file-path button[aria-current] { color: var(--ink); }
+.file-area.dropping { outline: 2px dashed var(--blue); outline-offset: 6px; border-radius: 10px; }
+.file-area > :empty { display: none; }
+.file-area .file-tools input { font-size: 13px; padding-block: 7px; }
+.file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px 104px 34px;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.file-row > small, .file-sort button:not(:first-child) { text-align: end; justify-content: flex-end; }
+.file-row > small { font-variant-numeric: tabular-nums; }
+.file-sort button { padding-inline: 0; justify-content: flex-start; }
+.file-list > p { padding-block: 18px; }
+.cloud-only { flex: none; background: var(--fog); border-radius: 5px; padding: 2px 6px; font-size: 11px; }
+.file-conflict { padding: 10px 12px; background: var(--fog); border-radius: 9px; font-size: 13px; }
+.file-conflict strong { color: var(--warning); }
+.file-conflict .grow { flex-basis: 130px; }
+dialog.copy-dialog { width: min(920px, 100% - 24px); }
+.copy-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; }
+.copy-columns img { max-width: 100%; }
+.copy-columns pre { white-space: pre-wrap; }
+@container (max-width: 430px) {
+  .file-row { grid-template-columns: minmax(0, 1fr) 60px 86px 30px; gap: 3px; }
+  .file-row > small, .file-sort button { font-size: 11px; }
+  .file-row .tool { width: 30px; }
+  .file-row .project-file { flex-wrap: wrap; justify-content: start; }
+  .project-file .truncate { max-width: calc(100% - 24px); }
 }
 .project-file { justify-content: flex-start; width: 100%; padding: 10px 0; text-align: start; font-size: 14px; }
 .project-file svg, .document-heading > svg { color: var(--muted); }

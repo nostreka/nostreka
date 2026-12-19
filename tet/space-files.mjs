@@ -1595,7 +1595,7 @@ export function createSpaceFiles(db, options = {}) {
       const mtimeMs = Number(st.mtimeNs / 1_000_000n);
       if (isConflictName(name)) {
         if (st.isFile()) {
-          conflicts.push({ name, path: relPath, size: Number(st.size), mtimeMs, dataless: isDataless(childPath, st) });
+          conflicts.push({ name, path: relPath, size: Number(st.size), mtimeMs, dataless: isDataless(childPath, st), revisionId: extRevision(st) });
         }
         continue;
       }
@@ -1789,6 +1789,14 @@ export function createSpaceFiles(db, options = {}) {
     return { path: relPath, name: basename(relPath), kind: "directory", created: true };
   }
 
+  // Rename and delete only change directory entries. Check the placeholder
+  // stamp without reading cloud bytes or allowing a write over the placeholder.
+  function checkFileRevision(space, spaceDir, relPath, fullPath, st, baseRevisionId) {
+    if (isDataless(fullPath, st)) {
+      check(baseRevisionId === extRevision(st), 409, "Cloud file changed on disk.");
+    } else checkAndPrepareConflict(space, spaceDir, relPath, fullPath, st, baseRevisionId);
+  }
+
   function move(space, rawFrom, rawTo, { baseRevisionId } = {}) {
     const fromRel = normalizeRelPath(rawFrom, { forWrite: false });
     const toRel = normalizeRelPath(rawTo, { forWrite: true });
@@ -1802,7 +1810,7 @@ export function createSpaceFiles(db, options = {}) {
       assertNoCaseCollision(dirname(toFull), basename(toRel), fromStat.ino);
     }
     if (fromStat.isFile() && baseRevisionId !== undefined) {
-      checkAndPrepareConflict(space, spaceDir, fromRel, fromFull, fromStat, baseRevisionId);
+      checkFileRevision(space, spaceDir, fromRel, fromFull, fromStat, baseRevisionId);
     }
     const parent = dirname(toFull);
     if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -1902,16 +1910,28 @@ export function createSpaceFiles(db, options = {}) {
     }
     check(st.isFile(), 404, "File not found.");
     if (baseRevisionId !== undefined) {
-      checkAndPrepareConflict(space, spaceDir, relPath, fullPath, st, baseRevisionId);
+      checkFileRevision(space, spaceDir, relPath, fullPath, st, baseRevisionId);
+    }
+    const existing = sql.get`SELECT itemId, revisionId, sha256 FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${relPath}`;
+    // A sync client can replace a text file without ever going through writeSync.
+    // Preserve the actual bytes being removed, including a previously unseen revision.
+    let undoRevisionId;
+    const mime = mimeForPath(relPath);
+    if (undoDir && isTextMime(mime) && st.size <= MAX_TEXT_BYTES && !isConflictName(basename(relPath)) &&
+        !isDataless(fullPath, st)) {
+      const { bytes, stat } = readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES });
+      check(diskStamp(stat) === diskStamp(st), 409, "File changed on disk.");
+      const sha256 = sha256Buffer(bytes);
+      undoRevisionId = existing?.sha256 === sha256 ? existing.revisionId : randomUUID();
+      recordUndo(space.id, relPath, existing?.itemId ?? randomUUID(), undoRevisionId, bytes, mime);
     }
     fs.unlinkSync(fullPath);
-    const existing = sql.get`SELECT itemId FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${relPath}`;
     if (existing) {
       sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
         WHERE spaceId=${space.id} AND relPath=${relPath}`;
       invalidateVectors(existing.itemId);
     }
-    return { path: relPath, removed: true };
+    return { path: relPath, removed: true, undoRevisionId };
   }
 
   function restoreUndoSync(space, rawPath, revisionId, { baseRevisionId = null } = {}) {

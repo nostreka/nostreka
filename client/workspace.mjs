@@ -7,7 +7,8 @@ import { readHosts } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
-import { connectHome, followContact, tetRequest } from "./home.mjs";
+import { chunkSize } from "./space-download.mjs";
+import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
@@ -439,9 +440,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      mode: v.mode, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      mode: v.mode, folder: v.section?.folder, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
-      accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
+      accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
     };
     const archive = v.originRef?.source === "chatgpt";
@@ -1439,19 +1440,27 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      const spaceFileReadMethods = ["spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesReadStream", "spaceFilesUndoList", "spaceFilesUndoRead"];
-      const spaceFileWriteMethods = ["spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove", "spaceFilesRemove",
-        "spaceFilesUploadStart", "spaceFilesUploadStatus", "spaceFilesUploadChunk", "spaceFilesUploadBuffer",
-        "spaceFilesUploadCommit", "spaceFilesUploadAbort", "spaceFilesUndoRestore"];
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", ...spaceFileReadMethods, ...spaceFileWriteMethods].includes(method) || homeOffline ||
-          !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
-        fail(403, "Project unavailable.");
+      const space = catalog?.spaces.find(s => s.id === v.spaceId);
+      if (!space || homeOffline) fail(403, "Space unavailable.");
+      if (spaceFileMethods.includes(method) || method === "spaceFilesReadStream" || method === "spaceFilesUploadBuffer") {
+        if (readOnly(v) && !spaceFileReads.includes(method) && method !== "spaceFilesReadStream") fail(403, "Read-only Space.");
+        const signal = transfer?.signal ? AbortSignal.any([v.cancel.signal, transfer.signal]) : v.cancel.signal;
+        if (method === "spaceFilesUploadChunk" && typeof params.base64 === "string") {
+          // The native WebChannel and the standalone web listener carry JSON only.
+          if (Buffer.byteLength(params.base64, "base64") > chunkSize) fail(413, "Oversized upload chunk.");
+          const blob = new Blob([Buffer.from(params.base64, "base64")]);
+          params = { offset: params.offset, uploadId: params.uploadId, files: [{ size: blob.size, stream: blob.stream() }] };
+        }
+        const value = await callSpaceFiles(v, method, params, signal);
+        if (method !== "spaceFilesDownloadChunk" || !transfer?.write) return value;
+        const { bytes, ...metadata } = value;
+        await transfer.write(bytes);
+        return metadata;
+      }
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
-      if (spaceFileReadMethods.includes(method) || spaceFileWriteMethods.includes(method)) {
-        if (spaceFileWriteMethods.includes(method) && readOnly(v)) fail(403, "Read-only Space.");
-        return callSpaceFiles(v, method, params, v.cancel.signal);
-      }
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !space.kataProject || space.archived)
+        fail(403, "Project unavailable.");
       if (method === "resolveTaskProposal")
         return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;

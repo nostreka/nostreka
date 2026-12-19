@@ -86,6 +86,10 @@ function listen(origin, clients, host, authorized) {
         await running.request(client, action, data, abort.signal);
       if (!authorized(client)) fail(401, "Access ended.");
       if (host() !== running) fail(503, "This host is offline.");
+      if (action === "call" && data.method === "spaceFilesDownloadChunk") {
+        res.writeHead(200, { "Content-Type": "application/octet-stream", ETag: value.etag });
+        return res.end(value.bytes);
+      }
       reply(200, { value });
     } catch (error) {
       const known = [400, 401, 403, 404, 409, 410, 413, 429, 502, 503].includes(error.status);

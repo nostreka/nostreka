@@ -17,8 +17,8 @@ export function binaryExchange(channel) {
     signal?.throwIfAborted();
     const request = ++next;
     const method = action === "call" && data.method;
-    const download = ["previewFile", "openFile", "openSaved"].includes(method);
-    const files = (method === "send" || method === "respond") && data.params.files;
+    const download = ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
+    const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
     let size = 0;
     function abort() {

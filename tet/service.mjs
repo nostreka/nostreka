@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
+import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
@@ -386,6 +387,18 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
       case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
       case "spaceFilesStat": return requireSpaceFiles().stat(space, p.path);
+      // A paired standalone Tet serves Connect in-process, without an HTTP hop.
+      case "spaceFilesDownloadChunk": {
+        const { offset, length } = p;
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > chunkSize)
+          fail(400, "Invalid file range.");
+        const { stream, revisionId } = requireSpaceFiles().openRange(space, p.path, {
+          rangeHeader: `bytes=${offset}-${offset + length - 1}`,
+        });
+        const bytes = Buffer.concat(await stream.toArray({ signal }));
+        if (bytes.length !== length) fail(409, "File size changed.");
+        return { bytes, size: length, etag: `"${revisionId}"` };
+      }
       case "spaceFilesRead":
         return requireSpaceFiles().read(space, p.path, {
           revisionId: p.revisionId ?? null,
@@ -593,6 +606,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return modified(await requireSpaceFiles().restoreUndo(space, p.path, p.revisionId, {
           baseRevisionId: p.baseRevisionId ?? null,
         }));
+      case "spaceFilesUploadChunk": {
+        const file = p.files?.[0];
+        if (p.files?.length !== 1 || !(file?.stream instanceof ReadableStream)) fail(400, "Invalid upload chunk.");
+        return requireSpaceFiles().appendUploadChunk(space, p.uploadId, p.offset, file.stream,
+          { signal, maxChunkBytes: chunkSize });
+      }
       case "spaceFilesUploadStart": return requireSpaceFiles().startUpload(space, p);
       case "spaceFilesUploadStatus": return requireSpaceFiles().uploadStatus(space, p.uploadId);
       case "spaceFilesUploadCommit":

@@ -112,7 +112,9 @@ async function post(action, data = {}, signal, keepalive = false) {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + credential },
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
-  const result = await response.json();
+  const result = response.ok && data.method === "spaceFilesDownloadChunk"
+    ? { value: { bytes: new Uint8Array(await response.arrayBuffer()), etag: response.headers.get("etag") } }
+    : await response.json();
   if (credential !== key) throw new DOMException("Session changed", "AbortError");
   if (!response.ok) {
     if (response.status === 401) {
@@ -132,7 +134,7 @@ async function leave() {
 
 // Keep project names and the authenticated route out of the URL.
 function spaceRoute() {
-  const match = /^#space\/(kata-[a-z0-9]{26})$/.exec(location.hash);
+  const match = /^#space\/(personal|kata-[a-z0-9]{26}|[a-f0-9-]{36})$/.exec(location.hash);
   if (match) return { mode: "space", spaceId: match[1] };
 }
 
@@ -269,7 +271,8 @@ function chooseSpaces() {
       else selectedSpaces.delete(space.id);
       recent();
     };
-    return el("label", "row choice", check, marker(space));
+    return el("div", "row", el("label", "row choice grow", check, marker(space)),
+      tool(t("Open Space", "Otwórz Space") + " · " + space.name, "open", () => open({ mode: "space", spaceId: space.id })));
   });
   const box = dialog(filterLabel, el("div", "choices", ...choices), button(t("All Spaces", "Wszystkie Spaces"), () => {
     selectedSpaces.clear();
@@ -284,7 +287,7 @@ function included(row) {
 }
 
 function taskThreads(ids) {
-  const project = nav.spaces.find(s => s.id === current.spaceId);
+  const project = nav.spaces.find(s => s.id === current.spaceId && s.kataProject && !s.archived);
   return nav.threads.flatMap(row => {
     const { environmentId, spaceId, space, title } = row;
     const threadId = row.threadId || row.liveThreadId;
@@ -1107,6 +1110,11 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "spaceFilesUploadChunk": {
+      const { file, ...metadata } = params;
+      if (active.binary) return call(method, { ...metadata, files: [{ file }] });
+      return call(method, { ...metadata, base64: new Uint8Array(await file.arrayBuffer()).toBase64() });
+    }
     case "allowGuidance": case "revokeGuidance":
       if (params.spaceId === current.guidanceAccess?.spaceId) manageGuidance(active, params.grant);
       return;

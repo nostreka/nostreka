@@ -67,14 +67,10 @@ export function chooseSpace(state, item, onMoved) {
   };
   const choices = el("div", "choices");
   for (const space of state.spaces) {
-    if (space.archived || (space.id === state.spaceId && !space.kataProject)) continue;
+    if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
-    if (!space.kataProject) {
-      choices.append(choice);
-      continue;
-    }
     choice.disabled = space.id === state.spaceId;
-    const open = button(t("Tasks", "Zadania"), async () => {
+    const open = button(space.kataProject ? t("Tasks and files", "Zadania i pliki") : t("Files", "Pliki"), async () => {
       await request("openSpace", { spaceId: space.id });
       box.close();
     }, "accent", "open");
@@ -91,7 +87,9 @@ function settings(state) {
   for (const space of state.spaces) {
     const sources = searchable(state, space);
     const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
-    const actions = el("div", "row wrap", button("Edit", () => edit(space)));
+    const actions = el("div", "row wrap",
+      button(t("Open Space", "Otwórz Space"), () => request("openSpace", { spaceId: space.id }), "accent", "open"),
+      button("Edit", () => edit(space)));
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
@@ -364,9 +362,7 @@ export function spacesView(main, initial) {
       content.replaceChildren(el("p", "warning", state.error || (state.homeOffline ? "Tet is offline. Spaces will reconnect automatically." : "Spaces is unavailable on " + state.host + ".")));
       return;
     }
-    if (state.spaces.filter(s => !s.archived).length > 1) {
-      header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
-    }
+    header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
     const spaceId = state.spaceId;
     header.append(button("Tet", () => request("openTet", { spaceId })),
       button("New thread", () => request("newThread", { spaceId }), "accent", "add"));

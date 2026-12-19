@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
-import { attachmentPosition, documentLink, Markdown } from "./markdown.jsx";
+import { documentLink } from "./space-path.js";
+import { attachmentPosition, Markdown } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
 import { hostImageUrl } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
@@ -19,7 +20,7 @@ export const canPreview = file => !file.missing && (visual(file) || readable(fil
 export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) =>
   JSON.stringify([source, environmentId, threadId, messageId, fileId]);
 
-function decode(file) {
+export function decode(file) {
   const bytes = Uint8Array.fromBase64(file.base64);
   if (word(file)) {
     // Read just the body as plain text. Never load external relationships or embedded objects.
@@ -144,7 +145,7 @@ export function Page({ file, html, frame, resize, close, ready, offset, openDocu
       if (escape) close?.();
       if (typeof link !== "string" || link.length > 8192) return;
       if (openDocument) {
-        const position = documentLink(link);
+        const position = documentLink(link, file.path);
         if (position) return run(node, () => openDocument(position));
       }
       if (!URL.canParse(link)) return;
@@ -195,7 +196,8 @@ export function DocumentText({ file, text, truncated, position, links, comment }
   }, [line, anchor, text]);
   return <><article ref={article} className="scroll document-reader" tabIndex={0} aria-label={file.name}>
     <div className="column" dir="auto">
-      {word(file) && <small>{t("Word text preview. Open separately to save the original.", "Podgląd tekstu Word. Otwórz osobno, żeby zapisać oryginał.")}</small>}
+      {word(file) && <small>{links?.openDocument ? t("Word text preview.", "Podgląd tekstu Word.") :
+        t("Word text preview. Open separately to save the original.", "Podgląd tekstu Word. Otwórz osobno, żeby zapisać oryginał.")}</small>}
       {!text ? <small>{t("Empty file", "Pusty plik")}</small> : !line && markdown(file) ?
         <Markdown text={text} source={file.ref} links={links} /> :
         <pre>{highlight ? <>{lines.slice(0, line - 1).join("\n")}{line > 1 && "\n"}

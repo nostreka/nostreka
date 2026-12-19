@@ -82,7 +82,7 @@ function spaceOf(view) {
 
 function needsHome(view, source = catalog) {
   const threadId = view?.parentThreadId || view?.threadId;
-  return view && (view.threadTab?.kind === "task" || view.mode === "tet" || view.mode === "spaces" || view.originRef || view.item ||
+  return view && (view.threadTab?.kind === "task" || view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.originRef || view.item ||
     (view.fileRef && view.fileRef.source !== "seszat") || (view.spaceId && view.spaceId !== "personal") ||
     (threadId && source?.assignments.some(({ ref, spaceId }) => spaceId !== "personal" && ref.threadId === threadId &&
       ref.environmentId === view.environmentId)));
@@ -553,7 +553,7 @@ function mark(tab) {
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
-    let title = thread?.title || (view.mode === "space" ? view.title || projectSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
+    let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
       source ? archive?.title || "History" : "New conversation");
     if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
     else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
@@ -986,7 +986,20 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         openView(win, threadView(host, host.threads.get(match.parentThreadId)), true);
       return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: match.threadId } });
     }
-    if (["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method)) return call(method, params);
+    if (method === "downloadSpaceFile") {
+      const file = await call("spaceFilesStat", { path: params.path });
+      if (!current() || file.kind !== "file") return;
+      const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+      const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+      picker.init(win.browsingContext, pl ? "Zapisz plik" : "Save file", Ci.nsIFilePicker.modeSave);
+      picker.defaultString = file.name;
+      const result = await new Promise(resolve => picker.open(resolve));
+      if (!current() || ![Ci.nsIFilePicker.returnOK, Ci.nsIFilePicker.returnReplace].includes(result)) return;
+      // Only the native picker supplies a filesystem destination to the broker.
+      return broker("downloadSpaceFile", { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
+    }
+    if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
+      return call(method, params);
     if (method === "openSpace") return openSpace(win, spaceId, params.document);
     if (method !== "openLink") throw new Error("Unavailable in project view");
   }
@@ -1262,7 +1275,7 @@ function listening() {
   }
 }
 
-// A Tet home can own read-only project Spaces without a worker session.
+// A Tet home can own Spaces without a worker session.
 let contactOwner;
 function homeHost() {
   return contactOwner || hostFor(catalog?.homeEnvironmentId);
@@ -1527,11 +1540,11 @@ function openSpaces(win, spaceId = "personal", section = "history", query) {
 }
 
 const spaceAddress = id => "nostreka://space/" + id;
-const projectSpace = id => catalog?.spaces.find(s => s.id === id && s.kataProject && !s.archived);
+const listedSpace = id => catalog?.spaces.find(s => s.id === id);
 
 function openSpace(win, spaceId, position) {
   const owner = homeHost();
-  if (!owner || !projectSpace(spaceId)) throw new Error("Project unavailable");
+  if (!owner || !listedSpace(spaceId)) throw new Error("Space unavailable");
   openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
     title: position?.name, sealedDocument: position && protectLocal(position) });
 }
@@ -1582,8 +1595,8 @@ function threadTabKey(tab) {
 }
 
 function taskThreads(spaceId, ids) {
-  const project = projectSpace(spaceId);
-  if (!project || catalogPending) return [];
+  const project = listedSpace(spaceId);
+  if (!project?.kataProject || project.archived || catalogPending) return [];
   return allHosts().flatMap(owner => {
     if (!owner.ready || owner.denied) return [];
     const { environmentId, threads } = owner;
@@ -3278,7 +3291,7 @@ function addDraftShortcuts(win) {
         event.stopPropagation();
         closeBar(win);
         const id = text.slice(spaceAddress("").length);
-        if (projectSpace(id)) openSpace(win, id);
+        if (listedSpace(id)) openSpace(win, id);
         else unavailable();
         return;
       }

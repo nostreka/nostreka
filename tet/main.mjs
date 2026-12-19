@@ -264,6 +264,8 @@ async function main(path) {
         if (revoked()) return;
         if (documents) return await serveDocuments(request, response, body, home);
         const { method, spaceId = "personal", params = {} } = body;
+        if (method === "spaceFilesDownloadChunk" || method === "spaceFilesUploadChunk")
+          fail(400, "Use the binary files route.");
         // Connect devices can use the same socket with a separate, revocable grant.
         const value = await call(method, spaceId, params, signal, localSocket && !device);
         if (!revoked()) response.end(JSON.stringify({ value, revision }));

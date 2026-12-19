@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { hash } from "node:crypto";
 import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
 import { verifyAccess } from "./jobs.mjs";
@@ -32,7 +33,11 @@ export async function readBackup(host, action, { threadId, messageId, fileId }, 
         const { id, role, author, text, createdAt, quote, reply } = m;
         const files = m.files.map(({ id, name, mime, ref }) => ({ id, name, mime, threadId: ref.threadId }));
         if (m.eventId && conversation) files.push(...conversation.jobFiles(threadId, [m.eventId]));
-        return { id, role, author, text, createdAt, quote, reply, files };
+        // A shared Tet thread has one Space per post. Only the home can attest
+        // to the original words, before any attached context or generated brief.
+        const post = role === "user" && conversation?.personPost({ environmentId, threadId, messageId: id });
+        const verified = post && hash("sha256", JSON.stringify(text.slice(0, post.length))) === post.digest;
+        return { id, role, author, text, createdAt, quote, reply, files, ...(verified && { post }) };
       });
     }
   }

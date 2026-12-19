@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, managed,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, localOperator, managed,
   protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect } from "./NostrekaConnect.sys.mjs";
@@ -62,6 +62,10 @@ class SidebarSync {
   pairingError = false;
   #fleet;
   #remembered;
+  #localGrant;
+  get canUnlockLocal() { return !managed && this.connected && !this.#local.denied && !!this.#local.localGrant; }
+  get localUnlocked() { return !!this.#localGrant && !this.fleet; }
+  hasLocalHost(id) { return this.#localGrant?.id === id; }
   #unlock = new AbortController();
   get localPair() { return this.#local?.pair; }
   get services() { return this.#routes; }
@@ -154,7 +158,8 @@ class SidebarSync {
 
   async initialRoutes() {
     await this.#loading;
-    return { routes: [], verified: usingConnect ? this.#local?.verified : undefined, tetRouteId: this.tetRouteId };
+    return { routes: [], verified: usingConnect ? this.#local?.verified : undefined, tetRouteId: this.tetRouteId,
+      local: this.connected && !this.#local.denied ? this.#localGrant : undefined };
   }
 
   #status(status) {
@@ -239,6 +244,12 @@ class SidebarSync {
       if (!local.denied && credentials.sealed) {
         const saved = await IOUtils.readJSON(unlockFile).catch(() => null);
         if (!signal.aborted) this.#remembered = saved?.value;
+        if (!managed && this.#remembered && local.localGrant) {
+          try {
+            const access = await this.#client.openLocalGrant(local.localGrant, { remembered: readLocal(this.#remembered) });
+            if (!signal.aborted) this.#localGrant = access;
+          } catch { /* Online unlock can refresh a stale local selection. */ }
+        }
       }
       this.#status(local.denied ? "denied" : "connecting");
       this.#schedule(0);
@@ -365,6 +376,14 @@ class SidebarSync {
   async #members(result) {
     if (result.status !== "connected") throw new Error("Expected an approved device");
     if (this.#stopping) return;
+    if (this.#local.localGrant && !result.routes?.some(r => r.id === this.#local.localGrant.id &&
+        r.service === "host" && !r.pending && r.device === this.#client.id)) {
+      this.#localGrant = null;
+      delete this.#local.localGrant;
+      // An unlocked Fleet applies the full route set below, including other hosts.
+      if (!this.fleet) await connectRoutes(await this.initialRoutes()).catch(() => {});
+      await this.#save();
+    }
     if (this.#remembered && !this.fleet) await this.#resumeFleet();
     if (this.#stopping) return;
     this.#roster = result.devices;
@@ -416,8 +435,23 @@ class SidebarSync {
     if (!managed) {
       try {
         const fleet = this.fleet;
+        const routes = await this.#client.routes(result);
+        if (this.#stopping || this.fleet !== fleet) return;
+        // Keep just this computer's permanent grant, without relay credentials or sessions.
+        const operator = fleet && await localOperator().catch(() => null);
+        const route = operator && routes.find(r => r.host === operator && r.side === "device" && r.service === "host" &&
+          r.fleetUnlocked && !r.web && r.expires === undefined);
+        const localGrant = route ? { id: route.id, host: operator, device: this.#client.id, owner: fleet.owner,
+          origin: this.origin, instance: result.instance } : null;
+        if (localGrant && !same(this.#localGrant ?? null, localGrant)) {
+          const sealed = await this.#client.sealLocalGrant(localGrant);
+          if (this.#stopping || this.fleet !== fleet) return;
+          this.#localGrant = localGrant;
+          local.localGrant = sealed;
+          await this.#save();
+        }
         const directory = await this.#endpoint(result, this.#attached);
-        const snapshot = { ...await this.initialRoutes(), routes: await this.#client.routes(result), directory };
+        const snapshot = { ...await this.initialRoutes(), routes, directory };
         if (this.#stopping || this.fleet !== fleet) return;
         this.#editors = snapshot.routes.filter(r => r.side === "device" && r.service === "guidance" &&
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
@@ -425,10 +459,14 @@ class SidebarSync {
         this.#attached = await connectRoutes(snapshot) === true;
         if (directory && !this.#attached) this.#schedule(3000);
         this.routeError = !!directory && !this.#attached;
-      } catch {
+      } catch (error) {
         this.#attached = false;
         this.routeError = true;
-        // A failed authorization check must also retire an already open channel.
+        if ([401, 403].includes(error.status)) {
+          this.#localGrant = null;
+          delete local.localGrant;
+          await this.#save();
+        }
         await connectRoutes(await this.initialRoutes()).catch(() => {});
         this.#schedule(3000);
       }
@@ -744,16 +782,35 @@ class SidebarSync {
 
   #forgetUnlock() {
     this.#remembered = null;
+    this.#localGrant = null;
     return IOUtils.remove(unlockFile, { ignoreAbsent: true });
+  }
+
+  async #unlockLocal(passphrase, signal) {
+    const access = await this.#client.openLocalGrant(this.#local.localGrant, { passphrase });
+    signal.throwIfAborted();
+    this.#localGrant = access;
+    await connectRoutes(await this.initialRoutes());
+    this.#status("offline");
   }
 
   async #unlockFleet(passphrase, remember, signal) {
     signal.throwIfAborted();
     if (this.#local.denied) throw new Error("Fleet locked.");
+    if (this.canUnlockLocal && Services.io.offline) return this.#unlockLocal(passphrase, signal);
     let saved;
-    const fleet = await this.#client.unlockFleet(passphrase, signal, {
-      remember: remember ? key => { saved = protectLocal(key); } : undefined,
-    });
+    let fleet;
+    try {
+      fleet = await this.#client.unlockFleet(passphrase, signal, {
+        remember: remember ? key => { saved = protectLocal(key); } : undefined,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      const offline = error instanceof TypeError || error.name === "AbortError" || error.status >= 500 ||
+        error.status === 408 || error.status === 429;
+      if (!offline || !this.canUnlockLocal) throw error;
+      return this.#unlockLocal(passphrase, signal);
+    }
     if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
       const updated = await this.#client.setFleetDevice(this.#client.id, {
         name: this.name.trim().slice(0, 60), kind: "browser",
@@ -981,6 +1038,7 @@ class SidebarSync {
     this.#closeManagement();
     this.#attached = false;
     this.#local.denied = true;
+    delete this.#local.localGrant;
     this.#statusKey = null;
     this.#failures = 0;
     this.#verified = null;

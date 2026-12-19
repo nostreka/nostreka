@@ -94,6 +94,23 @@ async function fleet(t, services = ["host"]) {
     get box() { return box; }, setBox(next) { box = next; } };
 }
 
+// Offline start must restore only this browser's host selection, without unlocking the manager vault.
+test("native host access reopens without Connect by key or passphrase", async t => {
+  const { owner, host, phrase } = await fleet(t);
+  let remembered;
+  await owner.unlockFleet(phrase, undefined, { remember: value => { remembered = value; } });
+  const selection = { id: "route", host: host.id, device: owner.id };
+  const record = await owner.sealLocalGrant(selection);
+  const restored = await Connect.restore(owner.credentials());
+  t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected network request"));
+  assert.deepEqual(await restored.openLocalGrant(record, { remembered }), selection);
+  assert.deepEqual(await restored.openLocalGrant(record, { passphrase: phrase }), selection);
+  await assert.rejects(restored.openLocalGrant(record, { passphrase: phrase + "!" }));
+  await assert.rejects(restored.openLocalGrant(record, { remembered: { ...remembered, recipient: host.id } }));
+  assert.equal(restored.unlocked, false);
+  assert.equal(restored.canManageProviders, false);
+});
+
 // A locked, temporary, web or mobile client must not inherit management from conversation access.
 test("only an unlocked native Fleet manager can grant and use provider management", async t => {
   const { owner, host, phrase, origin } = await fleet(t, ["tet"]);

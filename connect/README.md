@@ -70,8 +70,14 @@ The browser keeps local changes offline and merges them when it reconnects. Acce
 
 Once every enrolled sidebar reader and manager has reported support for incremental sync, a manager with sidebar access can convert the encrypted snapshot automatically. This includes offline devices, which must connect with an updated client at least once. After conversion, the browser uploads only changed encrypted blocks and a new manifest. Older versions can no longer edit that account’s synced data. Upgrade the client if it reports an incompatible sync version. Keep the same Connect origin and data directory throughout the upgrade.
 
+## Use the host on this computer
+
+After you grant conversation access, unlock Fleet once with Connect available on this computer. The installed browser then connects directly to the local Nostreka AI server as the same Seszat person. If the local connection fails, the browser can use Connect and switches back when the server is ready. Other computers still use Connect.
+
+If Connect is down, the browser can reopen local conversations with the saved unlock key or your Fleet passphrase. **Lock Fleet** ends this access too. Starting a new agent still requires a working model provider. Managing Fleet and reaching remote hosts require Connect.
+
 ## Remove access
 
-Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/login` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. Operators remember withdrawn routes locally. A disconnected operator checks grants again before resuming service.
+Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/login` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
 
 Remove blocked sidebar readers with an authorized manager to rotate keys before sharing new data. Keep a working manager and a reader. A block cannot erase downloads, old keys or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.

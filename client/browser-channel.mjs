@@ -6,11 +6,15 @@ import { join } from "node:path";
 // Called only for a permanent native host after the operator verifies both peers.
 // A new opening invalidates even a prepared approval for the same route.
 export function openBrowserChannel(home, route, channel, current, host, { device, signal }) {
+  return browserOpening(home, route.id, host, device, signal, () => channel.active && current() &&
+    route.side === "host" && route.mode === "control" && route.service === "host" && !route.web &&
+    route.expires === undefined && device === route.device);
+}
+
+export function browserOpening(home, idOfRoute, host, device, signal, current) {
   const { environmentId } = host;
   const person = host.person?.subject ?? null;
-  const live = () => channel.active && current() && !signal.aborted &&
-    route.side === "host" && route.mode === "control" && route.service === "host" && !route.web && route.expires === undefined &&
-    device === route.device && host.environmentId === environmentId &&
+  const live = () => current() && !signal.aborted && host.environmentId === environmentId &&
     (host.person ? person && host.person.subject === person : person === null && host.personal === true);
   if (!environmentId || !/^[\w-]{43}$/.test(device) || !live()) return;
   const id = randomBytes(32).toString("base64url");
@@ -18,7 +22,7 @@ export function openBrowserChannel(home, route, channel, current, host, { device
     id,
     open(address, ticket, grant) {
       const { opening, routeId, browserId, threadId, runId, access } = grant;
-      if (!ticket || !live() || opening !== id || routeId !== route.id || grant.environmentId !== environmentId ||
+      if (!ticket || !live() || opening !== id || routeId !== idOfRoute || grant.environmentId !== environmentId ||
           grant.person !== person || !/^[a-f0-9]{64}$/.test(browserId) || !["watch", "control"].includes(access) ||
           typeof threadId !== "string" || !threadId || typeof runId !== "string" || !runId) return;
       const key = readFileSync(join(home, "userdata/secrets/browser-operator.bin"));

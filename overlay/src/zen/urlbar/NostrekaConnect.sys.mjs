@@ -447,6 +447,27 @@ export class Connect {
     return JSON.stringify(["nostreka/fleet/1", this.origin, instance, salt]);
   }
 
+  // Keep the native host selection separate from the manager vault. Opening
+  // this record offline cannot unlock Fleet, sync or issue remote grants.
+  #localContext() {
+    return JSON.stringify(["local-host/1", this.#vaultContext(), this.#credentials.owner, this.id]);
+  }
+
+  async sealLocalGrant(grant) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && !fleet.web && !this.#credentials.mobile && fleet.key && fleet.salt, 403);
+    return { id: grant.id, salt: encode(fleet.salt), box: await seal(fleet.key, this.#localContext(), grant) };
+  }
+
+  async openLocalGrant({ salt, box }, { passphrase, remembered }) {
+    const credentials = this.#credentials;
+    requireValid(credentials.sealed && !credentials.web && !credentials.mobile && validId(credentials.owner), 403);
+    if (remembered) requireValid(remembered.owner === credentials.owner && remembered.recipient === this.id &&
+      remembered.context === this.#vaultContext() && remembered.salt === salt && validId(remembered.key), 403);
+    const key = remembered ? await aes(remembered.key) : await vaultKey(passphrase, decode(salt));
+    return open(key, this.#localContext(), box);
+  }
+
   async createFleetVault(passphrase, hosts, devices = {}) {
     const status = await this.status();
     requireValid(status.manager && !this.#credentials.sealed && this.#credentials.owner === this.id && hosts.length, 403);

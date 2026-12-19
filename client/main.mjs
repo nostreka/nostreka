@@ -11,6 +11,7 @@ import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
+import { localOperator } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
 import { fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
@@ -176,6 +177,9 @@ async function command(method, args) {
     case "resumeBrowserTabs": return pool.hosts.get(args.environmentId)?.resumeBrowserTabs?.(args) ?? false;
     case "closeDevServer": return closeDevServer(args.id);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);
+    case "localOperator":
+      if (managed) throw new Error();
+      return localOperator(args.root, args.personalHome);
     case "checkRoutes":
       if (!managed) throw new Error();
       return checkRoutes(managed, args.routes, args.directory);
@@ -183,7 +187,7 @@ async function command(method, args) {
       if (managed) throw new Error();
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-      return updateRoutes(args.routes, verified, selectedHome, args.directory);
+      return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root);
     case "modelRouting": {
       const host = online(pool.hosts, args.environmentId);
       if (!host.config.environment.capabilities.threadModelRouting) return [];
@@ -320,11 +324,11 @@ input.on("close", async () => {
   const closingPanels = [...panels.values()];
   for (const entry of closingPanels) entry.stop.abort();
   listener.close();
-  updateRoutes([]);
+  const detached = updateRoutes([]);
   app.dispose();
   for (const entry of waiting.values()) entry.reject(new Error("Browser closed."));
   waiting.clear();
-  await Promise.allSettled([...pool.hosts.values()].map(host => host.close()).concat(closingPanels.map(p => p.closed)));
+  await Promise.allSettled([detached, ...pool.hosts.values().map(host => host.close()), ...closingPanels.map(p => p.closed)]);
   process.exit(0);
 });
 emit("listening", { origin: listener.origin });

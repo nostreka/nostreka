@@ -2,9 +2,94 @@
 // 1-hop E2EE binary chunked storage protocol over an authenticated Connect channel
 // (route.service === "storage"). File bytes flow directly between storage host and
 // caller (browser, ai.nos.re, mobile, Tet home, or paired coding host) — never proxied.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { loadSample } from "../client/inspection.mjs";
 import { sendBytes } from "./remote.mjs";
 import { fail } from "./seszat.mjs";
+
+const execFileAsync = promisify(execFile);
+let lastCpuSnapshot = null;
+
+function readCpuTotals() {
+  const list = os.cpus();
+  if (!list?.length) return null;
+  let idle = 0;
+  let total = 0;
+  for (const cpu of list) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total, at: Date.now() };
+}
+
+async function readAvailableMemoryBytes(totalMemoryBytes, signal) {
+  if (process.platform === "linux") {
+    try {
+      const meminfo = await readFile("/proc/meminfo", "utf8");
+      const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+      if (match) {
+        const bytes = Number(match[1]) * 1024;
+        if (Number.isSafeInteger(bytes) && bytes >= 0) return Math.min(bytes, totalMemoryBytes);
+      }
+    } catch { /* fall back to os.freemem() */ }
+  } else if (process.platform === "darwin") {
+    try {
+      const { stdout } = await execFileAsync("vm_stat", [], { encoding: "utf8", timeout: 2000, signal });
+      const pageSizeMatch = /page size of (\d+) bytes/i.exec(stdout);
+      const pageSize = pageSizeMatch ? Number(pageSizeMatch[1]) : 4096;
+      const pages = label => {
+        const m = new RegExp(`^${label}:\\s+(\\d+)\\.`, "m").exec(stdout);
+        return m ? Number(m[1]) : 0;
+      };
+      const free = pages("Pages free");
+      const inactive = pages("Pages inactive");
+      const speculative = pages("Pages speculative");
+      const bytes = (free + inactive + speculative) * pageSize;
+      if (Number.isSafeInteger(pageSize) && pageSize > 0 && Number.isSafeInteger(bytes) && bytes > 0) {
+        return Math.min(bytes, totalMemoryBytes);
+      }
+    } catch { /* fall back to os.freemem() */ }
+  }
+  return Math.max(0, Math.min(os.freemem(), totalMemoryBytes));
+}
+
+export async function sampleLocalHostLoad(signal) {
+  signal?.throwIfAborted();
+  let previous = lastCpuSnapshot;
+  let current = readCpuTotals();
+  const elapsed = previous && current ? current.at - previous.at : -1;
+  if (!previous || !current || elapsed < 100 || elapsed > 5000) {
+    previous = current;
+    if (previous) {
+      await delay(150, undefined, { signal });
+      current = readCpuTotals();
+    }
+  }
+  let cpuUtilization = null;
+  if (previous && current) {
+    lastCpuSnapshot = current;
+    const totalDelta = current.total - previous.total;
+    const idleDelta = current.idle - previous.idle;
+    if (totalDelta > 0) {
+      cpuUtilization = Math.max(0, Math.min(1, 1 - idleDelta / totalDelta));
+    }
+  }
+  const totalMemoryBytes = os.totalmem();
+  const availableMemoryBytes = await readAvailableMemoryBytes(totalMemoryBytes, signal);
+  signal?.throwIfAborted();
+  return loadSample({
+    sampledAt: Date.now(),
+    cpuUtilization,
+    availableMemoryBytes,
+    totalMemoryBytes,
+  });
+}
 
 const BINARY_PIECE = 48 * 1024;
 const DEFAULT_ACTIVITY_TIMEOUT_MS = 30_000;
@@ -104,6 +189,7 @@ export function serveStorage(channel, store, {
   hostId,
   name = hostId,
   current = () => channel.active,
+  readHostLoad = sampleLocalHostLoad,
   activityTimeoutMs = DEFAULT_ACTIVITY_TIMEOUT_MS,
   writeTimeoutMs = STREAM_WRITE_TIMEOUT_MS,
 } = {}) {
@@ -211,6 +297,13 @@ export function serveStorage(channel, store, {
           ok: true,
           value: { storage: 1, hostId, name, roots: snap.roots, limits: snap.limits },
         });
+        return;
+      }
+      if (action === "hostLoad") {
+        if (Object.keys(msg).length !== 2) fail(403, "Invalid hostLoad request.");
+        const sample = loadSample(await readHostLoad(signal));
+        if (!current() || !channel.active || signal.aborted) return;
+        await sendJson({ id, ok: true, value: sample });
         return;
       }
       if (action === "status") {
@@ -843,6 +936,11 @@ export function storageClient(channel, {
     uploadBuffer,
     transport,
     hello: signal => call("hello", {}, signal),
+    hostLoad: async signal => {
+      if (!channel.active) return null;
+      const sample = await call("hostLoad", {}, signal);
+      return channel.active && !signal?.aborted ? loadSample(sample) : null;
+    },
     status: (spaces, signal) => call("status", { spaces }, signal),
     ensureSpace: (space, opts = {}, signal) => call("ensureSpace", { space, ...opts }, signal),
     list: (space, opts = {}, signal) => call("list", { space, ...opts }, signal),

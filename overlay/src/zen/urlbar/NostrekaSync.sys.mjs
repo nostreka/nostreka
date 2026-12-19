@@ -134,10 +134,14 @@ class SidebarSync {
     return Object.values(this.#local?.issued ?? {}).filter(entry => entry.pending).length;
   }
   get devices() {
+    const unlocked = !!this.fleet;
     const active = this.#roster.filter(d => !d.pending);
     const canRotate = this.sidebar && !this.protectedSidebar && active.filter(d => d.sidebar).length > 1;
-    return active.map(({ id, name, sidebar, manager, operator, blocked, services, approvedBy, online }) => ({
-      id, name, sidebar, manager, operator, blocked, services, approvedBy, online,
+    return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online }) => ({
+      id,
+      name: unlocked ? name : id.slice(0, 12),
+      ...(unlocked && kind ? { kind } : {}),
+      sidebar, manager, operator, blocked, services, approvedBy, online,
       here: id === this.#client.id, shared: !!this.#local.issued[id],
       canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || canRotate) &&
         (!manager || active.some(d => d.manager && d.id !== id)),
@@ -561,8 +565,30 @@ class SidebarSync {
       if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
       const hosts = await this.#client.addFleetHost(host);
       if (this.localPair?.id === host.id) delete this.#local.pair;
-      this.#fleet = { ...fleet, hosts };
+      const devices = this.#client.fleetDevices ?? fleet.devices;
+      this.#fleet = { ...fleet, hosts, devices };
+      const row = this.#roster.find(d => d.id === host.id);
+      if (row && devices?.[host.id]) {
+        row.name = devices[host.id].name;
+        row.kind = devices[host.id].kind;
+      }
       await this.#save();
+      this.#status(this.status);
+      return this.fleet;
+    });
+  }
+
+  setFleetDevice(id, meta) {
+    return this.#run(async () => {
+      const fleet = this.fleet;
+      if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      const { hosts, devices } = await this.#client.setFleetDevice(id, meta);
+      this.#fleet = { ...fleet, hosts, devices };
+      const row = this.#roster.find(d => d.id === id);
+      if (row && devices[id]) {
+        row.name = devices[id].name;
+        row.kind = devices[id].kind;
+      }
       this.#status(this.status);
       return this.fleet;
     });
@@ -678,7 +704,17 @@ class SidebarSync {
       return this.#forgetUnlock();
     }
     try {
-      this.#fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered });
+      const fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered });
+      if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
+        const updated = await this.#client.setFleetDevice(this.#client.id, {
+          name: this.name.trim().slice(0, 60), kind: "browser",
+        }).catch(() => null);
+        if (updated) {
+          fleet.hosts = updated.hosts;
+          fleet.devices = updated.devices;
+        }
+      }
+      this.#fleet = fleet;
       this.#remembered = null;
     } catch (error) {
       if (!this.#remembered || this.#stopping) return;
@@ -714,6 +750,15 @@ class SidebarSync {
     const fleet = await this.#client.unlockFleet(passphrase, signal, {
       remember: remember ? key => { saved = protectLocal(key); } : undefined,
     });
+    if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
+      const updated = await this.#client.setFleetDevice(this.#client.id, {
+        name: this.name.trim().slice(0, 60), kind: "browser",
+      }).catch(() => null);
+      if (updated) {
+        fleet.hosts = updated.hosts;
+        fleet.devices = updated.devices;
+      }
+    }
     if (!remember) await this.#forgetUnlock();
     await this.#save();
     let status;
@@ -763,7 +808,10 @@ class SidebarSync {
     this.#fleet = null;
     this.#editors = [];
     Services.obs.notifyObservers(null, guidanceRevokedTopic);
-    for (const d of this.#roster) d.name = d.id.slice(0, 12);
+    for (const d of this.#roster) {
+      d.name = d.id.slice(0, 12);
+      delete d.kind;
+    }
     this.#attached = false;
     this.#verified = null;
     this.#watch?.abort();
@@ -781,7 +829,8 @@ class SidebarSync {
   async hostLoad(routeId) {
     const fleet = this.fleet;
     const valid = () => fleet && fleet === this.fleet && this.#attached && !this.routeError &&
-      this.#routes.some(r => !r.pending && r.id === routeId && r.service === "host" && r.device === this.#client.id);
+      this.#routes.some(r => !r.pending && r.id === routeId &&
+        ["host", "tet", "storage"].includes(r.service) && r.device === this.#client.id);
     if (!valid()) return null;
     const sample = await broker("hostLoad", { routeId }).catch(() => null);
     return valid() ? sample : null;
@@ -889,6 +938,12 @@ class SidebarSync {
     return this.#run(async () => {
       if (!this.devices.some(d => !d.here && d.id === id && d.canRemove)) throw new Error("Choose another device.");
       await this.#remove(id);
+      if (this.fleet) {
+        const pruned = await this.#client.removeFleetDevice(id).catch(() => false);
+        if (pruned && this.#fleet) {
+          this.#fleet = { ...this.#fleet, devices: this.#client.fleetDevices ?? this.#fleet.devices };
+        }
+      }
       if (this.#local.operators?.[id]) {
         delete this.#local.operators[id];
         await this.#save();

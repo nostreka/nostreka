@@ -114,12 +114,15 @@ export function allHosts() {
 }
 
 export function hostFor(environmentId) {
-  return environmentId && environmentId === host.environmentId ? host : remotes.get(environmentId);
+  return environmentId && host.enabled && environmentId === host.environmentId ? host : remotes.get(environmentId);
 }
 
 export function defaultHost() {
   const id = Services.prefs.getStringPref(defaultKey, "");
-  if (id) return hostFor(id);
+  if (id) {
+    const selected = hostFor(id);
+    if (selected && (selected !== host || host.enabled)) return selected;
+  }
   if (host.enabled) return host;
   if (remotes.size === 1) return remotes.values().next().value;
 }
@@ -638,9 +641,45 @@ export function enableLocalHost() {
   if (!localAvailable || host.enabled) return;
   Services.prefs.setBoolPref(localPref, true);
   host.enabled = true;
+  host.denied = false;
+  host.setup = null;
   ensureClient();
   notify();
   if (viewOrigin && loaded) loaded.then(() => connect(host)).catch(() => {});
+}
+
+export async function disableLocalHost() {
+  Services.prefs.setBoolPref(localPref, false);
+  clearTimeout(retryLocal);
+  retryLocal = null;
+  const wasEnabled = host.enabled;
+  const activeMonitor = monitor;
+  monitor = null;
+  const envId = host.environmentId;
+  host.enabled = false;
+  host.setup = null;
+  host.ready = false;
+  host.denied = false;
+  delete host.threadMenu;
+  host.threads.clear();
+  host.projects.clear();
+  Object.assign(host, documents());
+  const currentDefault = Services.prefs.getStringPref(defaultKey, "");
+  if (!currentDefault || (envId && currentDefault === envId)) {
+    const remoteList = Array.from(remotes.values());
+    const fallback = remoteList.find(owner => owner.ready) ?? remoteList[0];
+    if (fallback && remoteList.length > 1) {
+      Services.prefs.setStringPref(defaultKey, fallback.environmentId);
+    } else {
+      Services.prefs.clearUserPref(defaultKey);
+    }
+  }
+  if (wasEnabled) callbacks?.disconnected(host);
+  notify();
+  activeMonitor?.stdin.close().catch(() => {});
+  if (processHandle && envId) {
+    await broker("detach", { environmentId: envId }).catch(() => {});
+  }
 }
 
 async function start(ready) {
@@ -741,8 +780,10 @@ async function initialize() {
   if (stopped) return;
   if (client) runtime = clientPath;
   canInstallLocalHost = !managed && client && installer && pubKey && releaseHelper && !env.get("NOSTREKA_SESZAT");
-  host.enabled = available && (!useDefaultProject || Services.prefs.getBoolPref(localPref, false) ||
-    (!usingConnect && (service || localData)));
+  const localPrefSet = Services.prefs.prefHasUserValue(localPref);
+  host.enabled = available && (!useDefaultProject || (localPrefSet
+    ? Services.prefs.getBoolPref(localPref, false)
+    : (!usingConnect && (service || localData))));
   notify();
   if (managed || host.enabled || service || localData || saved || device) launch();
   if (available && canInstallLocalHost && !localUpgradeRequired) scheduleLocalUpdate(15000);
@@ -778,7 +819,7 @@ export async function connect(owner) {
   const process = processHandle;
   try {
     host.setup = null;
-    if (stopped) return;
+    if (stopped || !host.enabled) return;
     if (useDefaultProject) await IOUtils.makeDirectory(project, { permissions: 0o700 });
     monitor = await Subprocess.call({
       command: helper, arguments: ["session", ...(selectedHome ? ["--host-only"] : []), home, binary, project],
@@ -787,6 +828,7 @@ export async function connect(owner) {
     if (!length || length > 65536) throw new Error("Unexpected host");
     const { access, origin, environmentId, browserProof, tet, standaloneLibrary } = await monitor.stdout.readJSON(length);
     if (!access || !environmentId || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid local session");
+    if (stopped || !host.enabled) return;
     if (pinned(environmentId) || remotes.has(environmentId)) {
       host.setup = "This host is already connected remotely.";
       return;
@@ -799,16 +841,16 @@ export async function connect(owner) {
     connectedAt = Date.now();
     await monitor.stdout.readString();
   } catch {
-    if (!stopped) console.warn("Nostreka: local service unavailable");
+    if (!stopped && host.enabled) console.warn("Nostreka: local service unavailable");
   } finally {
     monitor?.stdin.close().catch(() => {});
     monitor = null;
     startingLocal = false;
     if (processHandle === process && host.environmentId) {
-      broker("suspend", { environmentId: host.environmentId }).catch(() => {});
+      broker(host.enabled ? "suspend" : "detach", { environmentId: host.environmentId }).catch(() => {});
     }
     disconnected(host);
-    if (!stopped && !host.setup) {
+    if (!stopped && host.enabled && !host.setup) {
       if (connectedAt && Date.now() - connectedAt > 30000) localDelay = 3000;
       retryLocal = setTimeout(() => {
         retryLocal = null;

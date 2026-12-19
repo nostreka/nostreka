@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, report, request, reset, t, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 
@@ -70,12 +70,10 @@ export function chooseSpace(state, item, onMoved) {
     if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
     choice.disabled = space.id === state.spaceId;
-    const open = button(space.kataProject ? t("Tasks and files", "Zadania i pliki") : t("Files", "Pliki"), async () => {
+    choices.append(el("div", "row", choice, openSpaceButton(space, async () => {
       await request("openSpace", { spaceId: space.id });
       box.close();
-    }, "accent", "open");
-    open.ariaLabel = open.textContent + " · " + space.name;
-    choices.append(el("div", "row", choice, open));
+    })));
   }
   if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(null, destination), "choice", "add"));
   const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
@@ -88,7 +86,7 @@ function settings(state) {
     const sources = searchable(state, space);
     const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
     const actions = el("div", "row wrap",
-      button(t("Open Space", "Otwórz Space"), () => request("openSpace", { spaceId: space.id }), "accent", "open"),
+      openSpaceButton(space, () => request("openSpace", { spaceId: space.id })),
       button(t("Edit", "Edytuj"), () => edit(space)));
     if (space.id !== "personal") {
       const id = space.id;

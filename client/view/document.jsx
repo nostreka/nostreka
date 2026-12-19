@@ -47,7 +47,7 @@ function Pdf({ file }) {
     <p className="empty"><a href={src} download={file.name}>{t("Download PDF", "Pobierz PDF")}</a></p>;
 }
 
-const Preview = memo(function Preview({ file, text, source, position, openDocument }) {
+const Preview = memo(function Preview({ file, text, source, position, openDocument, project }) {
   const frame = useRef(null);
   const [html, setHtml] = useState();
   const page = file.mime === "text/html" && !source;
@@ -62,7 +62,7 @@ const Preview = memo(function Preview({ file, text, source, position, openDocume
   // CodeMirror render only the visible range for large source previews.
   if (text.length > 1024 * 1024 && file.mime !== "text/markdown")
     return <LargeText path={position.name} text={text} />;
-  return <DocumentText file={file} text={text} position={position} links={{ openDocument, path: position.name }} />;
+  return <DocumentText file={file} text={text} position={position} links={{ openDocument, path: position.name, project }} />;
 });
 
 function ProjectDocument({ state }) {
@@ -116,7 +116,8 @@ function ProjectDocument({ state }) {
         <Tool icon={Download} label={t("Download", "Pobierz")} action={() => download(file)} />}
       {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={reload} />}
     </header>;
-  const preview = (text, current = file) => <Preview file={current} text={text} source={source} position={position} openDocument={openDocument} />;
+  const preview = (text, current = file) => <Preview file={current} text={text} source={source} position={position}
+    project={space?.kataProject} openDocument={openDocument} />;
   if (canEdit) return <SpaceEditor key={JSON.stringify([spaceId, name])} doc={file} heading={heading} preview={preview}
     hold={hold} onUpdated={onUpdated} draftKey={JSON.stringify([state.draftScope, state.environmentId, spaceId, name])}
     onRestored={async () => onUpdated(await loadDocument(name))}

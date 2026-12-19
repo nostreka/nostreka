@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { Connect } from "../build/seszat/overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 import { createOwnerLibraryController } from "../build/seszat/shared/owner-library.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
 import { checkedGuidanceContext } from "../build/seszat/tet/service.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 import { contactSnapshot, activeEntries } from "../client/view/guidance-data.js";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
@@ -542,4 +548,82 @@ test("the contact lists inactive metadata and previews only applicable content",
   assert.deepEqual(activeEntries(data, true).map(row => row.instructions), ["Use PLN"]);
   assert.equal(data.entries[2].enabled, false);
   assert.equal(data.entries[2].editable, true);
+});
+
+// Approving or revoking a Fleet guidance sync grant must trigger changed() so browsers refresh Start syncing rows immediately.
+test("workHosts calls changed when personal guidance syncGrants change", async t => {
+  const id = () => randomBytes(32).toString("base64url");
+  const dir = mkdtempSync(join(tmpdir(), "work-hosts-sync-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "connect.json");
+  const origin = "https://connect.invalid", instance = id(), managerId = id(), accountId = id();
+  const homeEnv = "home-env-1", workerEnv = "worker-env-1";
+  const saved = {
+    managerId, accountId, owner: "test", hostOnly: false, environmentId: homeEnv,
+    credentials: { origin, pinnedOrigin: origin, salt: origin, instance },
+  };
+  writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+  const self = { id: id(), operator: true, services: ["tet"], approvedBy: managerId };
+  const devices = [self, { id: managerId, manager: true }];
+  let version = 1;
+  let routes = [];
+  let socket;
+  t.mock.property(globalThis, "WebSocket", class {
+    readyState = 1;
+    send() {}
+    constructor() {
+      socket = this;
+      const ready = { type: "ready", wire: 2, version: 1, leaseMs: 15000, maxFrame: 65536 };
+      queueMicrotask(() => this.onmessage({ data: JSON.stringify(ready) }));
+    }
+    close() { this.readyState = 3; }
+  });
+  const client = {
+    id: self.id, origin,
+    attach: () => ({ wire: 2, ticket: id(), instance, relay: "wss://connect.invalid/v2/relay" }),
+    status: async () => ({ status: "connected", fleet: 1, wire: 2, version, accountId, instance, salt: origin, devices, routes }),
+    routes: (snapshot, pin) => { assert.equal(pin, managerId); return snapshot.routes.filter(r => !r.pending); },
+    retire: async () => {},
+  };
+  t.mock.method(Connect, "restore", async () => client);
+
+  let changes = 0;
+  let notify;
+  const changed = () => { changes++; notify?.(); };
+  const waitChange = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for changed()")), 5000);
+    notify = () => { clearTimeout(timer); notify = null; resolve(); };
+  });
+
+  const wh = workHosts(
+    file,
+    { environmentId: homeEnv, name: "Home", ready: true, tetOnly: true },
+    changed,
+    { owner: saved.owner, homeEnvironmentId: homeEnv, request: () => new Promise(() => {}) },
+  );
+  t.after(() => wh.close());
+
+  await waitChange();
+  assert.deepEqual(wh.syncOptions()?.syncGrants, []);
+  const baseline = changes;
+
+  const grant = {
+    id: id(), host: self.id, device: id(), side: "host", service: "guidance", mode: "control",
+    guidance: { access: "sync", spaceId: "personal", homeEnvironmentId: homeEnv, environmentId: workerEnv, cache: true },
+  };
+  routes = [grant];
+  version++;
+  socket.onmessage({ data: JSON.stringify({ type: "changed", version, sequence: 1 }) });
+  await waitChange();
+  assert.ok(changes > baseline);
+  assert.equal(wh.syncOptions()?.syncGrants.length, 1);
+  assert.equal(wh.syncOptions()?.syncGrants[0].environmentId, workerEnv);
+
+  const afterGrant = changes;
+  routes = [];
+  version++;
+  socket.onmessage({ data: JSON.stringify({ type: "changed", version, sequence: 2 }) });
+  await waitChange();
+  assert.ok(changes > afterGrant);
+  assert.deepEqual(wh.syncOptions()?.syncGrants, []);
 });

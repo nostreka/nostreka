@@ -435,7 +435,7 @@ diff --git a/src/zen/settings/ZenSettingsWindow.mjs b/src/zen/settings/ZenSettin
  const kSubDialogStyleSheets = [
    "chrome://browser/skin/preferences/dialog.css",
    "chrome://browser/skin/preferences/preferences.css",
-@@ -410,9 +409,18 @@
+@@ -410,9 +409,24 @@
      };
      const actions = {
        "open-about": () => this.#openAboutAsChild(),
@@ -444,21 +444,27 @@ diff --git a/src/zen/settings/ZenSettingsWindow.mjs b/src/zen/settings/ZenSettin
 +        browser.Nostreka.openGuidanceSettings(browser);
 +        window.close();
 +      },
++      "open-storage": () => {
++        browser.Nostreka.openStorageSettings(browser);
++        window.close();
++      },
        "open-sync-settings": () => window.openPreferences("paneSync"),
      };
 +    const browser = Services.wm.getMostRecentWindow("navigator:browser");
++    const polish = /^pl\b/i.test(Services.locale.requestedLocale);
 +    const guidance = document.querySelector('[data-action="open-guidance"]');
++    const storage = document.querySelector('[data-action="open-storage"]');
 +    guidance.hidden = !browser?.Nostreka || browser.isPrivate;
-+    guidance.querySelector("span").textContent = /^pl\b/i.test(Services.locale.requestedLocale)
-+      ? "Zasady i umiejętności"
-+      : "Rules & Skills";
++    storage.hidden = guidance.hidden;
++    guidance.querySelector("span").textContent = polish ? "Zasady i umiejętności" : "Rules & Skills";
++    storage.querySelector("span").textContent = polish ? "Dysk" : "Storage";
      for (const [action, pane] of Object.entries(preferencesPanes)) {
        actions[action] = () => {
          window.openPreferences(pane);
 diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.xhtml
 --- a/src/zen/settings/sidebar.inc.xhtml
 +++ b/src/zen/settings/sidebar.inc.xhtml
-@@ -77,10 +77,10 @@
+@@ -77,10 +77,14 @@
            <html:img src="chrome://browser/skin/zen-icons/menu.svg" alt=""/>
            <html:span data-l10n-id="zen-settings-window-link-more"/>
          </html:button>
@@ -468,6 +474,10 @@ diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.x
 -        </html:button>
 +        <html:button class="zen-settings-category" data-action="open-guidance">
 +          <html:img src="chrome://browser/skin/zen-icons/settings.svg" alt=""/>
++          <html:span/>
++        </html:button>
++        <html:button class="zen-settings-category" data-action="open-storage">
++          <html:img src="chrome://browser/skin/zen-icons/folder.svg" alt=""/>
 +          <html:span/>
 +        </html:button>
          <html:button class="zen-settings-category" data-action="open-about">

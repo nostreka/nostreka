@@ -5,7 +5,8 @@
   margin: auto;
   padding: clamp(24px, 6cqw, 72px) clamp(16px, 5cqw, 64px) 40px;
 }
-.project-page header { margin-bottom: 30px; }
+.project-page .storage-bar { margin: 4px 0 22px; }
+.document-storage { padding-inline: var(--pad); }
 .project-page h1 { display: flex; align-items: center; gap: 12px; font-size: clamp(23px, 4cqw, 30px); }
 .project-page h1::before {
   content: "";

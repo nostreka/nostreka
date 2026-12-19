@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, icon, report, request, reset, t, tool } from "./ui.js";
+import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 
 function names(spaces) {
@@ -45,7 +46,7 @@ export function chooseSpace(state, item, onMoved) {
   const moving = !!(thread || item);
   const destination = async space => {
     if (!moving) {
-      await request("switchSpace", { spaceId: space.id });
+      await request("switchSpace", { spaceId: space.id, section: state.section });
       box.close();
       return;
     }
@@ -327,11 +328,16 @@ export function spacesView(main, initial) {
   const header = el("header", "row top");
   const nav = el("nav", "row");
   const content = el("div", "library");
-  main.replaceChildren(header, el("div", "scroll", el("div", "column", nav, content)));
+  const storage = storageView(() => {
+    show("storage");
+    content.querySelector(".current-space select")?.focus();
+  });
+  main.replaceChildren(header, el("div", "scroll", el("div", "column", storage.bar, nav, content)));
   let section = initial.section || "history";
   let state;
   function show(next) {
     const sections = { history: ["History", history], files: ["Files", library], spaces: ["Spaces", settings] };
+    sections.storage = [storageTitle, storage.showSettings];
     sections.watches = [t("Watches", "Obserwowane"), watches];
     section = Object.hasOwn(sections, next) ? next : "history";
     nav.replaceChildren();
@@ -342,7 +348,7 @@ export function spacesView(main, initial) {
     }
     content.replaceChildren(sections[section][1](state));
   }
-  return { update(next) {
+  return { dispose: storage.dispose, update(next) {
     const previous = state;
     state = next;
     const space = currentSpace(state);
@@ -351,6 +357,7 @@ export function spacesView(main, initial) {
       JSON.stringify(currentSpace(previous)) !== JSON.stringify(space) ||
       previous.spaces.some(old => old.visibleToOthers && !state.spaces.some(s => s.id === old.id && s.visibleToOthers)));
     if (previous && (!available || sourceChange)) reset();
+    storage.update(state);
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {
       nav.replaceChildren();
@@ -358,12 +365,13 @@ export function spacesView(main, initial) {
       return;
     }
     if (state.spaces.filter(s => !s.archived).length > 1) {
-      header.append(button(space.name, () => chooseSpace(state), "secondary", "spaces"));
+      header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
     }
     const spaceId = state.spaceId;
     header.append(button("Tet", () => request("openTet", { spaceId })),
       button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
+    if (section === "storage" && storage.panel.isConnected) return;
     const current = content.querySelector("input[type=search]");
     if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length &&
         JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) {

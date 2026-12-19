@@ -974,6 +974,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   if (view.mode === "space" || view.threadTab?.kind === "task") {
     const spaceId = view.threadTab?.spaceId ?? view.spaceId;
     if (view.threadTab && !threadTabDescriptor(view)) throw new Error("Task unavailable");
+    if (method === "openSpaces") return openSpaces(win, spaceId, params.section);
+    if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return call(method, params);
     if (method === "taskThreads") return taskThreads(spaceId, params.ids);
     if (method === "openTaskThread") {
       const match = taskThreads(spaceId, [params.threadId]).find(t => t.environmentId === params.environmentId);
@@ -1190,13 +1192,15 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "switchSpace": {
       if (!catalog?.spaces.some(space => space.id === params.spaceId && !space.archived)) break;
-      if (view.mode || view.threadId || view.threadTab || view.originRef || view.sending) break;
+      if ((view.mode && view.mode !== "spaces") || view.threadId || view.threadTab || view.originRef || view.sending) break;
       view.spaceId = params.spaceId;
+      if (view.mode === "spaces") view.section = params.section;
       persist(entry);
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
     case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
+    case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
@@ -1310,6 +1314,10 @@ function openTet(win, spaceId = "personal", ref) {
   if (!previous || previous.spaceId !== spaceId || ref || previous.environmentId !== homeHost()?.environmentId) {
     mountTet(win, browser, spaceId, ref);
   }
+}
+
+export function openStorageSettings(win) {
+  if (windows.has(win)) openSpaces(win, "personal", "storage");
 }
 
 export function openGuidanceSettings(win) {

@@ -221,6 +221,44 @@ ol.record-list { padding-inline-start: 22px; }
 .job, .notification { border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
 .notification { display: grid; gap: 12px; border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); }
 nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.storage-bar {
+  flex: none;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.storage-bar button { flex: none; max-width: none; padding: 5px 3px; }
+.storage-bar button:focus-visible { outline-offset: -2px; }
+.storage-line { font-weight: 450; }
+.storage-bar:has(.storage-actions) { flex-wrap: wrap; }
+.storage-actions { flex: none; gap: 4px; }
+.storage-location { white-space: normal; }
+@media (width < 520px) {
+  .storage-bar, .storage-bar button { font-size: 12px; }
+  .storage-line svg { display: none; }
+  .storage-location { flex-basis: 100%; }
+}
+.storage-line:hover:enabled { color: var(--blue); }
+.storage-limit { font-size: inherit; }
+.storage-count { background: var(--fog); border-radius: 12px; padding: 2px 7px; font-size: 12px; }
+.storage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-block: 13px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.storage-row > div { flex: 1 1 240px; }
+.storage-row select { width: min(100%, 220px); font-size: 13px; }
+.storage-row small { font-variant-numeric: tabular-nums; }
+.storage-row .accent { padding-inline: 0; }
+.storage-note { margin: 10px 0 26px; }
 .library h2 { margin-block: 8px; }
 .library .muted { margin-block: 16px; }
 .search { margin: 16px 0 8px; }

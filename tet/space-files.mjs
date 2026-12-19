@@ -686,7 +686,7 @@ export function createSpaceFiles(db, options = {}) {
 
   const movingSpaces = new Set();
 
-  async function moveSpaceToBinding(space, { storageHostId = null, storageRootId = null } = {}) {
+  async function moveSpaceToBinding(space, { storageHostId = null, storageRootId = null, expectedHostId, expectedRootId } = {}) {
     check(storageHostId === null || (typeof storageHostId === "string" && storageHostId.trim().length > 0 && !storageHostId.includes("\0")),
       400, "Invalid storage host ID.");
     check(isLocalHost(storageHostId), 400, "Remote storage hosts are not connected yet.");
@@ -695,6 +695,9 @@ export function createSpaceFiles(db, options = {}) {
     const cur = effectiveBinding(space);
     const targetHostId = storageHostId ?? defaults.storageHostId;
     const targetRootId = normalizedRoot ?? defaults.storageRootId;
+    check((expectedHostId === undefined || expectedHostId === targetHostId) &&
+      (expectedRootId === undefined || expectedRootId === targetRootId),
+      409, "The default storage location changed. Cancel and choose the destination again.");
     check(isLocalHost(targetHostId), 400, "Remote storage hosts are not connected yet.");
 
     if (targetHostId === cur.storageHostId && targetRootId === cur.storageRootId) {
@@ -793,7 +796,7 @@ export function createSpaceFiles(db, options = {}) {
     const root = roots.get(rootId);
     check(root, 404, "Storage root not found.");
     try {
-      const verified = verifyRoot(rootId, { requireWritable: false, createBuiltIn: root.builtIn });
+      const verified = verifyRoot(rootId);
       const stfs = fs.statfsSync(verified.realPath);
       const bsize = Number(stfs.bsize);
       const totalBytes = bsize * Number(stfs.blocks);
@@ -946,14 +949,17 @@ export function createSpaceFiles(db, options = {}) {
 
   function verifyRoot(rootId, { requireWritable = false, createBuiltIn = false } = {}) {
     const root = roots.get(rootId);
-    if (!root) throw fail(404, "Folder not found");
+    if (!root) throw fail(404, "Storage root not found.");
     if (requireWritable && root.readOnly) throw fail(403, "Storage root is read-only.");
     if (createBuiltIn && root.builtIn && !fs.existsSync(root.path)) {
       fs.mkdirSync(root.path, { recursive: true, mode: 0o700 });
     }
     let st;
     try { st = fs.lstatSync(root.path, { bigint: true }); }
-    catch { throw fail(404, "Folder not found"); }
+    catch (error) {
+      if (error.code === "ENOENT") throw fail(404, "Storage root not found.");
+      throw fail(503, "Storage root unavailable.");
+    }
     check(!st.isSymbolicLink() && st.isDirectory(), 403, "Storage root must be a real directory.");
     const realPath = fs.realpathSync(root.path);
     assertRootPathAllowed(realPath, { builtIn: root.builtIn });
@@ -1013,7 +1019,10 @@ export function createSpaceFiles(db, options = {}) {
     const spaceDir = join(verified.realPath, folderName);
     let st;
     try { st = fs.lstatSync(spaceDir, { bigint: true }); }
-    catch { throw fail(404, "Folder not found"); }
+    catch (error) {
+      if (error.code === "ENOENT") throw fail(404, "Folder not found");
+      throw fail(503, "Space folder unavailable.");
+    }
     check(!st.isSymbolicLink() && st.isDirectory(), 403, "Space folder must be a real directory.");
     const realSpace = fs.realpathSync(spaceDir);
     check(isSameOrInside(realSpace, verified.realPath) && realSpace !== verified.realPath, 403,
@@ -1021,23 +1030,30 @@ export function createSpaceFiles(db, options = {}) {
     return { ...verified, binding, spaceDir: realSpace };
   }
 
-  function ensureSpaceFolder(space) {
+  function ensureSpaceFolder(space, { exclusive = false } = {}) {
+    if (exclusive) check(!movingSpaces.has(space.id), 409, "This Space is moving to another storage root.");
     const binding = effectiveBinding(space);
     if (!isLocalHost(binding.storageHostId)) return null;
     if (!roots.has(binding.storageRootId)) return null;
-    const verified = verifyRoot(binding.storageRootId, { requireWritable: true, createBuiltIn: true });
+    const verified = verifyRoot(binding.storageRootId, { requireWritable: true, createBuiltIn: !exclusive });
     const folderName = validateSegment(space.folderName, { forWrite: false });
     const spaceDir = join(verified.realPath, folderName);
-    let existing = null;
-    try { existing = fs.lstatSync(spaceDir, { bigint: true }); } catch { /* create below */ }
-    if (existing) {
-      check(!existing.isSymbolicLink() && existing.isDirectory(), 403, "Space folder must be a real directory.");
-    } else {
+    try {
       fs.mkdirSync(spaceDir, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      check(!exclusive, 409, "Space folder already exists.");
+      const existing = fs.lstatSync(spaceDir);
+      check(!existing.isSymbolicLink() && existing.isDirectory(), 403, "Space folder must be a real directory.");
     }
     const realSpace = fs.realpathSync(spaceDir);
     check(isSameOrInside(realSpace, verified.realPath) && realSpace !== verified.realPath, 403,
       "Space folder escapes approved storage root.");
+    if (exclusive) {
+      unwatchSpace(space.id);
+      reconcileSpace(space);
+      watchSpace(space);
+    }
     return realSpace;
   }
 

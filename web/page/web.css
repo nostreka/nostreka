@@ -101,6 +101,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 @media (prefers-reduced-motion:no-preference) {
   #landscape svg { transition:transform .55s cubic-bezier(.22,.74,.24,1) }
 }
+#desk:has(.storage-list) #landscape { opacity:.24 }
 #desk > .empty:not([hidden]) + main { display:none }
 #desk > .empty { font:inherit; letter-spacing:0 }
 #desk:has(.previewing) :is(#side, #outside) { display:none }

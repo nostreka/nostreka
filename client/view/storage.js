@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: MPL-2.0
+import { button, confirm, el, request, t, tool } from "./ui.js";
+
+export const storageTitle = t("Storage", "Dysk");
+const recreate = t("Recreate", "Utwórz ponownie");
+const sleepNote = t("Files are unavailable while the computer storing them is asleep.",
+  "Pliki są niedostępne, gdy komputer, na którym je zapisano, jest uśpiony.");
+const missing = (root, space) => root?.online === true && space.online === false &&
+  !space.remote && space.error === "Folder not found";
+const host = id => id || t("Local", "Lokalnie");
+const location = space => host(space.storageHostId) + " · " + space.storageRootId + "/" + space.folderName;
+const online = item => item.online ? "online" : "offline";
+const status = (root, space) => space.moving ? t("Moving…", "Przenoszenie…") :
+  missing(root, space) ? t("Folder not found", "Nie znaleziono folderu") : online(space);
+
+function size(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let unit = 0;
+  while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
+  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: 1 }) + " " + units[unit];
+}
+
+function free(root) {
+  if (!root?.online) return "";
+  const bytes = root.availableBytes ?? root.freeBytes;
+  return bytes == null ? "" : size(bytes) + t(" free", " wolnego miejsca");
+}
+
+function relayNotice(transport) {
+  if (!transport?.relayLimited || (transport.retryAt && transport.retryAt <= Date.now())) return "";
+  if (!transport.retryAt) return "relay_limited";
+  const retry = new Date(transport.retryAt);
+  const today = retry.toDateString() === new Date().toDateString();
+  return "relay_limited · " + t("Retry at ", "Ponów o ") +
+    retry.toLocaleString(t("en", "pl"), { timeStyle: "short", dateStyle: today ? undefined : "short" });
+}
+
+function rootFor(snapshot, binding) {
+  return snapshot.roots.find(root => root.id === binding.storageRootId &&
+    (root.storageHostId ?? snapshot.hostId) === binding.storageHostId);
+}
+
+function selector(snapshot, space, save) {
+  const current = space ?? snapshot.defaults;
+  const select = el("select");
+  select.ariaLabel = space ? storageTitle + " · " + space.name : t("Default storage root", "Domyślna lokalizacja");
+  const roots = snapshot.roots.filter(root => root.online && !root.readOnly);
+  const selected = space && !space.isOverride ? null : rootFor(snapshot, current);
+  if (space) {
+    const root = rootFor(snapshot, snapshot.defaults);
+    const option = new Option(t("Default", "Domyślna") + " · " + snapshot.defaults.storageRootId, "");
+    option.disabled = !root?.online || root.readOnly;
+    select.append(option);
+  }
+  for (const [index, root] of roots.entries()) {
+    select.append(new Option(host(root.storageHostId ?? snapshot.hostId) + " · " + root.id, String(index)));
+  }
+  if (selected !== null && !roots.includes(selected)) {
+    const unavailable = new Option(host(current.storageHostId) + " · " + current.storageRootId, "-1");
+    unavailable.disabled = true;
+    select.append(unavailable);
+  }
+  const value = selected === null ? "" : String(roots.indexOf(selected));
+  select.value = value;
+  select.disabled = !roots.length || !!space?.moving;
+  select.onchange = () => {
+    const root = select.value === "" ? null : roots[Number(select.value)];
+    select.value = value;
+    const target = root ? { storageHostId: root.storageHostId ?? snapshot.hostId, storageRootId: root.id } :
+      { storageHostId: null, storageRootId: null,
+        expectedHostId: snapshot.defaults.storageHostId, expectedRootId: snapshot.defaults.storageRootId };
+    const destination = root ? target : snapshot.defaults;
+    const move = space && (destination.storageHostId !== current.storageHostId ||
+      destination.storageRootId !== current.storageRootId);
+    const title = move ? t("Move files?", "Przenieść pliki?") : t("Change storage?", "Zmienić lokalizację?");
+    const recovery = move && missing(rootFor(snapshot, space), space) &&
+      el("small", "", t("If the original folder is still missing, only an empty Space can move.",
+        "Jeśli nadal brakuje folderu źródłowego, można przenieść tylko pusty Space."));
+    const path = space ? location({ ...destination, folderName: space.folderName }) :
+      host(destination.storageHostId) + " · " + destination.storageRootId;
+    confirm(title, [el("p", "", (space?.name ?? select.ariaLabel) + " → " + path), recovery, el("small", "", sleepNote)],
+      move ? t("Move", "Przenieś") : t("Save", "Zapisz"), () =>
+        save("setSpaceStorage", { ...target, ...(space ? { spaceId: space.spaceId } : { scope: "default" }) }));
+  };
+  return select;
+}
+
+function settings(snapshot, state, save, restore, refresh) {
+  const owner = state.canManageStorage;
+  const heading = t("Approved storage roots", "Zatwierdzone lokalizacje");
+  const list = el("section", "storage-list", el("div", "row", el("h2", "grow", heading),
+    tool(t("Refresh storage", "Odśwież stan dysku"), "refresh", refresh)));
+  for (const root of snapshot.roots) {
+    const label = root.label && root.label !== root.id ? root.label + " · " : "";
+    const details = [host(root.storageHostId ?? snapshot.hostId), online(root),
+      root.readOnly && t("Read-only", "Tylko do odczytu"), root.error].filter(Boolean);
+    list.append(el("div", "storage-row", el("div", "", el("strong", "", label + root.id),
+      el("small", root.online ? "" : "warning", details.join(" · "))),
+      root.online && root.totalBytes != null && el("small", "", free(root) + t(" of ", " z ") + size(root.totalBytes))));
+  }
+  const defaults = snapshot.defaults;
+  list.append(el("div", "storage-row", el("div", "", el("h3", "", t("Default storage root", "Domyślna lokalizacja")),
+    el("small", "", t("New Spaces use this location. Existing Spaces stay where they are.",
+      "Nowe Spaces trafią tutaj. Istniejące pozostaną na swoim miejscu."))),
+    owner ? selector(snapshot, null, save) : el("span", "", host(defaults.storageHostId) + " · " + defaults.storageRootId)),
+    el("small", "storage-note", sleepNote), el("h2", "", "Spaces"));
+  const archived = new Set(state.spaces.filter(s => s.archived).map(s => s.id));
+  const spaces = [...snapshot.spaces].sort((a, b) => Number(b.spaceId === state.spaceId) - Number(a.spaceId === state.spaceId));
+  for (const space of spaces) {
+    const editable = owner && !archived.has(space.spaceId);
+    const root = rootFor(snapshot, space);
+    const details = [status(root, space), space.logicalBytes != null && size(space.logicalBytes),
+      !missing(root, space) && (root?.error || space.error), archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
+    const info = el("div", "", el("strong", "", space.name), el("small", "", location(space)),
+      el("small", space.online ? "" : "warning", details.filter(Boolean).join(" · ")));
+    if (editable && missing(root, space)) info.append(restore(space));
+    const row = el("div", "storage-row", info, editable && selector(snapshot, space, save));
+    if (space.spaceId === state.spaceId) row.classList.add("current-space");
+    list.append(row);
+  }
+  return list;
+}
+
+export function storageView(open) {
+  const bar = el("div", "storage-bar row");
+  const panel = el("div", "");
+  let state, snapshot, revision, errorMessage, relayExpiry, generation = 0;
+  const choose = open ?? (() => request("openSpaces", { spaceId: state.spaceId, section: "storage" }));
+  function restore(space) {
+    const root = rootFor(snapshot, space);
+    const action = button(recreate, () => confirm(t("Recreate folder?", "Utworzyć folder ponownie?"), [
+      el("p", "", location(space)), el("small", "", t("This creates an empty folder. It won’t recover missing files.",
+        "Powstanie pusty folder. Brakujące pliki nie zostaną odzyskane."))],
+      recreate, () => save("recreateSpaceFolder", { spaceId: space.spaceId })), "accent");
+    action.disabled = !root?.online || root.readOnly || space.moving;
+    return action;
+  }
+
+  function render(error) {
+    const space = snapshot?.spaces.find(s => s.spaceId === state.spaceId);
+    const transport = snapshot?.transport ?? state.storageTransport;
+    const mode = { direct: "Direct", relay: "Relay", connecting: t("Connecting…", "Łączenie…") }[transport?.mode];
+    clearTimeout(relayExpiry);
+    const retry = relayNotice(transport);
+    const limit = el("span", "storage-limit warning", retry && retry + " · ");
+    // Expire only the notice. Rebuilding settings would close an active picker.
+    if (retry && transport.retryAt) relayExpiry = setTimeout(() => limit.remove(), transport.retryAt - Date.now() + 1);
+    errorMessage = error;
+    const root = space && rootFor(snapshot, space);
+    const parts = space ? [location(space), status(root, space), space.logicalBytes != null && size(space.logicalBytes),
+      free(root), mode] : [storageTitle, state.offline ? "offline" : error || "…"];
+    const line = button(limit, choose, "storage-line", "folder");
+    line.append(parts.filter(Boolean).join(" · "));
+    line.title = storageTitle;
+    if (error || state.offline || space?.online === false) line.classList.add("warning");
+    if (space?.hasDataless) line.append(el("span", "storage-count", t("Cloud only", "W chmurze") + " " + space.datalessCount));
+    if (space?.hasConflicts) line.append(el("span", "storage-count", t("Conflicts", "Konflikty") + " " + space.conflictCount));
+    bar.replaceChildren(line);
+    if (space && missing(root, space) && !space.moving && state.canManageStorage) {
+      line.replaceChildren(status(root, space) + " — ", el("span", "accent", t("Choose", "Wybierz")));
+      bar.replaceChildren(el("div", "row storage-actions", line, "/", restore(space)),
+        el("span", "storage-location", limit, [location(space), mode].filter(Boolean).join(" · ")));
+    }
+    if (panel.isConnected) showSettings();
+  }
+
+  function showSettings() {
+    panel.replaceChildren(snapshot ? settings(snapshot, state, save, restore, refresh) :
+      errorMessage ? button(t("Retry", "Ponów"), refresh, "secondary") : el("p", "muted", t("Loading…", "Wczytywanie…")));
+    return panel;
+  }
+
+  async function save(method, params) {
+    try {
+      const result = await request(method, params);
+      generation++;
+      snapshot = result.status ?? result;
+      render();
+    } catch (error) {
+      if (error.status === 409) {
+        void refresh();
+        switch (error.message) {
+          case "Wait for active uploads to finish before moving this Space.":
+            throw new Error(t("Wait for uploads to finish, then try again.",
+              "Poczekaj na zakończenie przesyłania plików i spróbuj ponownie."));
+          case "This Space is already moving to another storage root.":
+          case "This Space is moving to another storage root.":
+          case "Wait for Space storage moves to finish before changing the default root.":
+            throw new Error(t("Wait for the move to finish, then try again.",
+              "Poczekaj na zakończenie przenoszenia i spróbuj ponownie."));
+          case "Source Space folder is missing; restore or reconnect it before moving storage.":
+            throw new Error(t("Restore the missing folder before moving its files, or cancel and recreate an empty folder.",
+              "Przywróć brakujący folder przed przeniesieniem plików albo anuluj i utwórz ponownie pusty folder."));
+          case "The default storage location changed. Cancel and choose the destination again.":
+            throw new Error(t(error.message, "Domyślna lokalizacja się zmieniła. Anuluj i ponownie wybierz cel."));
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function refresh() {
+    if (document.hidden || state.offline) return;
+    const current = ++generation;
+    try {
+      const next = await request("spaceStorageStatus");
+      if (current !== generation) return;
+      snapshot = next;
+      render();
+    } catch (error) {
+      if (current !== generation || error.name === "AbortError") return;
+      snapshot = null;
+      render(error.message);
+    }
+  }
+
+  document.addEventListener("visibilitychange", refresh);
+  const timer = setInterval(() => {
+    if (!panel.contains(document.activeElement) && !document.querySelector("dialog[open]")) void refresh();
+  }, 60000);
+  return {
+    bar, panel, refresh, showSettings,
+    update(next) {
+      state = next;
+      const key = JSON.stringify([state.spaceId, state.offline, state.canManageStorage, state.accessRevision,
+        state.storageTransport, state.spaces]);
+      if (key === revision) return;
+      revision = key;
+      generation++;
+      snapshot = null;
+      render();
+      void refresh();
+    },
+    dispose() {
+      generation++;
+      clearInterval(timer);
+      clearTimeout(relayExpiry);
+      document.removeEventListener("visibilitychange", refresh);
+    },
+  };
+}

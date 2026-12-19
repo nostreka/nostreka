@@ -1239,6 +1239,7 @@ bind(async (method, params) => {
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "openSpace": return open({ mode: "space", spaceId: params.spaceId, section: params.document });
     case "switchSpace": {
+      if (current.mode === "spaces") return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
       if (current.mode !== "thread") return;
       publish({ type: "flushDraft" });
       const content = draft();
@@ -1270,6 +1271,7 @@ const profile = button("", () => dialog(account,
     browse(false);
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
+  nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),

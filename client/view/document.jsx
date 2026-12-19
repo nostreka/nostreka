@@ -5,6 +5,7 @@ import { ChevronLeft, FileText, RefreshCw } from "lucide-react";
 import { DocumentText, Page } from "./artifacts.jsx";
 import { documentImage, imageSource } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
+import { storageView } from "./storage.js";
 import { currentSpace } from "./spaces.js";
 import { request, run, t } from "./ui.js";
 
@@ -74,8 +75,13 @@ function ProjectDocument({ state }) {
 
 export function documentView(main) {
   const root = createRoot(main);
+  const storage = storageView();
+  const mount = node => { if (node) node.replaceChildren(storage.bar); };
   return {
-    update(state) { root.render(<ProjectDocument key={state.accessRevision} state={state} />); },
-    dispose() { root.unmount(); },
+    update(state) {
+      storage.update(state);
+      root.render(<><div className="document-storage" ref={mount} /><ProjectDocument key={state.accessRevision} state={state} /></>);
+    },
+    dispose() { storage.dispose(); root.unmount(); },
   };
 }

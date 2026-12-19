@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./host.mjs";
 import { serveGuidance } from "../connect/guidance.mjs";
-import { homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
+import { channelTransport, homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
 
 export async function serveContact(channel, route, home, tet, active) {
@@ -41,7 +41,7 @@ function servePage(channel, device, host, tet, current) {
   const client = { id: device };
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
-  const home = tet && homeGrant(tet);
+  const home = tet && { ...homeGrant(tet), transport: () => channelTransport(channel) };
   const app = connect({ hosts: host ? [host] : [], tet: home }, authorized, channel.close);
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK

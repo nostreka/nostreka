@@ -14,6 +14,7 @@ import {
   catalogPending,
   host,
   hostFor,
+  hostRoutes,
   hostsTopic,
   managed,
   moveThread,
@@ -112,6 +113,18 @@ function remember(tab, view) {
   if (tab.id) {
     mirrored.set(tab.id, view);
   }
+  saveView(tab, view);
+  mark(tab);
+  // Views are mutated in place. Compare only the identity shared with Connect.
+  const { threadId, attachmentId, shared } = view;
+  const previous = identities.get(tab);
+  if (previous?.threadId !== threadId || previous?.attachmentId !== attachmentId || previous?.shared !== shared) {
+    identities.set(tab, { threadId, attachmentId, shared });
+    if (sync.sharing) sync.changed();
+  }
+}
+
+function saveView(tab, view) {
   // Keep the host identity, never a credential or plaintext draft.
   const { environmentId, threadId, projectId, sourceId, attachmentId } = view;
   view.hostName = ownerOf(view)?.name || view.hostName;
@@ -130,6 +143,9 @@ function remember(tab, view) {
       sourceId,
       attachmentId,
       hostName: view.hostName,
+      lastPlacement: view.lastPlacement,
+      catalogBound: view.catalogBound,
+      endedAgent: view.endedAgent,
       sealedDocument: view.sealedDocument,
       sealedDraft: view.sealedDraft,
       sealedPending: view.sealedPending,
@@ -143,13 +159,6 @@ function remember(tab, view) {
       shared: view.shared,
     })
   );
-  mark(tab);
-  // Views are mutated in place. Compare only the identity shared with Connect.
-  const previous = identities.get(tab);
-  if (previous?.threadId !== threadId || previous?.attachmentId !== attachmentId || previous?.shared !== view.shared) {
-    identities.set(tab, { threadId, attachmentId, shared: view.shared });
-    if (sync.sharing) sync.changed();
-  }
 }
 
 function setBrowserHistory(tab, enabled) {
@@ -205,6 +214,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-fold-hidden");
   tab.removeAttribute("nostreka-tab-attention");
   tab.removeAttribute("nostreka-status");
+  tab.removeAttribute("nostreka-offline-host");
   tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("nostreka-pinned");
   tab.removeAttribute("aria-description");
@@ -380,6 +390,68 @@ function status(thread) {
   return busy(thread) || thread.runningSubagentCount ? "running" : "";
 }
 
+// The catalog lookup can omit an offline host. Only reuse a placement from
+// the same home, and respect explicit nulls when Tet cannot verify a thread.
+function sidebarPlacement(view, owner) {
+  const threadId = view.parentThreadId || view.threadId;
+  const homes = catalog?.threadSpaces;
+  if (!threadId || !homes) return;
+  const key = JSON.stringify([view.environmentId, threadId]);
+  if (owner?.ready || Object.hasOwn(homes, key)) return homes[key];
+  const assignment = catalog.assignments.find(({ ref }) =>
+    ref.environmentId === view.environmentId && ref.threadId === threadId);
+  if (assignment) return assignment.spaceId;
+  if (view.lastPlacement?.home === catalog.account) return view.lastPlacement?.spaceId;
+}
+
+const placeholderLabels = new Set(["", "Conversation", "Nostreka", "about:blank", placeholder,
+  "Offline", "Unavailable", "New conversation", "Finished", "Zakończono"]);
+
+function sidebarState(tab, view, owner, thread, item) {
+  const saved = view.lastPlacement;
+  const placement = sidebarPlacement(view, owner);
+  const space = catalog?.spaces.find(s => s.id === (placement || view.spaceId || "personal"));
+  if (view.mode || view.attachmentId || !(view.threadId || view.parentThreadId)) {
+    return { space, hidden: !view.mode && (catalogPending || space?.visibleToOthers === false),
+      offline: !owner?.ready && !owner?.denied };
+  }
+  const routeId = owner ? owner.routeId : saved?.routeId;
+  const routeRemoved = routeId && hostRoutes && !hostRoutes.has(routeId);
+  const denied = owner?.denied || routeRemoved || (!owner && !!hostFor(view.environmentId));
+  const differentAccount = saved && (saved.account !== view.account || (catalog && saved.home !== catalog.account));
+  const bound = view.catalogBound || !!(catalog || catalogPending);
+  // A reconnect can beat Tet’s lookup. Mask until it arrives without losing
+  // the previous placement if the host drops again before the refresh.
+  const unlisted = catalog?.threadSpaces && placement === undefined;
+  const privateSpace = placement === null || (!unlisted && (space?.visibleToOthers === false || (placement && !space)));
+  const hidden = denied || catalogPending || unlisted || privateSpace || (!catalog && (bound || needsHome(view)));
+  const live = owner?.ready && thread && (!view.threadTab || item);
+  const offline = !owner?.ready && !denied && saved && !differentAccount && saved.home === catalog?.account &&
+    (owner ? owner.routeId === saved.routeId : hostRoutes?.has(saved.routeId));
+
+  // Persist only confirmed public placement and layout, never a title. A
+  // restored label may arrive before the grant and the matching Tet home.
+  if (live && !hidden) {
+    if (!saved || saved.account !== view.account || saved.home !== catalog?.account ||
+        saved.spaceId !== placement || saved.routeId !== owner.routeId) {
+      view.lastPlacement = { account: view.account, home: catalog?.account, spaceId: placement, routeId: owner.routeId };
+    }
+    delete view.offlineLabel;
+  } else if (denied || (!catalogPending && (privateSpace || differentAccount || (catalog === null && bound)))) {
+    delete view.lastPlacement;
+    delete view.offlineLabel;
+  } else if (view.threadTab?.kind !== "task" && view.lastPlacement && tab.label && !placeholderLabels.has(tab.label.trim())) {
+    view.offlineLabel ||= tab.label;
+  }
+  const ended = item ? (item.kind === "agent" && !item.live) || undefined : view.endedAgent;
+  if (view.lastPlacement !== saved || !!view.catalogBound !== bound || view.endedAgent !== ended) {
+    view.catalogBound = bound || undefined;
+    view.endedAgent = ended;
+    saveView(tab, view);
+  }
+  return { space, hidden: hidden || (!live && !offline), offline };
+}
+
 function mark(tab) {
   const view = viewFor(tab);
   if (!view) {
@@ -391,12 +463,21 @@ function mark(tab) {
   }
   const thread = threadFor(view);
   const owner = ownerOf(view);
+  const item = view.threadTab && threadTabDescriptor(view);
+  const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
+  const hostName = owner?.name || view.hostName || "Host";
+  if (offline && !owner?.setup && !view.attachmentId && !view.mode) {
+    tab.setAttribute("nostreka-offline-host", hostName);
+  } else tab.removeAttribute("nostreka-offline-host");
   if (view.threadTab) {
-    markThreadTab(tab, view, owner, thread);
+    markThreadTab(tab, view, owner, item, hidden, space);
     return;
   }
-  if (view.threadId && !view.mode && !view.attachmentId && tabSnapshots.get(tab) !== thread) {
-    if (!tabSnapshots.has(tab)) tab.setAttribute("nostreka-folded", "true");
+  if (view.threadId && !view.mode && !view.attachmentId && !tabSnapshots.has(tab)) {
+    tab.setAttribute("nostreka-folded", "true");
+    tabSnapshots.set(tab, undefined);
+  }
+  if (tabSnapshots.has(tab) && tabSnapshots.get(tab) !== thread && (thread || owner?.ready || owner?.denied)) {
     tabSnapshots.set(tab, thread);
     tab.toggleAttribute("nostreka-has-tabs", !!thread?.tabs?.length);
     tab.toggleAttribute("nostreka-tab-attention", !!thread?.tabs?.some(t => t.attention));
@@ -449,19 +530,13 @@ function mark(tab) {
         ? "Project unavailable"
         : owner
           ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
-          : "Host unavailable. Open Fleet to pair."),
+          : offline ? hostName + " · Offline. Open Fleet to reconnect." : "Host unavailable. Open Fleet to pair."),
   };
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   const description = [descriptions[state], unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean);
   if (description.length) tab.setAttribute("aria-description", description.join(" · "));
   else tab.removeAttribute("aria-description");
-  const homes = catalog?.threadSpaces;
-  const placement = homes?.[JSON.stringify([view.environmentId, view.threadId])];
-  const spaceId = placement || view.spaceId || "personal";
-  const space = catalog?.spaces.find(s => s.id === spaceId);
-  const unlisted = view.threadId && homes && !placement;
-  const hidden = !view.mode && (catalogPending || unlisted || space?.visibleToOthers === false);
   const content = tab.querySelector(".tab-content");
   let marker = content?.querySelector(".nostreka-space");
   if (hidden || view.mode || !content || !space) marker?.remove();
@@ -475,15 +550,14 @@ function mark(tab) {
     marker.style.setProperty("--hue", space.hue);
   }
   if (hidden || thread?.title || state === "offline" || view.mode === "spaces" || view.originRef || !view.threadId) {
-    const hostName = owner?.name || view.hostName || "Host";
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
     let title = thread?.title || (view.mode === "space" ? view.title || projectSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
       source ? archive?.title || "History" : "New conversation");
-    if (!thread && view.sealedDraft) title = "Draft · " + hostName;
-    else if (state === "offline") title = hostName + " offline" + (thread?.title ? " · " + thread.title : "");
-    if (hidden) title = state === "offline" ? "Offline" : descriptions[state] || (pl ? "Zakończono" : "Finished");
+    if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
+    else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
+    if (hidden) title = state === "offline" ? "Unavailable" : descriptions[state] || (pl ? "Zakończono" : "Finished");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -1295,6 +1369,8 @@ function clearView(view, tab) {
   delete view.id;
   delete view.loading;
   delete view.title;
+  delete view.offlineLabel;
+  delete view.lastPlacement;
   delete view.query;
   delete view.pendingComment;
   try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
@@ -1515,14 +1591,16 @@ function taskThreads(spaceId, ids) {
   });
 }
 
-function taskTabs(view, thread) {
-  if (!catalog?.taskLinks || catalogPending || !thread) return [];
-  const id = catalog.threadSpaces[JSON.stringify([view.environmentId, thread.id])];
-  const space = catalog.spaces.find(s => s.id === id);
+function taskTabs(view, thread, space) {
+  const root = thread?.id || view.parentThreadId;
+  if (!catalog?.taskLinks || catalogPending || !root) return [];
+  const id = space?.id ?? catalog.threadSpaces[JSON.stringify([view.environmentId, root])];
+  space ??= catalog.spaces.find(s => s.id === id);
   if (!space) return [];
-  const ids = new Set([thread.id, ...(thread.tabs ?? []).filter(t => t.kind === "agent").map(t => t.childId)]);
+  const ids = new Set([root, ...(thread?.tabs ?? []).filter(t => t.kind === "agent").map(t => t.childId)]);
   return catalog.taskLinks.flatMap(({ spaceId, issue, title, threadIds }) =>
-    (id === spaceId || (space.seesOthers && title)) && threadIds.some(key => ids.has(key))
+    threadIds?.some(key => ids.has(key)) && (id === spaceId ||
+      (space.seesOthers && title && catalog.spaces.find(s => s.id === spaceId)?.visibleToOthers))
       ? [{ kind: "task", spaceId, issue, title: "#" + issue + (title ? " · " + title : "") }] : []);
 }
 
@@ -1549,31 +1627,46 @@ function threadTabDescriptor(view, ref = view.threadTab) {
   return item;
 }
 
-function markThreadTab(tab, view, owner, thread) {
-  const item = threadTabDescriptor(view);
+function markThreadTab(tab, view, owner, item, hidden, space) {
   const { kind } = view.threadTab;
   tab.setAttribute("nostreka-thread-tab", kind);
   tab.toggleAttribute("nostreka-separate", !!view.separateThreadTab);
-  tab.toggleAttribute("nostreka-ended", !!item && kind === "agent" && !item.live);
+  tab.toggleAttribute("nostreka-ended", !!view.endedAgent);
   tab.toggleAttribute("nostreka-temporary", kind === "file" && !view.pinnedFile);
   tab.toggleAttribute("nostreka-tab-attention", !!item?.attention);
   const state = !item ? "offline" : item.live ? (item.status === "waiting" ? "waiting" : "running") : "";
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   notice(tab, owner, !item);
-  let title = item?.title || (thread && owner?.ready ? "Unavailable" : "Offline");
+  let title = item?.title || view.offlineLabel || "Unavailable";
+  // Tet can revoke a cross-Space link even while the worker is offline.
+  if (!hidden && !item && kind === "task") {
+    const ref = view.threadTab;
+    const task = taskTabs(view, threadFor(view), space).find(t => t.spaceId === ref.spaceId && t.issue === ref.issue);
+    if (task) title = task.title;
+    else hidden = true;
+  }
+  if (!item) tab.setAttribute("aria-description", (owner?.name || view.hostName || "Host") +
+    (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
+  else tab.removeAttribute("aria-description");
   if (item?.kind === "changes") {
     if (/^pl\b/i.test(Services.locale.requestedLocale) && title === "Changes") title = "Zmiany";
     if (item.plus || item.minus) title += "  +" + (item.plus || 0) + " −" + (item.minus || 0);
   }
-  if (tab.label !== title && !tab.zenStaticLabel) {
+  if (hidden) title = "Unavailable";
+  if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
     tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, { isContentTitle: true, _zenChangeLabelFlag: true });
   }
 }
 
 function threadParent(win, view) {
-  const owner = ownerOf(view);
-  if (owner && view.parentThreadId) return openTabFor(win, owner, view.parentThreadId);
+  if (!view.parentThreadId) return;
+  return tabs(win).find(tab => belongsTo(view, viewFor(tab)));
+}
+
+function belongsTo(child, parent) {
+  return parent?.threadId && child?.parentThreadId === parent.threadId &&
+    child.environmentId === parent.environmentId && child.account === parent.account;
 }
 
 // Separation is local layout only. Keep the same host, thread, document
@@ -1599,11 +1692,7 @@ function placePreview(win, tab, view, separate) {
 
 function threadChildren(parent) {
   const view = viewFor(parent);
-  return tabs(parent.ownerDocument.defaultView).filter(tab => {
-    const child = viewFor(tab);
-    return child?.parentThreadId === view.threadId && child.environmentId === view.environmentId &&
-      child.account === view.account;
-  });
+  return tabs(parent.ownerDocument.defaultView).filter(tab => belongsTo(viewFor(tab), view));
 }
 
 function closeThreadTabs(tab, view) {
@@ -1656,7 +1745,8 @@ function scheduleThreadTabs(parent, revealEnded = false) {
     queuedParents.delete(parent);
     const win = parent.ownerDocument.defaultView;
     const view = viewFor(parent);
-    if (!windows.has(win) || !parent.isConnected || parent.closing || !view?.threadId || !ownerOf(view)?.ready) return;
+    const owner = ownerOf(view);
+    if (!windows.has(win) || !parent.isConnected || parent.closing || !view?.threadId || !owner?.ready) return;
     const thread = threadFor(view);
     if (thread?.nested) return;
     const wanted = new Map();
@@ -1678,6 +1768,9 @@ function scheduleThreadTabs(parent, revealEnded = false) {
       const current = viewFor(child);
       if (current.separateThreadTab) continue;
       wanted.delete(threadTabKey(current.threadTab));
+      // The next catalog refresh will reconcile task links once Tet has looked up the parent.
+      if (current.threadTab.kind === "task" && (catalogPending || catalog === undefined ||
+          (catalog?.threadSpaces && sidebarPlacement(view, owner) === undefined))) continue;
       refreshThreadTab(win, child);
     }
     const workspace = parent.getAttribute("zen-workspace-id");
@@ -2999,7 +3092,7 @@ export function initWindow(win) {
       native,
       catalog() {
         for (const window of windows) for (const tab of tabs(window)) {
-          if (!tab.hasAttribute("nostreka-thread")) continue;
+          if (!tab.hasAttribute("nostreka-thread") && !tab.hasAttribute("nostreka-thread-tab")) continue;
           mark(tab);
           if (viewFor(tab)?.threadId && !catalogPending) scheduleThreadTabs(tab);
         }
@@ -3106,10 +3199,8 @@ export function initWindow(win) {
     initBrowser(win, installBrowserAccess(win, locale));
     installThreadMenu(win, locale);
     keepSectionOrder(win);
-    // The title of the sandboxed document alone cannot distinguish revisions.
-    win.addEventListener("TabAttrModified", ({ target, detail }) => {
-      if (detail.changed.includes("label") && (viewFor(target)?.attachmentId || viewFor(target)?.threadTab)) mark(target);
-    });
+    // A document title change must respect both offline labels and private Spaces.
+    win.addEventListener("TabAttrModified", tabLabelChanged);
     win.gBrowser.tabContainer.addEventListener("dblclick", event => {
       if (event.button !== 0 || event.target.closest(".tab-close-button")) return;
       const tab = event.target.closest(".tabbrowser-tab[nostreka-temporary]");
@@ -3130,6 +3221,11 @@ export function initWindow(win) {
     addSelectionAction(win, pick);
     addDraftShortcuts(win);
   });
+}
+
+function tabLabelChanged({ target, detail }) {
+  const view = viewFor(target);
+  if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId)) mark(target);
 }
 
 const threadsFilter = "Threads ·";

@@ -50,7 +50,7 @@
     visibility: hidden;
   }
 
-  & .tab-icon-stack::after {
+  &:not([nostreka-status="offline"]) .tab-icon-stack::after {
     background-image: none;
     -moz-context-properties: fill;
     fill: currentColor;
@@ -73,7 +73,7 @@
   }
 
   &[nostreka-status="offline"] .tab-icon-stack::after {
-    background-image: url("chrome://global/skin/icons/warning.svg");
+    opacity: .55;
   }
 }
 
@@ -217,7 +217,7 @@
   &.nostreka-finished[aria-expanded=true] { background: color-mix(in srgb, currentColor 12%, transparent); }
   :root:not([zen-sidebar-expanded=true]) & { display: none; }
 }
-.tabbrowser-tab[nostreka-thread-tab]:not([nostreka-status]) .tab-icon-stack::after {
+.tabbrowser-tab[nostreka-thread-tab]:not([nostreka-status="running"],[nostreka-status="waiting"]) .tab-icon-stack::after {
   -moz-context-properties: fill, stroke;
   fill: currentColor;
   stroke: currentColor;
@@ -515,6 +515,17 @@ nostreka-files {
 #nostreka-conversations button:first-child svg { width: 18px; height: 18px; }
 #nostreka-conversations button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 :root[zen-default-theme=true] #nostreka-conversations button:first-child svg { color: light-dark(#254873, #c4d7ff); }
+#nostreka-conversations button:first-child svg:last-child { display: none; }
+:root[zen-sidebar-expanded=true] #nostreka-conversations button:first-child[data-offline] svg:last-child {
+  display: block; width: 15px; height: 15px; color: light-dark(#945008, #ffc879);
+}
+:root:not([zen-sidebar-expanded=true]) #nostreka-conversations button[data-offline] {
+  position: relative;
+  &::after {
+    content: ""; position: absolute; inset-block-start: 7px; inset-inline-start: calc(50% + 5px);
+    width: 7px; height: 7px; border-radius: 50%; background: light-dark(#945008, #ffc879);
+  }
+}
 #nostreka-conversations button:last-child { width: 28px; height: 28px; margin-inline-end: 6px; flex: none; }
 #nostreka-conversations button[hidden] { display: none; }
 #nostreka-conversations button:not(:first-child):not(:last-child) { min-width: 28px; min-height: 28px; gap: 3px; }

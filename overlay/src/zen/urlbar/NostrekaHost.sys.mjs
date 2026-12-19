@@ -87,6 +87,8 @@ export const host = {
 };
 
 const remotes = new Map();
+// A sleeping host may have a verified Fleet grant but no registered SDK yet.
+export let hostRoutes;
 export let viewOrigin = "";
 export let catalog;
 export let catalogPending = false;
@@ -393,6 +395,21 @@ export async function connectRoutes(args) {
   if (usingConnect && !args.verified && args.routes.length) throw new Error("Verify the host assignments.");
   await loaded;
   selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
+  if (args.directory || hostRoutes) {
+    const routes = new Set(args.routes.filter(r => r.service === "host" && r.side === "device" &&
+      r.fleetUnlocked && r.expires === undefined).map(r => r.id));
+    if (!hostRoutes || routes.size !== hostRoutes.size || [...routes].some(id => !hostRoutes.has(id))) {
+      hostRoutes = routes;
+      // A restarted broker cannot report removal of its predecessor’s hosts.
+      for (const owner of remotes.values()) {
+        if (owner.routeId && !args.routes.some(route => route.id === owner.routeId)) {
+          disconnected(owner, true);
+          remotes.delete(owner.environmentId);
+        }
+      }
+      callbacks.catalog();
+    }
+  }
   return broker("routes", args);
 }
 
@@ -415,7 +432,7 @@ function disconnected(owner, denied = false) {
   if (!owner) return;
   owner.ready = false;
   delete owner.threadMenu;
-  owner.denied = denied;
+  owner.denied ||= denied;
   if (denied) {
     owner.threads.clear();
     owner.projects.clear();
@@ -521,6 +538,7 @@ function receive(frame) {
       disconnected(owner, frame.denied);
       break;
     case "removed":
+      hostRoutes?.delete(routeId);
       disconnected(owner, true);
       if (managed || routeId) remotes.delete(environmentId);
       notify();

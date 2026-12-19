@@ -416,7 +416,7 @@ class SidebarSync {
           .map(({ host, id, guidance }) => ({ host, id, guidance }));
         this.#attached = await connectRoutes(snapshot) === true;
         if (directory && !this.#attached) this.#schedule(3000);
-        this.routeError = false;
+        this.routeError = !!directory && !this.#attached;
       } catch {
         this.#attached = false;
         this.routeError = true;
@@ -432,7 +432,13 @@ class SidebarSync {
     const client = this.#client;
     const { version, instance } = status;
     // The local broker never receives the enrollment or sync credential.
-    const info = attached ? undefined : await client.attach();
+    // A ticket outage leaves the authenticated directory valid. Still send
+    // its grant changes to the broker while we wait for a new control socket.
+    const info = attached ? undefined : await client.attach().catch(error => {
+      if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 ||
+          error.status === 408 || error.status === 429) return;
+      throw error;
+    });
     if (info && info.instance !== instance) throw new Error("Connect installation changed.");
     return { origin: client.origin, device: client.id, version, instance, info };
   }

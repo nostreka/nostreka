@@ -247,8 +247,9 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       update([]);
     }
     if (directory && !control?.active) {
-      if (!directory.info) return false;
-      const endpoint = await attachControl(directory.origin, directory.info, {
+      // Apply revocations even when the new control connection fails.
+      update.prune(targets);
+      const endpoint = directory.info && await attachControl(directory.origin, directory.info, {
         onchange(source) { if (control === source) notify(false); },
         onlost(code, source) {
           if (control !== source) return;
@@ -263,9 +264,9 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
           if (service.changed) service.changed();
           else if (pool.hosts.get(service.environmentId)?.parked) void use(service, () => service.synced).catch(() => {});
         },
-      });
-      if (current !== generation) { endpoint.close(); return false; }
-      control = endpoint;
+      }).catch(() => null);
+      if (current !== generation) { endpoint?.close(); return false; }
+      control = endpoint ?? null;
     }
     update(targets, control);
     if (control) {

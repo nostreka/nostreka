@@ -6,6 +6,308 @@ import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
+import { connectedServices } from "../build/seszat/client/routes.mjs";
+import { routes } from "../shared/routes.mjs";
+
+const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
+  .replace(/^import [\s\S]*?;$/gm, "").replace(/^export \{.*$/gm, "").replace(/^export /gm, "");
+
+function sidebar() {
+  const ref = { environmentId: "host", threadId: "parent" };
+  const key = JSON.stringify([ref.environmentId, ref.threadId]);
+  const agent = { kind: "agent", childId: "child", live: false };
+  const owner = { name: "Hephaistos", environmentId: "host", routeId: "route", account: "user", ready: true,
+    projects: new Map(), threads: new Map([["parent", { id: "parent", title: "Work", tabs: [agent] }],
+      ["child", { id: "child", parentId: "parent", title: "Review", live: false }]]) };
+  const remotes = new Map([["host", owner]]);
+  const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
+    spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
+  const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
+    viewOrigin: "local", sync: {}, browserStopped() {}, Services: { locale: { requestedLocale: "en" },
+      obs: { addObserver() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: new Promise(() => {}),
+      setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
+  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, threadParent, closeThreadTabs," +
+    " tabLabelChanged, disconnected, homeRemoved })", context);
+  const host = { ...context, remotes, managed: false, documents: () => ({}), notify() {},
+    callbacks: { ...api, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
+    loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
+  const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
+    "\n({ receive, connectRoutes })", host);
+  const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })");
+  const tabs = [];
+  const win = { gZenWorkspaces: { allStoredTabs: tabs }, gBrowser: { _setTabLabel(tab, label) { tab.label = label; },
+    selectedBrowser: { ownerDocument: {} }, removeTab(tab) { tab.closing = true; } }, CustomEvent: class {}, dispatchEvent() {},
+    gURLBar: { inputField: { parentElement: node() } } };
+  api.windows.add(win);
+  const strip = { querySelectorAll: selector => tabs.filter(tab => !tab.closing &&
+    (!selector.includes("[nostreka-offline-host]") || tab.hasAttribute("nostreka-offline-host"))) };
+  function node() {
+    const attrs = new Map();
+    return { setAttribute: (k, v) => attrs.set(k, String(v)), getAttribute: k => attrs.get(k),
+      hasAttribute: k => attrs.has(k), removeAttribute: k => attrs.delete(k),
+      toggleAttribute: (k, on) => on ? attrs.set(k, "") : attrs.delete(k) };
+  }
+  function add(view, restored) {
+    const tab = { ...node(), isConnected: true, ownerDocument: { defaultView: win }, parentElement: strip,
+      linkedBrowser: node(), closest: () => null, querySelector: () => null };
+    tab.ownerDocument.createElementNS = () => ({ style: { setProperty() {} }, remove() { delete tab.marker; } });
+    tab.querySelector = () => ({ querySelector: selector => selector === ".nostreka-space" ? tab.marker :
+      { after(marker) { tab.marker = marker; } } });
+    tabs.push(tab);
+    if (restored) api.restore(Object.assign(tab, { saved: restored.saved, label: restored.label }));
+    else api.remember(tab, { environmentId: ref.environmentId, ...view });
+    return tab;
+  }
+  const parent = add(ref), child = add({ parentThreadId: ref.threadId, threadTab: agent });
+  const toggle = node();
+  const parentOf = tab => api.viewFor(tab).separateThreadTab ? null : api.threadParent(win, api.viewFor(tab));
+  function layout() {
+    tabs.filter(tab => !tab.closing).forEach(api.mark);
+    updateOffline(toggle, strip, "Threads");
+    return [...threadRows(strip, parentOf, () => {})];
+  }
+  function restart() {
+    tabs.length = 0;
+    remotes.clear();
+    context.hostRoutes = undefined;
+    context.catalog = undefined;
+    delete catalog.threadSpaces[key];
+  }
+  const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route" });
+  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
+}
+
+// Restoring the child first must not expose titles before verification or lose implicitly Personal threads and ended agents.
+test("offline SessionStore restore waits for the matching host grant and home", () => {
+  const s = sidebar();
+  s.restart();
+  const child = s.add(null, s.child);
+  assert.deepEqual(s.layout(), [child]);
+  const parent = s.add(null, s.parent);
+  assert.deepEqual(s.layout(), [parent, child]);
+  assert.deepEqual([parent.label, child.label], ["Unavailable", "Unavailable"]);
+  s.context.catalog = s.catalog;
+  s.layout();
+  assert.equal(parent.marker, undefined);
+  s.context.hostRoutes = new Set(["route"]);
+  const other = JSON.parse(s.parent.saved);
+  other.account = "another";
+  const wrongAccount = s.add(null, { saved: JSON.stringify(other), label: "Private" });
+  s.layout();
+  assert.equal(wrongAccount.label, "Unavailable");
+  assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+  assert.ok(child.hasAttribute("nostreka-ended") && child.hasAttribute("nostreka-fold-hidden"));
+  parent.removeAttribute("nostreka-folded");
+  s.layout();
+  assert.ok(child.hasAttribute("nostreka-fold-hidden"));
+  parent.setAttribute("nostreka-show-ended", "true");
+  s.layout();
+  assert.ok(!child.hasAttribute("nostreka-fold-hidden"));
+  s.context.catalogPending = true;
+  s.layout();
+  assert.deepEqual([parent.label, child.label], ["Unavailable", "Unavailable"]);
+  s.context.catalogPending = false;
+  s.context.hostRoutes.clear();
+  s.layout();
+  assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
+  s.context.hostRoutes.add("route");
+  s.catalog.account = "another";
+  const wrongHome = s.add(null, s.child);
+  assert.equal(wrongHome.label, "Unavailable");
+  assert.equal(JSON.parse(wrongHome.saved).lastPlacement, undefined);
+});
+
+// Losing Tet must not reveal private titles from an online host or revive an explicitly unverified thread.
+test("private and unverified placements clear both labels and the saved placement", () => {
+  const { context, catalog, ref, key, api, parent, child, layout } = sidebar();
+  catalog.assignments = [{ ref, spaceId: "private" }];
+  catalog.spaces.push({ id: "private", visibleToOthers: false });
+  for (const id of [null, "private"]) {
+    catalog.threadSpaces[key] = id;
+    layout();
+    assert.deepEqual([parent.label, child.label, parent.marker], ["Finished", "Unavailable", undefined]);
+    assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
+  }
+  context.catalog = null;
+  api.homeRemoved(catalog);
+  layout();
+  assert.deepEqual([parent.label, child.label], ["Finished", "Unavailable"]);
+});
+
+// A restarted broker cannot emit removed for a host known only to the browser's previous process.
+test("a confirmed empty directory masks the retained host and clears its saved placement", async () => {
+  const { context, parent, child, event, toggle, connectRoutes, api } = sidebar();
+  api.viewFor(child).sealedDraft = "saved";
+  event("disconnected", false);
+  await connectRoutes({ directory: {}, routes: [] });
+  assert.equal(context.hostFor("host"), undefined);
+  assert.equal(JSON.parse(child.saved).sealedDraft, undefined);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Unavailable", "Unavailable", undefined]);
+  assert.equal(toggle.getAttribute("aria-label"), "Threads");
+  assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
+});
+
+// A public parent must not keep an offline task title once Tet stops sharing the linked Space or its title.
+test("offline cross-Space task labels follow the current catalog", () => {
+  const { catalog, parent, add, event, layout, api } = sidebar();
+  catalog.spaces[0].seesOthers = true;
+  const work = { id: "work", visibleToOthers: true };
+  catalog.spaces.push(work);
+  const task = { spaceId: "work", issue: 10, title: "Review scope", threadIds: ["parent"] };
+  catalog.taskLinks = [task];
+  const tab = add({ parentThreadId: "parent", threadTab: { kind: "task", spaceId: "work", issue: 10 } });
+  event("disconnected", false);
+  assert.equal(tab.label, "#10 · Review scope");
+  work.visibleToOthers = false;
+  layout();
+  assert.equal(tab.label, "Unavailable");
+  assert.equal(api.viewFor(tab).offlineLabel, undefined);
+  work.visibleToOthers = true;
+  task.title = "Renamed";
+  layout();
+  assert.equal(tab.label, "#10 · Renamed");
+  delete task.title;
+  layout();
+  assert.equal(tab.label, "Unavailable");
+  assert.equal(parent.label, "Work");
+});
+
+// A snapshot can precede Tet’s catalog update and disconnect again before the placement lookup finishes.
+test("a missing lookup masks briefly without invalidating the last verified offline labels", async () => {
+  const s = sidebar();
+  s.catalog.taskLinks = [{ spaceId: "personal", issue: 10, title: "Review", threadIds: ["parent"] }];
+  const original = s.add({ parentThreadId: "parent", threadTab: { kind: "task", spaceId: "personal", issue: 10 } });
+  s.restart();
+  s.context.hostRoutes = new Set(["route"]);
+  s.context.catalog = s.catalog;
+  const parent = s.add(null, s.parent), child = s.add(null, s.child);
+  const task = s.add(null, original);
+  s.context.SessionStore.promiseAllWindowsRestored = Promise.resolve();
+  s.context.hostFor = id => id === "host" ? s.owner : undefined;
+  s.layout();
+  await setImmediate();
+  assert.ok(!task.closing);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Finished", "Unavailable", undefined]);
+  s.owner.ready = false;
+  s.layout();
+  assert.equal(task.label, "#10 · Review");
+  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
+  s.catalog.threadSpaces[s.key] = null;
+  s.layout();
+  assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
+  assert.deepEqual([parent.label, child.label], ["Unavailable", "Unavailable"]);
+});
+
+// A ticket or control outage must suspend existing grants while still applying a real directory removal.
+test("Connect retries transient attachment failures without discarding the approved routes", async () => {
+  const method = chrome("Sync").match(/^  async #endpoint\([\s\S]*?^  }/m)[0];
+  const client = { id: "device", origin: "https://example.com", attach: async () => ({ instance: "test" }) };
+  const sync = runInNewContext("new class { #client = client; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
+  let lost;
+  const changes = [];
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    routes: open => routes(open, (_, removed) => changes.push(removed)),
+    async attachControl(origin, info, { onlost }) {
+      if (lost) throw new Error("Cannot attach to Connect.");
+      const control = { active: true, subscribe() {} };
+      lost = () => onlost(4000, control);
+      return control;
+    },
+  })({ hosts: new Map() }, {}, () => false, () => {});
+  const list = [{ id: "route", side: "device", service: "host", mode: "offline" }];
+  const apply = async rows => connect(rows, null, null, await sync.endpoint({ instance: "test" }, false));
+  assert.equal(await apply(list), true);
+  lost();
+  assert.equal(await apply(list), false);
+  client.attach = async () => { throw { status: 503 }; };
+  assert.equal(await apply(list), false);
+  assert.deepEqual(changes, [false]);
+  assert.equal(await apply([]), false);
+  assert.deepEqual(changes, [false, true]);
+  client.attach = async () => { throw { status: 403 }; };
+  await assert.rejects(apply(list), { status: 403 });
+});
+
+// A suspended route retains public labels and drafts, but a removed or denied grant must stay masked after catalog refresh.
+test("disconnect and revocation have distinct sidebar lifetimes", () => {
+  for (const revoke of ["removed", "disconnected"]) {
+    const { parent, child, layout, event, api, catalog, key, toggle } = sidebar();
+    api.viewFor(child).sealedDraft = "saved";
+    event("disconnected", false);
+    delete catalog.threadSpaces[key];
+    layout();
+    assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+    assert.match(child.getAttribute("aria-description"), /Hephaistos.*Offline/);
+    assert.equal(parent.getAttribute("nostreka-finished-count"), "1");
+    assert.ok(parent.hasAttribute("nostreka-has-tabs") && child.hasAttribute("nostreka-ended"));
+    assert.equal(api.viewFor(child).sealedDraft, "saved");
+    event(revoke, true);
+    catalog.threadSpaces[key] = "personal";
+    layout();
+    assert.deepEqual([parent.label, child.label, parent.marker], ["Unavailable", "Unavailable", undefined]);
+    assert.equal(toggle.getAttribute("aria-label"), "Threads");
+    assert.equal(JSON.parse(child.saved).sealedDraft, undefined);
+  }
+});
+
+// Closing a folded parent must leave the saved child reachable without attaching it to a different account or host.
+test("offline orphan drafts stay in Threads and separate previews stay in Tabs", () => {
+  const { parent, child, api, event, add, layout, parentOf } = sidebar();
+  api.viewFor(child).sealedDraft = "saved";
+  event("disconnected", false);
+  const other = add({ parentThreadId: "parent", account: "other", threadTab: { kind: "agent" } });
+  const remote = add({ parentThreadId: "parent", environmentId: "other", threadTab: { kind: "agent" } });
+  add({ parentThreadId: "parent", threadTab: { kind: "preview" }, separateThreadTab: true });
+  assert.deepEqual(layout(), [parent, child, other, remote]);
+  assert.equal(parentOf(child), parent);
+  assert.equal(parentOf(other), undefined);
+  assert.equal(parentOf(remote), undefined);
+  assert.ok(child.hasAttribute("nostreka-fold-hidden"));
+  parent.closing = true;
+  api.closeThreadTabs(parent, api.viewFor(parent));
+  assert.ok(layout().includes(child));
+  assert.ok(!child.hasAttribute("nostreka-fold-hidden"));
+});
+
+// Placeholder titles arriving before the real session label must not stick or overwrite a localized draft.
+test("only actual thread labels survive subsequent document title changes", () => {
+  for (const initial of ["", "Conversation", "Nostreka", "about:blank"]) {
+    const s = sidebar();
+    s.restart();
+    const parent = s.add(null, { saved: s.parent.saved, label: initial });
+    s.context.catalog = s.catalog;
+    s.context.hostRoutes = new Set(["route"]);
+    const change = (target, label) => {
+      target.label = label;
+      s.api.tabLabelChanged({ target, detail: { changed: ["label"] } });
+    };
+    change(parent, "Restored");
+    change(parent, "Nostreka");
+    assert.equal(parent.label, "Restored");
+    const draft = s.add({ sealedDraft: "saved" });
+    change(draft, "Nowy wątek");
+    assert.equal(draft.label, "Nowy wątek");
+  }
+});
+
+// A host with many open tabs must appear once in the header and disappear on reconnect.
+test("Threads shows one accessible offline indicator for the current hosts", () => {
+  const { owner, toggle, layout, add } = sidebar();
+  owner.ready = false;
+  const extra = add({ environmentId: "other", hostName: "Draugr" });
+  layout();
+  assert.ok(toggle.hasAttribute("data-offline"));
+  assert.equal(toggle.getAttribute("aria-label"), "Threads · Offline · Hephaistos, Draugr");
+  assert.equal(toggle.getAttribute("tooltiptext"), toggle.getAttribute("aria-label"));
+  owner.ready = true;
+  layout();
+  assert.equal(toggle.getAttribute("tooltiptext"), "Threads · Offline · Draugr");
+  extra.closing = true;
+  layout();
+  assert.equal(toggle.getAttribute("aria-label"), "Threads");
+  assert.ok(!toggle.hasAttribute("data-offline"));
+});
 
 // A delayed snapshot must not lose a reveal, expose hidden research or resurrect a closed page.
 test("host updates only the owning thread and reconciles events arriving during preview.list", async t => {

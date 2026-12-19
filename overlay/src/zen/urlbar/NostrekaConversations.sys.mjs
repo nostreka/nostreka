@@ -4,6 +4,7 @@ const icons = {
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
   chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
+  offline: "M2 2l20 20M6 6a7 7 0 0 0-2 5 4 4 0 0 0 2 8h13M10 4a7 7 0 0 1 8 6 4.5 4.5 0 0 1 3 8",
   filter: "M3 6h18M6 12h12M10 18h4",
   lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3",
   plus: "M5 12h14M12 5v14",
@@ -56,6 +57,7 @@ function threadRows(strip, parentOf, disclosure) {
   const pinnedRows = new Set();
   const waiting = new Set();
   const children = [];
+  const unbound = [];
   for (const tab of strip.querySelectorAll(".tabbrowser-tab:not([hidden],[closing])")) {
     // Follow uses a single split row. Never extract a tab from a manual folder.
     const row = rowOf(tab);
@@ -73,6 +75,12 @@ function threadRows(strip, parentOf, disclosure) {
     const parent = families.size ? parentOf(tab) : null;
     const family = parent && families.get(rowOf(parent));
     const ended = tab.hasAttribute("nostreka-ended");
+    // An orphan with a draft must remain reachable even after its parent closes.
+    if (!family && tab.hasAttribute("nostreka-thread-tab") && !tab.hasAttribute("nostreka-separate")) {
+      tab.removeAttribute("nostreka-fold-hidden");
+      unbound.push(rowOf(tab));
+      continue;
+    }
     const hidden = family && !tab.splitView && (parent.hasAttribute("nostreka-folded") ||
       (ended && !parent.hasAttribute("nostreka-show-ended")));
     tab.toggleAttribute("nostreka-fold-hidden", !!hidden);
@@ -80,10 +88,22 @@ function threadRows(strip, parentOf, disclosure) {
   }
   const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
-    disclosure(parent, rows.length + ended.length);
+    disclosure(parent, rows.length + ended.length, ended.length);
     (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
   }
-  return new Set([...pinned, ...first, ...rest]);
+  return new Set([...pinned, ...first, ...rest, ...unbound]);
+}
+
+function updateOffline(toggle, strip, title) {
+  const hosts = new Set();
+  for (const tab of strip?.querySelectorAll(".tabbrowser-tab[nostreka-offline-host]:not([hidden],[closing])") || []) {
+    hosts.add(tab.getAttribute("nostreka-offline-host"));
+  }
+  const label = hosts.size ? title + " · Offline · " + [...hosts].join(", ") : title;
+  if (toggle.getAttribute("aria-label") === label) return;
+  toggle.setAttribute("aria-label", label);
+  toggle.setAttribute("tooltiptext", label);
+  toggle.toggleAttribute("data-offline", !!hosts.size);
 }
 
 // Sharing by dropping onto a thread runs first. For ordinary moves, a row
@@ -151,6 +171,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     return b;
   }
   const toggle = button("", "chats", title, () => shade.hidden ? show() : hide(), true);
+  toggle.append(icon("offline"));
   const selected = new Set();
   let waiting = false;
   const waitingLabel = pl ? "Czeka na Ciebie · Wszystkie Spaces" : "Waiting for you · All Spaces";
@@ -176,10 +197,10 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
-  function disclosure(parent, count) {
+  function disclosure(parent, count, restoredEnded) {
     const content = parent.querySelector(".tab-content");
     if (!content) return;
-    const ended = parent.getAttribute("nostreka-finished-count");
+    const ended = parent.getAttribute("nostreka-finished-count") || restoredEnded;
     const folded = parent.hasAttribute("nostreka-folded");
     const shown = parent.hasAttribute("nostreka-show-ended");
     function control(name, symbol, label, active, toggle, visible) {
@@ -220,6 +241,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   let strip;
   let ordered = new Set();
   function layout() {
+    updateOffline(toggle, strip, title);
     const rows = strip ? threadRows(strip, parentOf, disclosure) : new Set();
     let order = -2 - rows.size; // Leave room for Tabs and the optional top New Tab button.
     let changed = false;
@@ -260,7 +282,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
         subtree: true, childList: true,
         attributeFilter: ["nostreka-thread", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
-          "nostreka-status", "nostreka-pinned", "hidden", "closing", "split-view", "split-view-group"],
+          "nostreka-status", "nostreka-pinned", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
       });
     } else door.remove();
     layout();

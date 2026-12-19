@@ -1239,6 +1239,7 @@ bind(async (method, params) => {
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
     case "openSpace": return open({ mode: "space", spaceId: params.spaceId, section: params.document });
     case "switchSpace": {
+      if (current.mode === "spaces") return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
       if (current.mode !== "thread") return;
       publish({ type: "flushDraft" });
       const content = draft();

@@ -5,7 +5,7 @@ import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, guidanceSpace, portalNavigation, searchResults } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
-import { button, t } from "./ui.js";
+import { button, date, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
@@ -416,7 +416,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         } else if (reason === "relay_limited" && !active()) {
           gate(t("Relay limit reached", "Wyczerpano limit transferu"),
             t("Try a direct connection on another network. Your draft stays in this tab.",
-              "Spróbuj bezpośredniego połączenia w innej sieci. Szkic zostaje w tej karcie."), retry(host), exit());
+              "Spróbuj bezpośredniego połączenia w innej sieci. Szkic zostaje w tej karcie.") +
+              (retryAt ? t(" Retry at ", " Ponów o ") + date(retryAt) + "." : ""), retry(host), exit());
         } else refresh();
         retryHost(host);
       },

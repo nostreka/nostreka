@@ -253,6 +253,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
       case "spaceStorageBindings": return lib.storageBindings(s);
       case "spaceStorageStatus": return lib.storageStatus(s, { all: ownerRequest });
+      case "recreateSpaceFolder":
+        if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
+        return modified(lib.recreateSpaceFolder(p.spaceId ?? s));
       case "setSpaceStorage": {
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
         if (p.scope === "default") {
@@ -374,7 +377,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }) }];
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
-          guidanceSync: ownerRequest ? work.syncOptions() : undefined,
+          canManageStorage: ownerRequest, guidanceSync: ownerRequest ? work.syncOptions() : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };

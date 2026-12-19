@@ -793,7 +793,7 @@ export function createSpaceFiles(db, options = {}) {
     const root = roots.get(rootId);
     check(root, 404, "Storage root not found.");
     try {
-      const verified = verifyRoot(rootId, { requireWritable: false, createBuiltIn: root.builtIn });
+      const verified = verifyRoot(rootId);
       const stfs = fs.statfsSync(verified.realPath);
       const bsize = Number(stfs.bsize);
       const totalBytes = bsize * Number(stfs.blocks);
@@ -1021,23 +1021,30 @@ export function createSpaceFiles(db, options = {}) {
     return { ...verified, binding, spaceDir: realSpace };
   }
 
-  function ensureSpaceFolder(space) {
+  function ensureSpaceFolder(space, { exclusive = false } = {}) {
+    if (exclusive) check(!movingSpaces.has(space.id), 409, "This Space is moving to another storage root.");
     const binding = effectiveBinding(space);
     if (!isLocalHost(binding.storageHostId)) return null;
     if (!roots.has(binding.storageRootId)) return null;
-    const verified = verifyRoot(binding.storageRootId, { requireWritable: true, createBuiltIn: true });
+    const verified = verifyRoot(binding.storageRootId, { requireWritable: true, createBuiltIn: !exclusive });
     const folderName = validateSegment(space.folderName, { forWrite: false });
     const spaceDir = join(verified.realPath, folderName);
-    let existing = null;
-    try { existing = fs.lstatSync(spaceDir, { bigint: true }); } catch { /* create below */ }
-    if (existing) {
-      check(!existing.isSymbolicLink() && existing.isDirectory(), 403, "Space folder must be a real directory.");
-    } else {
+    try {
       fs.mkdirSync(spaceDir, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      check(!exclusive, 409, "Space folder already exists.");
+      const existing = fs.lstatSync(spaceDir);
+      check(!existing.isSymbolicLink() && existing.isDirectory(), 403, "Space folder must be a real directory.");
     }
     const realSpace = fs.realpathSync(spaceDir);
     check(isSameOrInside(realSpace, verified.realPath) && realSpace !== verified.realPath, 403,
       "Space folder escapes approved storage root.");
+    if (exclusive) {
+      unwatchSpace(space.id);
+      reconcileSpace(space);
+      watchSpace(space);
+    }
     return realSpace;
   }
 

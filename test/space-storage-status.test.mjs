@@ -105,7 +105,7 @@ test("storage status reports statfs capacity, lstat-only Space sizes, dataless/c
   const home = createHome(join(rootTmp, "web-tet.sqlite"), {
     owner: "owner",
     homeEnvironmentId: "athena",
-    storageDir: tetDir,
+    storageDir: join(rootTmp, "web-home"),
     storageRoots: [{ id: "bulk", label: "Bulk Volume", path: bulkRoot }],
     hosts: [{ environmentId: "athena", name: "Athena", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } }],
   });
@@ -128,6 +128,23 @@ test("storage status reports statfs capacity, lstat-only Space sizes, dataless/c
   const { id } = await web.open(client, { mode: "tet", spaceId: "personal" });
   const viewStatus = await web.request(client, "call", { id, method: "spaceStorageStatus", params: {} }, t.signal);
   assert.deepEqual(viewStatus.transport, { mode: "relay", relayLimited: true, retryAt });
+
+  // Catch owner controls accidentally gated on a Tet conversation rather than the Spaces view.
+  const settings = await web.open(client, { mode: "spaces", spaceId: "personal", section: "storage" });
+  assert.equal(settings.state.canManageStorage, true);
+  const call = (method, params = {}) => web.request(client, "call", { id: settings.id, method, params }, t.signal);
+  const changed = await call("setSpaceStorage", { scope: "default", storageHostId: "athena", storageRootId: "bulk" });
+  assert.equal(changed.defaults.storageRootId, "bulk");
+  assert.deepEqual(changed.transport, viewStatus.transport);
+
+  // Reads and non-owner calls must leave a missing folder alone, and recreation must be exclusive.
+  const folder = join(rootTmp, "web-home", "spaces", "Personal");
+  fs.renameSync(folder, folder + "-saved");
+  assert.match((await call("spaceStorageStatus")).spaces[0].error, /folder not found/i);
+  await assert.rejects(home.call("recreateSpaceFolder", "personal", {}, t.signal, false), { status: 403 });
+  assert.equal(fs.existsSync(folder), false);
+  assert.equal((await call("recreateSpaceFolder")).spaces[0].online, true);
+  await assert.rejects(call("recreateSpaceFolder"), { status: 409 });
 });
 
 // Catches regressions where unapproved storage roots are accepted, default/per-Space root changes fail to persist across restarts, or changing defaults orphans existing Space files.
@@ -273,6 +290,8 @@ test("default and per-Space root changes reject unapproved roots, preserve files
       const extSpace = await home3.call("createSpace", "personal", { name: "OnExt", storageRootId: "ext" }, t.signal, true);
       await home3.call("spaceFilesWrite", extSpace.id, { path: "doc.md", text: "On unplugged drive", baseRevisionId: null }, t.signal, true);
       fs.renameSync(missingSrcDir, `${missingSrcDir}-unplugged`);
+      await assert.rejects(home3.call("recreateSpaceFolder", extSpace.id, {}, t.signal, true), { status: 404 });
+      assert.equal(fs.existsSync(missingSrcDir), false);
       await assert.rejects(
         home3.call("setSpaceStorage", "personal", { spaceId: extSpace.id, storageRootId: "bulk" }, t.signal, true),
         { status: 404 },

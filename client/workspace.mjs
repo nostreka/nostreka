@@ -429,6 +429,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return files ? files.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...message.ref, fileId: id } })) : message.files;
   }
 
+  function canManageStorage(v) {
+    return !!catalog?.canManageStorage && !homeOffline && !readOnly(v);
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -436,6 +440,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       mode: v.mode, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
+      canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
     };
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
@@ -481,6 +486,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
+      canManageStorage: v.mode === "spaces" && canManageStorage(v),
+      storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
       canCurateModels: v.mode === "thread" && !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
@@ -1315,17 +1322,22 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
   }
 
+  async function storageCall(v, method, params) {
+    if (method !== "spaceStorageStatus" && !canManageStorage(v)) fail(403, "Manage storage on your own Tet home.");
+    const result = await library(method, currentSpace(v), params, v.cancel.signal);
+    const transport = home?.transport();
+    if (!transport) return result;
+    return result.status ? { ...result, status: { ...result.status, transport } } : { ...result, transport };
+  }
+
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus"].includes(method) || homeOffline ||
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus", "recreateSpaceFolder"].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
-      if (method === "spaceStorageStatus") {
-        const snapshot = await library(method, v.spaceId, {}, v.cancel.signal);
-        return { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
-      }
+      if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
       if (method === "resolveTaskProposal")
         return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;
@@ -1450,23 +1462,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
-      case "spaceStorageStatus": {
-        const snapshot = await action(method, {});
-        return { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
-      }
-      case "setSpaceStorage": {
-        if (readOnly(v) || memoryRevision(v) === undefined) fail(403, "Manage storage on your own Tet home.");
-        const updated = await action(method, {
-          scope: params.scope,
-          spaceId: params.spaceId,
-          storageHostId: params.storageHostId,
-          storageRootId: params.storageRootId,
+      case "spaceStorageStatus": return storageCall(v, method, {});
+      case "recreateSpaceFolder":
+        if (v.mode !== "spaces") fail(403, "Open Spaces to recreate the folder.");
+        return storageCall(v, method, { spaceId: params.spaceId });
+      case "setSpaceStorage":
+        if (v.mode !== "spaces" && memoryRevision(v) === undefined) fail(403, "Manage storage on your own Tet home.");
+        return storageCall(v, method, {
+          scope: params.scope, spaceId: params.spaceId,
+          storageHostId: params.storageHostId, storageRootId: params.storageRootId,
         });
-        const transport = home?.transport?.();
-        if (transport && updated?.status) return { ...updated, status: { ...updated.status, transport } };
-        if (transport && updated?.transport) return { ...updated, transport };
-        return updated;
-      }
       case "contactMemory": {
         const targetThreadId = catalog?.contact?.threadId;
         if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||

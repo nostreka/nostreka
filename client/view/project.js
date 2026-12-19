@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, dialog, el, icon, report, request, reset, t, tool } from "./ui.js";
+import { storageView } from "./storage.js";
 import { currentSpace } from "./spaces.js";
 
 const groups = {
@@ -75,8 +76,13 @@ export function projectView(main) {
   const content = el("div", "");
   const documents = el("div", "project-documents");
   const title = el("h1", "grow");
-  const refresh = tool(t("Refresh Space", "Odśwież Space"), "refresh", load);
-  const page = el("div", "project-page", el("header", "row", title, refresh), el("div", "project-columns", content, documents));
+  const storage = storageView();
+  const refresh = tool(t("Refresh Space", "Odśwież Space"), "refresh", () => {
+    void storage.refresh();
+    return load();
+  });
+  const page = el("div", "project-page", el("header", "row", title, refresh), storage.bar,
+    el("div", "project-columns", content, documents));
   main.append(el("div", "scroll", page));
   let revision, active, spaceId;
 
@@ -115,18 +121,19 @@ export function projectView(main) {
   const resume = () => { if (!document.hidden) void load(); };
   document.addEventListener("visibilitychange", resume);
   return {
-    dispose() { document.removeEventListener("visibilitychange", resume); },
+    dispose() { storage.dispose(); document.removeEventListener("visibilitychange", resume); },
     update(state) {
       const space = currentSpace(state);
       const available = !!space?.kataProject && !space.archived && !state.offline;
       const next = JSON.stringify([state.accessRevision, space?.kataProject, available, space?.seesOthers,
         state.spaces.map(s => [s.id, s.visibleToOthers])]);
-      if (revision === next) return;
+      if (revision === next) return storage.update(state);
       revision = next;
       active = available;
       spaceId = state.spaceId;
       documents.replaceChildren();
       reset();
+      storage.update(state);
       title.textContent = space?.name || "Space";
       refresh.hidden = !available;
       refresh.disabled = false;

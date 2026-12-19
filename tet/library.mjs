@@ -1098,6 +1098,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return storageStatus('personal', { all: true });
   }
 
+  function recreateSpaceFolder(id) {
+    check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
+    const sp = space(id);
+    check(!sp.archived, 409, 'Restore this Space to make changes.');
+    check(spaceFiles.ensureSpaceFolder(sp, { exclusive: true }), 503, 'Storage root unavailable on this host.');
+    sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${id}`;
+    return storageStatus(id, { all: true });
+  }
+
   async function setSpaceStorage(id, { storageHostId = null, storageRootId = null } = {}) {
     check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
     const sp = space(id);
@@ -1109,5 +1118,5 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
-    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage };
+    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder };
 }

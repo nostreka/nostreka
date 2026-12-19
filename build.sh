@@ -95,6 +95,9 @@ if [[ -d $zen/engine/.git ]]; then
   done < <(find overlay/src -name '*.patch' -type f -print0)
 fi
 cp -R overlay/. "$zen/"
+# Package the same editor as the web client, with a chrome-only broker bridge.
+cp client/view/{ui,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
+cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then
   exit 0

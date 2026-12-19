@@ -6,7 +6,7 @@ import { chooseSpace, showReminders } from "./spaces.js";
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
 export function providers(state, focus) {
-  if (state.localProviders) return request("localProviders");
+  if (state.platform !== "web") return request("openProviderSettings");
   const status = el("p", "muted");
   status.role = "status";
   const host = el("bdi", "", state.host);

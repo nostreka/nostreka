@@ -31,7 +31,7 @@ export { sortSidebarRows } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
-import { guidanceAccess, manageGuidance } from "./NostrekaGuidance.sys.mjs";
+import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
 import {
   initBrowser,
   browserParent,
@@ -297,12 +297,16 @@ function notice(tab, owner, offline) {
   const file = !!view.attachmentId;
   const hasDraft = view.sealedDraft && !owner?.denied && (owner || (!view.account && !hostFor(view.environmentId)));
   const reconnect = owner && !owner.denied && !owner.ready;
-  let heading = view.threadTab ? "View unavailable" : file ? "File unavailable" : "Conversation unavailable";
-  if (missingDraftProject(view, owner)) heading = "Project unavailable";
-  else if (owner?.setup) heading = "Set up local conversations";
-  else if (reconnect) heading = owner.name + " is offline";
-  else if (owner?.denied) heading = owner.account ? "Access denied" : "Pair with " + owner.name + " again";
-  else if (hasDraft) heading = "Saved draft";
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  const t = (en, polish) => pl ? polish : en;
+  let heading = view.threadTab ? t("View unavailable", "Widok niedostępny") : file
+    ? t("File unavailable", "Plik niedostępny") : t("Conversation unavailable", "Rozmowa niedostępna");
+  if (missingDraftProject(view, owner)) heading = t("Project unavailable", "Projekt niedostępny");
+  else if (owner?.setup) heading = t("Set up local conversations", "Skonfiguruj rozmowy lokalne");
+  else if (reconnect) heading = t(owner.name + " is offline", (owner === host ? "Ten komputer" : owner.name) + " jest offline");
+  else if (owner?.denied) heading = owner.account ? t("Access denied", "Brak dostępu")
+    : t("Pair with " + owner.name + " again", "Sparuj ponownie z " + owner.name);
+  else if (hasDraft) heading = t("Saved draft", "Zapisany szkic");
   if (old?.querySelector("h2").textContent === heading) return;
   const panel = element("section");
   panel.className = "nostreka-offline";
@@ -311,56 +315,56 @@ function notice(tab, owner, offline) {
   title.textContent = heading;
   const text = element("p");
   if (owner?.setup) {
-    text.textContent = owner.setup + (view.sealedDraft ? "\nYour draft stays here." : "");
+    text.textContent = t(owner.setup, "Ten host jest już połączony zdalnie.") +
+      (view.sealedDraft ? t("\nYour draft stays here.", "\nSzkic pozostanie tutaj.") : "");
   } else if (hasDraft) {
     text.textContent = owner?.ready
-      ? "This project is no longer available. Copy the text into a new conversation."
-      : "Your draft is saved on this computer. You can edit it when the host reconnects.";
+      ? t("This project is no longer available. Copy the text into a new conversation.",
+        "Ten projekt jest już niedostępny. Skopiuj tekst do nowej rozmowy.")
+      : t("Your draft is saved on this computer. You can edit it when the host reconnects.",
+        "Szkic jest zapisany na tym komputerze. Możesz go edytować po ponownym połączeniu z hostem.");
   } else if (view.threadTab && owner?.ready) {
-    text.textContent = "This item is no longer available in the conversation.";
+    text.textContent = t("This item is no longer available in the conversation.", "Ten element nie jest już dostępny w rozmowie.");
   } else if (view.threadTab && reconnect) {
-    text.textContent = "This tab will reconnect automatically.";
+    text.textContent = t("This tab will reconnect automatically.", "Ta karta połączy się ponownie automatycznie.");
   } else if (reconnect) {
     text.textContent = file
-      ? "This file will reopen when the computer reconnects."
-      : "This tab will reconnect automatically. Your draft stays on this computer.";
+      ? t("This file will reopen when the computer reconnects.", "Plik otworzy się ponownie, gdy komputer odzyska połączenie.")
+      : t("This tab will reconnect automatically. Your draft stays on this computer.",
+        "Karta połączy się ponownie automatycznie. Szkic pozostanie na tym komputerze.");
   } else if (owner?.ready) {
     text.textContent = file
-      ? "This version is unavailable on the connected computer."
-      : "The host hasn’t made this conversation available to your account.";
+      ? t("This version is unavailable on the connected computer.", "Ta wersja jest niedostępna na połączonym komputerze.")
+      : t("The host hasn’t made this conversation available to your account.", "Twoje konto nie ma dostępu do tej rozmowy na hoście.");
   } else {
     text.textContent = file
-      ? "Connect to the computer that holds this file to open it here."
-      : "Connect to the computer that owns this conversation to open it here.";
+      ? t("Connect to the computer that holds this file to open it here.", "Aby otworzyć plik, połącz się z komputerem, na którym jest zapisany.")
+      : t("Connect to the computer that owns this conversation to open it here.", "Aby otworzyć rozmowę, połącz się z komputerem, na którym jest zapisana.");
   }
   const button = element("button");
-  button.textContent = owner?.setup
-    ? "Check again"
-    : reconnect
-      ? "Reconnect now"
-      : "Fleet";
+  button.textContent = reconnect ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
   button.addEventListener("click", () => {
     if (reconnect) connect(owner);
-    else openConnect(win, true);
+    else openSettings(win, "computer");
   });
   panel.append(title, text);
   if (hasDraft) {
     const preview = element("textarea");
     preview.readOnly = true;
-    preview.setAttribute("aria-label", "Saved draft");
+    preview.setAttribute("aria-label", t("Saved draft", "Zapisany szkic"));
     preview.dir = "auto";
     try {
       preview.value = readLocal(view.sealedDraft).text;
       if (preview.value) panel.append(preview);
     } catch {
-      text.textContent = "The browser couldn’t unlock this draft.";
+      text.textContent = t("The browser couldn’t unlock this draft.", "Przeglądarce nie udało się odblokować szkicu.");
     }
   }
   if (view.threadTab && owner?.ready) {
     const parent = threadParent(win, view);
     if (parent) {
       const back = element("button");
-      back.textContent = "Back to conversation";
+      back.textContent = t("Back to conversation", "Wróć do rozmowy");
       back.addEventListener("click", () => focusTab(win, parent).catch(unavailable));
       panel.append(back);
     }
@@ -647,7 +651,11 @@ function decorateState(entry, state) {
     return;
   }
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
-  state.localProviders = !managed && ownerOf(view) === host;
+  if (state.mode === "thread") {
+    entry.work = { mode: state.mode, environmentId: state.environmentId, threadId: state.threadId,
+      driver: state.currentModel?.driver, host: state.host, spaceId: state.spaceId,
+      projectId: state.projectId, project: state.project };
+  }
   state.guidanceAccess = guidanceAccess(view);
   state.draftHosts = draftHosts(entry);
 }
@@ -659,8 +667,23 @@ Services.obs.addObserver(() => {
   }
 }, hostsTopic);
 
+// Keep queued edits in the browser process across Settings reloads, never in profile storage.
+const queuedGuidance = new Map();
+export const guidanceDrafts = {
+  getItem: key => queuedGuidance.get(key),
+  setItem: (key, value) => queuedGuidance.set(key, value),
+  removeItem: key => queuedGuidance.delete(key),
+};
+
 function updateGuidanceAccess(_subject, topic, grant) {
   const revoked = topic === guidanceRevokedTopic ? grant || null : undefined;
+  if (revoked === null) queuedGuidance.clear();
+  else if (revoked) {
+    for (const key of queuedGuidance.keys()) {
+      const editor = JSON.parse(key.slice("nostreka.guidance.".length))[2];
+      if (editor === revoked) queuedGuidance.delete(key);
+    }
+  }
   for (const entry of sessions.values()) {
     if (entry.ready && (entry.view.mode === "tet" || !entry.view.mode))
       push(entry, { type: "guidanceAccess", access: guidanceAccess(entry.view), revoked });
@@ -1087,24 +1110,15 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
-    case "listGitSources": case "attachGitSource": case "updateGitSourceScope": case "refreshGitSource": case "detachGitSource":
       if (managed || (owner !== host || !host.ready) &&
           !(owner && (homeHost() === host && host.ready || method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
       if (params.sharing) break;
       return call(method, params);
-    case "allowGuidance":
-      if (!managed && catalog?.remote && !sync.fleet) {
-        await openConnect(win);
-        if (!current() || !sync.fleet) return false;
-        if (guidanceAccess(view)?.grant) return true;
-      }
-      return manageGuidance(entry, method, params, call, current);
-    case "revokeGuidance": case "guidanceOptions": case "shareGuidance": case "unshareGuidance":
-    case "syncGuidance": case "unsyncGuidance": case "importGuidance": case "revokeImportGuidance":
-      return manageGuidance(entry, method, params, call, current);
-    case "localProviders":
-      if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;
-      return openConnect(win, true, true);
+    case "openGuidanceSettings":
+      return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
+    case "openProviderSettings":
+      if (!owner || !tab || view.mode === "tet") break;
+      return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
     case "draft":
       if (!view.sending) {
         const old = draft(view);
@@ -1288,10 +1302,6 @@ function receive(_, message, context) {
     reply({ value });
     if (method === "ready") {
       entry.ready = true;
-      if (view.guidanceSettings) {
-        delete view.guidanceSettings;
-        push(entry, { type: "guidanceSettings" });
-      }
       if (view.pendingComment) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
@@ -1376,17 +1386,25 @@ export function openStorageSettings(win) {
 }
 
 export function openGuidanceSettings(win) {
-  if (!windows.has(win)) return;
-  if (!homeHost()) {
-    if (!host.ready || managed) return openConnect(win, true);
-    return openView(win, { environmentId: host.environmentId, spaceId: "personal", guidanceSettings: true });
-  }
+  return openSettings(win, "guidance");
+}
+
+export async function reviewModels(win) {
+  if (!windows.has(win) || !homeHost()) return;
   openTet(win);
   const view = panelViews.get(panels.get(win)?.browser);
-  if (!view) return;
-  const entry = sessions.get(view.id);
-  if (entry?.ready) push(entry, { type: "guidanceSettings" });
-  else view.guidanceSettings = true;
+  if (!view || view.sending || view.sealedPending) return;
+  const { entry, status } = await checkDraft(win, view);
+  if (!status || !valid(entry) || view.sending || view.sealedPending) return;
+  const prompt = /^pl\b/i.test(Services.locale.requestedLocale)
+    ? "Przejrzyj bieżące ustawienia modeli i automatycznego wyboru modelu. Co warto zmienić i dlaczego?"
+    : "Review my current models and Auto routing settings. What would you change and why?";
+  const next = draft(view);
+  if (!next.text?.endsWith(prompt)) {
+    next.text = [next.text, prompt].filter(Boolean).join("\n\n");
+    saveDraft(entry, next, true);
+  }
+  push(entry, { type: "focus" });
 }
 
 function installPanel(win) {
@@ -1577,7 +1595,7 @@ function openView(win, view, background = false) {
 
 function openSpaces(win, spaceId = "personal", section = "history", query) {
   const owner = homeHost();
-  if (!owner) return openConnect(win, true);
+  if (!owner) return openSettings(win, "computer");
   openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query });
 }
 
@@ -2240,7 +2258,7 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
       if (!windows.has(win) || win.gBrowser.selectedTab !== source || !canDraft(owner) || !allHosts().includes(owner)) return;
     }
   }
-  if (!owner || owner.denied) return openConnect(win, true);
+  if (!owner || owner.denied) return openSettings(win, "computer");
   const projectId = projectFor(owner)?.id ?? null;
   return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
@@ -2451,18 +2469,18 @@ function canDraft(owner) {
 // The editor may still have a debounced edit, or be mounting in a background
 // tab. Its reply follows any draft writes on the same WebChannel.
 async function checkDraft(win, view, signal) {
-  if (signal.aborted || view.draftCheck) throw new Error("Draft unavailable");
+  if (signal?.aborted || view.draftCheck) throw new Error("Draft unavailable");
   const check = view.draftCheck = { ...Promise.withResolvers(), token: uuid() };
   const cancel = () => check.reject(new Error("Draft unavailable"));
   const timer = win.setTimeout(cancel, 12000);
-  signal.addEventListener("abort", cancel, { once: true });
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
     const entry = sessions.get(view.id);
     if (entry?.ready) push(entry, { type: "draftStatus", token: check.token });
     return await check.promise;
   } finally {
     delete view.draftCheck;
-    signal.removeEventListener("abort", cancel);
+    signal?.removeEventListener("abort", cancel);
     win.clearTimeout(timer);
   }
 }
@@ -2709,19 +2727,41 @@ const importAction = {
   extraPayload: { prettyName: "Choose what to bring over" },
 };
 
-async function openConnect(win, hosts = false, providers = false) {
+const settingsURL = "chrome://browser/content/nostreka/settings.xhtml";
+const settingsContexts = new WeakMap();
+export function settingsContext(browser) {
+  return settingsContexts.get(browser?.permanentKey);
+}
+
+async function openSettings(win, section = "fleet", context) {
+  if (!windows.has(win)) return;
   ensureClient();
-  if (win.gURLBar.hasAttribute("zen-newtab")) {
-    closeBar(win);
+  if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
+  const url = settingsURL + "#" + section;
+  const browser = win.gBrowser;
+  const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
+  const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
+  if (section === "guidance" || section === "providers") {
+    settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
-  const args = { hosts, providers };
-  await win.gDialogBox.open("chrome://browser/content/nostreka/connect.xhtml", args);
-  if (!args.open || win.closed) return;
-  const install = args.open === "install";
-  const link = args.open === "signIn" ? sync.signIn : args.open === "localPair" ? sync.localPair : null;
+  await focusTab(win, tab);
+  if (existing) {
+    if (tab.linkedBrowser.currentURI.spec !== url) tab.linkedBrowser.loadURI(Services.io.newURI(url), {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+    else if (section === "guidance" || section === "providers") {
+      const page = tab.linkedBrowser.contentWindow;
+      page?.dispatchEvent(new page.Event("nostreka-settings-context"));
+    }
+  }
+}
+
+export async function openSettingsLink(win, kind) {
+  if (win.closed || !windows.has(win)) return;
+  const install = kind === "install";
+  const link = kind === "signIn" ? sync.signIn : kind === "localPair" ? sync.localPair : null;
   if (!install && (!link || link.url !== sync.origin + "/sign-in#" + link.id)) return;
   const url = install ? "https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" : link.url;
-  // Wait for the modal to restore focus before selecting the sign-in tab.
   const tab = win.gBrowser.addTab(url, {
     triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
     inBackground: false, skipAnimation: true,
@@ -2734,10 +2774,10 @@ async function openConnect(win, hosts = false, providers = false) {
 }
 
 const connectAction = {
-  label: "Sign in to Nostreka",
+  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Zaloguj się do Nostreki" : "Sign in to Nostreka"; },
   icon: "chrome://browser/skin/device-desktop.svg",
-  command: win => openConnect(win),
-  extraPayload: { prettyName: "Connect your devices" },
+  command: win => openSettings(win),
+  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Połącz urządzenia" : "Connect your devices"; } },
 };
 
 // Only a user action in browser chrome can start a remote browser channel.
@@ -3113,11 +3153,11 @@ function addFleetButton(win) {
   button.setAttribute("skipintoolbarset", "true");
   const label = win.document.createElementNS(button.namespaceURI, "span");
   button.append(label);
-  button.addEventListener("click", () => openConnect(win));
+  button.addEventListener("click", () => openSettings(win));
   win.document.getElementById("zen-sidebar-foot-buttons")?.before(button);
   const update = () => {
     cancelBrowserPrompts();
-    const name = sync.connected || sync.status === "locked" ? "Fleet" : connectAction.label;
+    const name = sync.connected || sync.status === "locked" ? (/^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet") : connectAction.label;
     label.textContent = name;
     button.title = name;
     button.setAttribute("aria-label", name);
@@ -3131,7 +3171,7 @@ export function initWindow(win) {
   const isPrivate = PrivateBrowsingUtils.isWindowPrivate(win);
   win.delayedStartupPromise.then(() => {
     if (!win.closed) installMenu(win, isPrivate ? null : {
-      fleet: () => openConnect(win), import: () => openImport(win),
+      fleet: () => openSettings(win), import: () => openImport(win),
     });
   });
   if (isPrivate) return;
@@ -3454,7 +3494,7 @@ function localMatches(query, win) {
           command: (window) =>
             owner.ready
               ? openThread(window, owner, thread.id).catch(unavailable)
-              : openConnect(window, true),
+              : openSettings(window, "computer"),
           extraPayload: {
             prettyName:
               (owner.ready ? group : "Offline") +
@@ -3475,7 +3515,7 @@ function localMatches(query, win) {
             command: (window) =>
               owner.ready
                 ? openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable)
-                : openConnect(window, true),
+                : openSettings(window, "computer"),
             extraPayload: {
               prettyName:
                 (owner.ready ? "Files" : "Offline") + (owner === host ? "" : " · " + owner.name),

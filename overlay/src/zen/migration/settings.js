@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 "use strict";
 
+const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
+const { guidanceAccess, manageGuidance } = ChromeUtils.importESModule("resource:///modules/NostrekaGuidance.sys.mjs");
+const Nostreka = ChromeUtils.importESModule("resource:///modules/Nostreka.sys.mjs");
+const win = () => window.browsingContext.topChromeWindow;
+const contextForTab = () => Nostreka.settingsContext(window.browsingContext.embedderElement);
+
 const Hosts = ChromeUtils.importESModule("resource:///modules/NostrekaHost.sys.mjs");
-const { sync, statusTopic } = ChromeUtils.importESModule("resource:///modules/NostrekaSync.sys.mjs");
+const { sync, statusTopic, guidanceRevokedTopic } = ChromeUtils.importESModule("resource:///modules/NostrekaSync.sys.mjs");
 
 const get = id => document.getElementById(id);
 const pl = /^pl\b|-PL$/i.test(navigator.language);
@@ -41,25 +47,59 @@ function option(label, value) {
   return item;
 }
 
+function icon(kind) {
+  const paths = {
+    fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
+    providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
+    models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+    computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
+    browser: "M4 5h16v12H4zM2 20h20",
+    mobile: "M7 2h10v20H7zM11 19h2",
+    storage: "M3 5q9-5 18 0v14q-9 5-18 0zM3 5q9 5 18 0M3 12q9 5 18 0",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[kind] ?? paths.fleet);
+  svg.append(path);
+  return svg;
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   const controller = new AbortController();
-  // SubDialog’s scrollHeight never shrinks after a tall setup step.
-  let height;
-  const size = new ResizeObserver(([entry]) => {
-    const next = Math.ceil(entry.contentRect.height);
-    if (height && next !== height) window.resizeBy(0, next - height);
-    height = next;
-  });
-  size.observe(document.querySelector("main"));
+  const sections = {
+    fleet: t("Fleet", "Flota"),
+    providers: t("Providers", "Providery"),
+    models: t("Models (Auto)", "Modele (Auto)"),
+    guidance: t("Rules & Skills", "Zasady i umiejętności"),
+    computer: t("This computer & Sync", "Ten komputer i Sync"),
+  };
+  document.documentElement.lang = pl ? "pl" : "en";
+  for (const node of document.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
+  const nav = document.querySelector("nav");
+  nav.ariaLabel = get("mobile").ariaLabel = t("Settings section", "Sekcja ustawień");
+  for (const [id, label] of Object.entries(sections)) {
+    const link = button(label, () => show(id));
+    link.setAttribute("aria-controls", "panel-" + id);
+    link.prepend(icon(id));
+    nav.append(link);
+    get("mobile").append(option(label, id));
+    get("panel-" + id).querySelector("h1").textContent = label;
+  }
+  get("mobile").addEventListener("change", event => show(event.target.value));
+  for (const link of document.querySelectorAll("[data-go]")) link.addEventListener("click", () => show(link.dataset.go));
+
   const messages = {
-    connecting: "Connecting…",
-    offline: "Can’t reach Connect. We’ll retry automatically.",
-    unlock: t("Unlock Fleet to resume sync on this computer.", "Odblokuj Fleet, żeby wznowić synchronizację na tym komputerze."),
-    locked: "Couldn’t unlock Connect for this profile. Reopen the browser and try again.",
-    denied: "Access was removed. Disconnect before signing in again.",
-    full: "The shared data is too large for this Connect server.",
-    upgrade: "Update Nostreka to sync this account. Your local changes are saved.",
-    limited: "Connect reached a limit. Your changes stay on this computer and sync will retry.",
+    connecting: t("Connecting…", "Łączę…"),
+    offline: t("Can’t reach Connect. We’ll retry automatically.", "Brak połączenia z Connect. Ponowimy próbę automatycznie."),
+    unlock: t("Unlock Fleet to resume sync on this computer.", "Odblokuj Flotę, żeby wznowić synchronizację na tym komputerze."),
+    locked: t("Couldn’t unlock Connect for this profile. Reopen the browser and try again.", "Nie udało się odblokować Connect dla tego profilu. Uruchom przeglądarkę ponownie."),
+    denied: t("Access was removed. Disconnect before signing in again.", "Cofnięto dostęp. Odłącz komputer przed ponownym logowaniem."),
+    full: t("The shared data is too large for this Connect server.", "Udostępniane dane przekraczają limit serwera Connect."),
+    upgrade: t("Update Nostreka to sync this account. Your local changes are saved.", "Zaktualizuj Nostrekę, żeby synchronizować to konto. Lokalne zmiany są zapisane."),
+    limited: t("Connect reached a limit. Your changes stay on this computer and sync will retry.", "Osiągnięto limit Connect. Zmiany pozostaną na tym komputerze do kolejnej próby synchronizacji."),
   };
   let step = "sign-in";
   let busy = false;
@@ -83,8 +123,8 @@ window.addEventListener("DOMContentLoaded", () => {
       pollError = "";
     } catch (e) {
       if (checkController?.signal.aborted) return;
-      pollError = e.status === 410 ? "This request expired. Cancel and start again."
-        : "Couldn’t check Connect. Retrying…";
+      pollError = e.status === 410 ? t("This request expired. Cancel and start again.", "Prośba wygasła. Anuluj ją i zacznij ponownie.")
+        : t("Couldn’t check Connect. Retrying…", "Nie udało się sprawdzić Connect. Ponawiam próbę…");
     } finally {
       checkController = null;
     }
@@ -103,7 +143,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function run(action, progress = "Saving…", failure) {
+  async function run(action, progress = t("Saving…", "Zapisuję…"), failure) {
     if (busy) return;
     clearTimeout(timer);
     busy = get("panels").inert = true;
@@ -115,15 +155,15 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!controller.signal.aborted) await action();
     } catch (e) {
       error = (typeof failure === "function" ? failure(e) : failure) || {
-        400: "Check the address and try again.",
-        401: "Sign in again to continue.",
-        403: "Connect denied access. Check this computer’s permissions.",
-        409: "Access changed. Check the request and try again.",
-        410: "This request expired. Start again.",
+        400: t("Check the address and try again.", "Sprawdź adres i spróbuj ponownie."),
+        401: t("Sign in again to continue.", "Zaloguj się ponownie, żeby kontynuować."),
+        403: t("Connect denied access. Check this computer’s permissions.", "Connect odmówił dostępu. Sprawdź uprawnienia tego komputera."),
+        409: t("Access changed. Check the request and try again.", "Dostęp się zmienił. Sprawdź prośbę i spróbuj ponownie."),
+        410: t("This request expired. Start again.", "Prośba wygasła. Zacznij ponownie."),
         413: messages.full,
         426: messages.upgrade,
-        429: "Too many attempts. Please wait before trying again.",
-      }[e.status] || "Couldn’t save the change. Check your connection and try again.";
+        429: t("Too many attempts. Please wait before trying again.", "Zbyt wiele prób. Poczekaj i spróbuj ponownie."),
+      }[e.status] || t("Couldn’t save the change. Check your connection and try again.", "Nie udało się zapisać zmiany. Sprawdź połączenie i spróbuj ponownie.");
     } finally {
       if (!controller.signal.aborted) {
         busy = get("panels").inert = false;
@@ -135,8 +175,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function openTab(kind) {
     if (controller.signal.aborted) return;
-    window.arguments[0].open = kind;
-    window.close();
+    Nostreka.openSettingsLink(win(), kind);
   }
 
   const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
@@ -153,11 +192,11 @@ window.addEventListener("DOMContentLoaded", () => {
   get("next").addEventListener("click", () => {
     const server = get("custom").open ? get("server").value.trim() : origin;
     const name = get("name").value.trim();
-    if (!name || !server) return message("status", "Enter a computer name and server address.", true);
+    if (!name || !server) return message("status", t("Enter a computer name and server address.", "Wpisz nazwę komputera i adres serwera."), true);
     run(async () => {
       await sync.begin(server, name, controller.signal);
       if (sync.signIn) openTab("signIn");
-    }, "Starting sign-in…");
+    }, t("Starting sign-in…", "Rozpoczynam logowanie…"));
   });
   get("openSignIn").addEventListener("click", () => {
     if (step === "sign-in" && sync.signIn) openTab("signIn");
@@ -173,37 +212,47 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderEnrollment() {
     const joining = sync.signIn;
     get("setup").hidden = !!joining || sync.connected;
-    get("joining").hidden = !joining || (step === "pending" && !!sync.fleet);
-    get("linked").hidden = !sync.connected;
+    get("joining").hidden = !joining;
+    get("pending").hidden = step !== "pending" || !!sync.fleet;
+    get("linked").hidden = !sync.fleet && !sync.canSetupFleet && !(sync.connected && sync.canDisconnect);
+    get("lock").hidden = !sync.fleet;
+    get("disconnect").hidden = !sync.connected;
+    if (get("linked").hidden) get("account").open = false;
     get("next").disabled = sync.status === "locked";
     if (!joining) step = "sign-in";
     get("signIn").hidden = get("openSignIn").hidden = step !== "sign-in";
     get("first").hidden = get("start").hidden = step !== "first";
-    get("pending").hidden = step !== "pending";
-    message("address", sync.origin || "");
-    message("sidebarHint", sync.pendingSidebar && !sync.protectedSidebar
-      ? t("Access granted. Open Sync to merge tabs.", "Masz dostęp. Karty scalisz w zakładce Synchronizacja.") : "");
-    get("identity").hidden = !sync.canSetupFleet;
-    message("ownPhrase", sync.canSetupFleet ? sync.identity.phrase : "");
-    message("ownId", sync.canSetupFleet ? sync.identity.id : "");
+    message("address", sync.origin ? new URL(sync.origin).host : "Connect");
+    message("sidebarHint", sync.fleet && sync.pendingSidebar && !sync.protectedSidebar
+      ? t("Access granted. Open Sync to merge tabs.", "Masz dostęp. Karty scalisz w sekcji Ten komputer i Sync.") : "");
+    const owner = sync.fleet?.owner || (sync.canSetupFleet && sync.identity.id);
+    get("identity").hidden = !owner;
+    message("ownPhrase", owner ? phrase(owner) : "");
+    message("ownId", get("identity").hidden ? "" : owner);
     get("disconnect").disabled = !sync.canDisconnect;
-    const pending = sync.pendingRevocations + sync.services.filter(r => r.pending).length;
-    message("revocations", pending ? `Pending revocations (${pending}). Keep the issuing hosts online until cleanup finishes.` : "");
+    const pending = sync.fleet && sync.pendingRevocations + sync.services.filter(r => r.pending).length;
+    message("revocations", pending ? t(`Pending revocations (${pending}). Keep the issuing hosts online until cleanup finishes.`,
+      `Trwa cofanie dostępu (${pending}). Pozostaw hosty, które go przyznały, online do zakończenia operacji.`) : "");
   }
 
   get("disconnect").addEventListener("click", () => {
-    if (window.confirm("Disconnect this computer and remove the operators it approved? Downloaded data stays here.")) {
+    if (window.confirm(t("Disconnect this computer and remove the operators it approved? Downloaded data stays here.", "Odłączyć ten komputer i usunąć zatwierdzonych przez niego operatorów? Pobrane dane pozostaną tutaj."))) {
       run(() => sync.disconnect());
     }
   });
 
   function fleetHost(id) {
-    return sync.fleet?.hosts.find(h => h.id === id);
+    return pairFleet?.hosts.find(h => h.id === id);
   }
 
-  function deviceName(id) {
-    const name = fleetHost(id)?.name;
-    return name ? `${name} · ${id}` : id;
+  function privateName({ id, name }) {
+    return pairFleet.devices[id]?.name ?? (name && name !== id.slice(0, 12) ? name : fleetHost(id)?.name);
+  }
+
+  function deviceName(id, compact = false) {
+    const name = pairFleet && privateName(sync.devices.find(d => d.id === id) ?? { id });
+    if (!name) return id;
+    return compact ? name : `${name} · ${id}`;
   }
 
   function clearPassphrase() {
@@ -217,13 +266,35 @@ window.addEventListener("DOMContentLoaded", () => {
     const panel = get("guidanceSync");
     const { guidanceSync: options, homeEnvironmentId } = Hosts.catalog ?? {};
     const source = fleet?.hosts.find(h => h.id === options?.host && h.services.includes("tet"));
-    const key = JSON.stringify([fleet?.hosts, options, homeEnvironmentId, fleet?.recipient]);
+    const key = JSON.stringify([fleet?.hosts, options, homeEnvironmentId, fleet?.recipient, get("syncPanel").hidden]);
     if (guidanceKey === key) return;
     guidanceKey = key;
     panel.replaceChildren();
     panel.hidden = true;
-    if (!source || !homeEnvironmentId) return;
+    message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other hosts.",
+      "Połącz się i odblokuj Flotę, żeby synchronizować z innymi hostami.") :
+      t("Connect a supported host to Tet home and grant access to tools in Fleet.",
+        "Połącz obsługiwany host z domem Teta i przyznaj dostęp do narzędzi we Flocie."));
+    if (!source || !homeEnvironmentId || get("syncPanel").hidden) return;
     const { syncHosts, syncGrants } = options;
+    for (const grant of syncGrants) {
+      const computer = fleetHost(grant.device);
+      if (!computer) continue;
+      const row = element("div");
+      row.className = "row";
+      const stop = button(t("Stop syncing", "Zatrzymaj synchronizację"), () => {
+        if (!window.confirm(t("Stop syncing? Cached rules and skills will be cleared on reconnect.",
+          "Zatrzymać synchronizację? Lokalna kopia zasad i umiejętności zostanie usunięta po połączeniu."))) return;
+        run(() => {
+          if (sync.fleet !== fleet || !stop.isConnected ||
+              !Hosts.catalog?.guidanceSync?.syncGrants.some(g => g.id === grant.id && g.device === grant.device)) return;
+          return sync.revokeGuidance(fleet, { id: grant.id, device: grant.device, host: source.id });
+        });
+      });
+      row.append(element("strong", source.name + " → " + computer.name), stop);
+      panel.hidden = false;
+      panel.append(row);
+    }
     for (const { device, environmentId } of syncHosts) {
       const computer = fleet.hosts.find(h => h.id === device && h.services.includes("tools"));
       if (!computer || syncGrants.some(g => g.device === device && g.environmentId === environmentId)) continue;
@@ -263,6 +334,8 @@ window.addEventListener("DOMContentLoaded", () => {
       panel.hidden = false;
       panel.append(row);
     }
+    if (!panel.hidden) message("guidanceHint", t("Without an offline copy, rules and skills are available while Tet is online.",
+      "Bez kopii offline zasady i umiejętności są dostępne, gdy Tet jest online."));
   }
 
   let fleetKey;
@@ -273,7 +346,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
     const fleet = id && sync.fleet?.recipient === id ? sync.fleet : null;
     renderPairing(fleet);
-    renderGuidance(!pending && !get("computers").hidden ? fleet : null);
+    renderGuidance(!pending && !get("panel-guidance").hidden ? fleet : null);
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
@@ -284,11 +357,12 @@ window.addEventListener("DOMContentLoaded", () => {
       fleetKey = key;
       clearPassphrase();
       renderServers();
-      get("fleet").hidden = !id;
+      get("lockTitle").hidden = get("blockHint").hidden = setup;
+      get("setupHost").hidden = !!operators.length || Hosts.managed;
       get("fleetSetup").hidden = get("repeat").hidden = !setup;
-      get("fleetLocked").hidden = !!fleet || (setup && !operators.length);
-      get("fleetAccess").hidden = !fleet;
-      message("unlock", setup ? t("Set up Fleet", "Skonfiguruj Fleet") : t("Unlock Fleet", "Odblokuj Fleet"));
+      get("fleetLocked").hidden = !id || !!fleet || (setup && !operators.length);
+      get("addComputer").hidden = !fleet || pending;
+      message("unlock", setup ? t("Set up Fleet", "Skonfiguruj Flotę") : t("Unlock Fleet", "Odblokuj Flotę"));
       get("fleetHosts").replaceChildren();
       pins.length = scopes.length = 0;
       for (const { id, services } of operators) {
@@ -298,16 +372,16 @@ window.addEventListener("DOMContentLoaded", () => {
         check.autocomplete = name.autocomplete = "off";
         check.spellcheck = false;
         name.maxLength = 60;
-        const label = element("label", `Full host ID · ${id.slice(0, 12)}…`);
+        const label = element("label", t(`Full host ID · ${id.slice(0, 12)}…`,
+            `Pełny identyfikator hosta · ${id.slice(0, 12)}…`));
         label.append(check);
-        const title = element("label", "Private host name");
+        const title = element("label", t("Private host name", "Prywatna nazwa hosta"));
         title.append(name);
         get("fleetHosts").append(label, element("p", services.map(s => serviceNames[s]).join(" · ")), title);
         pins.push({ id, services, check, name });
       }
       get("offers").replaceChildren();
       get("shareSidebar").checked = false;
-      message("pendingId", id || "");
       if (fleet && fleet.recipient === id) {
         for (const { id: host, name, services } of fleet.hosts) {
           for (const service of ["host", "tet", "storage"]) {
@@ -325,6 +399,8 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     get("includeSidebar").hidden = !pending || !fleet?.syncAvailable || sync.protectedSidebar;
+    get("shareWarning").hidden = get("includeSidebar").hidden;
+    get("accessChoices").hidden = !fleet || (!scopes.length && get("includeSidebar").hidden);
     if (get("includeSidebar").hidden) get("shareSidebar").checked = false;
     get("unlock").disabled = !id || !!pollError || (setup && !pins.length);
     const selected = scopes.filter(s => s.check.checked).map(s => s.grant);
@@ -338,49 +414,50 @@ window.addEventListener("DOMContentLoaded", () => {
   get("unlock").addEventListener("click", () => {
     const setup = !get("fleetSetup").hidden;
     const passphrase = get("passphrase").value;
+    const repeat = get("repeatPhrase").value;
+    clearPassphrase();
+    if (!passphrase.trim()) return get("passphrase").focus();
     const remember = get("rememberFleet").checked;
     const hosts = [];
     if (setup) {
-      if (passphrase.trim().length < 15 || passphrase !== get("repeatPhrase").value) {
-        return message("status", "Use matching passphrases of at least 15 characters.", true);
+      if (passphrase.trim().length < 15 || passphrase !== repeat) {
+        return message("status", t("Use matching passphrases of at least 15 characters.", "Wpisz dwukrotnie tę samą frazę o długości co najmniej 15 znaków."), true);
       }
       for (const { id, services, check, name } of pins) {
         if (!check.value && !name.value.trim()) continue;
         if (check.value.trim() !== id || !name.value.trim()) {
-          return message("status", "Check the full host ID and enter a private name.", true);
+          return message("status", t("Check the full host ID and enter a private name.", "Sprawdź pełny identyfikator hosta i wpisz prywatną nazwę."), true);
         }
         hosts.push({ id, name: name.value.trim(), services });
       }
-      if (!hosts.length) return message("status", "Verify at least one host first.", true);
+      if (!hosts.length) return message("status", t("Verify at least one host first.", "Najpierw zweryfikuj co najmniej jeden host."), true);
     }
-    clearPassphrase();
     const key = fleetKey;
     run(() => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
       return setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember);
-    }, setup ? "Setting up Fleet…" : "Unlocking Fleet…", setup ? "Couldn’t set up Fleet. Check your hosts and connection."
-      : "Couldn’t unlock Fleet. Check your passphrase and connection.");
+    }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), setup ? t("Couldn’t set up Fleet. Check your hosts and connection.", "Nie udało się skonfigurować Floty. Sprawdź hosty i połączenie.")
+      : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie."));
   });
-  get("fleetAccess").addEventListener("change", renderFleet);
+  get("accessChoices").addEventListener("change", renderFleet);
   get("allow").addEventListener("click", () => {
     const key = fleetKey;
     run(() => {
       const selection = renderFleet();
       if (key !== fleetKey || get("allow").disabled) return;
       return sync.allowFleet(selection);
-    }, "Allowing access…", "Couldn’t allow access. Check this computer and the selected services.");
+    }, t("Allowing access…", "Nadaję dostęp…"), t("Couldn’t allow access. Check this computer and the selected services.", "Nie udało się nadać dostępu. Sprawdź ten komputer i wybrane usługi."));
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
     update();
-    run(() => locking, t("Locking Fleet…", "Blokuję Fleet…"),
+    run(() => locking, t("Locking Fleet…", "Blokuję Flotę…"),
       t("Couldn’t save the lock. Fleet may unlock again after a restart.",
-        "Nie udało się zapisać blokady. Po ponownym uruchomieniu Fleet może się odblokować."));
+        "Nie udało się zapisać blokady. Po ponownym uruchomieniu Flota może się odblokować."));
   });
 
-  // Signing in opens a tab and closes this dialog. Resume only the broker's
-  // local request. Never reuse a pasted ID, name or choice after locking.
+  // Resume only the broker’s local request. Never reuse pasted IDs or choices after locking.
   const pairPanel = get("computerPair");
   let pairFleet, pairId;
   function renderPairing(fleet) {
@@ -388,7 +465,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (pairFleet === fleet && pairId === id) return;
     pairFleet = fleet;
     pairId = id;
-    get("ownerInfo").open = false;
+    get("account").open = false;
     get("ownerFields").replaceChildren();
     if (fleet) ownerFields(get("ownerFields"));
     if (id) waitForLocal();
@@ -402,12 +479,14 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     pairPanel.replaceChildren();
     pairPanel.hidden = !title;
-    get("accessChoices").hidden = !!title;
-    get("panels").scrollTop = 0;
+    get("roster").hidden = !!title;
+    if (!get("panel-fleet").hidden) window.scrollTo(0, 0);
     if (!title) return;
     const heading = element("h2", title);
     heading.tabIndex = -1;
-    pairPanel.append(heading, element("p", hint));
+    const back = button(t("← Back", "← Wróć"), () => pairId ? cancelHere() : pairPage());
+    back.className = "plain";
+    pairPanel.append(back, heading, element("p", hint));
     // The panel is inert until the pending request finishes.
     requestAnimationFrame(() => {
       if (heading.isConnected) (pairPanel.querySelector('input[type="text"]') || heading).focus();
@@ -451,7 +530,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (e.status === 409) {
       return t("The host list changed. Lock Fleet and unlock it again.",
-        "Lista hostów się zmieniła. Zablokuj Fleet i odblokuj go ponownie.");
+        "Lista hostów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
     }
     if (e.status === 403) {
       return t("Access denied or host key changed. Verify the host before trying again.",
@@ -481,9 +560,9 @@ window.addEventListener("DOMContentLoaded", () => {
   function pairHere() {
     if (!Hosts.localAvailable || !Hosts.host.enabled || !Hosts.host.ready) {
       pairPage(t("Start Nostreka AI", "Uruchom Nostreka AI"),
-        t("Check the local service in Hosts, then return to Devices.",
-          "Sprawdź lokalną usługę w zakładce Komputery, potem wróć do Urządzeń."));
-      pairPanel.append(button(t("Open Hosts", "Otwórz Komputery"), () => show("hosts")));
+        t("Check local AI in This computer & Sync, then return to Fleet.",
+          "Sprawdź lokalne AI w sekcji Ten komputer i Sync, potem wróć do Floty."));
+      pairPanel.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
       const check = pairActions(t("Check again", "Sprawdź ponownie"), () => run(async () => {
         await refreshLocal();
         if (check.isConnected) pairHere();
@@ -491,8 +570,8 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     pairPage(t("Add this computer", "Dodaj ten komputer"),
-      t("Sign in to the same account in the new tab. Then reopen Fleet → Devices. Nostreka exchanges the IDs locally.",
-        "Zaloguj się na to samo konto w nowej karcie. Potem wróć do Fleet → Urządzenia. Nostreka wymieni identyfikatory lokalnie."));
+      t("Sign in to the same account in the new tab. Then return to Fleet. Nostreka exchanges the IDs locally.",
+        "Zaloguj się na to samo konto w nowej karcie. Potem wróć do Floty. Nostreka wymieni identyfikatory lokalnie."));
     const hostOnly = element("input");
     hostOnly.type = "checkbox";
     const label = element("label");
@@ -528,9 +607,9 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function pairElsewhere() {
-    pairPage(t("Open Fleet on the other computer", "Otwórz Fleet na drugim komputerze"),
+    pairPage(t("Open Fleet on the other computer", "Otwórz Flotę na drugim komputerze"),
       t("In Nostreka, sign in to the same account, unlock Fleet and choose Add computer → This computer.",
-        "Jeśli masz tam Nostrekę, zaloguj się na to samo konto, odblokuj Fleet i wybierz Dodaj komputer → Ten komputer."));
+        "Jeśli masz tam Nostrekę, zaloguj się na to samo konto, odblokuj Flotę i wybierz Dodaj komputer → Ten komputer."));
     pairActions(t("Pair through a terminal", "Połącz przez terminal"), terminal);
   }
 
@@ -567,7 +646,7 @@ window.addEventListener("DOMContentLoaded", () => {
       return message("status", error, true);
     }
     if (fleetHost(id)) {
-      error = t("This computer is already in Fleet.", "Ten komputer jest już we Fleet.");
+      error = t("This computer is already in Fleet.", "Ten komputer jest już we Flocie.");
       return message("status", error, true);
     }
     const fleet = pairFleet;
@@ -610,7 +689,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (pairFleet?.owner !== fleet.owner || pairFleet.recipient !== fleet.recipient || !fleetHost(id)) return;
         pairPage(local ? t("Computer added", "Dodano komputer") :
           t("3 of 3 · Confirm on the other computer", "3 z 3 · Potwierdź na drugim komputerze"),
-          local ? t("Return to Fleet to choose access for this computer.", "Wróć do Fleet, żeby nadać temu komputerowi dostęp.")
+          local ? t("Return to Fleet to choose access for this computer.", "Wróć do Floty, żeby nadać temu komputerowi dostęp.")
             : t("Paste the full Owner ID into the terminal and confirm there. Keep your passphrase here.",
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
@@ -618,7 +697,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (services.includes("tools")) pairPanel.append(element("p",
           t("After connecting tools to Tet, you can sync Rules, Skills and Tasks with Tet home on supported computers.",
             "Po połączeniu narzędzi z Tetem możesz synchronizować Zasady, Umiejętności i Zadania z domem Teta na obsługiwanych komputerach.")));
-        pairActions(t("Back to Fleet", "Wróć do Fleet"), () => pairPage(), null);
+        pairActions(t("Back to Fleet", "Wróć do Floty"), () => pairPage(), null);
       }, t("Adding computer…", "Dodaję komputer…"), pairingFailure);
     }, local ? cancelHere : undefined);
     add.disabled = true;
@@ -646,7 +725,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (!next) return;
     const local = sync.localPair?.id === next.id ? sync.localPair : null;
-    message("localMatch", local ? "Local pairing phrase · " + local.phrase : "");
+    message("localMatch", local ? t("Local pairing phrase · ", "Lokalna fraza parowania · ") + local.phrase : "");
     get("approve").disabled = !!pollError || !next.phrase || !get("matches").checked ||
       get("operatorId").value.trim() !== next.id || (!!local && local.phrase !== next.phrase);
   }
@@ -658,15 +737,11 @@ window.addEventListener("DOMContentLoaded", () => {
       renderRequests();
       if (!selected || selected !== request || get("approve").disabled) return;
       return sync.approve(selected.id, { trustOperator: true, phrase: selected.phrase });
-    }, "Trusting operator…", "Couldn’t trust the operator. Check the request and host connection.");
+    }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and host connection.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z hostem."));
   });
 
-  function manage(device, summary = element("summary", t("Manage access", "Zarządzaj dostępem"))) {
+  function manage(device, panel) {
     const target = deviceName(device.id);
-    const panel = element("details");
-    panel.dataset.id = device.id;
-    panel.append(summary);
-    if (!sync.canApprove) return panel;
     function row(name, label, action) {
       const item = element("div");
       item.className = "row";
@@ -678,7 +753,7 @@ window.addEventListener("DOMContentLoaded", () => {
       } else item.append(element("p", label));
       panel.append(item);
     }
-    if (pairFleet && device.sidebar && !device.here && !device.operator && !device.blocked && !sync.protectedSidebar) {
+    if (sync.canApprove && device.sidebar && !device.here && !device.operator && !device.blocked && !sync.protectedSidebar) {
       for (const [name, title] of Object.entries(collections)) {
         const { granted, canGrant } = sync.access(name, device.id);
         if (!canGrant || (granted && device.manager) || offline()) {
@@ -701,16 +776,16 @@ window.addEventListener("DOMContentLoaded", () => {
         });
       }
     }
-    const routes = sync.services.filter(r => r.device === device.id ||
-      (device.operator && r.host === device.id && ["tools", "storage"].includes(r.service)));
+    const routes = sync.services.filter(r => r.device === device.id || r.host === device.id);
     for (const route of routes) {
       const peer = deviceName(route.device === device.id ? route.host : route.device);
       const storage = route.service === "storage";
       const name = storage
         ? route.host === device.id ? t(`Space files for ${peer}`, `Pliki Spaces dla ${peer}`)
           : t(`Space files from ${peer}`, `Pliki Spaces z ${peer}`)
-        : `${serviceNames[route.service]} · ${peer}`;
+        : `${serviceNames[route.service]} ${route.device === device.id ? "←" : "→"} ${peer}`;
       if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
+      else if (!sync.canApprove) row(name, t("Granted", "Dostęp nadany"));
       else row(name, t("Revoke", "Cofnij"), () => {
         const question = storage
           ? t(`Revoke access for ${deviceName(route.device)} to Space files on ${deviceName(route.host)}?`,
@@ -720,6 +795,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (window.confirm(question)) run(() => sync.revoke(route.id));
       });
     }
+    if (!sync.canApprove) return;
     if (device.operator && !device.blocked && fleetHost(device.id)?.services.includes("tools")) {
       for (const home of sync.fleet.hosts) {
         if (home.id === device.id || !home.services.includes("tet") ||
@@ -728,8 +804,9 @@ window.addEventListener("DOMContentLoaded", () => {
         const selection = { service: "tools", host: device.id, device: home.id };
         if (!sync.canGrantServices([selection])) continue;
         const peer = deviceName(home.id);
-        row(`${serviceNames.tools} · ${peer}`, "Grant", () => {
-          if (window.confirm(`Allow Tet on ${peer} to start and manage tasks on ${target}?`)) {
+        row(`${serviceNames.tools} · ${peer}`, t("Grant", "Nadaj dostęp"), () => {
+          if (window.confirm(t(`Allow Tet on ${peer} to start and manage tasks on ${target}?`,
+            `Zezwolić Tetowi na ${peer} na uruchamianie zadań i zarządzanie nimi na ${target}?`))) {
             run(() => sync.grant(home.id, selection));
           }
         });
@@ -750,26 +827,17 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     if (!device.here) {
-      const remove = button("Remove device", () => {
-        if (window.confirm(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`)) {
+      const remove = button(t("Remove device", "Usuń urządzenie"), () => {
+        if (window.confirm(t(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`,
+            `Usunąć ${target} i zatwierdzonych przez to urządzenie operatorów? Pobrane dane pozostaną na urządzeniu.`))) {
           run(() => sync.remove(device.id));
         }
       });
       remove.disabled = !device.canRemove;
+      remove.className = "danger";
       panel.append(remove);
-      if (!device.canRemove) panel.append(element("p", "Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access."));
+      if (!device.canRemove) panel.append(element("p", t("Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access.", "Zachowaj działającego administratora i urządzenie z dostępem do kart. Usuwaj takie urządzenia z profilu administratora z dostępem do kart.")));
     }
-    return panel;
-  }
-
-  function meter(title, percent) {
-    const item = element("span", title);
-    const value = element("strong", percent === null ? "—" : percent + "%");
-    item.append(value);
-    if (percent === null) {
-      value.title = t("No reading", "Brak odczytu");
-    } else item.style.setProperty("--load", percent + "%");
-    return item;
   }
 
   function showReading({ status, meters }, sample) {
@@ -786,97 +854,170 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     status.textContent = t("Sampled at ", "Pomiar ") + time;
-    meters.append(meter("CPU", cpuUtilization === null ? null : Math.round(cpuUtilization * 100)),
-      meter("RAM", Math.round(100 * (1 - availableMemoryBytes / totalMemoryBytes))));
+    const gb = bytes => (bytes / 2 ** 30).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 });
+    const used = totalMemoryBytes - availableMemoryBytes;
+    const cpu = cpuUtilization === null ? "—" : Math.round(cpuUtilization * 100) + "%";
+    meters.append(element("span", "CPU " + cpu),
+      element("span", `RAM ${Math.round(100 * used / totalMemoryBytes)}% · ${gb(used)}/${gb(totalMemoryBytes)} GB`));
   }
 
   let readings = [];
   async function refreshLoad() {
     const fleet = pairFleet;
     const rows = readings;
-    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || get("computers").hidden ||
-        get("accessChoices").hidden || get("refreshLoad").disabled) return;
+    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || get("panel-fleet").hidden ||
+        get("roster").hidden || get("refreshLoad").disabled) return;
     get("refreshLoad").disabled = true;
     await Promise.all(rows.map(async row => {
-      const sample = await sync.hostLoad(row.route).catch(() => null);
-      if (!controller.signal.aborted && fleet === sync.fleet && rows === readings) showReading(row, sample);
+      for (const route of row.routes) {
+        const sample = await sync.hostLoad(route).catch(() => null);
+        if (controller.signal.aborted || fleet !== sync.fleet || rows !== readings || document.hidden ||
+            get("panel-fleet").hidden || get("roster").hidden) return;
+        if (sample) return showReading(row, sample);
+      }
+      showReading(row, null);
     }));
     if (rows === readings) get("refreshLoad").disabled = false;
   }
   get("refreshLoad").addEventListener("click", refreshLoad);
 
-  function hostRow(host, device, open) {
+  const deviceKinds = {
+    browser: t("Browser", "Przeglądarka"),
+    mobile: t("Mobile app", "Aplikacja mobilna"),
+    host: "Host",
+    storage: t("Storage", "Magazyn plików"),
+  };
+  function deviceEditor(id, name, kind) {
+    const box = element("div");
+    box.className = "actions device-editor";
+    const edit = button(t("Edit name and type", "Zmień nazwę i typ"), () => {
+      const input = element("input");
+      input.type = "text";
+      input.autocomplete = "off";
+      input.maxLength = 60;
+      input.value = name ?? "";
+      const type = element("select");
+      for (const [value, label] of Object.entries(deviceKinds)) type.append(option(label, value));
+      type.value = kind;
+      const nameLabel = element("label", t("Private name", "Prywatna nazwa"));
+      nameLabel.className = "grow";
+      nameLabel.append(input);
+      const typeLabel = element("label", t("Device type", "Typ urządzenia"));
+      typeLabel.append(type);
+      const save = button(t("Save", "Zapisz"), () => {
+        if (offline()) return message("status", messages.offline, true);
+        const fleet = pairFleet;
+        const meta = { name: input.value.trim(), kind: type.value };
+        run(async () => {
+          if (!save.isConnected || fleet !== sync.fleet || !signedIn() || offline() ||
+              !sync.devices.some(d => d.id === id && !d.blocked)) return;
+          await sync.setFleetDevice(id, meta);
+          if (box.isConnected) box.replaceWith(deviceEditor(id, meta.name, meta.kind));
+        });
+      });
+      save.className = "primary";
+      const validate = () => {
+        save.disabled = !input.value.trim() || (input.value.trim() === name && type.value === kind);
+      };
+      input.addEventListener("input", validate);
+      type.addEventListener("change", validate);
+      validate();
+      const cancel = button(t("Cancel", "Anuluj"), () => {
+        box.replaceChildren(edit);
+        edit.focus();
+      });
+      box.replaceChildren(nameLabel, typeLabel, save, cancel);
+      input.focus();
+    });
+    edit.className = "plain";
+    box.append(edit);
+    return box;
+  }
+
+  function deviceRow(device, open, editors) {
+    const { id, blocked, online, operator, sidebar, here, manager } = device;
     const row = element("li");
-    const summary = element("summary");
-    summary.className = "hostSummary";
-    const info = element("span");
-    const status = element("small");
-    const meters = element("span");
-    meters.className = "hostReading";
-    info.append(element("bdi", host.name), status);
-    summary.append(info, meters);
-    const access = device ? manage(device, summary) : element("details");
-    if (!device) access.append(summary);
-    row.append(access);
-    const route = sync.services.find(r => r.host === host.id && r.device === pairFleet.recipient &&
-      r.service === "host" && !r.pending);
-    if (device?.blocked) status.textContent = t("Blocked", "Zablokowano");
-    else if (device?.online === false || Services.io.offline || sync.status === "offline") {
-      status.textContent = t("Offline · no live reading", "Offline · brak bieżącego odczytu");
-    } else if (!route || !device) {
-      status.textContent = t("No host access", "Brak dostępu do hosta");
-    } else if (sync.routeError || pollError) {
-      status.textContent = t("No reading", "Brak pomiaru");
-    } else {
-      status.textContent = t("Waiting for a reading…", "Czekam na pomiar…");
-      readings.push({ route: route.id, status, meters });
+    const state = blocked ? t("Blocked", "Zablokowano") : online === false ? "Offline" : online ? "Online" : "";
+    if (!pairFleet) {
+      row.className = "row";
+      row.append(element("code", id), element("small", state));
+      return row;
     }
-    access.dataset.id = host.id;
-    access.open = open.has(host.id);
-    const id = element("code", host.id);
-    id.dir = "ltr";
-    summary.after(id);
+    const host = fleetHost(id);
+    const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator || host ? "host" : "browser");
+    const roles = [
+      here && t("This computer", "Ten komputer"),
+      deviceKinds[kind],
+      operator && "Operator",
+      manager && t("Manage devices", "Zarządzanie urządzeniami"),
+      sidebar && t("Tab access", "Dostęp do kart"),
+      ...(host?.services ?? []).map(s => s === "tet" ? t("Tet home", "Dom Teta") : serviceNames[s]),
+    ].filter(Boolean);
+    const details = element("details");
+    details.dataset.id = id;
+    details.open = open.has(id);
+    const summary = element("summary");
+    const info = element("div");
+    const name = privateName(device);
+    info.append(element("strong", name || id.slice(0, 12) + "…"));
+    if (state) {
+      const badge = element("small", state);
+      badge.className = online && !blocked ? "online" : "offline";
+      info.append(badge);
+    }
+    info.append(element("small", roles.join(" · ")));
+    const meters = element("div");
+    meters.className = "load";
+    summary.append(icon(kind), info, meters);
+    const body = element("div");
+    body.className = "detail";
+    body.append(element("small", t("Device ID", "Identyfikator urządzenia")), element("code", id));
+    const routes = sync.services.filter(r => r.host === id && r.device === pairFleet.recipient &&
+      ["host", "tet", "storage"].includes(r.service) && !r.pending);
+    if (routes.length && !blocked && online !== false && !offline() && !sync.routeError) {
+      const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
+      body.append(status);
+      readings.push({ routes: routes.map(r => r.id), status, meters });
+    }
+    if (!device.unlisted) {
+      if (signedIn() && !blocked) body.append(editors.get(id) ?? deviceEditor(id, name, kind));
+      manage(device, body);
+    }
+    details.append(summary, body);
+    row.append(details);
     return row;
   }
 
-  let devicesKey;
+  let devicesKey, editorScope;
   function renderDevices() {
-    const devices = signedIn() ? sync.devices : [];
-    const hosts = pairFleet?.hosts.filter(h => h.services.includes("host")) ?? [];
-    const key = JSON.stringify([devices, sync.services, sync.sharing, sync.canApprove, pairFleet?.hosts,
-      pairFleet?.recipient, sync.routeError, !!pollError, Services.io.offline, sync.status === "offline", sync.protectedSidebar,
-      devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]);
+    // The roster defines order. Unlock only enriches existing rows.
+    const devices = signedIn() ? [...sync.devices] : [];
+    for (const host of pairFleet?.hosts ?? []) {
+      if (!devices.some(d => d.id === host.id)) devices.push({ id: host.id, unlisted: true });
+    }
+    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.devices, pairFleet?.recipient, offline(), sync.routeError,
+      pairFleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
+        devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]]);
     if (key === devicesKey) return;
     devicesKey = key;
+    get("hardware").hidden = !devices.length && get("addComputer").hidden;
     const list = get("devices");
-    const open = new Set(Array.from(document.querySelectorAll("#devices details[open], #loadedHosts details[open]"),
-      node => node.dataset.id));
+    const open = new Set(Array.from(list.querySelectorAll("details[open]"), node => node.dataset.id));
+    const scope = pairFleet && JSON.stringify([pairFleet.owner, pairFleet.recipient, sync.canApprove]);
+    const editors = new Map();
+    const focused = document.activeElement;
+    if (scope && editorScope === scope) {
+      for (const editor of list.querySelectorAll(".device-editor:has(input)")) {
+        editors.set(editor.closest("details").dataset.id, editor);
+      }
+    }
+    editorScope = scope;
     readings = [];
-    get("hostResources").hidden = !hosts.length;
-    get("loadedHosts").replaceChildren(...hosts.map(h => hostRow(h, devices.find(d => d.id === h.id && d.operator), open)));
+    list.replaceChildren(...devices.map(device => deviceRow(device, open, editors)));
+    if (list.contains(focused)) focused.focus({ preventScroll: true });
     get("refreshLoad").hidden = !readings.length;
     get("refreshLoad").disabled = false;
     refreshLoad();
-    list.replaceChildren();
-    for (const device of devices) {
-      if (hosts.some(h => h.id === device.id)) continue;
-      const row = element("li");
-      const details = [];
-      if (device.here) details.push(t("This computer", "Ten komputer"));
-      if (device.operator) {
-        details.push("Operator", device.online ? "Online" : "Offline");
-      }
-      if (device.manager) details.push(t("Manage devices", "Zarządzanie urządzeniami"));
-      if (device.sidebar) details.push(t("Sidebar access", "Dostęp do kart"));
-      row.append(element("bdi", deviceName(device.id)));
-      if (details.length) row.append(element("p", details.join(" · ")));
-      if (sync.canApprove) {
-        const access = manage(device);
-        access.open = open.has(device.id);
-        if (access.childElementCount > 1) row.append(access);
-      }
-      list.append(row);
-    }
   }
 
   function offline() {
@@ -884,7 +1025,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function assignmentStep() {
-    if (!Hosts.canSwitch) return null;
+    if (!Hosts.canSwitch || (signedIn() && !sync.fleet && !sync.canSetupFleet)) return null;
     if (Hosts.switching()) return "undo";
     if (Hosts.usingConnect) return "previous";
     if (!Hosts.managed || !signedIn() || !sync.fleet || sync.protectedSidebar) return null;
@@ -959,10 +1100,10 @@ window.addEventListener("DOMContentLoaded", () => {
   const hints = {
     protected: t("This profile contains a protected space. Sync can’t transfer its lock. Bookmarks and history are paused too. Earlier copies may still be accessible.",
       "Ten profil zawiera chronioną przestrzeń. Synchronizacja nie przenosi jej blokady. Zakładki i historia też są wstrzymane. Wcześniejsze kopie mogą nadal być dostępne."),
-    devices: t("Connect this computer under Devices.", "Połącz ten komputer w zakładce Urządzenia."),
-    assignments: t("Check your host assignments under Devices before syncing.", "Przed synchronizacją sprawdź przypisania hostów w Urządzeniach."),
+    devices: t("Connect this computer in Fleet.", "Połącz ten komputer we Flocie."),
+    assignments: t("Check your host assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania hostów we Flocie."),
     unavailable: t("Sync is unavailable with the current host configuration.", "Obecna konfiguracja hostów nie pozwala na synchronizację."),
-    unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Fleet, żeby wybrać dane do synchronizacji."),
+    unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Flotę, żeby wybrać dane do synchronizacji."),
     waiting: t("The owner needs to start syncing tabs first.", "Najpierw właściciel musi włączyć synchronizację kart."),
     allow: t("This browser will get access to shared tabs. You can merge them later.",
       "Ta przeglądarka uzyska dostęp do wspólnych kart. Możesz je scalić później."),
@@ -973,9 +1114,9 @@ window.addEventListener("DOMContentLoaded", () => {
       "Ustawienia zostały zachowane. Po wznowieniu zsynchronizujemy zmiany z czasu przerwy."),
   };
   const labels = {
-    devices: t("Open Devices", "Otwórz Urządzenia"),
+    devices: t("Open Fleet", "Otwórz Flotę"),
     assignments: t("Show assignments", "Pokaż przypisania"),
-    unlock: t("Unlock Fleet", "Odblokuj Fleet"),
+    unlock: t("Unlock Fleet", "Odblokuj Flotę"),
     allow: t("Allow sync on this browser", "Zezwól tej przeglądarce na synchronizację"),
     start: t("Start syncing tabs", "Włącz synchronizację kart"),
     merge: t("Merge tabs", "Scal karty"),
@@ -991,13 +1132,13 @@ window.addEventListener("DOMContentLoaded", () => {
       : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
     const setup = current === "unlock" && sync.needsFleetSetup;
-    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Fleet.") : hints[current]);
+    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.") : hints[current]);
     const control = get("sidebar");
     control.dataset.step = current;
     control.hidden = !labels[current];
     control.disabled = !["devices", "unlock", "assignments", "pause"].includes(current) && offline();
     control.classList.toggle("primary", current !== "pause");
-    message("sidebar", setup ? t("Set up Fleet", "Skonfiguruj Fleet") : labels[current] || "");
+    message("sidebar", setup ? t("Set up Fleet", "Skonfiguruj Flotę") : labels[current] || "");
     get("syncSettings").hidden = current !== "pause" && current !== "resume";
     const unavailable = [];
     for (const [name, label] of Object.entries(collections)) {
@@ -1007,10 +1148,10 @@ window.addEventListener("DOMContentLoaded", () => {
       if (current === "pause" && !granted && !canGrant) unavailable.push(label);
     }
     message("grantHint", current !== "pause" ? "" : !sync.fleet
-      ? t("Unlock Fleet to manage access.", "Odblokuj Fleet, żeby zarządzać dostępem.")
+      ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
       : unavailable.length ? unavailable.join(" · ") + " — " + t(
-        "On the owner’s computer, enable this data in Sync and grant access under Devices → Manage access.",
-        "Na komputerze właściciela włącz te dane w Synchronizacji i nadaj dostęp w Urządzenia → Zarządzaj dostępem.") : "");
+        "On the owner’s computer, enable this data in Sync and grant access in Fleet.",
+        "Na komputerze właściciela włącz te dane w Synchronizacji i nadaj dostęp we Flocie.") : "");
   }
 
   get("sidebar").addEventListener("click", event => {
@@ -1018,7 +1159,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const current = event.currentTarget.dataset.step;
     if (event.detail > 1 || current !== syncStep()) return;
     if (["devices", "unlock", "assignments"].includes(current)) {
-      show("computers");
+      show("fleet");
       if (current === "unlock" && !get("fleetLocked").hidden) get("passphrase").focus();
       if (current === "assignments") get("assignments").scrollIntoView({ block: "nearest" });
       return;
@@ -1048,39 +1189,41 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  if (pl) {
-    message("signIn", "Sprawdź serwer i konto w karcie logowania, potem wróć do Fleet → Urządzenia.");
-    document.querySelector("nav").setAttribute("aria-label", "Ustawienia połączeń");
-    document.querySelector('[aria-controls="computers"]').textContent = "Urządzenia";
-    document.querySelector('[aria-controls="sync"]').textContent = "Synchronizacja";
-    document.querySelector('[aria-controls="hosts"]').textContent = "Komputery";
-    get("local").querySelector("h2").textContent = "Ten komputer";
-    get("destinations").querySelector("h2").textContent = "Komputery do rozmów";
-    get("destinations").querySelector("p").textContent =
-      "Wybierz komputer dla nowych wątków. Dotychczasowe pozostaną na swoich komputerach.";
-    message("enableLocal", "Używaj tego komputera do rozmów");
-    message("newHost", "Połącz bezpośrednio bez Fleet");
-    message("directTitle", "Połącz bezpośrednio bez Fleet");
-    message("addComputer", "Dodaj komputer");
-    message("resourceTitle", "Hosty");
-    message("refreshLoad", "Odśwież");
-    message("lock", "Zablokuj Fleet");
-    message("rememberTitle", "Odblokowuj Fleet automatycznie na tym komputerze");
-    message("rememberHint", "Każdy, kto używa tego profilu, może zarządzać Fleet, dopóki nie wybierzesz „Zablokuj Fleet”.");
-    message("ownerTitle", "Owner ID do połączenia przez terminal");
-    message("accessTitle", "Dostęp dla tego komputera");
-    message("allow", "Zezwól na tym komputerze");
-    message("shareTitle", "Zezwól tej przeglądarce na synchronizację");
-    message("assignmentTitle", "Przypisania hostów");
-    message("shareWarning", "Karty scalisz w zakładce Synchronizacja.");
-    message("bookmarksWarning", "Zakładki, foldery i pełne adresy. Zmiany i usunięcia trafią też na pozostałe komputery.");
-    message("historyWarning", "Adresy, tytuły stron i godziny wizyt. Wyczyszczenie historii obejmie też pozostałe komputery.");
-    message("homeConflict", "Wybierz jeden dom Teta dla wszystkich urządzeń i narzędzi.");
-    get("connect").setAttribute("buttonlabelcancel", "Zamknij");
+  const providers = get("localProviders");
+  let providerId = "";
+  let requestedProvider;
+  let providerKey;
+  function renderProviders() {
+    const hosts = pairFleet?.hosts.filter(h => h.services.includes("host")) ?? [];
+    for (const owner of Hosts.allHosts()) {
+      if (owner === Hosts.host) continue;
+      const id = owner.routeId ? hostRoute(owner)?.host : "direct:" + owner.environmentId;
+      if (!id) continue;
+      if (!owner.routeId) hosts.push({ id, name: owner.name });
+      if (requestedProvider === owner.environmentId) providerId = id;
+    }
+    if (!hosts.some(h => h.id === providerId)) providerId = "";
+    const key = JSON.stringify([hosts, providerId, Hosts.managed, Hosts.host.ready, Hosts.host.enabled, get("panel-providers").hidden]);
+    if (providerKey === key) return;
+    providerKey = key;
+    const local = { id: "", name: t("This computer", "Ten komputer") };
+    get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
+      const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
+      chip.className = "chip";
+      chip.setAttribute("aria-pressed", String(providerId === id));
+      return chip;
+    }));
+    const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
+    providers.hidden = !!providerId || !available || get("panel-providers").hidden;
+    get("providerSetup").hidden = !!providerId || available || Hosts.managed;
+    message("providerHint", providerId ? t("Remote provider management requires elevated host access, which isn’t available yet.",
+      "Zdalne zarządzanie dostawcami wymaga rozszerzonych uprawnień na hoście. Ta funkcja nie jest jeszcze dostępna.") :
+      Hosts.managed ? t("Providers are managed externally.", "Dostawcami zarządza administrator.") :
+      !available ? t("Start local AI to check providers.", "Uruchom lokalne AI, żeby sprawdzić dostawców.") :
+      t("Sign-in sessions stay on this computer.", "Sesje logowania pozostają na tym komputerze."));
+    readProviders(false);
   }
-  const providers = get("providers");
-  providers.lang = pl ? "pl" : "en";
-  message("providerTitle", t("Connect a provider", "Połącz dostawcę"));
+
   get("providerLogin").append(t("In a terminal on this computer, run ", "W terminalu na tym komputerze uruchom "),
     element("code", "codex login"), t(" and finish signing in.", " i dokończ logowanie."));
   message("providerModel", t("You can change the model and provider in Pro.",
@@ -1102,18 +1245,18 @@ window.addEventListener("DOMContentLoaded", () => {
     list.replaceChildren();
     get("providerLogin").hidden = true;
     get("providerProxy").hidden = true;
-    if (!providers.open || providers.hidden) return;
+    if (providers.hidden) return;
     get("refreshProviders").disabled = true;
     message("providerStatus", t("Checking…", "Sprawdzam…"));
     const rows = await Hosts.broker("localProviders", { refresh }).catch(() => null);
-    if (read !== providerRead || controller.signal.aborted || providers.hidden || !providers.open) return;
+    if (read !== providerRead || controller.signal.aborted || providers.hidden) return;
     get("refreshProviders").disabled = false;
     if (!rows) {
       message("providerStatus", t("Couldn’t check providers. Try again.", "Nie udało się sprawdzić dostawców. Spróbuj ponownie."));
       return;
     }
     const setup = !rows.some(row => row.state === "ready");
-    const login = setup && rows.some(row => row.codexLogin);
+    const login = rows.some(row => row.codexLogin);
     const connectionError = setup && rows.some(row => row.origin && row.state !== "disabled");
     get("providerLogin").hidden = !login;
     get("providerProxy").hidden = !connectionError && !login && !!rows.length;
@@ -1125,21 +1268,22 @@ window.addEventListener("DOMContentLoaded", () => {
     for (const { name, origin, state } of rows) {
       const row = element("li");
       const block = element("div");
-      block.append(element("bdi", name || t("Provider", "Dostawca")), " · " + states[state]);
+      block.append(element("strong", name || t("Provider", "Dostawca")));
       if (origin) block.append(element("p", origin));
-      row.append(block);
+      const badge = element("small", states[state]);
+      if (state === "ready") badge.className = "online";
+      if (state === "error") badge.className = "error";
+      row.append(block, badge);
       list.append(row);
     }
     message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
       : refresh ? t("Status updated.", "Status odświeżony.") : "");
   }
-  providers.addEventListener("toggle", () => readProviders(false));
   get("refreshProviders").addEventListener("click", () => readProviders(true));
 
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
-    providers.hidden = Hosts.managed || !Hosts.host.enabled || !Hosts.host.ready;
-    if (providers.hidden) providers.open = false;
+    renderProviders();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
     const pair = sync.canSetupFleet && sync.localPair;
@@ -1151,11 +1295,14 @@ window.addEventListener("DOMContentLoaded", () => {
       ? t("Nostreka AI update verified. It will take effect on the next restart.",
         "Aktualizacja Nostreka AI została zweryfikowana. Zacznie działać po ponownym uruchomieniu.") : "");
     get("enableLocal").hidden = !Hosts.localAvailable || enabled;
+    get("disableLocal").hidden = !enabled;
+    get("addLocal").hidden = !enabled || !ready || sync.canSetupFleet;
     get("linkHost").hidden = !enabled || !ready || !signedIn() || !sync.canSetupFleet || !!pair;
     get("localPair").hidden = !pair;
     message("localId", pair?.id || "");
     message("localPhrase", pair?.phrase || "");
-    if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
+    if (get("linkHost").hidden) get("localName").value = "";
+    else if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
       get("localName").value = sync.name;
     }
     message("localHint", Hosts.localUpgradeRequired
@@ -1163,10 +1310,7 @@ window.addEventListener("DOMContentLoaded", () => {
       : !Hosts.localAvailable ? ""
       : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
       : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
-      : sync.fleet ? t("In Devices, choose Add computer → This computer.", "W zakładce Urządzenia wybierz Dodaj komputer → Ten komputer.")
-      : !signedIn() && !sync.signIn ? t("Sign in under Devices to link this host with Connect.", "Aby połączyć ten komputer z Connect, zaloguj się w zakładce Urządzenia.")
-      : !sync.canSetupFleet ? t("Unlock Fleet under Devices to add this computer.", "Odblokuj Fleet w zakładce Urządzenia, żeby dodać ten komputer.")
-      : pair ? "" : t("Link your local host to Connect, then verify it in Devices.", "Połącz ten komputer z Connect i zweryfikuj go w zakładce Urządzenia."));
+      : t("Running on this computer.", "Działa na tym komputerze."));
   }
   async function refreshLocal() {
     await Hosts.refreshLocalHost();
@@ -1179,6 +1323,7 @@ window.addEventListener("DOMContentLoaded", () => {
         "Nie udało się pobrać lub zainstalować Nostreka AI. Sprawdź połączenie i spróbuj ponownie."));
   });
   get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
+  get("disableLocal").addEventListener("click", () => run(() => Hosts.disableLocalHost()));
   get("link").addEventListener("click", () => {
     const name = get("localName").value.trim();
     if (!name) return get("localName").focus();
@@ -1186,7 +1331,7 @@ window.addEventListener("DOMContentLoaded", () => {
     run(async () => {
       await sync.startLocalPair(name, hostOnly);
       if (sync.localPair) openTab("localPair");
-    }, "Starting host pairing…", "Couldn’t start pairing. Check that the host is online and isn’t already linked.");
+    }, t("Starting host pairing…", "Rozpoczynam parowanie hosta…"), t("Couldn’t start pairing. Check that the host is online and isn’t already linked.", "Nie udało się rozpocząć parowania. Sprawdź, czy host jest online i nie został już połączony."));
   });
   get("openLocal").addEventListener("click", () => {
     if (sync.localPair) openTab("localPair");
@@ -1199,12 +1344,12 @@ window.addEventListener("DOMContentLoaded", () => {
       ? sync.services.filter(r => r.device === sync.identity.id && r.service === "tet" && !r.pending &&
           fleetHost(r.host)?.services.includes("tet")) : [];
     get("homeChoice").hidden = !homes.length;
-    get("destinations").hidden = !get("servers").childElementCount && !homes.length;
+
     const key = JSON.stringify([homes, sync.tetRouteId, homes.map(r => deviceName(r.host))]);
     if (key !== homesKey) {
       homesKey = key;
       const pick = get("home");
-      pick.replaceChildren(option("Choose a Tet home…", ""), ...homes.map(r => option(deviceName(r.host), r.id)));
+      pick.replaceChildren(option(t("Choose a Tet home…", "Wybierz dom Teta…"), ""), ...homes.map(r => option(deviceName(r.host, true), r.id)));
       pick.value = sync.tetRouteId || "";
     }
     get("chooseHome").disabled = !get("home").value || get("home").value === sync.tetRouteId;
@@ -1215,13 +1360,23 @@ window.addEventListener("DOMContentLoaded", () => {
     run(() => sync.chooseHome(id));
   });
 
+  function hostRoute(owner) {
+    if (!owner?.routeId || !pairFleet) return;
+    const route = sync.services.find(r => r.id === owner.routeId && !r.pending &&
+      r.device === sync.identity?.id && r.service === "host");
+    if (fleetHost(route?.host)?.services.includes("host")) return route;
+  }
+
+  function hostLabel(owner) {
+    if (owner === Hosts.host) return t("This computer", "Ten komputer");
+    return fleetHost(hostRoute(owner)?.host)?.name || owner.name;
+  }
+
   function renderServers() {
     const list = get("servers");
     list.replaceChildren();
     for (const owner of Hosts.allHosts()) {
-      const route = owner.routeId && sync.services.find(r => r.id === owner.routeId && !r.pending &&
-        r.device === sync.identity?.id && r.service === "host");
-      if (owner.routeId && !fleetHost(route?.host)?.services.includes("host")) continue;
+      if (owner.routeId && !hostRoute(owner)) continue;
       const row = element("li");
       const block = element("div");
       const label = element("label");
@@ -1230,17 +1385,17 @@ window.addEventListener("DOMContentLoaded", () => {
       radio.name = "defaultHost";
       radio.checked = owner === Hosts.defaultHost();
       radio.addEventListener("change", () => Hosts.selectHost(owner));
-      label.append(radio, element("bdi", route ? deviceName(route.host) : owner.name));
-      const description = owner.setup || (owner.denied
-        ? (Hosts.managed || owner.account || owner.routeId ? "Access denied" : "Pair again")
+      label.append(radio, element("bdi", hostLabel(owner)));
+      const description = owner.setup ? t("This host is already connected remotely.", "Ten host jest już połączony zdalnie.") : (owner.denied
+        ? (Hosts.managed || owner.account || owner.routeId ? t("Access denied", "Brak dostępu") : t("Pair again", "Sparuj ponownie"))
         : owner.ready ? "Online" : "Offline");
       const source = owner.routeId ? " · Connect" : owner !== Hosts.host ? " · " + owner.origin : "";
       block.append(label, element("p", description + source));
       if (owner !== Hosts.host && owner.ready && radio.checked && owner.projects.size > 1) {
         const pick = element("select");
-        pick.setAttribute("aria-label", "Project for new conversations");
+        const project = element("label", t("Project", "Projekt"));
         const current = Hosts.projectFor(owner);
-        if (!current) pick.append(option("Choose a project…", ""));
+        if (!current) pick.append(option(t("Choose a project…", "Wybierz projekt…"), ""));
         for (const p of owner.projects.values()) {
           if (p.archivedAt) continue;
           const item = option(p.title, p.id);
@@ -1248,44 +1403,50 @@ window.addEventListener("DOMContentLoaded", () => {
           pick.append(item);
         }
         pick.addEventListener("change", () => Hosts.selectHost(owner, pick.value));
-        block.append(pick);
+        project.append(pick);
+        block.append(project);
       }
       row.append(block);
-      if (owner.setup) row.append(button("Check again", () => Hosts.connect(owner)));
+      if (owner.setup || (!owner.ready && !owner.routeId && !owner.denied && !Hosts.managed)) {
+        row.append(button(t("Check again", "Sprawdź ponownie"), () => run(() => Hosts.connect(owner))));
+      }
       if (!Hosts.managed && owner !== Hosts.host && !owner.routeId) {
-        row.append(button("Forget", () => {
-          if (window.confirm(`Forget ${owner.name} on this computer? Its conversations and running agents stay on that host.`)) {
-            run(() => Hosts.removeHost(owner), "Removing host…", "Couldn’t remove the saved host.");
+        row.append(button(t("Forget", "Zapomnij"), () => {
+          if (window.confirm(t(`Forget ${owner.name} on this computer? Its conversations and running agents stay on that host.`,
+            `Zapomnieć ${owner.name} na tym komputerze? Rozmowy i uruchomieni agenci pozostaną na hoście.`))) {
+            run(() => Hosts.removeHost(owner), t("Removing host…", "Usuwam host…"), t("Couldn’t remove the saved host.", "Nie udało się usunąć zapisanego hosta."));
           }
         }));
       }
       list.append(row);
     }
-    get("destinations").hidden = !list.childElementCount && get("homeChoice").hidden;
+    get("direct").hidden = Hosts.managed;
+    get("destinations").hidden = !list.childElementCount && Hosts.managed;
   }
 
-  function pairing(visible) {
-    get("pairHost").hidden = !visible;
-    get("newHost").hidden = visible || Hosts.managed;
+  get("direct").addEventListener("toggle", () => {
     get("credential").value = "";
-    if (visible) get("endpoint").focus();
-  }
-  get("newHost").addEventListener("click", () => pairing(true));
-  get("cancelHost").addEventListener("click", () => pairing(false));
+    if (get("direct").open) get("endpoint").focus();
+  });
+  get("cancelHost").addEventListener("click", () => {
+    get("credential").value = "";
+    get("direct").open = false;
+  });
   get("pairNow").addEventListener("click", () => {
     const key = get("credential").value.trim();
+    get("credential").value = "";
     const address = get("endpoint").value.trim();
-    if (!key || !address) return message("status", "Enter the HTTPS address and pairing key.", true);
+    if (!key || !address) return message("status", t("Enter the HTTPS address and pairing key.", "Wpisz adres HTTPS i klucz parowania."), true);
     run(async () => {
       try {
         await Hosts.addHost(address, get("hostName").value, key);
-        pairing(false);
+        get("direct").open = false;
         get("endpoint").value = get("hostName").value = "";
       } catch (e) {
-        error = e.status === 401 || e.status === 403 ? "The host declined this key. Request a new one."
-          : "Couldn’t connect. Check the HTTPS address, key and host permissions.";
+        error = e.status === 401 || e.status === 403 ? t("The host declined this key. Request a new one.", "Host odrzucił ten klucz. Poproś o nowy.")
+          : t("Couldn’t connect. Check the HTTPS address, key and host permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia hosta.");
       }
-    }, "Checking host…");
+    }, t("Checking host…", "Sprawdzam host…"));
   });
   get("credential").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -1293,6 +1454,173 @@ window.addEventListener("DOMContentLoaded", () => {
       get("pairNow").click();
     }
   });
+
+  const levelNames = {
+    routine: t("Routine", "Rutynowe"), standard: t("Standard", "Standardowe"),
+    complex: t("Complex", "Złożone"), all_in: t("All in", "Maksymalne"),
+  };
+  const efforts = {
+    minimal: t("Minimal", "minimalny"), low: t("Low", "niski"), medium: t("Medium", "średni"),
+    high: t("High", "wysoki"), xhigh: t("Extra high", "bardzo wysoki"), max: t("Maximum", "maksymalny"),
+  };
+  const familyName = family => ({ openai: "OpenAI", google: "Google", anthropic: "Anthropic" })[family] || family;
+  let modelKey, modelRead = 0;
+  async function renderModels(force = false) {
+    const owner = Hosts.defaultHost();
+    const available = !!(!get("panel-models").hidden && owner && (!owner.routeId || hostRoute(owner)));
+    const projectId = available ? Hosts.projectFor(owner)?.id : null;
+    const key = available && JSON.stringify([owner.environmentId, owner.ready, owner.denied, projectId, hostLabel(owner)]);
+    get("review").hidden = !Hosts.catalog?.available || (Hosts.catalog.remote && !pairFleet);
+    if (!force && modelKey === key) return;
+    modelKey = key;
+    const read = ++modelRead;
+    const list = get("tiers");
+    list.replaceChildren();
+    message("modelHost", available ? t("New conversations · ", "Nowe rozmowy · ") + hostLabel(owner) : "");
+    const ready = available && owner.ready && !owner.denied;
+    get("refreshModels").disabled = !!ready;
+    get("modelSetup").hidden = !!ready;
+    if (!ready) {
+      message("modelStatus", t("Choose an online conversation host to see its models.",
+        "Wybierz dostępny komputer do rozmów, żeby zobaczyć jego modele."));
+      return;
+    }
+    message("modelStatus", t("Checking…", "Sprawdzam…"));
+    const tiers = await Hosts.broker("modelRouting", { environmentId: owner.environmentId, projectId }).catch(() => null);
+    if (read !== modelRead || controller.signal.aborted || owner !== Hosts.defaultHost() ||
+        (owner.routeId && !hostRoute(owner))) return;
+    get("refreshModels").disabled = false;
+    message("modelStatus", !tiers ? t("Couldn’t load the preview. Try again.", "Nie udało się pobrać podglądu. Spróbuj ponownie.") :
+      !tiers.length ? t("This host doesn’t provide an Auto preview.", "Ten host nie udostępnia podglądu Auto.") :
+      !tiers.some(tier => tier.complexity === "routine") ? t("This host doesn’t expose the Routine tier.",
+        "Ten host nie udostępnia poziomu rutynowego.") : "");
+    for (const { complexity, enabled, status, model, family, effort, families } of tiers ?? []) {
+      const row = element("li");
+      const selection = element("div");
+      const label = !enabled ? states.disabled : !model ? status === "waiting" ? t("Waiting", "Oczekuje") :
+        t("No available model", "Brak dostępnego modelu") : model;
+      selection.append(element("strong", label));
+      if (model) selection.append(element("small", [familyName(family), effort &&
+        t("Effort · ", "Wysiłek · ") + (efforts[effort] || effort)].filter(Boolean).join(" · ")));
+      const limits = element("div");
+      for (const { modelFamily, headroom } of families) {
+        const value = Number.isFinite(headroom) ? Math.round(headroom * 100) + "%" : "—";
+        limits.append(element("small", t("Headroom", "Zapas") + " · " + familyName(modelFamily) + " " + value));
+      }
+      row.append(element("h3", levelNames[complexity]), selection, limits);
+      list.append(row);
+    }
+  }
+  get("review").addEventListener("click", () => {
+    Nostreka.reviewModels(win()).catch(() => message("status",
+      t("Couldn’t update Tet’s draft. Try again.", "Nie udało się uzupełnić szkicu Teta. Spróbuj ponownie."), true));
+  });
+  get("refreshModels").addEventListener("click", () => renderModels(true));
+
+  let libraryKey, libraryId, session, ui;
+  function closeLibrary() {
+    session?.close();
+    session = null;
+    if (libraryId) Hosts.broker("close", { id: libraryId }).catch(() => {});
+    libraryId = null;
+    ui?.reset();
+    get("library").replaceChildren();
+    get("editorSync").replaceChildren();
+  }
+
+  async function renderLibrary() {
+    const { catalog, host } = Hosts;
+    const remote = !!catalog?.remote;
+    const environmentId = catalog?.homeEnvironmentId || host.environmentId;
+    const { spaceId = "personal", work } = contextForTab() ?? {};
+    const view = { mode: "tet", environmentId, spaceId };
+    const access = guidanceAccess(view);
+    const key = get("panel-guidance").hidden ? null :
+      JSON.stringify([environmentId, spaceId, work, remote, catalog?.account, access, host.ready, !!pairFleet, !!catalog?.guidanceSync]);
+    if (key === libraryKey) return;
+    libraryKey = key;
+    closeLibrary();
+    if (!key) return;
+    const library = get("library");
+    if (Hosts.managed || (!remote && !host.ready)) {
+      library.append(element("p", Hosts.managed ? t("This library is managed externally.", "Biblioteką zarządza administrator.") :
+        t("Start local AI to use Rules & Skills without Connect.", "Uruchom lokalne AI, żeby korzystać z zasad i umiejętności bez Connect.")));
+      if (!Hosts.managed) library.append(button(sections.computer, () => show("computer")));
+      return;
+    }
+    const current = () => libraryKey === key && !controller.signal.aborted && (!remote ||
+      (pairFleet && pairFleet === sync.fleet && guidanceAccess(view)?.grant === access?.grant));
+    const id = crypto.randomUUID();
+    function manage(method, params) {
+      const owner = win();
+      return manageGuidance({ view, win: owner }, method, params, call, () => {
+        if (owner !== win() || !current() || document.hidden) return false;
+        if (method === "guidanceOptions") return true;
+        return method === "syncGuidance" || method === "unsyncGuidance" ? !get("syncPanel").hidden : !library.hidden;
+      });
+    }
+    if (remote && !access?.grant) {
+      library.append(element("p", !access ? t("Unlock Fleet and connect to Tet home to edit the library.",
+        "Odblokuj Flotę i połącz się z domem Teta, żeby edytować bibliotekę.") :
+        t("Allow this browser to edit Rules & Skills on Tet home.", "Zezwól tej przeglądarce na edycję zasad i umiejętności w domu Teta.")));
+      library.append(access ? button(t("Allow editing", "Zezwól na edycję"), () =>
+        run(() => manage("allowGuidance", { spaceId }))) : button(sections.fleet, () => show("fleet")));
+      return;
+    }
+    libraryId = id;
+    const context = work || catalog?.contact || {};
+    function call(method, params) {
+      if (!current() || libraryId !== id) throw new DOMException("Access ended", "AbortError");
+      return Hosts.broker("call", { id, method, params: { ...params, environmentId, spaceId, context, workPreview: work } });
+    }
+    async function request(method, params) {
+      try {
+        return await (["guidanceOptions", "shareGuidance", "unshareGuidance", "importGuidance", "revokeImportGuidance",
+          "revokeGuidance", "syncGuidance", "unsyncGuidance"].includes(method) ? manage(method, params) : call(method, params));
+      } catch (e) {
+        if (e.name === "AbortError") throw e;
+        throw Object.assign(new Error(e.status === 409 ? t("Entries changed. Review the current version.",
+          "Wpisy się zmieniły. Sprawdź obecną wersję.") : t("Check access and try again.", "Sprawdź dostęp i spróbuj ponownie.")),
+          { status: e.status });
+      }
+    }
+    library.append(element("p", t("Loading…", "Wczytywanie…")));
+    try {
+      const [{ guidance }, { createGuidance }] = await Promise.all([import("./guidance.js"), import("./guidance-session.js")]);
+      const bridge = await import("./bridge.js");
+      ui = await import("./ui.js");
+      if (!current() || libraryId !== id) return;
+      bridge.bindLibrary(request);
+      const target = await Hosts.broker("open", { id, mode: "guidance", environmentId, spaceId });
+      if (!current() || libraryId !== id) {
+        Hosts.broker("close", { id }).catch(() => {});
+        return;
+      }
+      const state = { environmentId, spaceId, mode: work || target.standalone ? "thread" : "tet",
+        guidanceHome: { environmentId, remote }, guidanceAccess: access };
+      session = state.guidance = createGuidance(state, target);
+      if (!catalog?.guidanceSync && remote) state.syncPanel = get("editorSync");
+      const page = element("div");
+      library.replaceChildren(element("p", t("Changes apply from your next message.", "Zmiany obowiązują od następnej wiadomości.")), page);
+      session.reconcile().catch(() => {});
+      await guidance(state, true, undefined, page);
+    } catch {
+      if (!current() || libraryId !== id) return;
+      library.replaceChildren(element("p", t("Library unavailable. Check your connection and access.",
+        "Biblioteka jest niedostępna. Sprawdź połączenie i uprawnienia.")),
+        button(t("Retry", "Ponów"), () => { libraryKey = null; renderLibrary(); }));
+    }
+  }
+  function libraryTab(syncing) {
+    get("libraryTab").setAttribute("aria-pressed", String(!syncing));
+    get("syncTab").setAttribute("aria-pressed", String(syncing));
+    get("library").hidden = syncing;
+    get("syncPanel").hidden = !syncing;
+    if (!get("panel-guidance").hidden) renderGuidance(signedIn() ? pairFleet : null);
+  }
+  get("libraryTab").addEventListener("click", () => libraryTab(false));
+  get("syncTab").addEventListener("click", () => libraryTab(true));
+  libraryTab(false);
 
   function update() {
     renderEnrollment();
@@ -1303,58 +1631,94 @@ window.addEventListener("DOMContentLoaded", () => {
     renderSync();
     renderLocalHost();
     renderHomes();
+    renderModels();
+    renderLibrary();
     const warning = error || pollError || (sync.pairingError || sync.routeError
-      ? "A host couldn’t connect. Check its address and access in Connect." : "");
+      ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
     if (!busy) message("status", warning || messages[sync.status] || "", !!warning);
   }
   function refreshHosts() {
     renderServers();
-    renderLocalHost();
-    renderRequests();
+    update();
+  }
+  function clearSecrets() {
+    clearPassphrase();
+    get("credential").value = "";
   }
   function show(panel) {
-    if (busy) return;
-    for (const tab of document.querySelectorAll("nav button")) {
+    if (!Object.hasOwn(sections, panel)) panel = "fleet";
+    if (location.hash !== "#" + panel) location.hash = panel;
+    for (const tab of nav.children) {
       const id = tab.getAttribute("aria-controls");
-      get(id).hidden = id !== panel;
-      tab.setAttribute("aria-pressed", String(id === panel));
+      get(id).hidden = id !== "panel-" + panel;
+      tab.setAttribute("aria-pressed", String(!get(id).hidden));
     }
-    error = "";
-    if (panel !== "computers") clearPassphrase();
-    if (panel === "hosts") refreshLocal();
-    get("panels").scrollTop = 0;
+    get("mobile").value = panel;
+    get("account").open = false;
+    if (!busy) error = "";
+    clearSecrets();
+    if (panel === "guidance") libraryTab(false);
+    if (panel === "providers") {
+      requestedProvider = contextForTab()?.providerEnvironmentId;
+      providerId = "";
+    }
+    if (panel === "computer" || panel === "providers") refreshLocal();
+    window.scrollTo(0, 0);
     update();
-    if (panel === "computers") refreshLoad();
+    if (panel === "fleet") refreshLoad();
   }
-  for (const tab of document.querySelectorAll("nav button")) {
-    tab.addEventListener("click", () => show(tab.getAttribute("aria-controls")));
-  }
-  Services.obs.addObserver(refreshHosts, Hosts.hostsTopic);
-  Services.obs.addObserver(update, statusTopic);
+  window.addEventListener("nostreka-settings-context", () => show(location.hash.slice(1)));
   function resumePolling() {
+    if (controller.signal.aborted) return;
     clearTimeout(timer);
-    if (!document.hidden) {
-      update();
-      poll();
+    if (document.hidden) {
+      clearSecrets();
+      checkController?.abort();
+      return;
     }
+    update();
+    if (session?.snapshot().drafts.length) session.reconcile().catch(() => {});
+    else session?.refresh().catch(() => {});
+    poll();
   }
+  function revoked() {
+    libraryKey = null;
+    closeLibrary();
+    update();
+  }
+  window.addEventListener("hashchange", () => {
+    const section = location.hash.slice(1);
+    if (section !== get("mobile").value) show(section);
+    window.scrollTo(0, 0);
+  });
+  document.addEventListener("click", event => {
+    if (!get("account").contains(event.target)) get("account").open = false;
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") get("account").open = false;
+    if (event.key === "Enter" && !event.isComposing && ["passphrase", "repeatPhrase"].includes(event.target.id)) {
+      event.preventDefault();
+      get("unlock").click();
+    }
+  });
+  const observers = [[refreshHosts, Hosts.hostsTopic], [update, Hosts.catalogTopic],
+    [update, statusTopic], [revoked, guidanceRevokedTopic]];
+  for (const [listener, topic] of observers) Services.obs.addObserver(listener, topic);
   document.addEventListener("visibilitychange", resumePolling);
   window.addEventListener("online", resumePolling);
   window.addEventListener("offline", resumePolling);
-  window.addEventListener("unload", () => {
-    clearPassphrase();
-    size.disconnect();
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
+  });
+  window.addEventListener("pagehide", () => {
+    clearSecrets();
     clearTimeout(timer);
     checkController?.abort();
     controller.abort();
-    Services.obs.removeObserver(refreshHosts, Hosts.hostsTopic);
-    Services.obs.removeObserver(update, statusTopic);
+    closeLibrary();
+    get("panels").replaceChildren();
+    for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);
   }, { once: true });
-  pairing(false);
-  show(window.arguments[0].hosts ? "hosts" : "computers");
-  if (window.arguments[0].providers && !providers.hidden) {
-    providers.open = true;
-    get("providerTitle").focus();
-  }
+  show(location.hash.slice(1));
   poll();
 }, { once: true });

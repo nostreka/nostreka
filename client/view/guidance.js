@@ -113,27 +113,34 @@ function preview(data, tet, active, settings) {
 }
 
 export function guidanceAction(state, settings = false, intent) {
+  if (state?.guidance && state.platform !== "web") {
+    return { label: guidanceTitle, open: () => request("openGuidanceSettings") };
+  }
   if (state?.guidance) return { label: guidanceTitle, open: () => guidance(state, settings, intent) };
 }
 
-async function guidance(state, settings, intent) {
+export async function guidance(state, settings, intent, page) {
   const { guidance: session, guidanceAccess: access } = state;
   const spaceId = access?.spaceId ?? state.spaceId;
   const tet = state.mode === "tet";
   const web = state.platform === "web";
   const content = el("div", "stack", t("Loading…", "Wczytywanie…"));
-  const box = dialog(guidanceTitle, content);
+  const box = page ?? dialog(guidanceTitle, content);
+  if (page) page.replaceChildren(content, Object.assign(el("p", "warning"), { role: "alert" }));
+  const visible = () => page ? page.isConnected : box.open;
+  const close = () => page ? page.remove() : box.close();
   box.className = "guidance";
   const warning = box.querySelector("[role=alert]");
   let listing = false;
   let showAll, opened, returnFocus, listScroll;
   function show(...children) {
-    if (!box.open) return;
+    if (!visible()) return;
     listing = false;
     warning.textContent = "";
     content.replaceChildren(...children.filter(Boolean));
+    if (page && opened) page.scrollIntoView({ block: "nearest" });
     box.scrollTop = 0;
-    content.querySelector("input:not([readonly]), textarea, select, button:enabled, summary")?.focus({ preventScroll: true });
+    if (!page || opened) content.querySelector("input:not([readonly]), textarea, select, button:enabled, summary")?.focus({ preventScroll: true });
   }
   async function unlock(intent) {
     state.unlockGuidance(settings, intent);
@@ -156,7 +163,8 @@ async function guidance(state, settings, intent) {
     if (!entries.length && !add) return;
     return el("section", "guidance-section",
       el("div", "row", el("h3", "grow", title), add && editable &&
-        tool(label, "add", session.limited ? () => unlock({ kind }) : () => editor(kind))),
+        (page ? button(label, () => editor(kind), "accent", "add") :
+          tool(label, "add", session.limited ? () => unlock({ kind }) : () => editor(kind)))),
       ...entries.map(row => {
         const description = isSkill ? row.purpose : row.instructions;
         const status = row.enabled === false ? t("Disabled", "Wyłączono") :
@@ -278,6 +286,7 @@ async function guidance(state, settings, intent) {
     fields.oninput();
     fields.append(applies(), el("div", "row end", button(cancel, () => list()), submit));
     show(el("h3", "", isSkill ? skill : instruction), fields);
+    if (page && !original) name.focus();
   }
   const sharingTitle = t("Share with an agent", "Udostępnij agentowi");
   async function sharing() {
@@ -286,7 +295,7 @@ async function guidance(state, settings, intent) {
     const loading = el("p", "muted", t("Loading…", "Wczytywanie…"));
     show(back, el("h3", "", sharingTitle), loading);
     const { grants, recipients } = await request("guidanceOptions", { spaceId, revision }).finally(() => loading.remove());
-    if (!back.isConnected || !box.open) return;
+    if (!back.isConnected || !visible()) return;
     const settings = el("div", "stack");
     if (grants.length) settings.append(el("h3", "", t("Shared", "Udostępnione")));
     for (const grant of grants) {
@@ -365,13 +374,14 @@ async function guidance(state, settings, intent) {
             list(t("Sync requested.", "Wysłano prośbę o synchronizację."));
         }, "secondary")));
     }
+    if (page) controls.open = true;
     panel.append(controls);
   }
 
   function list(status) {
-    if (!box.open) return;
+    if (!visible()) return;
     const { data, offline, at, drafts, conflict } = session.snapshot();
-    if (!data) return box.close();
+    if (!data) return close();
     const openSources = content.querySelector(".guidance-git[open]");
     const scrollTop = box.scrollTop;
     const advanced = settings && !data.limited && spaceId === "personal" &&
@@ -386,7 +396,8 @@ async function guidance(state, settings, intent) {
       list(t("Change undone.", "Cofnięto zmianę."));
     }, "accent");
     undo.disabled = offline || last?.revision !== data.revision;
-    const sync = access?.sharing && !offline && !data.limited && spaceId === "personal" && el("div", "guidance-sync");
+    const sync = (!page || state.syncPanel) && access?.sharing && !offline && !data.limited &&
+      spaceId === "personal" && el("div", "guidance-sync");
     const share = access?.sharing && !offline && !data.limited && choice(sharingTitle + "…",
       t("For tasks from Tet", "Do zadań od Teta"), "panel", sharing);
     if (share) share.classList.add("guidance-share");
@@ -401,13 +412,24 @@ async function guidance(state, settings, intent) {
         () => offline ? show(back(), el("h3", "", draft.name), entryText(draft), el("small", "", pendingLabel),
           button(t("Discard draft", "Porzuć szkic"), () => { session.discard(draft); list(); }, "secondary")) :
           compare(draft, draft))),
+      ...(page ? (data.proposals ?? []).map(row => {
+        const after = row.action === "save" ? { ...row, files: row.files ?? row.before?.files } : undefined;
+        const decision = approve => async () => {
+          await session.resolve(row, approve);
+          list();
+        };
+        return details(t("Proposal · ", "Propozycja · ") + row.name,
+          ...[changeText({ ...row, after }, true)].flat(),
+          el("div", "row", button(t("Skip", "Pomiń"), decision(false)),
+            button(t("Save", "Zapisz"), decision(true), "primary")));
+      }) : []),
       lastChange, preview(data, tet, active, settings),
       section(rows, "instruction", true), section(rows, "skill", true),
       showAll,
       data.limited && editable && button(edit, () => unlock(), "secondary"),
-      sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
+      !page && sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
         t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
-        if (await request("revokeGuidance", { spaceId, grant: access.grant })) box.close();
+        if (await request("revokeGuidance", { spaceId, grant: access.grant })) close();
       }, "guidance-revoke"), advanced);
     if (opened) {
       box.scrollTop = listScroll;
@@ -415,12 +437,13 @@ async function guidance(state, settings, intent) {
       opened = returnFocus = null;
     } else if (openSources) box.scrollTop = scrollTop;
     listing = true;
+    if (state.syncPanel) state.syncPanel.replaceChildren(...(sync ? [sync] : []));
     if (sync) syncOptions(sync, data.revision).catch(() => sync.remove());
   }
   let previous;
   const unsubscribe = session.subscribe(() => {
     const next = session.snapshot();
-    if (next.denied) return box.close();
+    if (next.denied) return close();
     if (listing && (previous?.offline !== next.offline || previous?.data?.revision !== next.data?.revision ||
         previous?.conflict !== next.conflict || previous?.drafts.length !== next.drafts.length)) list();
     previous = next;
@@ -429,6 +452,7 @@ async function guidance(state, settings, intent) {
   try {
     if (!session.snapshot().offline || !session.snapshot().data) await session.refresh();
     previous = session.snapshot();
+    if (!visible()) return;
     if (intent && !session.limited) {
       if (!intent.name) return editor(intent.kind);
       const row = previous.data.entries.find(entry => sameEntry(entry, intent));
@@ -436,7 +460,7 @@ async function guidance(state, settings, intent) {
     }
     list();
   } catch (error) {
-    show(button(t("Retry", "Ponów"), () => guidance(state, settings, intent), "secondary"));
+    show(button(t("Retry", "Ponów"), () => guidance(state, settings, intent, page), "secondary"));
     throw error;
   }
 }

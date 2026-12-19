@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, dialog, el, field, icon, report, request, t, tool } from "./ui.js";
-import { activeEntries, sameEntry } from "./guidance-data.js";
+import { activeEntries, previewEntries, sameEntry } from "./guidance-data.js";
+import { gitSources, repository } from "./guidance-git.js";
 import { cachedLabel, changedLabel, guidanceTitle, pendingLabel } from "./guidance-session.js";
 
 const skill = t("Skill", "Umiejętność");
@@ -11,9 +12,20 @@ const edit = t("Edit", "Edytuj");
 const applies = () => el("small", "", t("Changes apply from your next message. Work already in progress won’t change.",
   "Zmiany obowiązują od następnej wiadomości. Trwająca praca się nie zmieni."));
 
-function choice(name, detail, symbol, action) {
+const builtIn = t("Built-in", "wbudowane");
+const restore = t("Restore default", "Przywróć domyślne");
+const readOnly = t("Read only", "Tylko do odczytu");
+
+function sourceLabel(row, settings) {
+  if (row.sourceKind === "bundled") return builtIn;
+  if (row.sourceKind === "repo") return settings ? t("repo · read-only", "repo · tylko do odczytu") : readOnly;
+  if (row.overridesBundled) return t("Personal version", "Własna wersja");
+}
+
+function choice(name, detail, symbol, action, label) {
   const row = button("", action, "choice guidance-entry", symbol);
-  row.append(el("span", "grow", el("strong", "", name), el("small", "", detail)), icon("down"));
+  row.append(el("span", "grow", el("strong", "", name), label && el("span", "guidance-label", label),
+    el("small", "", detail)), icon("down"));
   return row;
 }
 
@@ -44,16 +56,37 @@ export function changeText({ before, after, action, status }, proposed = false) 
     details(t("Show changes", "Pokaż zmiany"), ...parts) : parts;
 }
 
-function preview(data, tet, active) {
+function explanation(why, settings) {
+  const repo = why.sourceKind === "repo";
+  const source = repo ? settings ? t("Git repo", "Repozytorium Git") : readOnly :
+    why.sourceKind === "bundled" ? builtIn : t("Personal", "Własne");
+  const role = why.role === "tet" ? "Tet" : t("Work agent", "Agent roboczy");
+  const mode = why.deliveryMode === "skill" ? t("On-demand skill", "Umiejętność na żądanie") :
+    t("Standing rule", "Stała zasada");
+  const body = el("div", "guidance-why",
+    el("p", "", [source, role, mode, why.invocation === "explicit" && t("Manual only", "Tylko ręcznie")].filter(Boolean).join(" · ")));
+  if (repo && settings) body.append(repository(why));
+  else if (repo && why.sourceHostName) body.append(el("p", "", why.sourceHostName));
+  if (why.matchedHost) body.append(el("p", "", t("Computer · ", "Komputer · "), why.matchedHost));
+  if (why.matchedHarness) body.append(el("p", "", t("Agent · ", "Agent · "), why.matchedHarness));
+  const lower = why.shadowed ?? [];
+  if (why.overridesBundled || lower.some(row => row.sourceKind === "bundled"))
+    body.append(el("p", "", t("Overrides built-in", "Nadpisuje wbudowane")));
+  for (const row of lower.filter(row => row.sourceKind === "repo")) {
+    const label = why.repoCollision ? t("This newer source takes precedence over ", "Nowsze źródło ma pierwszeństwo przed ") :
+      t("Overrides the version from ", "Nadpisuje wersję z ");
+    const name = settings ? row.repoUrl || row.sourceId : row.sourceHostName;
+    body.append(el("p", "", name ? label + name : t("Overrides another version.", "Nadpisuje inną wersję.")));
+  }
+  return details(t("Why here?", "Dlaczego tutaj?"), body);
+}
+
+function preview(data, tet, active, settings) {
   const panel = details(t("What applies here?", "Co tu obowiązuje?"), applies());
-  if (tet || data.limited) {
-    const { instructions, skills } = JSON.parse(data.preview);
-    for (const row of [...instructions, ...skills]) panel.append(entryText(row, row.name));
-  } else {
-    for (const row of active) {
-      const mode = row.forRoles?.work ?? (row.kind === "skill" ? "skill" : "always");
-      panel.append(entryText(mode === "skill" ? { purpose: row.purpose || row.name } : row, row.name));
-    }
+  for (const row of previewEntries(data, tet, active)) {
+    const block = entryText(row, row.name);
+    if (row.why) block.append(explanation(row.why, settings));
+    panel.append(block);
   }
   if (panel.childElementCount === 2) panel.append(el("p", "muted", t("No active entries.", "Brak aktywnych wpisów.")));
   return panel;
@@ -91,7 +124,8 @@ async function guidance(state, settings, intent) {
     }
   }
   const back = () => button(t("Back", "Wróć"), () => list(), "guidance-back", "down");
-  const writable = row => session.limited ? row.editable : row.source === "native";
+  const writable = row => session.limited ? row.editable && row.sourceKind !== "repo" :
+    row.sourceKind === "bundled" || row.sourceKind === "native";
   const editable = !session.limited || !!access || !web && session.remote;
   function section(rows, kind, add) {
     const isSkill = kind === "skill";
@@ -107,39 +141,53 @@ async function guidance(state, settings, intent) {
         const status = row.enabled === false ? t("Disabled", "Wyłączono") :
           row.active === false && t("Not used here", "Nie obowiązuje tutaj");
         return choice(row.name, [status, description].filter(Boolean).join(" · "),
-          isSkill ? "spaces" : "file", () => inspect(row));
+          isSkill ? "spaces" : "file", () => inspect(row), sourceLabel(row, settings));
       }));
   }
   function inspect(row) {
     const controls = el("div", "row wrap end");
     const baseRevision = session.snapshot().data.revision;
+    const bundled = row.sourceKind === "bundled";
+    const label = sourceLabel(row, settings);
     function actions() {
       const toggle = row.enabled === false ? "enable" : "disable";
-      controls.replaceChildren(button(remove, () => {
-        controls.replaceChildren(el("strong", "grow", t("Remove this entry?", "Usunąć ten wpis?")),
-          button(cancel, actions, "secondary"), button(remove, () => change("remove"), "danger"));
-        controls.querySelector("button").focus();
-      }, "danger"), el("span", "grow"),
-      button(toggle === "disable" ? t("Disable", "Wyłącz") : t("Enable", "Włącz"), () => change(toggle), "secondary"),
-      button(edit, () => editor(row.kind, row, baseRevision), "primary"));
+      controls.replaceChildren();
+      if (!bundled) {
+        const action = row.overridesBundled ? restore : remove;
+        const question = row.overridesBundled ? t("Remove your version and restore the default?",
+          "Usunąć własną wersję i przywrócić domyślną?") : t("Remove this entry?", "Usunąć ten wpis?");
+        controls.append(button(action, () => {
+          controls.replaceChildren(el("strong", "guidance-question", question),
+            button(cancel, actions, "secondary"), button(action, () => change("remove"), "danger"));
+          controls.querySelector("button").focus();
+        }, row.overridesBundled ? "accent" : "danger"), el("span", "grow"));
+      }
+      controls.append(
+        button(toggle === "disable" ? t("Disable", "Wyłącz") : t("Enable", "Włącz"), () => change(toggle), "secondary"),
+        button(bundled ? t("Override with your own", "Nadpisz własną wersją") : edit,
+          () => editor(row.kind, row, baseRevision), "primary"));
     }
-    const change = action => save({ action, kind: row.kind, name: row.name, baseRevision });
+    const change = action => save({ action, kind: row.kind, name: row.name, baseRevision }, undefined,
+      action === "remove" && row.overridesBundled && t("Default restored.", "Przywrócono domyślną wersję."));
     if (editable && writable(row)) {
       if (session.limited) controls.append(button(edit, () => unlock({ kind: row.kind, name: row.name }), "primary"));
       else actions();
-    } else controls.append(el("small", "", t("Read only", "Tylko do odczytu")));
+    } else if (row.sourceKind !== "repo") controls.append(el("small", "", readOnly));
     const body = session.limited && !row.active ?
       el("small", "", row.enabled ? t("Not used here", "Nie obowiązuje tutaj") : t("Disabled", "Wyłączono")) :
       entryText(row);
-    show(back(), el("h3", "", row.name), body, applies(), controls);
+    const repo = row.sourceKind === "repo";
+    show(back(), el("div", "", el("h3", "", row.name), label && el("small", "", label)),
+      repo && (settings ? repository(row) : row.sourceHostName && el("small", "", row.sourceHostName)),
+      body, !repo && applies(), controls.childElementCount && controls);
   }
-  async function save(change, draft) {
+  async function save(change, draft, status) {
     const group = content.querySelector("fieldset");
     if (group) group.disabled = true;
     try {
       const saved = await session.edit(change, draft);
-      list(saved && ({ save: t("Saved", "Zapisano"), remove: t("Removed", "Usunięto"),
-        enable: t("Enabled", "Włączono"), disable: t("Disabled", "Wyłączono") })[change.action]);
+      list(saved && (status || { save: t("Saved", "Zapisano"), remove: t("Removed", "Usunięto"),
+        enable: t("Enabled", "Włączono"), disable: t("Disabled", "Wyłączono") }[change.action]));
       if (draft && saved) session.reconcile().catch(report);
     } catch (error) {
       if (error.status !== 409) throw error;
@@ -286,6 +334,10 @@ async function guidance(state, settings, intent) {
     if (!box.open) return;
     const { data, offline, at, drafts, conflict } = session.snapshot();
     if (!data) return box.close();
+    const openSources = content.querySelector(".guidance-git[open]");
+    const scrollTop = box.scrollTop;
+    const advanced = settings && !data.limited && spaceId === "personal" &&
+      (openSources && previous?.offline === offline ? openSources : gitSources(state, spaceId));
     const active = activeEntries(data, tet);
     const rows = settings ? data.entries : active;
     const other = settings ? [] : data.entries.filter(row => !active.includes(row));
@@ -307,7 +359,7 @@ async function guidance(state, settings, intent) {
         () => offline ? show(back(), el("h3", "", draft.name), entryText(draft), el("small", "", pendingLabel),
           button(t("Discard draft", "Porzuć szkic"), () => { session.discard(draft); list(); }, "secondary")) :
           compare(draft, draft))),
-      lastChange, preview(data, tet, active),
+      lastChange, preview(data, tet, active, settings),
       section(rows, "instruction", true), section(rows, "skill", true),
       other.length && details(t("Show all", "Pokaż wszystkie"),
         section(other, "instruction"), section(other, "skill")),
@@ -315,7 +367,8 @@ async function guidance(state, settings, intent) {
       sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
         t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
         if (await request("revokeGuidance", { spaceId, grant: access.grant })) box.close();
-      }, "guidance-revoke"));
+      }, "guidance-revoke"), advanced);
+    if (openSources) box.scrollTop = scrollTop;
     listing = true;
     if (sync) syncOptions(sync, data.revision).catch(() => sync.remove());
   }

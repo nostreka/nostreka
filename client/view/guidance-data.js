@@ -4,10 +4,42 @@ export function contactSnapshot({ entries, preview, revision, change, proposals,
   const { instructions, skills } = JSON.parse(preview);
   const rows = entries.map(row => {
     if (!row.active) return row;
-    const visible = row.kind === "skill" ? skills : instructions;
+    const visible = deliveryMode(row) === "skill" ? skills : instructions;
     return { ...row, ...visible.find(item => item.name === row.name) };
   });
   return { entries: rows, preview, revision, lastChange: change, proposals, writes, limited: true };
+}
+
+function deliveryMode(row) {
+  return row.why?.deliveryMode ?? (row.kind === "skill" ? "skill" : "always");
+}
+
+// The compiled preview can deliver a skill as a standing rule (and vice versa).
+export function previewEntries(data, tet, active) {
+  if (!tet && !data.limited) return active.map(row => {
+    const why = data.workPreview.why?.[row.id];
+    const mode = why?.deliveryMode ?? row.forRoles?.work ?? deliveryMode(row);
+    return mode === "skill" ? { name: row.name, purpose: row.purpose || row.name, why } : { ...row, why };
+  });
+  const { instructions, skills } = JSON.parse(data.preview);
+  const explanations = new Map();
+  for (const entry of active) {
+    const why = entry.why ?? data.tetWhy?.[entry.id];
+    if (why) explanations.set(why.deliveryMode + ":" + entry.name, why);
+  }
+  const explain = (row, mode) => {
+    const why = explanations.get(mode + ":" + row.name);
+    // Tet also includes its immutable procedures, which have no library ID.
+    if (!why && tet && mode === "skill") return { ...row, why: { role: "tet", sourceKind: "bundled", deliveryMode: mode } };
+    return { ...row, why };
+  };
+  return [...instructions.map(row => explain(row, "always")), ...skills.map(row => explain(row, "skill"))];
+}
+
+export function repositoryHref(value) {
+  if (!/^https?:\/\/[^/\s]/i.test(value) || /[\s\\]/.test(value) || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (!url.username && !url.password) return url.href;
 }
 
 export function sameEntry(a, b) {

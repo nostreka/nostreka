@@ -38,6 +38,23 @@ dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
 .guidance-preview { font-size: 13px; }
 .guidance-preview summary { cursor: pointer; color: var(--blue); font-weight: 550; padding-block: 4px; }
 .guidance-preview > :not(summary) { margin-top: 10px; }
+.guidance-label { color: var(--muted); font-size: 12px; font-weight: 430; margin-inline-start: 8px; }
+.guidance-question { flex-basis: 100%; font-size: 14px; }
+.guidance-why {
+  padding: 8px 12px;
+  background: var(--fog);
+  border-radius: 9px;
+  display: grid;
+  gap: 4px;
+}
+.guidance-repo { font-size: 13px; overflow-wrap: anywhere; }
+.guidance-source { padding-block: 12px 2px; border-top: 1px solid var(--line); gap: 8px; }
+.guidance-source > .row:not(.end) { margin-inline: -6px; gap: 2px; }
+.guidance-source > .row:not(.end) button { padding-inline: 6px; }
+.guidance-source .warning { border-inline-start: 2px solid currentColor; padding-inline-start: 10px; }
+.guidance-git > p:empty { display: none; }
+.guidance-git h3 { font-size: 15px; }
+.guidance-git select { font-weight: 400; font-size: 15px; }
 .guidance-section > .row { border-bottom: 1px solid var(--line); }
 .guidance-section h3 { font-size: 15px; }
 .guidance .guidance-entry { width: 100%; padding-inline: 5px; }

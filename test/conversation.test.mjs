@@ -7,6 +7,26 @@ import { buildTimelineRows } from "../client/t3/timelineRows.js";
 import { summarizeToolGroup } from "../client/t3/presentation.js";
 import { linkedFile } from "../client/view/file-links.js";
 
+// A repository address must never turn an SSH path or executable scheme into a browser link.
+test("only valid HTTP(S) repository links open in the browser", async () => {
+  const { repositoryHref } = await import("../client/view/guidance-data.js");
+  for (const url of ["https://example.com/rules", "http://localhost:3000/skills"])
+    assert.equal(repositoryHref(url), url);
+  for (const url of ["javascript:alert(1)", "git@host:rules.git", "file:///tmp", "/tmp/rules", "https://", "http:///x"])
+    assert.equal(repositoryHref(url), undefined);
+});
+
+// A dual-role skill delivered as a rule must keep its explanation and text before unlock.
+test("guidance preview matches provenance by delivery mode", async () => {
+  const { contactSnapshot, previewEntries } = await import("../client/view/guidance-data.js");
+  const why = { role: "work", deliveryMode: "always", sourceKind: "repo", matchedHost: "work" };
+  const row = { name: "Review", instructions: "Review every diff." };
+  const data = contactSnapshot({ preview: JSON.stringify({ instructions: [row], skills: [] }),
+    entries: [{ kind: "skill", name: row.name, active: true, why }] });
+  assert.equal(data.entries[0].instructions, row.instructions);
+  assert.deepEqual(previewEntries(data, false, data.entries), [{ ...row, why }]);
+});
+
 // A later attachment or a namesake on another host must never replace a linked revision.
 test("a reply opens its own copy or an explicit earlier attachment in this thread", () => {
   const ref = { source: "seszat", environmentId: "host", threadId: "thread", messageId: "reply" };

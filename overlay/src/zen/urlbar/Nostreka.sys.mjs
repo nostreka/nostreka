@@ -809,6 +809,7 @@ function ready(entry) {
   return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
     parentThreadId: view.parentThreadId, mode, spaceId, projectId, pinned,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
+    autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
     pending, choice: draft(view).choice ?? null, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
@@ -997,6 +998,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (params.preview) return call(method, params);
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
+      if (params.autoTier) {
+        Services.prefs.setStringPref(modelPref(view, "autoTiers"), JSON.stringify(choice.autoTiers || {}));
+        saveDraft(entry, { ...draft(view), choice: null });
+        return;
+      }
       if (params.setMode) {
         const pref = modelPref(view, "chatModes");
         const modes = JSON.parse(Services.prefs.getStringPref(pref, "{}"));
@@ -1005,6 +1011,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         return;
       }
       saveDraft(entry, { ...draft(view), choice });
+      return;
+    }
+    case "curateModels": {
+      await call(method, params);
+      if (valid(entry)) openTet(win, spaceOf(view));
       return;
     }
     case "send": {

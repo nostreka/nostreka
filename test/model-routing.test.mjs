@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { picker, rememberedTier } from "../build/seszat/client/models.mjs";
+import { routingPreviewKey } from "../build/seszat/shared/seszat.mjs";
+import { createAssistant } from "../build/seszat/tet/assistant.mjs";
+
+const codexProvider = {
+  instanceId: "local-codex",
+  driver: "codex",
+  displayName: "Codex",
+  enabled: true,
+  installed: true,
+  status: "ready",
+  auth: { status: "authenticated" },
+  supportsRepositoryFree: true,
+  models: [
+    {
+      slug: "astra-6.3",
+      name: "Astra 6.3",
+      isDefault: true,
+      capabilities: {
+        modelFamily: "openai",
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "high", label: "High" },
+              { id: "xhigh", label: "Extra high" },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+
+const claudeProvider = {
+  instanceId: "local-claude",
+  driver: "claudeAgent",
+  displayName: "Claude",
+  enabled: true,
+  installed: true,
+  status: "ready",
+  auth: { status: "authenticated" },
+  supportsRepositoryFree: true,
+  models: [
+    {
+      slug: "opus-5.5",
+      name: "Opus 5.5",
+      isDefault: true,
+      capabilities: {
+        modelFamily: "anthropic",
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "high", label: "High" },
+              { id: "max", label: "Max" },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+
+// Catches Auto preview failing to resolve per-Space tier winners, dropping family alternatives, or leaking routedComplexity onto manual overrides.
+test("Auto picker resolves per-Space tier winners, exposes family alternatives and keeps overrides single-thread", () => {
+  const preview = {
+    source: "default",
+    policyRevision: null,
+    tiers: [
+      {
+        complexity: "standard",
+        enabled: true,
+        status: "ready",
+        reason: "Selected opus-5.5 (headroom 1.00).",
+        winner: {
+          candidateId: "claudeAgent/opus-5.5;effort=medium",
+          instanceId: "local-claude",
+          harness: "claudeAgent",
+          model: "opus-5.5",
+          modelFamily: "anthropic",
+          options: [{ id: "effort", value: "medium" }],
+          available: true,
+          reserve: false,
+          headroom: 1,
+          availableAt: null,
+          reasonCode: "selected",
+        },
+        alternatives: [
+          {
+            candidateId: "claudeAgent/opus-5.5;effort=medium",
+            instanceId: "local-claude",
+            harness: "claudeAgent",
+            model: "opus-5.5",
+            modelFamily: "anthropic",
+            options: [{ id: "effort", value: "medium" }],
+            available: true,
+            reserve: false,
+            headroom: 1,
+            availableAt: null,
+            reasonCode: "selected",
+          },
+          {
+            candidateId: "codex/astra-6.3;reasoningEffort=medium",
+            instanceId: "local-codex",
+            harness: "codex",
+            model: "astra-6.3",
+            modelFamily: "openai",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+            available: true,
+            reserve: false,
+            headroom: 0.9,
+            availableAt: null,
+            reasonCode: "eligible",
+          },
+        ],
+      },
+      {
+        complexity: "complex",
+        enabled: true,
+        status: "ready",
+        reason: "Selected astra-6.3 (headroom 0.90).",
+        winner: {
+          candidateId: "codex/astra-6.3;reasoningEffort=high",
+          instanceId: "local-codex",
+          harness: "codex",
+          model: "astra-6.3",
+          modelFamily: "openai",
+          options: [{ id: "reasoningEffort", value: "high" }],
+          available: true,
+          reserve: false,
+          headroom: 0.9,
+          availableAt: null,
+          reasonCode: "selected",
+        },
+        alternatives: [
+          {
+            candidateId: "codex/astra-6.3;reasoningEffort=high",
+            instanceId: "local-codex",
+            harness: "codex",
+            model: "astra-6.3",
+            modelFamily: "openai",
+            options: [{ id: "reasoningEffort", value: "high" }],
+            available: true,
+            reserve: false,
+            headroom: 0.9,
+            availableAt: null,
+            reasonCode: "selected",
+          },
+          {
+            candidateId: "claudeAgent/opus-5.5;effort=high",
+            instanceId: "local-claude",
+            harness: "claudeAgent",
+            model: "opus-5.5",
+            modelFamily: "anthropic",
+            options: [{ id: "effort", value: "high" }],
+            available: true,
+            reserve: false,
+            headroom: 1,
+            availableAt: null,
+            reasonCode: "eligible",
+          },
+        ],
+      },
+      {
+        complexity: "all_in",
+        enabled: false,
+        status: "unsatisfiable",
+        reason: "Disabled",
+        winner: null,
+        alternatives: [],
+      },
+    ],
+  };
+
+  const host = {
+    config: {
+      settings: {
+        defaultRuntimeMode: "auto",
+        providerInstances: {
+          "local-codex": { driver: "codex", enabled: true },
+          "local-claude": { driver: "claudeAgent", enabled: true },
+        },
+      },
+      providers: [codexProvider, claudeProvider],
+    },
+    pools: [],
+    routingPreviews: new Map([[routingPreviewKey(null, null, false), preview]]),
+  };
+
+  assert.equal(rememberedTier({ dev: "complex", "*": "standard" }, "dev"), "complex");
+  assert.equal(rememberedTier({ dev: "complex", "*": "complex" }, "personal"), "complex");
+  assert.equal(rememberedTier({}, "personal"), "standard");
+
+  const viewState = { spaceId: "dev", projectId: null, autoTiers: { dev: "complex" }, live: {} };
+  const initial = picker(host, viewState, true, null);
+  assert.equal(initial.routedComplexity, "complex");
+  assert.equal(initial.view.autoRouting.active, true);
+  assert.equal(initial.view.autoRouting.tier, "complex");
+  assert.equal(initial.view.currentModel.auto, true);
+  assert.equal(initial.view.currentModel.model, "Astra 6.3");
+  assert.equal(initial.view.currentModel.effort, "high");
+  assert.equal(initial.selection.model, "astra-6.3");
+  assert.equal(initial.view.chatModes, undefined);
+
+  // Switching to the alternative family in the same tier produces a manual override without routedComplexity.
+  const complexTier = initial.view.autoRouting.tiers.find(t => t.id === "complex");
+  const claudeAlt = complexTier.alternatives.find(c => c.modelFamily === "anthropic");
+  assert.ok(claudeAlt);
+  const overridden = picker(host, viewState, true, { id: claudeAlt.id, options: claudeAlt.options });
+  assert.equal(overridden.routedComplexity, undefined);
+  assert.equal(overridden.view.autoRouting.active, false);
+  assert.equal(overridden.view.currentModel.model, "Opus 5.5");
+  assert.equal(overridden.view.currentModel.effort, "high");
+  assert.equal(overridden.selection.model, "opus-5.5");
+});
+
+// Catches Tet accepting unknown model slugs/options or failing to detect newly released models after a review.
+test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves validated policy and detects new models", async t => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered); CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const signal = AbortSignal.timeout(5000);
+  let invoke;
+  let savedPolicy = null;
+  const providers = [structuredClone(codexProvider), structuredClone(claudeProvider)];
+  const home = {
+    environmentId: "home",
+    name: "Home",
+    ready: true,
+    config: {
+      environment: { capabilities: { threadModelRouting: true } },
+      providers,
+    },
+    client: {
+      rpc(method, payload) {
+        if (method === "server.getModelRouting") return Promise.resolve({ document: savedPolicy });
+        if (method === "server.getModelRoutingState") return Promise.resolve({ pools: [] });
+        if (method === "server.updateModelRouting") {
+          savedPolicy = { revision: "rev-1", policy: payload.policy };
+          return Promise.resolve({ document: savedPolicy });
+        }
+        throw new Error("Unexpected RPC: " + method);
+      },
+      applicationAgents: {
+        register(_options, callback) {
+          invoke = callback;
+          return { bind() {}, close() {} };
+        },
+      },
+      threads: {
+        getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages: [], runs: [], runtimeRequests: [] } }),
+        readMessageContext: ({ threadId, messageId }) => ({
+          thread: { id: threadId },
+          target: { messageId, runId: messageId, role: "user", text: "Update model tiers" },
+        }),
+      },
+    },
+  };
+  const lib = { spaces: () => [{ id: "personal", name: "Personal" }], spaceOf: () => "personal" };
+  const agent = createAssistant(db, {
+    home,
+    hosts: new Map([["home", home]]),
+    lib,
+    config: {},
+    changed() {},
+    work: { list: () => [] },
+    conversation: { contact: () => ref },
+  });
+  agent.attach({ feeds: [], list: async () => [] });
+  t.after(async () => { await agent.close(); db.close(); });
+
+  db.prepare("INSERT INTO tet_posts VALUES ('personal','tet','tet','m1',1)").run();
+  await agent.prepare("personal", { ...ref, messageId: "m1" }, false, "Update model tiers", [], signal, true);
+  await invoke({ threadId: "tet", runId: "m1", userMessageId: "m1", name: "seszat_turn_context", arguments: {}, signal });
+
+  const inspected = await invoke({
+    threadId: "tet",
+    runId: "m1",
+    userMessageId: "m1",
+    name: "model_routing",
+    arguments: { action: "inspect" },
+    signal,
+  });
+  assert.equal(inspected.hosts.length, 1);
+  assert.deepEqual(inspected.hosts[0].models.map(m => m.slug), ["astra-6.3", "opus-5.5"]);
+  assert.deepEqual(inspected.newModels, []);
+
+  const badPolicy = {
+    schemaVersion: 2,
+    classes: {
+      routine: { enabled: false, targets: [] },
+      standard: { enabled: true, targets: [{ harness: "codex", model: "hallucinated-model", options: [] }] },
+      complex: { enabled: false, targets: [] },
+      all_in: { enabled: false, targets: [] },
+    },
+  };
+  await assert.rejects(
+    () => invoke({
+      threadId: "tet",
+      runId: "m1",
+      userMessageId: "m1",
+      name: "model_routing",
+      arguments: { action: "update", policy: badPolicy },
+      signal,
+    }),
+    /not in the live catalog/,
+  );
+
+  const validPolicy = {
+    schemaVersion: 2,
+    classes: {
+      routine: { enabled: true, targets: [{ harness: "codex", model: "astra-6.3", options: [{ id: "reasoningEffort", value: "low" }] }] },
+      standard: { enabled: true, targets: [{ harness: "codex", model: "astra-6.3", options: [{ id: "reasoningEffort", value: "medium" }] }] },
+      complex: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "high" }] }] },
+      all_in: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "max" }] }] },
+    },
+  };
+  const updated = await invoke({
+    threadId: "tet",
+    runId: "m1",
+    userMessageId: "m1",
+    name: "model_routing",
+    arguments: { action: "update", policy: validPolicy, summary: "Curated tiers" },
+    signal,
+  });
+  assert.equal(updated.updated, true);
+  assert.equal(updated.revision, "rev-1");
+
+  // A newly appearing non-legacy model should be flagged on subsequent inspect.
+  providers[0].models.push({
+    slug: "astra-6.4",
+    name: "Astra 6.4",
+    isDefault: false,
+    capabilities: { modelFamily: "openai", optionDescriptors: [] },
+  });
+  const afterNew = await invoke({
+    threadId: "tet",
+    runId: "m1",
+    userMessageId: "m1",
+    name: "model_routing",
+    arguments: { action: "inspect" },
+    signal,
+  });
+  assert.equal(afterNew.newModels.length, 1);
+  assert.equal(afterNew.newModels[0].slug, "astra-6.4");
+});

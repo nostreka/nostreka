@@ -337,8 +337,8 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
       commands.push({ command: "effort", description: t("Choose reasoning effort", "Wybierz poziom rozumowania"),
         run: () => models.current.open("effort") });
     }
-    if (state.chatModes?.some(mode => mode.available)) {
-      commands.push({ command: "modes", description: t("Choose chat mode", "Wybierz tryb rozmowy"),
+    if (state.autoRouting || state.chatModes?.some(mode => mode.available)) {
+      commands.push({ command: "modes", description: state.autoRouting ? t("Choose Auto tier", "Wybierz poziom Auto") : t("Choose chat mode", "Wybierz tryb rozmowy"),
         run: () => models.current.open("modes") });
     }
   }
@@ -387,7 +387,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump }) {
           {t("Attach from this page", "Dołącz z tej strony")}
         </Tool> : null,
     }}
-    onChooseModel={showModels ? () => models.current?.open() : undefined}
+    onChooseModel={showModels ? () => models.current?.open(state.autoRouting ? "modes" : "model") : undefined}
     controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
     actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!state.steerRunId)}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}

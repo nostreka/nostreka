@@ -16,6 +16,29 @@ const reminder = z.strictObject({
     time: key.describe("Local 24-hour HH:MM."), timeZone: key.describe("IANA time zone."),
   }).optional(),
 });
+const routingOption = z.strictObject({
+  id: key,
+  value: z.union([z.string().min(1).max(160), z.boolean()]),
+});
+const routingTarget = z.strictObject({
+  harness: key,
+  model: z.string().trim().min(1).max(200),
+  options: z.array(routingOption).max(16).optional(),
+});
+const routingClass = z.strictObject({
+  enabled: z.boolean(),
+  targets: z.array(routingTarget).max(32),
+});
+const routingPolicy = z.strictObject({
+  schemaVersion: z.literal(2),
+  boostedFamilies: z.array(key).max(16).optional(),
+  classes: z.strictObject({
+    routine: routingClass,
+    standard: routingClass,
+    complex: routingClass,
+    all_in: routingClass,
+  }),
+});
 const actions = {
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
@@ -57,6 +80,10 @@ const actions = {
       waiting: text.max(320), stopped: text.max(320) }, true),
   steer_work: tool("Pass a correction to the original running job only.", { ...target, text }, true),
   stop_work: tool("Interrupt the original running job only.", target, true),
+  model_routing: tool("Inspect connected Seszat harnesses, live model catalogs and current model routing policy (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Always inspect first and use only model slugs and options present in the live catalog.",
+    { action: z.enum(["inspect", "update"]), environmentId: key.optional(),
+      expectedRevision: z.string().max(64).nullable().optional(),
+      policy: routingPolicy.optional(), summary: text.max(500).optional() }, true),
 };
 
 export const tools = Object.entries(actions).map(([name, { description, input }]) =>

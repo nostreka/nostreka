@@ -29,6 +29,7 @@ const DEADLINE: Duration = Duration::from_secs(30);
 pub struct ApiError {
     pub status: Option<u16>,
     pub message: String,
+    pub revoked: bool,
 }
 
 impl std::fmt::Display for ApiError {
@@ -43,23 +44,34 @@ impl ApiError {
     /// `requireValid(false, status)`.
     fn invalid(status: u16) -> Self {
         let message = if status == 426 { "Update Nostreka to sync." } else { "Invalid Connect response." };
-        Self { status: Some(status), message: message.into() }
+        Self { status: Some(status), message: message.into(), revoked: false }
+    }
+
+    /// Operator/device revocation or authorization failure (safe to retire cached sync grants).
+    fn revoked(status: u16) -> Self {
+        Self { status: Some(status), message: "Invalid Connect response.".into(), revoked: true }
     }
 
     /// Where JavaScript throws a TypeError or a WebCrypto error: no status.
     fn malformed() -> Self {
-        Self { status: None, message: "Invalid Connect response.".into() }
+        Self { status: None, message: "Invalid Connect response.".into(), revoked: false }
     }
 
     /// A network failure, redirect or timeout, which `fetch` reports without a status.
     fn unreachable() -> Self {
-        Self { status: None, message: "Connect request failed.".into() }
+        Self { status: None, message: "Connect request failed.".into(), revoked: false }
     }
 
     /// Whether this is such a network failure rather than a rejected response.
     pub fn is_unreachable(&self) -> bool {
         self.status.is_none() && self.message == "Connect request failed."
     }
+}
+
+fn valid_service(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// `requireValid(value, status)`.
@@ -278,7 +290,13 @@ impl ConnectClient {
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return Err(ApiError::unreachable());
             }
-            require(response.status().is_success(), status)?;
+            if !response.status().is_success() {
+                return Err(if matches!(status, 401 | 403) {
+                    ApiError::revoked(status)
+                } else {
+                    ApiError::invalid(status)
+                });
+            }
             if status == 204 {
                 return Ok(Value::Null);
             }
@@ -410,7 +428,9 @@ impl ConnectClient {
         let here = devices
             .iter()
             .find(|d| d.get("id").and_then(Value::as_str) == Some(self.id.as_str()) && !truthy(d.get("pending")));
-        require(!here.is_some_and(|d| truthy(d.get("blocked"))), 401)?;
+        if here.is_some_and(|d| truthy(d.get("blocked"))) {
+            return Err(ApiError::revoked(401));
+        }
         let public_key = self.credentials.lock().unwrap().get("publicKey").cloned();
         let sidebar = truthy(result.get("key"));
         require(
@@ -443,15 +463,14 @@ impl ConnectClient {
         let devices = status.get("devices").and_then(Value::as_array).ok_or_else(ApiError::malformed)?;
         let own = devices.iter().find(|d| d.get("id").and_then(Value::as_str) == Some(self.id.as_str()));
         let own =
-            own.filter(|d| !truthy(d.get("pending")) && !truthy(d.get("blocked"))).ok_or(ApiError::invalid(403))?;
+            own.filter(|d| !truthy(d.get("pending")) && !truthy(d.get("blocked"))).ok_or(ApiError::revoked(403))?;
         if operator_pin.is_empty() {
             return Ok(Vec::new());
         }
         let pin = operator_pin;
-        require(
-            valid_id(pin) && truthy(own.get("operator")) && own.get("approvedBy").and_then(Value::as_str) == Some(pin),
-            403,
-        )?;
+        if !(valid_id(pin) && truthy(own.get("operator")) && own.get("approvedBy").and_then(Value::as_str) == Some(pin)) {
+            return Err(ApiError::revoked(403));
+        }
         let listed: &[Value] = match status.get("routes") {
             None | Some(Value::Null) => &[],
             Some(Value::Array(routes)) => routes,
@@ -476,8 +495,16 @@ impl ConnectClient {
                     && text("issuer") == Some(pin)
                     && fingerprint(route.get("sender"))? == pin
                     && ["control", "offline"].contains(&mode)
-                    && ["tet", "tools", "host", "guidance", "storage", "manage"].contains(&service)
-                    && (side == "host" || service == "tools" || service == "guidance" || service == "storage"),
+                    && valid_service(service),
+                403,
+            )?;
+            // Skip owner-issued routes for newer services this binary does not implement yet,
+            // so adding a Connect service does not knock older hosts offline or retire sync grants.
+            if !["tet", "tools", "host", "guidance", "storage", "manage"].contains(&service) {
+                continue;
+            }
+            require(
+                side == "host" || service == "tools" || service == "guidance" || service == "storage",
                 403,
             )?;
             let (id, host, device) = (id.unwrap_or_default(), host.unwrap_or_default(), device.unwrap_or_default());
@@ -631,6 +658,48 @@ mod tests {
         let routes = client.routes(&status(&sealed), &owner_id).await.unwrap();
         assert_eq!(routes.len(), 1);
         assert_eq!((routes[0].side.as_str(), routes[0].token.as_str()), ("host", "t".repeat(43).as_str()));
+
+        // Catches an older operator crashing or retiring sync grants when the owner issues a newer service.
+        let mut with_future = status(&sealed);
+        with_future["routes"].as_array_mut().unwrap().push(json!({
+            "id": "m".repeat(43), "host": operator_id, "device": device, "service": "future-service",
+            "issuer": owner_id, "sender": owner_public, "mode": "control", "box": encode(&sealed),
+        }));
+        let kept = client.routes(&with_future, &owner_id).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, id);
+
+        // Spoofed issuer or malformed service still fails closed with a non-revocation 403.
+        let mut spoofed = status(&sealed);
+        spoofed["routes"].as_array_mut().unwrap().push(json!({
+            "id": "x".repeat(43), "host": operator_id, "device": device, "service": "future-service",
+            "issuer": device, "sender": owner_public, "mode": "control", "box": encode(&sealed),
+        }));
+        let spoof_err = client.routes(&spoofed, &owner_id).await.unwrap_err();
+        assert_eq!((spoof_err.status, spoof_err.revoked), (Some(403), false));
+
+        let mut malformed_svc = status(&sealed);
+        malformed_svc["routes"].as_array_mut().unwrap().push(json!({
+            "id": "y".repeat(43), "host": operator_id, "device": device, "service": "Bad_Service",
+            "issuer": owner_id, "sender": owner_public, "mode": "control", "box": encode(&sealed),
+        }));
+        let malformed_err = client.routes(&malformed_svc, &owner_id).await.unwrap_err();
+        assert_eq!((malformed_err.status, malformed_err.revoked), (Some(403), false));
+
+        // Blocked own operator device still reports revoked=true so sync grants are retired.
+        let blocked_err = client
+            .routes(
+                &json!({
+                    "fleet": 1, "wire": 2,
+                    "devices": [{ "id": operator_id, "operator": true, "approvedBy": owner_id, "blocked": true }],
+                    "routes": [],
+                }),
+                &owner_id,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!((blocked_err.status, blocked_err.revoked), (Some(403), true));
+
         sealed[20] ^= 1;
         assert_eq!(client.routes(&status(&sealed), &owner_id).await.unwrap_err().status, None);
     }

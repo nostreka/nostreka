@@ -970,10 +970,11 @@ export class Connect {
       const side = host === this.id ? "host" : "device";
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
-        ["tet", "tools", "host", "guidance", "storage", "manage"].includes(service) &&
-        (operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
-          side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
-          fleet.hosts.some(h => h.id === host && serves(h.services, service))), 403);
+        typeof service === "string" && /^[a-z0-9-]{1,32}$/.test(service), 403);
+      if (!["tet", "tools", "host", "guidance", "storage", "manage"].includes(service)) continue;
+      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
+        side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
+        fleet.hosts.some(h => h.id === host && serves(h.services, service)), 403);
       if (service === "manage") {
         requireValid(!route.web && route.expires === undefined && route.tetRouteId === undefined, 403);
         requireValid(operatorPin ? side === "host" && serves(self.services, service)

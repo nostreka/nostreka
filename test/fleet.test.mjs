@@ -75,7 +75,8 @@ async function fleet(t, services = ["host"]) {
   function grant(side) {
     return { ...route, box: route[side + "Box"], issuer: owner.id, sender: owner.credentials().publicKey, mode: "control" };
   }
-  return { origin, owner, host, phrase, devices, grant, get route() { return route; } };
+  return { origin, owner, host, phrase, devices, grant, get route() { return route; },
+    get box() { return box; }, setBox(next) { box = next; } };
 }
 
 // A directory that controls all responses must not substitute a recipient, scope, host or issuer.
@@ -209,4 +210,63 @@ test("importGuidance mints a source-scoped operator-to-operator route decrypted 
   assert.equal(workRoute.guidance.access, "import");
   assert.equal(homeRoute.guidance.sourceId, "repo-src-1");
   assert.equal(workRoute.guidance.sourceId, "repo-src-1");
+});
+
+// Catches regressions in encrypted Fleet device name/kind round-trip, legacy blob compatibility without devices, or metadata leaking after lock().
+test("Fleet vault encrypts device names and kinds, decodes legacy blobs without devices, and wipes metadata on lock", async t => {
+  const setup = await fleet(t, ["host", "tet"]);
+  const { origin, owner, host, phrase } = setup;
+  const storageHost = await Connect.begin(origin, "NAS", undefined, { operator: true, services: ["storage"] });
+  const browser = await Connect.begin(origin, "Work Laptop");
+  const unlocked = await owner.unlockFleet(phrase);
+  assert.deepEqual(unlocked.devices[owner.id], { name: "Owner", kind: "browser" });
+  assert.deepEqual(unlocked.devices[host.id], { name: "One", kind: "host" });
+  await owner.addFleetHost({ id: storageHost.id, name: "Home NAS", services: ["storage"] });
+  await owner.setFleetDevice(browser.id, { name: "Work Laptop", kind: "browser" });
+
+  // Verify unlocked status exposes encrypted names and inferred/explicit kinds.
+  const unlockedStatus = await owner.status();
+  assert.equal(unlockedStatus.devices.find(d => d.id === owner.id).name, "Owner");
+  assert.equal(unlockedStatus.devices.find(d => d.id === owner.id).kind, "browser");
+  assert.equal(unlockedStatus.devices.find(d => d.id === host.id).kind, "host");
+  assert.equal(unlockedStatus.devices.find(d => d.id === storageHost.id).name, "Home NAS");
+  assert.equal(unlockedStatus.devices.find(d => d.id === storageHost.id).kind, "storage");
+  assert.equal(unlockedStatus.devices.find(d => d.id === browser.id).name, "Work Laptop");
+  assert.equal(unlockedStatus.devices.find(d => d.id === browser.id).kind, "browser");
+
+  // Lock must immediately wipe private names and kinds in memory and in subsequent locked status().
+  owner.lock();
+  const lockedStatus = await owner.status();
+  for (const d of lockedStatus.devices) {
+    assert.equal(d.name, d.id.slice(0, 12));
+    assert.equal(d.kind, undefined);
+  }
+
+  // Re-encrypt a legacy vault blob lacking `devices` and verify unlockFleet decodes it cleanly.
+  const utf8 = new TextEncoder();
+  const salt = randomBytes(32);
+  const iv = randomBytes(12);
+  const material = await crypto.subtle.importKey("raw", utf8.encode(phrase.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 1_000_000, hash: "SHA-256" },
+    material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const legacyPayload = {
+    credentials: { ...owner.credentials(), owner: owner.id },
+    hosts: [
+      { id: host.id, name: "Legacy Host", services: ["host", "tet"] },
+      { id: storageHost.id, name: "Legacy Storage", services: ["storage"] },
+    ],
+  };
+  const aad = utf8.encode(JSON.stringify(["nostreka/fleet/1", origin, "test", origin]));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad },
+    key, utf8.encode(JSON.stringify(legacyPayload))));
+  setup.setBox(Buffer.concat([salt, iv, Buffer.from(cipher)]).toString("base64url"));
+
+  const legacyUnlocked = await owner.unlockFleet(phrase);
+  assert.deepEqual(legacyUnlocked.devices[host.id], { name: "Legacy Host", kind: "host" });
+  assert.deepEqual(legacyUnlocked.devices[storageHost.id], { name: "Legacy Storage", kind: "storage" });
+  const legacyStatus = await owner.status();
+  assert.equal(legacyStatus.devices.find(d => d.id === host.id).name, "Legacy Host");
+  assert.equal(legacyStatus.devices.find(d => d.id === storageHost.id).kind, "storage");
+  assert.equal(legacyStatus.devices.find(d => d.id === browser.id).name, browser.id.slice(0, 12));
+  assert.equal(legacyStatus.devices.find(d => d.id === browser.id).kind, undefined);
 });

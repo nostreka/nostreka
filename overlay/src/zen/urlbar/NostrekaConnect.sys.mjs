@@ -180,6 +180,39 @@ function* units(state) {
 }
 
 const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
+const deviceKinds = ["browser", "mobile", "host", "storage"];
+
+function inferHostKind(services) {
+  return Array.isArray(services) && services.length > 0 && services.every(s => s === "storage")
+    ? "storage" : "host";
+}
+
+function normalizeDeviceMeta(entry, { allowUnknownKind = false } = {}) {
+  requireValid(entry && typeof entry === "object" && !Array.isArray(entry) &&
+    typeof entry.name === "string" && entry.name.trim() && entry.name.length <= 60 &&
+    (allowUnknownKind || deviceKinds.includes(entry.kind)), 403);
+  return {
+    name: entry.name.trim(),
+    ...(deviceKinds.includes(entry.kind) ? { kind: entry.kind } : {}),
+  };
+}
+
+function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = false } = {}) {
+  const devices = {};
+  if (rawDevices !== undefined) {
+    requireValid(rawDevices && typeof rawDevices === "object" && !Array.isArray(rawDevices), 403);
+    for (const [id, entry] of Object.entries(rawDevices)) {
+      requireValid(validId(id), 403);
+      devices[id] = normalizeDeviceMeta(entry, { allowUnknownKind });
+    }
+  }
+  for (const host of hosts) {
+    if (!Object.hasOwn(devices, host.id)) {
+      devices[host.id] = { name: host.name, kind: inferHostKind(host.services) };
+    }
+  }
+  return devices;
+}
 
 function guidanceScope(value, access) {
   requireValid(value?.access === access, 403);
@@ -378,7 +411,17 @@ export class Connect {
     requireValid(new Set(result.devices.map(d => d.id)).size === result.devices.length);
     for (const device of result.devices) {
       requireValid(device.id === await fingerprint(device.publicKey) && !device.web && !device.webOrigin);
-      device.name = this.#fleet?.hosts.find(h => h.id === device.id)?.name ?? device.id.slice(0, 12);
+      const meta = this.#fleet?.devices?.[device.id];
+      const hostPin = this.#fleet?.hosts.find(h => h.id === device.id);
+      device.name = meta?.name ?? hostPin?.name ?? device.id.slice(0, 12);
+      if (this.#fleet) {
+        const kind = meta?.kind ?? (hostPin ? inferHostKind(hostPin.services)
+          : (device.operator ? inferHostKind(device.services) : undefined));
+        if (kind) device.kind = kind;
+        else delete device.kind;
+      } else {
+        delete device.kind;
+      }
       device.phrase = phrase(device.id);
     }
     const here = result.devices.find(d => d.id === this.id && !d.pending);
@@ -399,7 +442,7 @@ export class Connect {
     return JSON.stringify(["nostreka/fleet/1", this.origin, instance, salt]);
   }
 
-  async createFleetVault(passphrase, hosts) {
+  async createFleetVault(passphrase, hosts, devices = {}) {
     const status = await this.status();
     requireValid(status.manager && !this.#credentials.sealed && this.#credentials.owner === this.id && hosts.length, 403);
     const pins = hosts.map(({ id, name, services }) => {
@@ -407,19 +450,23 @@ export class Connect {
         !d.blocked && d.approvedBy === this.id);
       requireValid(row && typeof name === "string" && name.trim() && name.length <= 60 &&
         services.length && services.every(s => ["host", "tet", "tools", "storage"].includes(s) && row.services.includes(s)), 403);
-      return { id, name, services };
+      return { id, name: name.trim(), services };
     });
     requireValid(new Set(pins.map(h => h.id)).size === pins.length);
+    const initial = normalizeFleetDevices(devices, pins);
+    if (!Object.hasOwn(initial, this.id) && typeof this.name === "string" && this.name.trim()) {
+      initial[this.id] = { name: this.name.trim().slice(0, 60), kind: "browser" };
+    }
     const salt = crypto.getRandomValues(new Uint8Array(32));
     const key = await vaultKey(passphrase, salt);
-    await this.#writeVault(key, salt, pins);
+    await this.#writeVault(key, salt, pins, initial);
     this.#credentials.owner = this.id;
     this.#credentials.sealed = true;
   }
 
-  async #writeVault(key, salt, hosts, previous, check) {
+  async #writeVault(key, salt, hosts, devices, previous, check) {
     const body = await encrypt(key, this.#vaultContext(), utf8.encode(JSON.stringify({
-      credentials: { ...this.#credentials, owner: this.id }, hosts,
+      credentials: { ...this.#credentials, owner: this.id }, hosts, devices,
     })));
     const bytes = new Uint8Array(salt.length + body.length);
     bytes.set(salt);
@@ -435,10 +482,17 @@ export class Connect {
   #fleet;
   #generation = 0;
   get unlocked() { return !!this.#fleet; }
+  get fleetDevices() { return this.#fleet?.devices ? structuredClone(this.#fleet.devices) : null; }
 
   lock() {
     this.#generation++;
     this.#fleet = null;
+    if (this.#directory?.devices) {
+      for (const device of this.#directory.devices) {
+        device.name = device.id.slice(0, 12);
+        delete device.kind;
+      }
+    }
   }
 
   async #openVault(passphrase, signal, { remembered, remember } = {}) {
@@ -471,13 +525,14 @@ export class Connect {
           (this.id === manager.id ? device.manager : device.approvedBy === manager.id), 403);
       }
     }
-    return { manager, status, hosts: value.hosts, key, salt, previous };
+    const devices = normalizeFleetDevices(value.devices, value.hosts, { allowUnknownKind: true });
+    return { manager, status, hosts: value.hosts, devices, key, salt, previous };
   }
 
   async unlockFleet(passphrase, signal, { remembered, remember } = {}) {
     this.lock();
     const generation = this.#generation;
-    const { manager, status, hosts, key, salt, previous } =
+    const { manager, status, hosts, devices, key, salt, previous } =
       await this.#openVault(passphrase, signal, { remembered, remember });
     const secret = remember && new Uint8Array(await crypto.subtle.exportKey("raw", key));
     signal?.throwIfAborted();
@@ -495,8 +550,10 @@ export class Connect {
     if (status.devices.some(d => d.id === this.id && d.sidebar && !d.pending && !d.blocked)) {
       this.#credentials.syncOwner = manager.id;
     }
-    this.#fleet = { manager, owner: manager.id, hosts, key, salt, previous };
-    return { owner: manager.id, recipient: this.id, hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+    this.#fleet = { manager, owner: manager.id, hosts, devices, key, salt, previous };
+    return { owner: manager.id, recipient: this.id,
+      hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+      devices: structuredClone(devices),
       syncAvailable: status.sidebar && !!status.devices.find(d => d.id === this.id && d.pending) };
   }
 
@@ -551,15 +608,55 @@ export class Connect {
     requireValid(JSON.stringify(device.services) === JSON.stringify(pin.services), 409);
     const { manager, previous, key, salt } = fleet;
     const hosts = [...fleet.hosts, pin];
+    const devices = { ...fleet.devices, [pin.id]: { name: pin.name, kind: inferHostKind(pin.services) } };
     check();
     if (device.pending) {
       // Only an operator binding is created here. No route or sync key is issued.
       await manager.#request("approve", { id, trustOperator: true });
     }
-    const next = await manager.#writeVault(key, salt, hosts, previous, check);
+    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
     check();
-    this.#fleet = { ...fleet, hosts, previous: next };
+    this.#fleet = { ...fleet, hosts, devices, previous: next };
     return hosts.map(h => ({ ...h, services: [...h.services] }));
+  }
+
+  async setFleetDevice(id, entry) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && validId(id), 403);
+    const meta = normalizeDeviceMeta(entry);
+    const current = fleet.devices?.[id];
+    if (current && current.name === meta.name && current.kind === meta.kind) {
+      return {
+        hosts: fleet.hosts.map(h => ({ ...h, services: [...h.services] })),
+        devices: structuredClone(fleet.devices),
+      };
+    }
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    const { manager, previous, key, salt } = fleet;
+    const hosts = fleet.hosts.map(h => h.id === id ? { ...h, name: meta.name } : h);
+    const devices = { ...fleet.devices, [id]: meta };
+    check();
+    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+    check();
+    this.#fleet = { ...fleet, hosts, devices, previous: next };
+    return {
+      hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+      devices: structuredClone(devices),
+    };
+  }
+
+  async removeFleetDevice(id) {
+    const fleet = this.#fleet;
+    if (!fleet?.manager || !validId(id) || !Object.hasOwn(fleet.devices ?? {}, id)) return false;
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    const { manager, previous, key, salt, hosts } = fleet;
+    const devices = { ...fleet.devices };
+    delete devices[id];
+    check();
+    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+    check();
+    this.#fleet = { ...fleet, devices, previous: next };
+    return true;
   }
 
   // This method can only enroll this client's locally generated public key.
@@ -606,6 +703,20 @@ export class Connect {
     }
     check();
     if (sidebar) this.#credentials.syncOwner = manager.id;
+    if (!temporary && typeof this.name === "string" && this.name.trim() && !Object.hasOwn(fleet.devices, this.id)) {
+      const devices = {
+        ...fleet.devices,
+        [this.id]: { name: this.name.trim().slice(0, 60), kind: mobile ? "mobile" : "browser" },
+      };
+      // Device metadata is best-effort; never fail an already-approved enrollment or skip scoping.
+      const next = await manager.#writeVault(fleet.key, fleet.salt, fleet.hosts, devices, fleet.previous, check)
+        .catch(() => null);
+      check();
+      if (next) {
+        fleet.devices = devices;
+        fleet.previous = next;
+      }
+    }
     if (scoped) {
       // Retain only the chosen services and the receiver's own credential.
       const pins = hosts.map(({ id, name }) => ({ id, name,

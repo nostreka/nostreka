@@ -74,7 +74,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
         return value;
       };
     }
-    const service = route.service === "tet" ? { tet } : { host, client: probe, current };
+    const service = route.service === "tet" ? { tet, client: probe, current } : { host, client: probe, current };
     // Only a permanent host grant can bind a native session. Neither the
     // hello frame nor the directory supplies the identity or lifetime.
     const device = route.device;

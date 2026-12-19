@@ -90,11 +90,13 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
     return { status: 200, data: { value: await home.call(method, spaceId, params, signal) } };
   } });
   const open = async spaceId => {
-    const { id } = await request("open", { mode: "space", spaceId });
+    const { id, state } = await request("open", { mode: "space", spaceId });
+    // Marking every Space read-only would hide the editor even when the host accepts writes.
+    assert.equal(state.readOnly, spaceId === archived.id);
     return (method, params) => request("call", { id, method, params });
   };
   const call = await open(space.id);
-  for (const method of ["projectTasks", "resolveTaskProposal", "spaceFilesChanges", "send", "openFile"])
+  for (const method of ["projectTasks", "resolveTaskProposal", "spaceFilesChanges", "localSpaceFile", "send", "openFile"])
     await assert.rejects(call(method, {}), { status: 403 });
   const closed = await open(archived.id);
   assert.deepEqual((await closed("spaceFilesList")).entries, []);
@@ -156,6 +158,13 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   const result = await call("spaceFilesRemove", { path: note.path, baseRevisionId: note.revisionId });
   await call("spaceFilesUndoRestore", { path: note.path, revisionId: result.undoRevisionId, baseRevisionId: null });
   assert.equal((await call("spaceFilesRead", { path: note.path })).text, "edited on disk");
+  // A text extension must not turn invalid UTF-8 or NUL bytes into a lossy editable draft.
+  for (const bytes of [Buffer.from([0xff]), Buffer.from([0])]) {
+    writeFileSync(join(dir, "note.md"), bytes);
+    const binary = await call("spaceFilesRead", { path: note.path });
+    assert.equal(binary.text, undefined);
+    assert.equal(binary.base64, bytes.toString("base64"));
+  }
 });
 
 // A home grant must expose the full library without letting a device use the home's work session.

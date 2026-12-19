@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
+import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
@@ -31,6 +32,8 @@ opening.hidden = true;
 document.querySelector("main").before(opening);
 let key = isPortal ? null : sessionStorage.getItem(slot);
 let login;
+let sessionExpires;
+let fileDraftIO = Promise.resolve();
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
@@ -73,7 +76,7 @@ function resetView() {
   selectedSpaces.clear();
   waiting = false;
   threadSignature = shortcutSignature = listSignature = undefined;
-  publish({ type: "clear" });
+  publish({ type: "clear", temporary: !!portal });
   reset();
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
@@ -89,6 +92,10 @@ function resetView() {
 
 function clear(message = "") {
   resetView();
+  const session = sessionStorage.getItem(slot + ".login");
+  if (session) fileDraftIO = fileDraftIO.then(() => forgetSessionDrafts(session)).catch(() => {});
+  sessionStorage.removeItem(slot + ".login");
+  login = sessionExpires = undefined;
   forgetSends();
   delete get("actions").dataset.request;
   if (key && localStorage.getItem(slot) === key) localStorage.removeItem(slot);
@@ -112,17 +119,15 @@ async function post(action, data = {}, signal, keepalive = false) {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + credential },
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
+  if (response.status === 401) {
+    if (credential === key) clear("Access ended");
+    throw new DOMException("Access ended", "AbortError");
+  }
   const result = response.ok && data.method === "spaceFilesDownloadChunk"
     ? { value: { bytes: new Uint8Array(await response.arrayBuffer()), etag: response.headers.get("etag") } }
     : await response.json();
   if (credential !== key) throw new DOMException("Session changed", "AbortError");
-  if (!response.ok) {
-    if (response.status === 401) {
-      clear("Access ended");
-      throw new DOMException("Access ended", "AbortError");
-    }
-    throw Object.assign(new Error(result.error), { status: response.status });
-  }
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
 }
 
@@ -153,6 +158,9 @@ async function signIn(begin) {
     const session = await post(begin ? "begin" : "session");
     if (session.approved) {
       login = session.id;
+      sessionStorage.setItem(slot + ".login", login);
+      sessionExpires = session.expires;
+      loginTimer = setTimeout(() => clear("Access ended"), sessionExpires - Date.now());
       const route = savedRoute();
       try { return await open(route); }
       catch (error) {
@@ -847,6 +855,7 @@ function update(data, opening) {
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
+    current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
     current.draftCursor = view.cursor;
     if (opening) current.draft = draft();
@@ -888,6 +897,14 @@ async function open(route, reconnect = false) {
   if (portal) portal.target(route);
   else route.environmentId ??= route.mode === "tet" || route.mode === "space" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
+  // The portal keeps routes in memory. An opaque draft ID lets a reload
+  // reopen this file only after the same device and grant are unlocked.
+  if (portal && !view && route.mode === "space" && !route.section && history.state?.fileDraft) {
+    try {
+      const row = await fileDraft(await fileDraftKey(login), draftKey(route), null, undefined, { resume: history.state.fileDraft });
+      if (row) route.section = { name: row.path };
+    } catch { /* The grant may have changed. Open the Space instead. */ }
+  }
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
@@ -1110,6 +1127,19 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "spaceFileDraft": {
+      const path = current.document.name;
+      const scope = portal ? active.draft : JSON.stringify([login, active.draft]);
+      const session = portal ? undefined : { session: login, expires: sessionExpires };
+      active.fileKey ??= fileDraftKey(login, key);
+      const result = fileDraftIO.then(async () => fileDraft(await active.fileKey, scope, path, params.value, session));
+      fileDraftIO = result.catch(() => {});
+      const saved = await result;
+      const id = params.value === undefined ? saved?.id : saved;
+      if (portal && active === view && history.state?.fileDraft !== id)
+        history.replaceState(id ? { fileDraft: id } : null, "");
+      return saved;
+    }
     case "spaceFilesUploadChunk": {
       const { file, ...metadata } = params;
       if (active.binary) return call(method, { ...metadata, files: [{ file }] });
@@ -1344,6 +1374,7 @@ if (isPortal) {
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
+      publish({ type: "forgetFileDrafts", grant });
       forgetGuidance(sessionStorage, sessionKeys(), grant);
       clearSearch();
       if (!grant) {

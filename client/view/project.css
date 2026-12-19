@@ -101,3 +101,42 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
 .space > iframe { flex: 1; width: 100%; border: 0; }
 .space .document-reader .chat-markdown { font-size: 16px; }
 .space .document-reader h1 { font-size: clamp(24px, 4cqw, 30px); }
+
+.space:has(.document-heading) { container-type: inline-size; }
+.space .document-heading { flex-wrap: wrap; flex-shrink: 0; gap: 6px; }
+.document-heading > .grow { flex-basis: 100px; color: var(--ink); }
+.document-heading .primary { flex: none; }
+.dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.file-preview, .file-history, .version-diff {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.file-preview > iframe { flex: 1; width: 100%; border: 0; }
+.code-editor { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.draft-bar, .diff-labels, .file-history > .row {
+  padding: 6px var(--pad);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.draft-bar { background: var(--fog); color: var(--muted); }
+.draft-bar.warning { color: var(--warning); }
+.draft-bar button { min-height: 28px; padding-block: 4px; }
+.diff-labels { display: grid; grid-template-columns: 1fr 1fr; color: var(--muted); padding-inline: 0; }
+.diff-labels span { padding-inline: 16px; }
+.diff-labels span + span { border-left: 1px solid var(--line); }
+.version-body { display: grid; grid-template-columns: 200px 1fr; flex: 1; min-height: 0; }
+.version-list { border-inline-end: 1px solid var(--line); padding: 8px; }
+.version-list button { width: 100%; display: block; text-align: start; padding: 10px 12px; }
+.version-list small { font-size: 12px; margin-top: 3px; }
+@container (max-width: 720px) {
+  .draft-bar, .file-history > .row { flex-wrap: wrap; }
+  .draft-bar .grow { flex-basis: 12em; }
+  .version-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .version-list { display: flex; border: 0; border-bottom: 1px solid var(--line); }
+  .version-list button { width: auto; flex: none; }
+  .space .document-heading { padding-block: 8px; }
+  .document-heading > .grow { flex-basis: 40%; }
+  .document-heading .views { margin-inline-end: auto; }
+}

@@ -444,6 +444,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
+      localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
+        (catalog?.spaces.find(s => s.id === spaceId)?.storageHostId ?? catalog?.defaultStorageHostId ?? catalog?.homeEnvironmentId) === catalog?.homeEnvironmentId,
     };
     const archive = v.originRef?.source === "chatgpt";
     const { modelSelection, activeModel, ...live } = v.live;
@@ -1471,6 +1473,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (v.mode === "space") {
       const space = catalog?.spaces.find(s => s.id === v.spaceId);
       if (!space || homeOffline) fail(403, "Space unavailable.");
+      if (method === "localSpaceFile" && homeConfig?.socket && localOwner(hosts.get(catalog.homeEnvironmentId), true) &&
+          v.section?.name && !v.section.revisionId) {
+        return library(method, v.spaceId, { path: v.section.name }, v.cancel.signal);
+      }
       if (spaceFileMethods.includes(method) || method === "spaceFilesReadStream" || method === "spaceFilesUploadBuffer") {
         if (readOnly(v) && !spaceFileReads.includes(method) && method !== "spaceFilesReadStream") fail(403, "Read-only Space.");
         const signal = transfer?.signal ? AbortSignal.any([v.cancel.signal, transfer.signal]) : v.cancel.signal;

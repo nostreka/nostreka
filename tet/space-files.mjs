@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import defaultFs from "node:fs";
@@ -84,6 +85,10 @@ export function mimeForPath(relPath) {
 
 export function isTextMime(mime) {
   return /^(text\/|application\/(json|xml|javascript)\b)/i.test(mime ?? "");
+}
+
+function isText(bytes, mime) {
+  return isTextMime(mime) && isUtf8(bytes) && !bytes.includes(0);
 }
 
 export function isSearchableText(relPath, mime = mimeForPath(relPath)) {
@@ -1402,6 +1407,7 @@ export function createSpaceFiles(db, options = {}) {
     if (!fs.existsSync(blobPath)) return null;
     const bytes = fs.readFileSync(blobPath);
     check(sha256Buffer(bytes) === row.sha256, 500, "Undo snapshot integrity check failed.");
+    const binary = !isText(bytes, row.mime);
     return {
       spaceId: row.spaceId,
       path: row.relPath,
@@ -1412,7 +1418,8 @@ export function createSpaceFiles(db, options = {}) {
       mime: row.mime,
       createdAt: row.createdAt,
       bytes,
-      text: bytes.toString("utf8"),
+      binary,
+      text: binary ? null : bytes.toString("utf8"),
     };
   }
 
@@ -1588,11 +1595,14 @@ export function createSpaceFiles(db, options = {}) {
     return `dir-${st.dev}-${st.ino}-${st.mtimeNs}`;
   }
 
-  function canUndoDelete(relPath, size, dataless) {
-    if (!undoDir || dataless || size > MAX_TEXT_BYTES || !isTextMime(mimeForPath(relPath))) return false;
+  function writablePath(relPath) {
     try { normalizeRelPath(relPath, { forWrite: true }); }
     catch { return false; }
     return true;
+  }
+
+  function canUndoDelete(relPath, size, dataless) {
+    return !!undoDir && !dataless && size <= MAX_TEXT_BYTES && isTextMime(mimeForPath(relPath)) && writablePath(relPath);
   }
 
   function list(space, rawDir = "") {
@@ -1653,6 +1663,14 @@ export function createSpaceFiles(db, options = {}) {
     };
   }
 
+  function localFile(space, rawPath) {
+    const { spaceDir } = resolveSpaceDir(space);
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    const { fullPath, stat } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
+    check(stat.isFile(), 404, "File not found.");
+    return fullPath;
+  }
+
   function stat(space, rawPath) {
     const relPath = normalizeRelPath(rawPath, { allowEmpty: true, forWrite: false });
     const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
@@ -1689,7 +1707,7 @@ export function createSpaceFiles(db, options = {}) {
       const undo = readUndoByRevision(space.id, revisionId, relPath);
       if (undo) {
         const mime = undo.mime;
-        return isTextMime(mime) && !asBase64
+        return !undo.binary && !asBase64
           ? { path: relPath, name: basename(relPath), revisionId: undo.revisionId, mime, size: undo.size, sha256: undo.sha256, text: undo.text }
           : { path: relPath, name: basename(relPath), revisionId: undo.revisionId, mime, size: undo.size, sha256: undo.sha256, base64: undo.bytes.toString("base64") };
       }
@@ -1706,7 +1724,7 @@ export function createSpaceFiles(db, options = {}) {
         };
       }
     }
-    const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+    const { spaceDir, root } = resolveSpaceDir(space, { requireWritable: false });
     const { fullPath, stat: st } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
     check(st && st.isFile(), 404, "File not found.");
     const dataless = isDataless(fullPath, st);
@@ -1729,7 +1747,12 @@ export function createSpaceFiles(db, options = {}) {
     currentRevisionId ??= extRevision(openedStat);
     if (revisionId && revisionId !== currentRevisionId) throw fail(404, "Revision not found.");
     const base = { path: relPath, name, revisionId: currentRevisionId, mime, size: bytes.length, sha256 };
-    return isTextMime(mime) && !asBase64
+    if (root.readOnly || isConflictName(name)) base.readOnly = true;
+    else if (!writablePath(relPath)) {
+      base.readOnly = true;
+      base.renameRequired = true;
+    }
+    return !asBase64 && isText(bytes, mime)
       ? { ...base, text: bytes.toString("utf8") }
       : { ...base, base64: bytes.toString("base64") };
   }
@@ -2742,6 +2765,7 @@ export function createSpaceFiles(db, options = {}) {
     list,
     stat,
     statForHttp,
+    localFile,
     read,
     readTextIfLocal,
     write,

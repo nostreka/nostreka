@@ -386,6 +386,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         }));
       }
       case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
+      case "localSpaceFile":
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return requireSpaceFiles().localFile(space, p.path);
       case "spaceFilesStat": return requireSpaceFiles().stat(space, p.path);
       // A paired standalone Tet serves Connect in-process, without an HTTP hop.
       case "spaceFilesDownloadChunk": {
@@ -505,6 +508,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }) }];
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
+          defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest ? work.syncOptions() : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,

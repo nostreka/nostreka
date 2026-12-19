@@ -11,7 +11,7 @@ const compareNames = new Intl.Collator(undefined, { numeric: true, sensitivity: 
 const shortDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
-function sizeLabel(size) {
+export function sizeLabel(size) {
   let unit = 0;
   while (size >= 1024 && unit < 4) { size /= 1024; unit++; }
   return number.format(size) + " " + ["B", "KB", "MB", "GB", "TB"][unit];

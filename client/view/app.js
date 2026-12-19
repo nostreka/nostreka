@@ -9,6 +9,7 @@ import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
 import { documentView } from "./document.jsx";
+import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
 import { button, el, report, request, reset, t } from "./ui.js";
 
 let main = document.querySelector("main");
@@ -104,10 +105,13 @@ function reconnect() {
   else if (guidance.snapshot().data) guidance.refresh().catch(() => {});
 }
 window.addEventListener("online", reconnect);
+window.addEventListener("beforeunload", warnBeforeLeaving);
 window.addEventListener("focus", reconnect);
 document.addEventListener("visibilitychange", reconnect);
 
 subscribe(event => {
+  if (event.type === "forgetFileDrafts") return forgetFileDrafts(event.grant);
+  if (event.type === "clear" && !event.temporary) forgetFileDrafts();
   if (event.type === "open") {
     cleared = false;
     pendingState = pendingDraft = pendingComment = null;

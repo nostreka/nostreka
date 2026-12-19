@@ -19,6 +19,7 @@ const { metafile } = await build({
   outdir,
   bundle: true,
   format: "esm",
+  splitting: true,
   jsx: "automatic",
   target: ["firefox140", "chrome130", "safari18"],
   minify: true,

@@ -738,7 +738,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           if (undo) {
             const base = { id: sf.itemId, revisionId: undo.revisionId, spaceId: sf.spaceId, name: sf.relPath,
               kind: sf.kind, mime: undo.mime, sha256: undo.sha256, searchable: 'text', createdAt: undo.createdAt };
-            return sf.kind === 'note' ? { ...base, text: undo.text } : { ...base, base64: undo.bytes.toString('base64') };
+            return sf.kind === 'note' && !undo.binary ? { ...base, text: undo.text } : { ...base, base64: undo.bytes.toString('base64') };
           }
           const archived = spaceFiles.readArchiveBlob(sf.spaceId, requested, { itemId: sf.itemId, relPath: sf.relPath });
           if (archived) {
@@ -752,7 +752,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           const read = spaceFiles.read(sp, sf.relPath, { allowHydrate: false, asBase64: sf.kind !== 'note' });
           const base = { id: sf.itemId, revisionId: read.revisionId, spaceId: sf.spaceId, name: sf.relPath,
             kind: sf.kind, mime: read.mime, sha256: read.sha256, searchable: sf.searchable, createdAt: sf.updatedAt };
-          return sf.kind === 'note' ? { ...base, text: read.text } : { ...base, base64: read.base64 };
+          return read.text !== undefined ? { ...base, text: read.text } : { ...base, base64: read.base64 };
         }
       }
     }
@@ -764,7 +764,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (spaceFiles?.enabled && entry.migratedRelPath && entry.text === undefined && entry.base64 === undefined) {
       const undo = spaceFiles.readUndoByRevision(entry.spaceId, entry.revisionId, entry.migratedRelPath);
       if (undo) {
-        return entry.kind === 'note' ? { ...entry, text: undo.text } : { ...entry, base64: undo.bytes.toString('base64') };
+        return entry.kind === 'note' && !undo.binary ? { ...entry, text: undo.text } : { ...entry, base64: undo.bytes.toString('base64') };
       }
       const archived = spaceFiles.readArchiveBlob(entry.spaceId, entry.revisionId, {
         itemId: entry.id,

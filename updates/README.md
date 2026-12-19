@@ -29,11 +29,11 @@ Install XZ and the NSS tools including `certutil`. Only the trusted packaging jo
 ```bash
 export NOSTREKA_MAR_DATABASE=/path/to/nss-database
 export NOSTREKA_MAR_NICKNAME=browser-updates
-export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.11/
+export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.12/
 ./package.sh --release
 ```
 
-The [0.1a11 browser release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.11) uses tag `v0.1.0-alpha.11` and BuildID `20261219111212` on both platforms. Both updates use the same [source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.11/nostreka-4932541be51c5106858e3b781577a4ebbf027208-source.tar). Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for that tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest. For a local trial, omit this variable to serve the MAR next to the manifest.
+The [0.1a12 browser release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.12) uses tag `v0.1.0-alpha.12` and BuildID `20261219191908` on both platforms. Both updates use the same [source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.12/nostreka-58a4267c73d4a712dba5b34d80e3f4ac69504f50-source.tar). Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for that tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest. For a local trial, omit this variable to serve the MAR next to the manifest.
 
 On macOS, supply the [Developer ID and notary inputs](../BUILDING-macOS.md#release-signing) before `--release`. This submits the app and then the DMG to Apple for notarization. Neither platform publishes release assets or changes a live feed.
 

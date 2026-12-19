@@ -91,7 +91,7 @@ cleanup=0
 if [[ -z $out ]]; then cleanup=1; fi
 if (( cleanup )); then trap 'rm -rf "$work"' EXIT; else mkdir -p "$work"; fi
 
-git init -q "$work/tap"
+git init -q -b __init__ "$work/tap"
 if git -C "$work/tap" ls-remote --exit-code --heads "$tap_remote" "$tap_branch" >/dev/null 2>&1; then
   git -C "$work/tap" fetch --depth=1 "$tap_remote" "refs/heads/$tap_branch:refs/heads/$tap_branch"
   git -C "$work/tap" checkout -q "$tap_branch"

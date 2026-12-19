@@ -39,16 +39,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       if (!target.request) await update.acquire(target.id);
       if (!target.request || targets.get(target.id) !== target) fail(503, "Reconnect to the selected host.");
       if (action === "prepare" && !target.prepare) fail(503, "Update the work host before starting work here.");
-      if ((action === "result" || fields.requireResult) && !target.result) fail(503, "Update the work host to return results.");
+      if ((action === "result" || action === "write" || fields.requireResult) && !target.result) {
+        fail(503, "Update the work host to run matters.");
+      }
       const request = target.request;
       const result = await request(action, fields, signal);
-      if (target.request !== request || targets.get(target.id) !== target) fail(403, "Work access changed.");
+      // The host may already have acted, so a change after the call leaves the outcome uncertain.
+      if (target.request !== request || targets.get(target.id) !== target) fail(503, "Work access changed.");
       // A guided job can request a private skill long after the ordinary idle timeout.
-      if (action === "start" && result?.guided) {
-        (target.guided ??= new Set()).add(result.ref.threadId);
-        return { ref: result.ref, messageId: result.messageId };
+      if ((action === "start" || action === "write") && result?.guided) {
+        (target.guided ??= new Set()).add(action === "start" ? result.ref.threadId : fields.threadId);
+        const { guided, ...rest } = result;
+        return rest;
       }
-      if (action === "result" && ["completed", "failed", "cancelled"].includes(result?.status)) {
+      if (action === "result" && fields.runId == null && ["completed", "failed", "cancelled"].includes(result?.status)) {
         target.guided?.delete(fields.threadId);
       }
       return result;
@@ -122,9 +126,9 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
-    const refresh = !target.ready || target.name !== name || target.result !== (result === 2) ||
+    const refresh = !target.ready || target.name !== name || target.result !== (result === 3) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare,
+    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 3, prepare,
       guidanceSync: guidanceSync === true, gitSources: gitSources === true });
     targets.set(route.id, target);
     if (refresh) changed();

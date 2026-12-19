@@ -22,7 +22,7 @@ test("only the corrected publication returns, with one status while review is un
         assert.equal(method, "server.runEphemeral");
         reviews++;
         if (version === 1) {
-          await matters.controlJob("home", { ref, runId, text: "Oak 2" }, false, { ...origin, messageId: "fix" });
+          await matters.write("home", { ref, text: "Oak 2" }, { ...origin, messageId: "fix" }, signal);
           version++;
           return { output: { meetsRequirements: true, message: "Old draft" } };
         }
@@ -68,7 +68,8 @@ test("only the corrected publication returns, with one status while review is un
     assert.match(text, /t3-thread:\/\/v2\/work\/letter#draft-2/);
     assert.doesNotMatch(text, /Raw worker report|Old draft/);
   }
-  assert.equal(matters.list("home").length, 0);
+  // The finished matter rests in the ledger, ready for a follow-up.
+  assert.equal(matters.list("home")[0].state, "done");
 });
 
 // A worker must get the actual inputs, and a contact must never answer a replaced request or fetch a different run's file.
@@ -112,7 +113,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, ownerWords: () => "Compare and edit", recent: () => ({}),
-    jobResult: () => call("result", target),
+    jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
     respondJob: (_, __, response) => call("answer", { ...target, response }),
     async deliver(_, id, text, signal, current, delivery) { assert.ok(await current()); events.push(delivery); },
   });
@@ -130,7 +131,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const question = { threadId, runId: run.id, requestId: request.id, type: "user_input_request",
     questions: [{ id: "background", question: "Color?" }] };
   const projection = { thread: { id: threadId, ownerSubject: "member", lineage: {}, modelSelection: { model: "test" } },
-    runs: [run], runtimeRequests: [request], turnItems: [question], visibleTurnItems: [], messages: [] };
+    runs: [run], runtimeRequests: [request], turnItems: [question], visibleTurnItems: [],
+    messages: [{ id: messageId, threadId, role: "user", runId: run.id, text, createdAt: new Date().toISOString() }] };
   const check = () => { now += 3000; return matters.check(signal, true); };
   const answer = (card, params) => matters.respond({ requestId: card.id, ...params }, signal);
   await check();
@@ -158,8 +160,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   next.status = "completed";
   projection.runtimeRequests = [];
   const createdAt = new Date().toISOString();
-  projection.messages = [{ id: next.userMessageId, threadId, role: "user", text: "Blue", createdAt },
-    { id: "summary", threadId, role: "assistant", runId: next.id, text: "Reviewed the sources.", createdAt }];
+  projection.messages.push({ id: next.userMessageId, threadId, role: "user", text: "Blue", createdAt },
+    { id: "summary", threadId, role: "assistant", runId: next.id, text: "Reviewed the sources.", createdAt });
   for (const [name, mimeType] of [["edit.png", "image/png"], ["letter.pdf", "application/pdf"],
     ["letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
     const id = threadId + "-" + crypto.randomUUID() + (name === "edit.png" ? "" : "-" + name.split(".")[1]);
@@ -181,4 +183,150 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const fileId = delivery.files[0].fileId;
   await assert.rejects(call("file", { ...target, fileId, runId: run.id }), { status: 409 });
   await assert.rejects(call("file", { ...target, fileId, runId: next.id, space: "other" }), { status: 403 });
+});
+
+// A matter must follow every turn on its thread, even two between checks, bind each report to its run and never send a write or an answer twice.
+test("a matter takes a correction, a follow-up and a turn written in its thread, each with its report", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const space = "personal", environmentId = "work", commandId = crypto.randomUUID();
+  const server = { onclose() {}, async send(data) { peer.onmessage(data); } };
+  const peer = { async send(data) { server.onmessage(data); } };
+  const projection = { thread: { ownerSubject: "member", lineage: {} }, runs: [], runtimeRequests: [], turnItems: [],
+    visibleTurnItems: [], messages: [] };
+  const sent = [];
+  let now = 0, lose = false;
+  const instant = (at = now) => ({ toJSON: () => new Date(at).toISOString() });
+  const begin = (messageId, outputSchema) => {
+    const run = { threadId: projection.thread.id, id: "run-" + (projection.runs.length + 1), ordinal: projection.runs.length + 1,
+      // Like Seszat's DateTime values, these serialize to ISO text but are not Dates.
+      userMessageId: messageId, status: "running", requestedAt: instant(), startedAt: instant(),
+      ...(outputSchema && { outputSchema }) };
+    projection.runs.push(run);
+    projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", runId: run.id, text: "" });
+  };
+  const finish = (run, revision) => {
+    run.status = "completed";
+    if (revision) run.output = { submittedAt: new Date(now).toISOString(),
+      value: { summary: "Gotowe.", verified: ["Adres"], notVerified: [], files: [], revision } };
+    projection.messages.push({ id: run.id + "-reply", threadId: run.threadId, role: "assistant", runId: run.id, text: "Done." });
+  };
+  const client = {
+    getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
+    getDescriptor: async () => ({ environmentId }),
+    getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
+    getConfig: async () => ({ environment: { capabilities: { threadModelRouting: true } } }),
+    threads: {
+      create({ threadId, initialMessage }) {
+        projection.thread.id = threadId;
+        sent.push(initialMessage);
+        begin(initialMessage.messageId, initialMessage.outputSchema);
+      },
+      get: () => ({ thread: projection.thread, runs: projection.runs }),
+      send(threadId, message) {
+        sent.push(message);
+        if (message.delivery !== "steer") return begin(message.messageId, message.outputSchema);
+        projection.messages.push({ id: message.messageId, threadId, role: "user", runId: message.targetRunId, text: message.text });
+      },
+      readMessageContext({ messageId }) {
+        const target = projection.messages.find(message => message.id === messageId);
+        if (!target) throw { _tag: "SeszatMessageNotFoundError" };
+        return { thread: projection.thread, target: { ...target, messageId } };
+      },
+      getSnapshot: () => ({ projection }),
+      respondToRequest(threadId, response) {
+        answered.push(response);
+        projection.runtimeRequests = [];
+        projection.runs.at(-1).status = "running";
+      },
+    },
+  };
+  const answered = [];
+  serveWork(server, ":memory:", "grant", { client, ready: true, environmentId, url: "https://synthetic.invalid",
+    person: { subject: "member", expiresAt: new Date(Date.now() + 60000).toISOString() } });
+  t.after(() => server.onclose());
+  const call = workClient(peer);
+  const { ref, messageId } = await call("prepare", { space, commandId });
+  const target = { space, threadId: ref.threadId, messageId };
+  const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "request" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, ownerWords: () => "Napisz pismo", recent: () => ({}), deliver() {},
+    jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
+    respondJob: (_, __, response) => call("answer", { ...target, response }),
+    async control(s, action, p) {
+      const value = await call(action, { space: s, threadId: p.ref.threadId, text: p.text, commandId: p.commandId, lookup: p.lookup,
+        report: p.report });
+      if (lose && action === "write" && !p.lookup) {
+        lose = false;
+        throw new Error("Lost acknowledgement.");
+      }
+      return value;
+    },
+  });
+  const check = (ms = 3000) => { now += ms; return matters.check(signal, true); };
+  const { id } = await matters.launch(space, origin, { title: "Pismo", brief: "Napisz pismo", commandId }, signal,
+    () => call("start", { space, commandId, text: "Napisz pismo", requireResult: true }));
+  assert.ok(sent[0].outputSchema.required.includes("revision"));
+  const [first] = projection.runs;
+  await check();
+  assert.equal(matters.read(space, id).state, "working");
+
+  // A correction while the run works steers it without a schema; its report acknowledges the revision.
+  assert.deepEqual(await matters.write(space, { id, text: "Zmień adres" }, { ...origin, messageId: "fix" }, signal),
+    { accepted: true, revision: 2, runId: first.id });
+  assert.equal(sent[1].delivery, "steer");
+  assert.equal(sent[1].outputSchema, undefined);
+  finish(first, 2);
+  await check();
+  assert.equal(matters.read(space, id).state, "done");
+  assert.equal(matters.read(space, id).runs[0].report.revision, 2);
+
+  // A follow-up after it finished starts a new run with the report schema. Its acknowledgement is
+  // lost, so the next check looks the write up instead of sending it again.
+  const follow = crypto.randomUUID();
+  lose = true;
+  assert.equal((await matters.write(space, { id, text: "Dodaj PDF", commandId: follow }, { ...origin, messageId: "more" }, signal)).pending, true);
+  await check();
+  assert.deepEqual(matters.read(space, id).writes.at(-1), { revision: 3, text: "Dodaj PDF", status: "delivered", runId: "run-2" });
+  assert.equal((await matters.write(space, { id, text: "Dodaj PDF", commandId: follow }, origin, signal)).accepted, true);
+  assert.equal(sent.filter(message => message.messageId === follow).length, 1);
+  assert.deepEqual(projection.runs[1].outputSchema, sent[0].outputSchema);
+  assert.equal(matters.read(space, id).state, "working");
+  finish(projection.runs[1], 3);
+  await check();
+  assert.equal(matters.read(space, id).runs[1].report.revision, 3);
+
+  // A turn the person writes in the matter thread updates the matter. Two that start and finish
+  // between checks both reach its history, without a report Tet required.
+  await check();
+  begin("person-1");
+  await check(60_000);
+  assert.equal(matters.read(space, id).state, "working");
+  finish(projection.runs[2]);
+  begin("person-2");
+  finish(projection.runs[3]);
+  begin("person-3");
+  finish(projection.runs[4]);
+  await check();
+  assert.deepEqual(matters.read(space, id).runs.map(run => [run.runId, run.status, run.report?.revision, run.reportRequired]),
+    [["run-1", "completed", 2, true], ["run-2", "completed", 3, true], ["run-3", "completed", undefined, false],
+      ["run-4", "completed", undefined, false], ["run-5", "completed", undefined, false]]);
+
+  // An answer to a live question is recorded with its command, so a retry never sends it again.
+  await check();
+  await matters.write(space, { id, text: "Jeszcze jedno" }, origin, signal);
+  const asking = projection.runs.at(-1);
+  asking.status = "waiting";
+  projection.runtimeRequests = [{ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "live" } }];
+  projection.turnItems.push({ threadId: asking.threadId, runId: asking.id, requestId: "tone", type: "user_input_request",
+    questions: [{ id: "tone", header: "Ton", question: "Formalnie?" }] });
+  await check();
+  assert.equal(matters.read(space, id).state, "question");
+  const reply = crypto.randomUUID(), before = sent.length;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply }, origin, signal), { accepted: true, answered: true });
+  }
+  assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
+  assert.equal(sent.length, before);
 });

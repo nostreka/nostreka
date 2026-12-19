@@ -29,8 +29,8 @@ test("Tet previews the next instruction and reads the selected skill only on dem
       assert.equal(options.turnContext, "application");
       assert.equal(options.webSearch, true);
       assert.equal(options.requestUserInput, true);
-      // A warm session keeps its tools, so start_work stays registered without a ready work host.
-      assert.ok(options.tools.some(tool => tool.name === "start_work"));
+      // A warm session keeps its tools, so start_matter stays registered without a ready work host.
+      assert.ok(options.tools.some(tool => tool.name === "start_matter"));
       invoke = callback;
       return { bind() {}, close() {} };
     } },

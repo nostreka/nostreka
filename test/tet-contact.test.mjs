@@ -269,8 +269,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   home.client.threads.respondToRequest = async () => {
     messages.set(answer, { threadId, messageId: answer, runId: "choice", role: "user", text: "Zacząć?\nTak", createdAt: new Date() });
     await tool(answer, "seszat_turn_context");
-    await tool(answer, "start_work", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport",
-      waiting: "Czekam", stopped: "Przerwano" });
+    await tool(answer, "start_matter", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport" });
   };
   await read("respondTet", { id: "personal" }, { targetThreadId: threadId, requestId, answers: { task: "Tak" } }, signal, true);
   assert.deepEqual(starts.map(({ method, space }) => [method, space]), [["startWork", workshop.id]]);

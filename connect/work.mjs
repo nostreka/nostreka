@@ -7,7 +7,8 @@ import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
 import {
-  answerWork, jobRows, jobSummary, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile, workResult,
+  answerWork, jobRows, jobSummary, reportSchema, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
 const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
@@ -25,9 +26,24 @@ function normalizeResult(value, threadId) {
   const result = { runId, status: value.status };
   if (value.status === "waiting" && validRequestId(value.requestId)) result.requestId = value.requestId;
   if (result.requestId && value.request?.id === result.requestId) result.request = value.request;
-  if (value.rootRunId && validId(value.rootRunId)) result.rootRunId = value.rootRunId;
+  if (value.report !== undefined) {
+    const report = workReport(value.report);
+    if (!report) return { runId, status: "unknown" };
+    result.report = report;
+  }
+  if (value.userMessageId !== undefined) {
+    if (!validId(value.userMessageId, 1024) || typeof value.asked !== "boolean") return { runId, status: "unknown" };
+    result.userMessageId = value.userMessageId;
+    result.asked = value.asked;
+  }
+  if (value.runs !== undefined) {
+    if (!Array.isArray(value.runs) || value.runs.length > 1000 || !value.runs.every(id => validId(id))) {
+      return { runId, status: "unknown" };
+    }
+    result.runs = value.runs;
+  }
   if (value.status === "completed") {
-    if (!value.superseded && Array.isArray(value.files)) {
+    if (Array.isArray(value.files)) {
       result.files = [];
       for (const file of value.files) {
         const { messageId, fileId, name, mime, size } = file ?? {};
@@ -36,8 +52,7 @@ function normalizeResult(value, threadId) {
         result.files.push({ messageId, fileId, name, mime, size });
       }
     }
-    if (value.superseded === true) result.superseded = true;
-    else if (value.document !== undefined) {
+    if (value.document !== undefined) {
       const document = workDocument(threadId, value.document);
       if (document) result.document = document;
     }
@@ -52,8 +67,8 @@ function normalizeResult(value, threadId) {
   return result;
 }
 
-// A tools grant can start work, list its own jobs, read their results, and
-// direct or stop their original runs. It cannot browse other threads or use a
+// A tools grant can start matters, list its own, read their results, write to
+// them and stop their current runs. It cannot browse other threads or use a
 // general SDK socket.
 export function serveWork(channel, path, grant, host) {
   host.fetch ??= globalThis.fetch;
@@ -66,11 +81,11 @@ export function serveWork(channel, path, grant, host) {
   const verified = new Map();
   let generation;
   let registered;
+  // Work context belongs to the matter, so every run on its thread gets it.
   async function privateContext(event) {
-    const { threadId, userMessageId } = event;
+    const { threadId } = event;
     signal.throwIfAborted();
-    const row = db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND threadId=? AND messageId=?")
-      .get(grant, threadId, userMessageId);
+    const row = db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND threadId=?").get(grant, threadId);
     if (!row) fail(403, "Unknown job.");
     const context = contexts.get(threadId);
     if (!context) return [];
@@ -88,9 +103,30 @@ export function serveWork(channel, path, grant, host) {
     close();
   };
   const uploads = new Map();
-  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response, ...rest }) {
+  const writing = new Set();
+  function receive(id, files) {
+    if (!files?.length) return files;
+    if (uploads.size >= 4) fail(429, "Too many uploads.");
+    const stop = new AbortController();
+    const transfer = receiveFiles(files, AbortSignal.any([signal, stop.signal]));
+    uploads.set(id, { transfer, stop });
+    return transfer.files;
+  }
+  async function guide(space, threadId) {
+    const context = host.guidance?.job(host.peer, space, threadId);
+    if (context && !contexts.has(threadId)) {
+      contexts.set(threadId, context);
+      registered ??= client.applicationAgents.register({
+        agentId: "work", instructions: "Private work guidance", tools: [], turnContext: "work",
+      }, privateContext);
+    }
+    if (registered) await registered;
+    return contexts.has(threadId);
+  }
+  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, after, requireResult, files, fileId, response, lookup, report, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    if (action === "hello") return { name, environmentId, result: 2, prepare: true, guidanceSync: true, gitSources: typeof host.gitSources === "function" };
+    // Result 3: matters with a write action and reports through the run output schema.
+    if (action === "hello") return { name, environmentId, result: 3, prepare: true, guidanceSync: true, gitSources: typeof host.gitSources === "function" };
     if (action === "gitSources") {
       if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");
       return host.gitSources(rest, signal);
@@ -116,39 +152,49 @@ export function serveWork(channel, path, grant, host) {
       if (!row) db.prepare("INSERT INTO jobs VALUES (?,?,?,?,?)").run(grant, commandId, space, ref.threadId, initialMessageId);
       // The caller must checkpoint both IDs before any work can be dispatched.
       if (action === "start") {
-        if (files?.length) {
-          if (uploads.size >= 4) fail(429, "Too many uploads.");
-          const stop = new AbortController();
-          const transfer = receiveFiles(files, AbortSignal.any([signal, stop.signal]));
-          uploads.set(id, { transfer, stop });
-          files = transfer.files;
-        }
-        const context = host.guidance?.job(host.peer, space, ref.threadId);
-        if (context && !contexts.has(ref.threadId)) {
-          contexts.set(ref.threadId, context);
-          registered ??= client.applicationAgents.register({
-            agentId: "work", instructions: "Private work guidance", tools: [], turnContext: "work",
-          }, privateContext);
-        }
-        if (registered) await registered;
+        files = receive(id, files);
+        const guided = await guide(space, ref.threadId);
+        const report = requireResult && { outputSchema: reportSchema };
         if (requireResult) text = workBrief(text, initialMessageId, files);
         const attachments = await outgoing(files, host, signal);
-        await send(host, ref, { text, attachments }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
-        if (contexts.has(ref.threadId)) return { ref, messageId: initialMessageId, guided: true };
+        await send(host, ref, { text, attachments, ...report }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+        if (guided) return { ref, messageId: initialMessageId, guided: true };
       }
       return { ref, messageId: initialMessageId };
     }
     if (["result", "file", "answer"].includes(action)) {
-      if (!validId(threadId) || !validId(messageId)) fail(400, "Invalid work.");
+      if (!validId(threadId) || !validId(messageId) || (runId != null && !validId(runId)) || (after != null && !validId(after))) {
+        fail(400, "Invalid work.");
+      }
       const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
         .get(grant, space, threadId, messageId);
       if (!record) fail(403, "Work unavailable.");
       const target = { environmentId, threadId, messageId };
       if (action === "answer") return answerWork(host, target, response, signal);
       if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
-      const result = await workResult(host, target, signal);
-      if (["completed", "failed", "cancelled"].includes(result.status)) contexts.delete(threadId);
-      return result;
+      return workResult(host, { ...target, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
+    }
+    // A lost acknowledgement is resolved by looking the command up, never by sending it again.
+    // A refusal (4xx) always comes before anything is sent; after that only 503 is possible.
+    if (action === "write") {
+      if (!validId(threadId) || !validCommandId(commandId) || (!lookup && (typeof text !== "string" || !text.trim()))) {
+        fail(400, "Invalid work.");
+      }
+      if (!db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId)) {
+        fail(403, "Work unavailable.");
+      }
+      if (writing.has(commandId)) return lookup ? { pending: true } : fail(503, "This write is still in progress.");
+      writing.add(commandId);
+      try {
+        // Accept the file stream before the first await so no bytes arrive unclaimed.
+        files = receive(id, files);
+        const written = await writtenMessage(host, threadId, commandId, signal);
+        if (written || lookup) return written;
+        const guided = await guide(space, threadId);
+        const attachments = await outgoing(files, host, signal);
+        const result = await writeWork(host, threadId, { text, attachments, commandId, report: report === true, signal });
+        return guided ? { ...result, guided: true } : result;
+      } finally { writing.delete(commandId); }
     }
     if (action === "jobs") {
       // The home can lose the acknowledgement after a launch. Resolve the
@@ -178,11 +224,10 @@ export function serveWork(channel, path, grant, host) {
       if (await verifyAccess(host, current, signal) == null) fail(503, "Work access changed.");
       return jobs;
     }
-    if (action === "stop" || action === "steer") {
+    if (action === "stop") {
       if (!validId(threadId)) fail(400, "Invalid work.");
       if (commandId != null && !validCommandId(commandId)) fail(400, "Invalid command ID.");
       if (runId != null && !validId(runId)) fail(400, "Invalid run ID.");
-      if (action === "steer" && (typeof text !== "string" || !text.trim())) fail(400, "Write a direction.");
       const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId);
       if (!record) fail(403, "Work unavailable.");
       const result = await workResult(host, { threadId, messageId: record.messageId, statusOnly: true }, signal);
@@ -191,17 +236,11 @@ export function serveWork(channel, path, grant, host) {
           (runId != null && result.runId !== runId)) {
         fail(409, "This job is no longer running.");
       }
-      const ref = liveRef(environmentId, record.threadId);
-      if (action === "stop") {
-        await client.threads.interruptRun(record.threadId, result.runId,
-          commandId != null ? { commandId } : undefined);
-      } else {
-        await send(host, ref, { text }, {
-          delivery: "steer", targetRunId: result.runId, ...(commandId != null && { commandId }), signal,
-        });
-      }
+      await client.threads.interruptRun(record.threadId, result.runId, commandId != null ? { commandId } : undefined);
       return;
     }
+    // An older home still steers. Writes replaced it, and the home is updated first.
+    if (action === "steer") fail(426, "Update Tet's home to write to this work.");
     fail(400, "Unknown work request.");
   }
   channel.onbinary = (id, bytes) => uploads.get(id)?.transfer.write(bytes);

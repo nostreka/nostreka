@@ -414,6 +414,7 @@ async function native(frame) {
 function disconnected(owner, denied = false) {
   if (!owner) return;
   owner.ready = false;
+  delete owner.threadMenu;
   owner.denied = denied;
   if (denied) {
     owner.threads.clear();
@@ -452,6 +453,9 @@ function receive(frame) {
         remotes.set(environmentId, owner);
       }
       notify();
+      break;
+    case "threadMenu":
+      if (owner) owner.threadMenu = frame.options;
       break;
     case "snapshot":
       if (!owner) return;

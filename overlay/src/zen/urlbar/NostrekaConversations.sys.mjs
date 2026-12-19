@@ -76,12 +76,12 @@ function threadRows(strip, parentOf, disclosure) {
     tab.toggleAttribute("nostreka-fold-hidden", !!hidden);
     if (family) (ended ? family.ended : family.rows).push(rowOf(tab));
   }
-  const first = [], rest = [];
+  const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
     disclosure(parent, rows.length + ended.length);
-    (waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
+    (parent.hasAttribute("nostreka-pinned") ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
   }
-  return new Set([...first, ...rest]);
+  return new Set([...pinned, ...first, ...rest]);
 }
 
 // Sharing by dropping onto a thread runs first. For ordinary moves, a row
@@ -258,7 +258,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
         subtree: true, childList: true,
         attributeFilter: ["nostreka-thread", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
-          "nostreka-status", "hidden", "closing", "split-view", "split-view-group"],
+          "nostreka-status", "nostreka-pinned", "hidden", "closing", "split-view", "split-view-group"],
       });
     } else door.remove();
     layout();

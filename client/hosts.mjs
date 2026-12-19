@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isLiveSubagentShell, isProviderNativeSubagentThread, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@seszat/contracts";
+import {
+  AuthOrchestrationOperateScope, isLiveSubagentShell, isProviderNativeSubagentThread, linkOriginIsFenced, managedCapabilityDenial,
+  ORCHESTRATION_V2_WS_METHODS, sessionGrantsScope, threadDrivenBy, WS_METHODS,
+} from "@seszat/contracts";
 import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
@@ -11,8 +14,9 @@ import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
+const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
 
-function summary(thread) {
+function summary(thread, host) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
   // The compact shell omits message bodies. A visit, title edit or settlement
@@ -22,11 +26,25 @@ function summary(thread) {
   const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
+  const person = viewer(host);
+  const personal = person ? thread.personalStates?.[person] : thread;
+  const approval = pendingRuntimeRequest && pendingRuntimeRequest.kind !== "user_input";
+  const woke = approval || thread.pendingGuestMessageCount ||
+    time(pendingRuntimeRequest?.createdAt) > time(personal?.snoozedAt) ||
+    (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
+    workspaceRoot: thread.workspaceRoot, branch: thread.branch,
+    readOnly: !threadDrivenBy(thread, person) || (projectId != null && thread.workspaceRoot == null) ||
+      !!(thread.handoff && thread.handoff.state !== "failed"),
+    fenced: !!thread.linkOrigin && linkOriginIsFenced(thread.linkOrigin),
+    pinned: !!personal?.pinnedAt, snoozedUntil: woke ? null : personal?.snoozedUntil,
+    regenerating: !!thread.titleRegeneration,
+    canMarkUnread: !!thread.latestRunCompletedAt && !["cancelled", "interrupted"].includes(thread.status),
+    canSnooze: !approval && !thread.pendingGuestMessageCount && !["queued", "preparing", "starting"].includes(thread.status),
     ...(child && { parentId: thread.lineage.parentThreadId, providerNative: isProviderNativeSubagentThread(thread),
       live: isLiveSubagentShell(thread),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
-    runningSubagentCount, unread: reply > time(thread.lastVisitedAt),
+    runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
@@ -55,6 +73,17 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (signal.aborted) return;
       host.config = config;
       changed(host, []);
+      if (native && (event.type === "snapshot" || event.type.startsWith("settings"))) {
+        const session = await host.client.getSessionState().catch(() => null);
+        if (signal.aborted) return;
+        const { capabilities } = config.environment;
+        emit("threadMenu", { environmentId: host.environmentId, routeId: host.routeId, options: {
+          operate: !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope),
+          move: !viewer(host) && !!capabilities.threadWorkspaceMoves,
+          handoff: !viewer(host) && !!capabilities.peerLinks && !managedCapabilityDenial(config.managedPolicy, "linkedEnvironments"),
+          presets: config.settings.snoozePresets,
+        } });
+      }
     }
   }
 
@@ -80,7 +109,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       }
       if (!previous) {
         const prior = host.threads;
-        const merged = new Map(current.threads.map(row => [row.id, summary(row)]));
+        const merged = new Map(current.threads.map(row => [row.id, summary(row, host)]));
         host.projects = projects(current.projects);
         // A cold desktop can show active rows immediately. A portal navigation
         // request or restored catalog needs a complete list including archives.
@@ -96,7 +125,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         const added = [];
         for (const row of threads) {
           if (merged.has(row.id)) continue;
-          const entry = summary(row);
+          const entry = summary(row, host);
           merged.set(row.id, entry);
           added.push(entry);
         }
@@ -116,7 +145,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           const old = rows.get(row.id);
           rows.delete(row.id);
           if (row === old) continue;
-          const item = summary(row);
+          const item = summary(row, host);
           host.threads.set(row.id, item);
           updates.push(item);
         }
@@ -127,7 +156,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (signal.aborted) break;
           for (const thread of all) {
             if (!rows.delete(thread.id)) continue;
-            const item = summary(thread);
+            const item = summary(thread, host);
             host.threads.set(thread.id, item);
             updates.push(item);
           }
@@ -276,16 +305,32 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
   }
 
   async function dispatch({ environmentId, command }) {
-    const { client } = online(hosts, environmentId);
+    const host = online(hosts, environmentId);
+    const { client } = host;
     if (command.type === "project.create") return client.rpc("projects.mutate", command);
     if (command.type === "threads.moveWorkspace") {
       const { threadId, target } = command;
       return client.rpc("threads.moveWorkspace", { threadId, target });
     }
-    if (!["thread.unsettle", "thread.settle", "thread.unarchive"].includes(command.type)) {
+    if (command.type === WS_METHODS.threadHandoffOptions) return client.rpc(command.type, { threadId: command.threadId });
+    if (command.type === WS_METHODS.threadHandoffStart) {
+      const { threadId, environmentId, projectId } = command;
+      return client.rpc(command.type, { threadId, environmentId, projectId });
+    }
+    if (!["thread.pin", "thread.unpin", "thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze",
+      "thread.metadata.update", "thread.mark-unread", "thread.archive", "thread.unarchive", "thread.delete"].includes(command.type)) {
       fail(400, "Invalid command.");
     }
-    return client.threads.dispatch(command);
+    const result = await client.threads.dispatch(command);
+    // Archived rows came from listArchived and never leave the active shell a second time.
+    if (command.type === "thread.delete" && hosts.get(environmentId) === host &&
+        host.threads.get(command.threadId)?.archivedAt) {
+      host.threads.delete(command.threadId);
+      const removed = [command.threadId];
+      emit("delta", { environmentId, threads: [], removed, projects: host.projects });
+      changed(host, [], removed);
+    }
+    return result;
   }
   return { hosts, register, park, suspend, detach, dispatch };
 }

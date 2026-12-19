@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
+import { fileDraft, fileDraftKey } from "./profile.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
 
@@ -31,6 +32,7 @@ opening.hidden = true;
 document.querySelector("main").before(opening);
 let key = isPortal ? null : sessionStorage.getItem(slot);
 let login;
+let fileDraftIO = Promise.resolve();
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
@@ -888,6 +890,14 @@ async function open(route, reconnect = false) {
   if (portal) portal.target(route);
   else route.environmentId ??= route.mode === "tet" || route.mode === "space" || route.originRef ? nav?.homeId :
     nav?.environments.length === 1 ? nav.environments[0].environmentId : undefined;
+  // The portal keeps routes in memory. An opaque draft ID lets a reload
+  // reopen this file only after the same device and grant are unlocked.
+  if (portal && !view && route.mode === "space" && !route.section && history.state?.fileDraft) {
+    try {
+      const row = await fileDraft(await fileDraftKey(login), draftKey(route), null, undefined, history.state.fileDraft);
+      if (row) route.section = { name: row.path };
+    } catch { /* The grant may have changed. Open the Space instead. */ }
+  }
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
@@ -1110,6 +1120,18 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "spaceFileDraft": {
+      const path = current.document.name;
+      const scope = portal ? active.draft : JSON.stringify([login, active.draft]);
+      active.fileKey ??= fileDraftKey(portal && login);
+      const result = fileDraftIO.then(async () => fileDraft(await active.fileKey, scope, path, params.value));
+      fileDraftIO = result.catch(() => {});
+      const saved = await result;
+      const id = params.value === undefined ? saved?.id : saved;
+      if (portal && active === view && history.state?.fileDraft !== id)
+        history.replaceState(id ? { fileDraft: id } : null, "");
+      return saved;
+    }
     case "spaceFilesUploadChunk": {
       const { file, ...metadata } = params;
       if (active.binary) return call(method, { ...metadata, files: [{ file }] });

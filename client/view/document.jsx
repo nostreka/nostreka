@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChevronLeft, Download, FileText, RefreshCw } from "lucide-react";
 import { decode, DocumentText, Page } from "./artifacts.jsx";
 import { documentImage, parentPath } from "./space-path.js";
+import { editable, LargeText, SpaceEditor } from "./space-editor.jsx";
 import { download } from "./space-files.js";
 import { imageSource } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
@@ -20,16 +21,19 @@ async function loadDocument(name, revisionId) {
   }
   const file = await request("spaceFilesRead", { path: name, revisionId });
   if (/\.docx$/i.test(name)) return { ...file, ...decode(file) };
-  if (file.mime !== "text/html") return file;
-  const page = new DOMParser().parseFromString(file.text, "text/html");
+  if (file.text === undefined && !/^(image\/|application\/pdf)/.test(file.mime)) return { ...file, separate: true };
+  return file;
+}
+
+async function htmlPreview(text, name) {
+  const page = new DOMParser().parseFromString(text, "text/html");
   const images = [...page.querySelectorAll("img[src]")];
   await Promise.all(images.map(async image => {
     const position = documentImage(image.getAttribute("src"), name);
     if (!position) return;
     try { image.src = await imageSource(position); } catch { image.removeAttribute("src"); }
   }));
-  file.html = images.length ? (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML : file.text;
-  return file;
+  return images.length ? (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML : text;
 }
 
 function Pdf({ file }) {
@@ -43,11 +47,29 @@ function Pdf({ file }) {
     <p className="empty"><a href={src} download={file.name}>{t("Download PDF", "Pobierz PDF")}</a></p>;
 }
 
+const Preview = memo(function Preview({ file, text, source, position, openDocument }) {
+  const frame = useRef(null);
+  const [html, setHtml] = useState();
+  const page = file.mime === "text/html" && !source;
+  useEffect(() => {
+    if (!page) return;
+    let active = true;
+    htmlPreview(text, position.name).then(value => { if (active) setHtml({ text, value }); });
+    return () => { active = false; };
+  }, [text, page]);
+  if (page) return html?.text === text && <Page file={file} html={html.value} frame={frame} anchor={position.anchor} openDocument={openDocument} />;
+  // A multi-megabyte line can stall layout in a wrapping <pre>. Let
+  // CodeMirror render only the visible range for large source previews.
+  if (text.length > 1024 * 1024 && file.mime !== "text/markdown")
+    return <LargeText path={position.name} text={text} />;
+  return <DocumentText file={file} text={text} position={position} links={{ openDocument, path: position.name }} />;
+});
+
 function ProjectDocument({ state }) {
   const { spaceId, document: position } = state;
   const { name, revisionId } = position;
   const space = currentSpace(state);
-  const frame = useRef(null);
+  const hold = useRef(false);
   const [file, setFile] = useState();
   const [attempt, retry] = useState(0);
   const [source, setSource] = useState(false);
@@ -58,28 +80,38 @@ function ProjectDocument({ state }) {
     if (!available) return;
     let active = true;
     const load = () => {
-      if (document.hidden) return;
+      if (document.hidden || hold.current) return;
       loadDocument(name, revisionId).then(
-        data => { if (active) setFile(data); },
-        () => { if (active) setFile(null); });
+        data => { if (active && !hold.current) setFile(data); },
+        () => { if (active && !hold.current) setFile(null); });
     };
     load();
     document.addEventListener("visibilitychange", load);
     return () => { active = false; document.removeEventListener("visibilitychange", load); };
   }, [available, name, revisionId, attempt]);
-  return <>
+  const canEdit = available && file && !revisionId && !state.readOnly && !space.readOnly && !space.archived && editable(file);
+  const heading = (controls, busy) =>
     <header className="top row document-heading">
       <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder }))}>
         <ChevronLeft /><span className="truncate">{folder || space?.name || "Space"}</span>
       </button>
       <FileText /><span className="grow truncate" title={name}>{name.split("/").at(-1)}</span>
-      {available && file?.html !== undefined && <button onClick={() => setSource(!source)}>
+      {controls}
+      {!canEdit && available && file?.mime === "text/html" && !file.separate && <button onClick={() => setSource(!source)}>
         {source ? t("Preview", "Podgląd") : t("Source", "Źródło")}
       </button>}
+      {available && file && !revisionId && state.canOpenLocally &&
+        <button className="secondary" onClick={event => run(event.currentTarget, () => request("openSpaceFile"))}>
+          {t("Open locally", "Otwórz lokalnie")}
+        </button>}
       {available && file && !revisionId && !file.separate &&
         <Tool icon={Download} label={t("Download", "Pobierz")} action={() => download(file)} />}
-      <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={() => retry(attempt + 1)} />
-    </header>
+      {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={() => { setFile(undefined); retry(attempt + 1); }} />}
+    </header>;
+  const preview = (text, current = file) => <Preview file={current} text={text} source={source} position={position} openDocument={openDocument} />;
+  if (canEdit) return <SpaceEditor key={file.revisionId + attempt} initial={file} heading={heading} preview={preview} hold={hold} />;
+  return <>
+    {heading()}
     {!available || file === null ? <p className="empty">{t("Document unavailable.", "Dokument niedostępny.")}</p> :
       !file ? <p className="empty">{t("Loading…", "Wczytywanie…")}</p> :
       file.separate ? <div className="empty stack">
@@ -90,8 +122,7 @@ function ProjectDocument({ state }) {
       </div> :
       file.mime === "application/pdf" ? <Pdf file={file} /> :
       file.mime.startsWith("image/") ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
-      file.html !== undefined && !source ? <Page key={file.revisionId + attempt} file={file} html={file.html} frame={frame} anchor={position.anchor} openDocument={openDocument} /> :
-      <DocumentText key={file.revisionId + attempt} file={file} text={file.text} position={position} links={{ openDocument, path: name }} />}
+      preview(file.text)}
   </>;
 }
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import defaultFs from "node:fs";
@@ -1653,6 +1654,14 @@ export function createSpaceFiles(db, options = {}) {
     };
   }
 
+  function localFile(space, rawPath) {
+    const { spaceDir } = resolveSpaceDir(space);
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    const { fullPath, stat } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
+    check(stat.isFile(), 404, "File not found.");
+    return fullPath;
+  }
+
   function stat(space, rawPath) {
     const relPath = normalizeRelPath(rawPath, { allowEmpty: true, forWrite: false });
     const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
@@ -1706,7 +1715,7 @@ export function createSpaceFiles(db, options = {}) {
         };
       }
     }
-    const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+    const { spaceDir, root } = resolveSpaceDir(space, { requireWritable: false });
     const { fullPath, stat: st } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
     check(st && st.isFile(), 404, "File not found.");
     const dataless = isDataless(fullPath, st);
@@ -1729,7 +1738,8 @@ export function createSpaceFiles(db, options = {}) {
     currentRevisionId ??= extRevision(openedStat);
     if (revisionId && revisionId !== currentRevisionId) throw fail(404, "Revision not found.");
     const base = { path: relPath, name, revisionId: currentRevisionId, mime, size: bytes.length, sha256 };
-    return isTextMime(mime) && !asBase64
+    if (root.readOnly || isConflictName(name)) base.readOnly = true;
+    return isTextMime(mime) && !asBase64 && isUtf8(bytes) && !bytes.includes(0)
       ? { ...base, text: bytes.toString("utf8") }
       : { ...base, base64: bytes.toString("base64") };
   }
@@ -2742,6 +2752,7 @@ export function createSpaceFiles(db, options = {}) {
     list,
     stat,
     statForHttp,
+    localFile,
     read,
     readTextIfLocal,
     write,

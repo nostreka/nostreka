@@ -635,6 +635,8 @@ function draftHosts({ view, tab }) {
     .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
 }
 
+const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avif|heic|bmp|mp[34]|mov|webm|wav|m4a|ogg|zip)$/i;
+
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "task") return;
@@ -644,6 +646,7 @@ function decorateState(entry, state) {
     state.separateThreadTab = !!view.separateThreadTab;
     return;
   }
+  if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   state.localProviders = !managed && ownerOf(view) === host;
   state.guidanceAccess = guidanceAccess(view);
   state.draftHosts = draftHosts(entry);
@@ -715,6 +718,21 @@ function edited(old, params, sending = false) {
 // out of SessionStore and out of the draft rewritten on every keystroke.
 const storage = PathUtils.join(PathUtils.profileDir, "nostreka-drafts");
 const storedPath = id => PathUtils.join(storage, id);
+
+// The loopback origin changes at startup. Keep Space drafts in the same
+// encrypted profile storage as attachments, independent of the tab lifetime.
+let fileDraftIO = Promise.resolve();
+async function fileDraft(view, value) {
+  const { name, revisionId } = readLocal(view.sealedDocument);
+  if (!name || revisionId) throw new Error("No current file");
+  const key = JSON.stringify([view.account, view.environmentId, view.spaceId, name]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  const path = storedPath("space-" + ChromeUtils.base64URLEncode(digest, { pad: false }));
+  if (value === undefined) return await IOUtils.exists(path) ? readLocal(await IOUtils.readUTF8(path)) : null;
+  if (value === null) return IOUtils.remove(path, { ignoreAbsent: true });
+  await IOUtils.makeDirectory(storage, { permissions: 0o700 });
+  await IOUtils.writeUTF8(path, protectLocal(value), { tmpPath: path + ".tmp" });
+}
 
 function discardFiles(files, keep = []) {
   for (const file of files || []) {
@@ -985,6 +1003,22 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const parent = openTabFor(win, host, match.parentThreadId) ??
         openView(win, threadView(host, host.threads.get(match.parentThreadId)), true);
       return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: match.threadId } });
+    }
+    if (method === "spaceFileDraft" && view.mode === "space" && listedSpace(spaceId)) {
+      const result = fileDraftIO.then(() => fileDraft(view, params.value));
+      fileDraftIO = result.catch(() => {});
+      return result;
+    }
+    if (method === "openSpaceFile" && view.mode === "space") {
+      // Only open known document/media formats at a path resolved by the local owner socket.
+      const path = await call("localSpaceFile", {});
+      if (!current() || !localDocument.test(path))
+        throw new Error("Unsupported local file");
+      const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+      file.initWithPath(path);
+      if (!file.isFile() || file.isSymlink() || file.isExecutable()) throw new Error("Unsupported local file");
+      file.launch();
+      return;
     }
     if (method === "downloadSpaceFile") {
       const file = await call("spaceFilesStat", { path: params.path });

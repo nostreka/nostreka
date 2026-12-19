@@ -74,3 +74,33 @@ export async function loadDevice(id, trusted) {
     row.key, row.box);
   return JSON.parse(new TextDecoder().decode(plain));
 }
+
+// A file can exceed Web Storage's quota. Scope records to this login and
+// home grant. On Connect the device key also seals the path and contents.
+export async function fileDraftKey(device) {
+  if (!device) return null;
+  const row = await access(store => store.get(browserSlot + device));
+  if (!row) throw new Error("Temporary device");
+  return row.key;
+}
+
+export async function fileDraft(key, scope, path, value, resume) {
+  const id = resume ?? "file." + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+    utf8.encode(JSON.stringify([scope, path])))), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (typeof id !== "string" || !/^file\.[a-f0-9]{64}$/.test(id)) return;
+  const additionalData = utf8.encode(JSON.stringify([scope, id]));
+  if (value === undefined) {
+    const row = await access(store => store.get(id));
+    if (!row) return null;
+    if (!key) return { ...row.value, id };
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData }, key, row.box);
+    return { ...JSON.parse(new TextDecoder().decode(plain)), id };
+  }
+  if (value === null) return access(store => store.delete(id));
+  value = { ...value, path };
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const box = key && await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
+    key, utf8.encode(JSON.stringify(value)));
+  await access(store => store.put(key ? { iv, box } : { value }, id));
+  return id;
+}

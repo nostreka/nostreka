@@ -48,7 +48,6 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
   const ruleSections = [];
   const skills = [];
   const filesBySkill = new Map();
-  const localOnlySkillNames = new Set();
   for (const entry of entries) {
     if (entry.enabled === false) continue;
     if (entry.harnesses?.length && (!driver || !entry.harnesses.includes(driver))) continue;
@@ -75,17 +74,18 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
       filesBySkill.set(entry.name, {
         main: entry.instructions,
         files: Object.freeze({ ...(entry.files ?? {}) }),
+        localOnly: entry.sourceKind === "bundled" ||
+          (entry.sourceKind === "repo" && entry.repoScope === "local" && entry.sourceHostEnvironmentId === environmentId),
       });
-      if (entry.sourceKind === "bundled" || (entry.sourceKind === "repo" && entry.repoScope === "local" && entry.sourceHostEnvironmentId === environmentId)) {
-        localOnlySkillNames.add(entry.name);
-      }
     }
   }
   return {
     revision: String(revision),
     rules: ruleSections.join("\n\n"),
     skills,
-    localOnlySkillNames,
+    isSkillLocalOnly(skillName) {
+      return filesBySkill.get(skillName)?.localOnly === true;
+    },
     readSkill(skillName, path) {
       const pinned = filesBySkill.get(skillName);
       if (!pinned) return undefined;
@@ -393,13 +393,8 @@ export function createOwnerLibraryController({
         environmentId,
         includeSynced,
       });
-      const localOnlySkillNames = new Set(
-        (compiled.entries ?? [])
-          .filter(e => e.sourceKind === "bundled" || (e.sourceKind === "repo" && e.repoScope === "local" && e.sourceHostEnvironmentId === environmentId))
-          .map(e => e.name),
-      );
       const pinKey = `${compiled.revision}:${includeSynced ? "synced" : "local-only"}:${driver}:${hostName}`;
-      rememberPinned(pinnedSnapshots, pinKey, { ...compiled, localOnlySkillNames });
+      rememberPinned(pinnedSnapshots, pinKey, compiled);
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
     // If offline and the dated cache expired (with no local-only Git repos), detach so Seszat stops suppressing legacy instructions.
@@ -425,7 +420,7 @@ export function createOwnerLibraryController({
     }
     const pinned = pinnedSnapshots.get(revision);
     if (!pinned) fail(403, "Skill unavailable.");
-    if (!remoteAllowed && !pinned.localOnlySkillNames?.has(skill)) {
+    if (!remoteAllowed && pinned.isSkillLocalOnly?.(skill) !== true) {
       fail(403, "Skill unavailable.");
     }
     const content = pinned.readSkill(skill, path);

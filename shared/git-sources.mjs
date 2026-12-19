@@ -46,6 +46,9 @@ export function validateRepoUrl(raw, { allowFileUrls = false } = {}) {
       if (parsed.username || parsed.password) {
         fail(400, "Remove username or password from the Git URL. Use your local Git credentials instead.");
       }
+      if (parsed.search || parsed.hash) {
+        fail(400, "Remove query parameters or fragments from the Git URL.");
+      }
       if (!parsed.hostname) fail(400, "Enter a valid HTTPS Git repository URL.");
       return url;
     }
@@ -141,27 +144,23 @@ export function createGitSourceManager({
 }) {
   const sourcesDir = join(home, "sources");
   const importRoutes = new Map(); // sourceId -> { routeId, grant }
-  const inFlight = new Map(); // sourceId -> Promise
+  const sourceLocks = new Map(); // sourceId -> tail Promise serializing all per-source mutations
   const pendingPush = new Map(); // sourceId -> { commitSha, entries, fetchedAt }
-  const generations = new Map(); // sourceId -> monotonic counter for serializing mutations
   let timer = null;
   let closed = false;
 
-  function bumpGeneration(sourceId) {
-    const next = (generations.get(sourceId) ?? 0) + 1;
-    generations.set(sourceId, next);
-    return next;
-  }
-
-  function currentGeneration(sourceId) {
-    return generations.get(sourceId) ?? 0;
-  }
-
-  async function waitInFlight(sourceId) {
-    const running = inFlight.get(sourceId);
-    if (running) {
-      await running.catch(() => {});
-    }
+  // Strictly serialize every operation on a given sourceId so a concurrent refresh can never
+  // interleave with setScope/detach (including while removeFromHome is awaiting Tet home).
+  function withSourceLock(sourceId, fn) {
+    const prev = sourceLocks.get(sourceId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {}).finally(() => {
+      if (sourceLocks.get(sourceId) === tail) {
+        sourceLocks.delete(sourceId);
+      }
+    });
+    sourceLocks.set(sourceId, tail);
+    return run;
   }
 
   function cacheDir(sourceId) {
@@ -278,83 +277,65 @@ export function createGitSourceManager({
     }
   }
 
-  async function refresh(sourceId, { force = true, signal } = {}) {
-    if (inFlight.has(sourceId)) return inFlight.get(sourceId);
-    const run = (async () => {
-      const gen = currentGeneration(sourceId);
-      const source = store.getRepoSource(sourceId);
-      if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
-      const isStale = () => currentGeneration(sourceId) !== gen || !store.getRepoSource(sourceId);
-      const fetchedAt = Date.now();
-      let attemptedSha = null;
-      try {
-        const result = await fetchAndParse(source, { force, signal });
-        attemptedSha = result.commitSha;
-        if (isStale()) return { source: store.getRepoSource(sourceId) ?? null, stale: true };
-        if (result.unchanged) {
-          store.upsertRepoSource({ ...source });
-          return { source: store.getRepoSource(sourceId), unchanged: true, commitSha: result.commitSha };
-        }
-        if (source.scope === "sync" && !isHome) {
-          // On a paired host, publish synced repos to Tet home over the scoped `import` route.
-          // Keep local entries active until Tet home confirms receipt so there is no gap.
-          const pushed = await pushToHome(source, { commitSha: result.commitSha, entries: result.entries, fetchedAt }, signal);
-          if (isStale()) {
-            // Source was detached or downgraded while push was in flight; clean up any remote import.
-            if (!pushed.deferred) {
-              const latest = store.getRepoSource(sourceId);
-              if (!latest || latest.scope !== "sync") {
-                await removeFromHome(sourceId, signal).catch(() => {});
-              }
-            }
-            return { source: store.getRepoSource(sourceId) ?? null, stale: true };
-          }
-          store.reconcileRepoSource(sourceId, {
-            ...source,
-            hostEnvironmentId: environmentId,
-            hostName,
-            commitSha: result.commitSha,
-            entries: pushed.deferred ? result.entries : [],
-            fetchedAt,
-          });
-          onChanged();
-          return {
-            source: store.getRepoSource(sourceId),
-            commitSha: result.commitSha,
-            entryCount: result.entries.length,
-            deferred: pushed.deferred,
-          };
-        }
-        if (isStale()) return { source: store.getRepoSource(sourceId) ?? null, stale: true };
-        const reconciled = store.reconcileRepoSource(sourceId, {
+  async function refreshLocked(sourceId, { force = true, signal } = {}) {
+    const source = store.getRepoSource(sourceId);
+    if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
+    const fetchedAt = Date.now();
+    let attemptedSha = null;
+    try {
+      const result = await fetchAndParse(source, { force, signal });
+      attemptedSha = result.commitSha;
+      if (result.unchanged) {
+        store.upsertRepoSource({ ...source });
+        return { source: store.getRepoSource(sourceId), unchanged: true, commitSha: result.commitSha };
+      }
+      if (source.scope === "sync" && !isHome) {
+        // On a paired host, publish synced repos to Tet home over the scoped `import` route.
+        // Keep local entries active until Tet home confirms receipt so there is no gap.
+        const pushed = await pushToHome(source, { commitSha: result.commitSha, entries: result.entries, fetchedAt }, signal);
+        store.reconcileRepoSource(sourceId, {
           ...source,
           hostEnvironmentId: environmentId,
           hostName,
           commitSha: result.commitSha,
-          entries: result.entries,
+          entries: pushed.deferred ? result.entries : [],
           fetchedAt,
         });
         onChanged();
         return {
-          source: reconciled.source,
+          source: store.getRepoSource(sourceId),
           commitSha: result.commitSha,
-          entryCount: reconciled.entryCount,
-          revision: reconciled.revision,
+          entryCount: result.entries.length,
+          deferred: pushed.deferred,
         };
-      } catch (error) {
-        if (error?.name === "AbortError") throw error;
-        if (isStale()) return { source: store.getRepoSource(sourceId) ?? null, stale: true };
-        const commitSha = error?.commitSha ?? attemptedSha;
-        const filePath = error?.filePath ?? null;
-        store.recordRepoSourceError(sourceId, { error, commitSha, filePath, fetchedAt });
-        onChanged();
-        throw error;
       }
-    })().finally(() => {
-      inFlight.delete(sourceId);
-    });
-    inFlight.set(sourceId, run);
-    return run;
+      const reconciled = store.reconcileRepoSource(sourceId, {
+        ...source,
+        hostEnvironmentId: environmentId,
+        hostName,
+        commitSha: result.commitSha,
+        entries: result.entries,
+        fetchedAt,
+      });
+      onChanged();
+      return {
+        source: reconciled.source,
+        commitSha: result.commitSha,
+        entryCount: reconciled.entryCount,
+        revision: reconciled.revision,
+      };
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      const commitSha = error?.commitSha ?? attemptedSha;
+      const filePath = error?.filePath ?? null;
+      store.recordRepoSourceError(sourceId, { error, commitSha, filePath, fetchedAt });
+      onChanged();
+      throw error;
+    }
+  }
+
+  function refresh(sourceId, { force = true, signal } = {}) {
+    return withSourceLock(sourceId, () => refreshLocked(sourceId, { force, signal }));
   }
 
   async function attach({ repoUrl, branch = "main", subpath = "", scope = "local", sourceId: providedId, signal } = {}) {
@@ -422,64 +403,64 @@ export function createGitSourceManager({
     }
   }
 
-  async function setScope(sourceId, nextScope, { signal } = {}) {
+  function setScope(sourceId, nextScope, { signal } = {}) {
     if (!["local", "sync"].includes(nextScope)) fail(400, "Invalid Git source scope.");
-    bumpGeneration(sourceId);
-    await waitInFlight(sourceId);
-    const source = store.getRepoSource(sourceId);
-    if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
-    if (source.scope === nextScope) return { source };
-    if (nextScope === "local") {
-      // Downgrade from "sync" -> "local": remove from Tet home (if paired host),
-      // keep local entries loaded strictly on this host.
-      pendingPush.delete(sourceId);
+    return withSourceLock(sourceId, async () => {
+      const source = store.getRepoSource(sourceId);
+      if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
+      if (source.scope === nextScope) return { source };
+      if (nextScope === "local") {
+        // Downgrade from "sync" -> "local": remove from Tet home (if paired host),
+        // keep local entries loaded strictly on this host.
+        pendingPush.delete(sourceId);
+        if (!isHome) {
+          await removeFromHome(sourceId, signal, { requireSuccess: true });
+          store.upsertRepoSource({ ...source, scope: "local" });
+          await refreshLocked(sourceId, { force: true, signal });
+        } else {
+          store.upsertRepoSource({ ...source, scope: "local" });
+        }
+        onChanged();
+        return { source: store.getRepoSource(sourceId) };
+      }
+      // Upgrade from "local" -> "sync"
+      store.upsertRepoSource({ ...source, scope: "sync" });
       if (!isHome) {
-        await removeFromHome(sourceId, signal, { requireSuccess: true });
-        store.upsertRepoSource({ ...source, scope: "local" });
-        await refresh(sourceId, { force: true, signal });
-      } else {
-        store.upsertRepoSource({ ...source, scope: "local" });
+        try {
+          const result = await refreshLocked(sourceId, { force: true, signal });
+          onChanged();
+          return {
+            source: store.getRepoSource(sourceId),
+            ...(result?.deferred ? { deferred: true } : {}),
+          };
+        } catch (error) {
+          // Revert to local scope if publishing to Tet home failed so state stays truthful.
+          const current = store.getRepoSource(sourceId);
+          if (current && current.scope === "sync") {
+            store.upsertRepoSource({ ...current, scope: "local" });
+          }
+          onChanged();
+          throw error;
+        }
       }
       onChanged();
       return { source: store.getRepoSource(sourceId) };
-    }
-    // Upgrade from "local" -> "sync"
-    store.upsertRepoSource({ ...source, scope: "sync" });
-    if (!isHome) {
-      try {
-        const result = await refresh(sourceId, { force: true, signal });
-        onChanged();
-        return {
-          source: store.getRepoSource(sourceId),
-          ...(result?.deferred ? { deferred: true } : {}),
-        };
-      } catch (error) {
-        // Revert to local scope if publishing to Tet home failed so state stays truthful.
-        const current = store.getRepoSource(sourceId);
-        if (current && current.scope === "sync") {
-          store.upsertRepoSource({ ...current, scope: "local" });
-        }
-        onChanged();
-        throw error;
-      }
-    }
-    onChanged();
-    return { source: store.getRepoSource(sourceId) };
+    });
   }
 
-  async function detach(sourceId, { signal } = {}) {
-    bumpGeneration(sourceId);
-    await waitInFlight(sourceId);
-    const source = store.getRepoSource(sourceId);
-    if (!source) fail(404, "Git repository source not found.");
-    pendingPush.delete(sourceId);
-    if (source.scope === "sync" && !isHome && ownedByThisHost(source)) {
-      await removeFromHome(sourceId, signal, { requireSuccess: true });
-    }
-    const removed = store.removeRepoSource(sourceId, DEFAULT_SPACE);
-    removeCacheDir(sourceId);
-    onChanged();
-    return removed;
+  function detach(sourceId, { signal } = {}) {
+    return withSourceLock(sourceId, async () => {
+      const source = store.getRepoSource(sourceId);
+      if (!source) fail(404, "Git repository source not found.");
+      pendingPush.delete(sourceId);
+      if (source.scope === "sync" && !isHome && ownedByThisHost(source)) {
+        await removeFromHome(sourceId, signal, { requireSuccess: true });
+      }
+      const removed = store.removeRepoSource(sourceId, DEFAULT_SPACE);
+      removeCacheDir(sourceId);
+      onChanged();
+      return removed;
+    });
   }
 
   function setImportRoute(sourceId, routeId, grant) {
@@ -491,40 +472,38 @@ export function createGitSourceManager({
       return;
     }
     importRoutes.set(sourceId, { routeId, grant });
-    const source = store.getRepoSource(sourceId);
-    const gen = currentGeneration(sourceId);
-    if (source && source.scope === "sync" && ownedByThisHost(source)) {
+    void withSourceLock(sourceId, async () => {
+      const source = store.getRepoSource(sourceId);
+      if (!source || source.scope !== "sync" || !ownedByThisHost(source)) return;
       const pending = pendingPush.get(sourceId);
       if (pending) {
-        void pushToHome(source, pending)
-          .then(pushed => {
-            if (currentGeneration(sourceId) !== gen) return;
-            const latest = store.getRepoSource(sourceId);
-            if (!latest || latest.scope !== "sync") return;
-            if (!pushed.deferred) {
-              store.reconcileRepoSource(sourceId, {
-                ...latest,
-                hostEnvironmentId: environmentId,
-                hostName,
-                commitSha: pending.commitSha,
-                entries: [],
-                fetchedAt: pending.fetchedAt,
-              });
-              onChanged();
-            }
-          })
-          .catch(error => {
-            store.recordRepoSourceError(sourceId, {
-              error,
+        try {
+          const pushed = await pushToHome(source, pending);
+          const latest = store.getRepoSource(sourceId);
+          if (!latest || latest.scope !== "sync") return;
+          if (!pushed.deferred) {
+            store.reconcileRepoSource(sourceId, {
+              ...latest,
+              hostEnvironmentId: environmentId,
+              hostName,
               commitSha: pending.commitSha,
-              filePath: error?.filePath ?? null,
+              entries: [],
+              fetchedAt: pending.fetchedAt,
             });
             onChanged();
+          }
+        } catch (error) {
+          store.recordRepoSourceError(sourceId, {
+            error,
+            commitSha: pending.commitSha,
+            filePath: error?.filePath ?? null,
           });
+          onChanged();
+        }
       } else {
-        void refresh(sourceId, { force: true }).catch(() => {});
+        await refreshLocked(sourceId, { force: true }).catch(() => {});
       }
-    }
+    });
   }
 
   function reconcileImportRoutes(activeSourceIds) {

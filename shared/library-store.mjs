@@ -442,14 +442,12 @@ export function createLibraryStore(db, options = {}) {
     return next;
   }
 
-  // Whenever bundled defaults are present and their content changes across an upgrade,
+  // Whenever bundled defaults change across an upgrade (including removing the last bundled entry),
   // bump the monotonic revision so synced hosts pull the updated pack instead of getting `unchanged`.
-  if (bundledDigest) {
-    const prevBundledDigest = getMeta("bundled_digest");
-    if (prevBundledDigest !== bundledDigest) {
-      setMeta("bundled_digest", bundledDigest);
-      bumpRevision(DEFAULT_SPACE);
-    }
+  const prevBundledDigest = getMeta("bundled_digest") ?? "";
+  if (bundledDigest !== prevBundledDigest) {
+    setMeta("bundled_digest", bundledDigest);
+    bumpRevision(DEFAULT_SPACE);
   }
 
   function conflictsWithBuiltInProcedure(kind, name, forRoles) {
@@ -713,7 +711,10 @@ export function createLibraryStore(db, options = {}) {
   }
 
   function listForRole(spaceId = DEFAULT_SPACE, role = "tet", { environmentId, hostName, driver } = {}) {
-    return listEntries(spaceId).filter(entry => {
+    return listEntries(spaceId, {
+      environmentId,
+      excludeForeignLocal: role === "work" && Boolean(environmentId),
+    }).filter(entry => {
       if (!effectiveRoleMode(entry, role)) return false;
       if (role === "work") {
         if (entry.hosts?.length) {
@@ -792,6 +793,8 @@ export function createLibraryStore(db, options = {}) {
         pinnedFiles.set(entry.name, {
           main: entry.instructions,
           files: Object.freeze({ ...entry.files }),
+          localOnly: entry.sourceKind === "bundled" ||
+            (entry.sourceKind === "repo" && entry.repoScope === "local" && entry.sourceHostEnvironmentId === environmentId),
         });
       }
     }
@@ -805,6 +808,9 @@ export function createLibraryStore(db, options = {}) {
       skills: skillSummaries,
       entries: activeEntries,
       whyById,
+      isSkillLocalOnly(skillName) {
+        return pinnedFiles.get(skillName)?.localOnly === true;
+      },
       readSkill(skillName, path) {
         const pinned = pinnedFiles.get(skillName);
         if (!pinned) return undefined;

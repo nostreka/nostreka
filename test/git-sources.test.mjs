@@ -659,7 +659,8 @@ test("enforces source ownership, local isolation, cache expiry, Space boundaries
   assert.doesNotMatch(sAfterDetach.rules, /Local only text/);
   assert.match(sAfterDetach.rules, /From home/);
 
-  // Expire the dated cache and attach a local repo while disconnected -> remote rule must NOT resurrect and pinned remote skill must fail 403!
+  // Expire the dated cache and attach a local rule sharing the SAME NAME as the remote skill ->
+  // remote rule must NOT resurrect and pinned remote skill must still fail 403!
   pairedCtrl.setSyncRoute("sr-1", null, { removed: false });
   pairedDb.exec(`UPDATE tet_guide_cache_state SET value = '1' WHERE key = 'synced_at'`);
   pairedStore.reconcileRepoSource("local-only-2", {
@@ -669,10 +670,28 @@ test("enforces source ownership, local isolation, cache expiry, Space boundaries
     hostEnvironmentId: "paired-1",
     hostName: "draugr",
     commitSha: "7777777777777777777777777777777777777777",
-    entries: [{ kind: "instruction", name: "fresh-local", instructions: "Still works offline", forRoles: "work" }],
+    entries: [
+      { kind: "instruction", name: "fresh-local", instructions: "Still works offline", forRoles: "work" },
+      { kind: "instruction", name: "remote-skill", instructions: "Local rule colliding with remote skill name", forRoles: "work" },
+    ],
   });
   const sExpired = await pairedCtrl.snapshot({ driver: "codex" });
   assert.match(sExpired.rules, /Still works offline/);
   assert.doesNotMatch(sExpired.rules, /From home/);
   await assert.rejects(() => pairedCtrl.readSkill({ revision: s1.revision, skill: "remote-skill" }), { status: 403 });
+
+  // 7. listForRole must exclude foreign local-only repos; removing last bundled entry must bump revision; query params rejected.
+  assert.equal(store.listForRole("personal", "work", { environmentId: "host-2", hostName: "draugr" }).some(e => e.repoUrl?.includes("host1.git")), false);
+  assert.throws(() => validateRepoUrl("https://example.org/repo.git?token=secret"), { status: 400 });
+  const emptyBumpDb = new DatabaseSync(":memory:");
+  t.after(() => emptyBumpDb.close());
+  const tmpDefaults = mkdtempSync(join(tmpdir(), "nostreka-defaults-bump-"));
+  t.after(() => rmSync(tmpDefaults, { recursive: true, force: true }));
+  writeFileRel(tmpDefaults, "rules/r1.md", "---\nfor: work\n---\nR1\n");
+  const sA = createLibraryStore(emptyBumpDb, { defaultsDir: tmpDefaults });
+  const revWithDefault = sA.revision("personal");
+  assert.ok(revWithDefault >= 1);
+  rmSync(join(tmpDefaults, "rules/r1.md"));
+  const sB = createLibraryStore(emptyBumpDb, { defaultsDir: tmpDefaults });
+  assert.ok(sB.revision("personal") > revWithDefault);
 });

@@ -1022,16 +1022,19 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         changed();
       }
       const work = viewContext?.workPreview;
-      const { entries, context, activeIds, whyById, revision } = skills.snapshot(s);
+      const { entries: homeEntries, context, activeIds, whyById, revision } = skills.snapshot(s);
       const compiled = work && skills.compileForWork({
         spaceId: s, driver: work.driver, host: work.host, environmentId: viewContext.environmentId,
       });
+      const entries = work
+        ? skills.list(s, { environmentId: viewContext.environmentId, excludeForeignLocal: Boolean(viewContext.environmentId) })
+        : homeEntries;
       const active = new Set(compiled ? compiled.entries.map(row => row.id) : activeIds);
       const activeWhy = compiled ? compiled.whyById : whyById;
       const last = skills.lastChange(s);
       return {
         preview: JSON.stringify(compiled ? { instructions: compiled.instructions, skills: compiled.skills } : context),
-        entries: entries.map(({ id, kind, name, enabled, source, sourceKind, overridesBundled, repoUrl, branch, subpath, commitSha, repoScope, sourceHostName }) => ({
+        entries: entries.map(({ id, kind, name, enabled, source, sourceKind, overridesBundled, overridesRepo, underneathSourceKind, repoUrl, branch, subpath, commitSha, repoScope, sourceHostName }) => ({
           kind,
           name,
           enabled,
@@ -1040,6 +1043,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
           source,
           sourceKind,
           ...(overridesBundled ? { overridesBundled: true } : {}),
+          ...(overridesRepo ? { overridesRepo: true } : {}),
+          ...(underneathSourceKind ? { underneathSourceKind } : {}),
           ...(repoUrl ? { repoUrl, branch, subpath, commitSha, repoScope, sourceHostName } : {}),
           ...(activeWhy?.[id] ? { why: activeWhy[id] } : {}),
         })),
@@ -1072,6 +1077,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
           rules: workCompiled.rules,
           skills: workCompiled.skills,
           activeIds: workCompiled.entries.map(e => e.id),
+          entries: workCompiled.entries,
           why: workCompiled.whyById,
         },
         gitSources: skills.listRepoSources(s),

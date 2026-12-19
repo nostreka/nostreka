@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Star, Zap, Equal, Target } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Cpu, Lock, RotateCcw, Search, Settings2, SlidersHorizontal, Sparkles, Star, Zap, Equal, Target } from "lucide-react";
 import { adjacentModelPickerProvider, focusEffort, ModelPickerSidebar, moveBetweenRows, stripLeadingQualifier } from "../t3/ModelPicker.jsx";
 import { prepareModelSearch, rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
@@ -55,6 +55,54 @@ const labels = { Fast: t("Fast", "Szybko"), Normal: t("Normal", "Normalnie"), Pr
 
 function description(current) {
   return current && [short(current), current.effortLabel || current.effort].filter(Boolean).join(" · ");
+}
+
+const tierLabels = { standard: "Standard", complex: "Complex", all_in: "All in" };
+
+function AutoModels({ state, tier, selectTier, choose, more, dismiss }) {
+  const { currentModel, autoRouting, threadId } = state;
+  const { winner, alternatives } = tier;
+  const candidates = winner ? [winner, ...alternatives.filter(row => row.id !== winner.id)] : alternatives;
+  function curate() {
+    request("curateModels", { language: t("en", "pl") }).catch(report);
+    dismiss();
+  }
+  return <div className="model-rows auto-models" data-nav="">
+    <div className="auto-tiers" role="group" aria-label={t("Auto tier", "Poziom Auto")}>
+      {autoRouting.tiers.map(({ id, enabled }) => <button key={id} disabled={!enabled}
+        aria-pressed={tier.id === id} onClick={() => selectTier(id)}>{tierLabels[id]}</button>)}
+    </div>
+    {!winner?.available && <small role="status">{tier.reason || t("No model available", "Brak dostępnego modelu")}</small>}
+    {candidates.map(row => {
+      const autoWinner = row === winner && !threadId;
+      const selected = row.available && currentModel?.id === row.id && currentModel.effort === row.effort;
+      const hint = row.limited || !row.available
+        ? (row.limited ? t("Limit reached", "Wyczerpany limit") : t("Unavailable", "Niedostępny")) +
+          (row.resetsAt ? t(" · Resets ", " · Odnowienie ") + date(row.resetsAt) : "")
+        : row.reserve && t("Session limit nearly reached", "Kończy się limit sesji");
+      return <button key={row.id} className="model-row" disabled={!row.available} aria-pressed={selected}
+        title={row.label} onClick={() => {
+          if (autoWinner && autoRouting.active) return dismiss(true);
+          choose(autoWinner ? { autoTier: tier.id } : { id: row.id, options: row.options });
+        }}>
+        <Brand row={row} />
+        <span>
+          <span className="row"><span className="truncate">{short(row)}</span>
+            <small>{row.effortLabel || row.effort}</small>
+            {autoWinner && autoRouting.active && <span className="auto-badge">Auto</span>}
+          </span>
+          {hint && <small>{hint}</small>}
+        </span>
+        {selected && <Check />}
+      </button>;
+    })}
+    <button className="model-row more-models" onClick={more}>
+      <SlidersHorizontal />{t("All models & options", "Wszystkie modele i opcje")}<ChevronRight />
+    </button>
+    {state.canCurateModels && <button className="model-row curate-models" onClick={curate}>
+      <Sparkles />{t("Update models with Tet", "Zaktualizuj modele z Tetem")}
+    </button>}
+  </div>;
 }
 
 function ChatModes({ state, choose, more }) {
@@ -312,8 +360,16 @@ function ModelPickerContent({ state, choose, box }) {
   </div>;
 }
 
-function Picker({ state, start, choose, dismiss }) {
-  const [details, setDetails] = useState(start !== "modes");
+function Picker({ state, start, show, choose, dismiss }) {
+  const { autoRouting, threadId } = state;
+  const details = start !== "modes";
+  const [tab, setTab] = useState(null);
+  const tier = autoRouting?.tiers.find(t => threadId && t.enabled && t.id === tab)
+    ?? autoRouting?.tiers.find(t => t.id === autoRouting.tier);
+  function selectTier(id) {
+    if (threadId) setTab(id);
+    else choose({ autoTier: id }, true);
+  }
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const box = useRef(null);
@@ -322,7 +378,8 @@ function Picker({ state, start, choose, dismiss }) {
     if (loading) return false;
     setLoading(true);
     try {
-      const options = preview?.choice?.id === id ? preview.choice.options : undefined;
+      const options = preview?.choice?.id === id ? preview.choice.options :
+        option && offered.currentModel?.auto ? tier?.winner?.options : undefined;
       const next = await request("chooseModel", { id, options, option, preview: true });
       setPreview(next);
       return true;
@@ -355,7 +412,7 @@ function Picker({ state, start, choose, dismiss }) {
     window.visualViewport?.addEventListener("resize", fit);
     if (matchMedia("(pointer: coarse)").matches) popup.focus({ preventScroll: true });
     else if (start !== "effort" || !focusEffort(popup, "any")) {
-      (popup.querySelector("input[type=search], select:enabled") || popup.querySelector(".model-row[aria-pressed=true]:enabled") ||
+      (popup.querySelector("input[type=search], select:enabled") || popup.querySelector("button[aria-pressed=true]:enabled") ||
         popup.querySelector("button:enabled") || popup).focus();
     }
     const outside = e => { if (!popup.parentElement?.contains(e.target)) dismiss(); };
@@ -368,7 +425,7 @@ function Picker({ state, start, choose, dismiss }) {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
     };
-  }, [start, details, settings]);
+  }, [start, settings]);
 
   function keydown(event) {
     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
@@ -378,32 +435,35 @@ function Picker({ state, start, choose, dismiss }) {
       dismiss(true);
       return;
     }
-    const panel = event.target.closest("[data-nav]");
-    if (panel && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+    const panel = event.target.closest(horizontal ? ".auto-tiers" : "[data-nav]");
+    if (panel && (horizontal || event.key === "ArrowDown" || event.key === "ArrowUp")) {
       const items = [...panel.querySelectorAll("button:enabled")];
       if (!items.length) return;
       event.preventDefault();
-      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const direction = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
       items[(items.indexOf(event.target) + direction + items.length) % items.length].focus();
     }
   }
   return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
     aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? t("Chat modes", "Tryby czatu") : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
-    {!details ? <ChatModes state={state} choose={choose} more={() => setDetails(true)} /> : settings ? <ModeSettings state={state} choose={choose} /> :
+    {!details && tier ? <AutoModels state={state} tier={tier} selectTier={selectTier} choose={choose}
+      more={() => show("model")} dismiss={dismiss} /> :
+      !details ? <ChatModes state={state} choose={choose} more={() => show("model")} /> : settings ? <ModeSettings state={state} choose={choose} /> :
       <ModelPickerContent state={offered} choose={pick} box={box} />}
     {details && <div className="model-bar row">
-      {state.chatModes?.length > 0 && <button onClick={() => setSettings(!settings)}>
+      {!autoRouting && state.chatModes?.length > 0 && <button onClick={() => setSettings(!settings)}>
         {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Customize modes", "Dostosuj tryby")}</>}</button>}
       {!settings && <>
         <Speed current={offered.currentModel} choose={pick} />
         {state.modelId && <button className="reset-model" onClick={() => pick("")}>
-          {state.threadId ? t("Use thread model", "Użyj modelu wątku") : t("Reset selection", "Cofnij wybór")}</button>}
+          {state.threadId ? t("Use thread model", "Użyj modelu wątku") : autoRouting ? t("Use Auto", "Użyj Auto") : t("Reset selection", "Cofnij wybór")}</button>}
         {mode && <span className="runtime row"><Lock />{mode}</span>}
       </>}
     </div>}
     {details && !settings && <div className="model-commit row">
-      {state.chatModes?.length > 0 && <button onClick={() => { setDetails(false); setPreview(null); }}>
-        <ChevronLeft />{t("Modes", "Tryby")}{state.chatMode && " · " + labels[state.chatMode]}</button>}
+      {(tier || state.chatModes?.length > 0) && <button onClick={() => { show("modes"); setPreview(null); }}>
+        <ChevronLeft />{tier ? "Auto · " + tierLabels[tier.id] : t("Modes", "Tryby") + (state.chatMode ? " · " + labels[state.chatMode] : "")}</button>}
       <button onClick={() => dismiss(true)}>{t("Cancel", "Anuluj")}</button>
       <button className="primary" disabled={loading || !preview || !offered.currentModel?.available}
         onClick={() => choose(preview.choice || { id: "" })}>{t("Apply", "Zastosuj")}</button>
@@ -417,6 +477,7 @@ export function Models({ ref, state, disabled, choosing, focus }) {
   const current = state.currentModel;
   const hidden = !state.modelOptions || state.modelLocked;
   const available = !disabled && !hidden;
+  const quick = !!state.autoRouting || !!state.chatModes?.length;
   useImperativeHandle(ref, () => ({ open(panel = "model") { if (available) setOpen(panel); } }), [available]);
   useEffect(() => {
     if (!available) { setOpen(""); return; }
@@ -424,7 +485,7 @@ export function Models({ ref, state, disabled, choosing, focus }) {
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey || event.defaultPrevented ||
           event.repeat || event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open], footer .answering, .overlay-panel, .pro-panel :focus")) return;
       const key = event.key.toLowerCase();
-      const next = key === "m" ? "model" : key === "e" ? "effort" : key === "a" && state.chatModes?.length ? "modes" : null;
+      const next = key === "m" ? "model" : key === "e" ? "effort" : key === "a" && quick ? "modes" : null;
       if (!next) return;
       event.preventDefault();
       event.stopPropagation();
@@ -434,7 +495,7 @@ export function Models({ ref, state, disabled, choosing, focus }) {
     // Run before the editor turns Ctrl+Shift+A into Select All.
     document.addEventListener("keydown", shortcut, true);
     return () => document.removeEventListener("keydown", shortcut, true);
-  }, [open, available, focus, state.chatModes?.length]);
+  }, [open, available, focus, quick]);
   if (state.modelLocked) return <div className="models">
     <button type="button" className="model-trigger" disabled title={t("Delegated tasks keep their model.", "Model subagenta jest stały.")}>
       <Lock /><span className="mode-name truncate">{state.model}</span>
@@ -446,18 +507,18 @@ export function Models({ ref, state, disabled, choosing, focus }) {
   const tier = speed?.type === "boolean" ? speed.value ? "Fast" : "Standard" :
     speed?.options.find(o => o.id === speed.value)?.label;
   const title = [t("Choose model", "Wybierz model"), current?.model, current?.effortLabel || current?.effort, tier, labels[state.chatMode],
-    current && limit(current)].filter(Boolean).join(" · ");
+    current?.auto && "Auto · " + tierLabels[current.autoTier], current && limit(current)].filter(Boolean).join(" · ");
   function dismiss(back) {
     setOpen("");
     if (back) focus();
   }
-  async function choose(params) {
+  async function choose(params, keepOpen = false) {
     if (pending.current) return false;
     pending.current = true;
     choosing(true);
     try {
       await request("chooseModel", params);
-      if (!params.setMode) dismiss(true);
+      if (!params.setMode && !keepOpen) dismiss(true);
       return true;
     } catch (error) {
       report(error);
@@ -467,14 +528,16 @@ export function Models({ ref, state, disabled, choosing, focus }) {
   return <div className="models">
     <button type="button" data-chat-provider-model-picker="true" className={"model-trigger" + (current && !current.available ? " warning" : "")}
       disabled={disabled} title={title} aria-label={title} aria-haspopup="dialog"
-      aria-expanded={!!open} aria-keyshortcuts="Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E"
-      onClick={() => setOpen(open ? "" : "model")}>
+      aria-expanded={!!open} aria-keyshortcuts={"Control+Shift+M Meta+Shift+M Control+Shift+E Meta+Shift+E" +
+        (quick ? " Control+Shift+A Meta+Shift+A" : "")}
+      onClick={() => setOpen(open ? "" : state.autoRouting ? "modes" : "model")}>
       <span data-chat-provider-model-picker-icon=""><Brand row={current} /></span>
       <span data-chat-provider-model-picker-label="true" className="mode-name truncate">{name}</span>
       {(current?.effortLabel || current?.effort) && <span className="model-detail truncate" data-composer-control-label="">
         {current.effortLabel || current.effort}</span>}
+      {current?.auto && <span className="auto-badge">Auto</span>}
       {(tier === "Fast" || tier === "Ultrafast") && <span className="model-fast"><Zap aria-hidden="true" /></span>}
     </button>
-    {open && available && <Picker key={open === "modes"} state={state} start={open} choose={choose} dismiss={dismiss} />}
+    {open && available && <Picker key={!state.autoRouting && open === "modes"} state={state} start={open} show={setOpen} choose={choose} dismiss={dismiss} />}
   </div>;
 }

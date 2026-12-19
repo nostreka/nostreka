@@ -4,7 +4,7 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
 import { readHosts } from "../shared/transport.mjs";
-import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, send } from "../shared/seszat.mjs";
+import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { connectHome, followContact, tetRequest } from "./home.mjs";
@@ -13,7 +13,7 @@ import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
-import { availableMode, modeChoice, picker } from "./models.mjs";
+import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
@@ -479,6 +479,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       feeds: catalog?.feeds ?? [], libraryAvailable: !!catalog && !homeOffline,
+      canCurateModels: v.mode === "thread" && !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         if (message.eventId) return { ...message, files: messageFiles(v, message) };
@@ -768,6 +769,23 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }).catch(() => {});
   }
 
+  function loadRoutingPreview(v, host, force = false) {
+    if (!host?.ready || !host.config.environment.capabilities.threadModelRouting || v.mode !== "thread") return;
+    const creating = !v.ref || (!direct(v) && !host.threads.has(v.ref.threadId) && !v.live.modelSelection);
+    const projectId = creating ? v.projectId ?? null : v.live.projectId;
+    const runtimeMode = v.live.workspace?.runtimeMode;
+    const key = routingPreviewKey(projectId, runtimeMode, false);
+    if (!force && (host.routingPreviews?.has(key) || host.routingPreviewRequests?.has(key))) return;
+    const signal = host.controller?.signal;
+    refreshModelRoutingPreview(host, { projectId, runtimeMode, locationContext: false }, signal).then(result => {
+      if (!signal?.aborted && result) {
+        for (const view of views.values()) {
+          if (view.environmentId === host.environmentId && view.mode === "thread") push(view);
+        }
+      }
+    }).catch(() => {});
+  }
+
   function changed(host, updates, removed = []) {
     const gone = !hosts.has(host.environmentId) || host.denied;
     if (gone || !host.ready) dropWarmForHost(host.environmentId);
@@ -791,11 +809,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       if (v.fork && (!host.ready || host.threads.has(v.fork.threadId))) v.fork.resolve();
       if (v.mode === "thread" && host.pools === undefined) loadLimits(host);
+      if (v.mode === "thread" && host.ready) loadRoutingPreview(v, host);
       if (!host.ready) {
         if (v.stream) v.resume = v.stream.checkpoint?.();
         v.stream?.stop();
         v.stream = null;
         v.picker = v.documents = undefined;
+        host.routingPreviews = undefined;
       } else {
         subscribe(v);
         if (v.pending?.kind === "thread" && (!updates || updates.some(row => row.lastMessageId === v.pending.messageId))) {
@@ -839,6 +859,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
     v.chatModes = spec.chatModes;
+    v.autoTiers = spec.autoTiers && typeof spec.autoTiers === "object" ? { ...spec.autoTiers } : {};
     if (!parentThreadId && v.mode === "thread" && choice && typeof choice.id === "string" && Array.isArray(choice.options)) {
       if (choice.options.some(o => typeof o?.id !== "string" || !["string", "boolean"].includes(typeof o.value))) {
         fail(400, "Invalid model options.");
@@ -846,7 +867,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.choice = { id: choice.id, mode: choice.mode, options: choice.options.map(({ id, value }) => ({ id, value })) };
     }
     views.set(id, v);
-    if (v.mode === "thread") loadLimits(host);
+    if (v.mode === "thread") {
+      loadLimits(host);
+      loadRoutingPreview(v, host);
+    }
     if (home && !catalog) {
       if (v.mode === "thread" && !originRef) scheduleRefresh();
       else await refresh().catch(() => {});
@@ -1043,8 +1067,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = v.contactOnly ? null : online(hosts, v.environmentId);
     const currentHome = home;
     const archive = v.originRef?.source === "chatgpt";
-    const modelSelection = steering ? undefined : choiceFor(v, host).selection;
-    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, targetRunId, queue });
+    const chosen = steering ? {} : choiceFor(v, host);
+    const modelSelection = chosen.selection;
+    const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
+    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue });
     const pending = prepared ?? (v.pending?.fingerprint === fingerprint &&
       (!v.pending.account || (v.pending.account === account(v) && v.pending.projectId === v.projectId)) ? v.pending :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice, account: account(v) });
@@ -1118,8 +1144,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         message.attachments = await outgoing(attachments, host, signal);
         check();
-        await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection,
-          delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+        try {
+          await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, routedComplexity,
+            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+        } catch (error) {
+          if (routedComplexity) loadRoutingPreview(v, host, true);
+          throw error;
+        }
+        if (routedComplexity) {
+          host.routingPreviews = undefined;
+          loadRoutingPreview(v, host, true);
+        }
       }
       ensure(v);
       v.ref = ref;
@@ -1522,14 +1557,33 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         ensure(v);
         if (host !== online(hosts, v.environmentId) || host.generation !== generation) fail(409, "Access changed.");
         host.config = { ...host.config, providers };
+        host.routingPreviews = undefined;
+        loadRoutingPreview(v, host, true);
         push(v);
         return !!state(v).currentModel?.available;
+      }
+      case "curateModels": {
+        if (!catalog || homeOffline) fail(503, "Tet is offline.");
+        const text = params.language === "pl"
+          ? "Sprawdź nasze podłączone harnessy i aktualną politykę routingu modeli narzędziem model_routing, zrób research aktualnych opinii, benchmarków oraz limitów/kosztów w sieci i zaproponuj zaktualizowane tiery routine, standard, complex oraz all_in do mojego zatwierdzenia."
+          : "Inspect our connected harnesses and current model routing policy using model_routing, research current reviews, benchmarks and subscription limits on the web, and propose updated routine, standard, complex and all_in tiers for my confirmation.";
+        await library("sendTet", "personal", { text, commandId: randomUUID() }, v.cancel.signal);
+        return { opened: "tet" };
       }
       case "chooseModel": {
         const host = online(hosts, v.environmentId);
         if (v.sending || v.live.modelLocked || readOnly(v) || v.mode !== "thread" ||
             (needsHome(v) && (!catalog || homeOffline))) fail(409, "Cannot change the model here.");
-        const { id, option, mode, setMode, effort } = params;
+        const { id, option, mode, setMode, effort, autoTier } = params;
+        if (autoTier) {
+          if (!AUTO_TIERS.includes(autoTier)) fail(400, "Invalid routing tier.");
+          const space = currentSpace(v);
+          v.autoTiers = { ...v.autoTiers, [space]: autoTier, "*": autoTier };
+          v.choice = null;
+          loadRoutingPreview(v, host);
+          push(v);
+          return { autoTiers: v.autoTiers, choice: null };
+        }
         if (setMode) {
           const { view } = choiceFor(v, host);
           const model = view.modelOptions?.find(row => row.id === id);

@@ -199,6 +199,38 @@ export async function refreshLimits(host, signal) {
   signal?.throwIfAborted();
 }
 
+export function routingPreviewKey(projectId = null, runtimeMode = null, locationContext = false) {
+  return JSON.stringify([projectId ?? null, runtimeMode ?? null, !!locationContext]);
+}
+
+export async function refreshModelRoutingPreview(
+  host,
+  { projectId = null, runtimeMode, locationContext = false } = {},
+  signal,
+) {
+  if (!host.config?.environment.capabilities.threadModelRouting) return null;
+  const key = routingPreviewKey(projectId, runtimeMode, locationContext);
+  const pending = host.routingPreviewRequests ?? (host.routingPreviewRequests = new Map());
+  const method = WS_METHODS.serverPreviewModelRouting ?? "server.previewModelRouting";
+  const request = host.client.rpc(method, {
+    projectId: projectId ?? null,
+    ...(runtimeMode && { runtimeMode }),
+    locationContext: !!locationContext,
+    tiers: ["standard", "complex", "all_in"],
+  }, signal);
+  pending.set(key, request);
+  const result = await request.catch(() => null);
+  if (pending.get(key) === request) {
+    pending.delete(key);
+    if (!signal?.aborted && result) {
+      const cache = host.routingPreviews ?? (host.routingPreviews = new Map());
+      cache.set(key, result);
+    }
+  }
+  signal?.throwIfAborted();
+  return result;
+}
+
 const effortIds = new Set(["reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort",
   "thinking_level", "thought_level", "thinking"]);
 
@@ -348,7 +380,7 @@ async function automaticModel(host, projectId, signal) {
 // A launch and the initial message are one command. Retries reuse both IDs.
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
-  create = false, projectId = null, modelSelection, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
+  create = false, projectId = null, modelSelection, routedComplexity, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
   applicationAgentId, freshContext = false,
 } = {}) {
   const { threadId } = ref;
@@ -373,11 +405,15 @@ export async function send(host, ref, message, {
       await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
     const explicitTitle = title?.trim();
+    const launchModelSelection =
+      modelSelection && routedComplexity && host.config?.environment.capabilities.threadModelRouting
+        ? { complexity: routedComplexity, pin: modelSelection }
+        : modelSelection;
     return threads.create({
       threadId, commandId, projectId,
       title: explicitTitle || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
       ...(!explicitTitle && { generateTitle: true }),
-      modelSelection, runtimeMode,
+      modelSelection: launchModelSelection, runtimeMode,
       ...(applicationAgentId && { applicationAgentId }),
       initialMessage: { ...message, messageId },
     });

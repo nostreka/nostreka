@@ -860,6 +860,10 @@ function chatModesKey(environmentId) {
   return slot + ".chatModes." + environmentId;
 }
 
+function autoTiersKey(environmentId) {
+  return slot + ".autoTiers." + environmentId;
+}
+
 async function open(route, reconnect = false) {
   const choice = ++generation;
   opening.hidden = true;
@@ -884,11 +888,12 @@ async function open(route, reconnect = false) {
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
+  const autoTiers = route.environmentId && JSON.parse(localStorage.getItem(autoTiersKey(route.environmentId)) || "{}");
   // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
   opening.hidden = !view || reconnect;
   let value;
   try {
-    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes, seen: view?.seen }));
+    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
     if (choice === generation) {
       portal?.reconnect();
@@ -903,7 +908,8 @@ async function open(route, reconnect = false) {
     return;
   }
   // A standalone session learns its default host from the first open.
-  if (!route.environmentId && value.state.mode === "thread" && localStorage.getItem(chatModesKey(value.state.environmentId))) {
+  if (!route.environmentId && value.state.mode === "thread" &&
+      (localStorage.getItem(chatModesKey(value.state.environmentId)) || localStorage.getItem(autoTiersKey(value.state.environmentId)))) {
     post("close", { id: value.id }).catch(() => {});
     return open({ ...route, environmentId: value.state.environmentId }, reconnect);
   }
@@ -1143,6 +1149,13 @@ bind(async (method, params) => {
     }
     case "chooseModel": {
       if (params.preview) return call(method, params);
+      if (params.autoTier) {
+        const result = await call(method, params);
+        localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));
+        active.choice = null;
+        edit(draft());
+        return;
+      }
       if (params.setMode) {
         const choice = await call(method, params);
         const name = chatModesKey(current.environmentId);
@@ -1153,6 +1166,11 @@ bind(async (method, params) => {
       }
       active.choice = await call(method, params);
       edit(draft());
+      return;
+    }
+    case "curateModels": {
+      await call(method, params);
+      await open({ mode: "tet" });
       return;
     }
     case "attach": return attach();

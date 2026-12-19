@@ -64,6 +64,14 @@
 .model-list.quick .model-row[aria-pressed=true] { color: var(--blue); background: var(--tint); }
 .model-list.quick .model-row[aria-pressed=true] svg { color: inherit; }
 .model-list.quick .more-models { border-top: 1px solid var(--line); margin-block: 4px; padding-top: 11px; }
+.models .auto-badge { flex: none; font-size: 10px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 5px; color: var(--blue); background: var(--tint); }
+.model-list.quick:has(.auto-models) { width: min(320px, 100%); }
+.auto-tiers { display: grid; grid-template-columns: repeat(3, 1fr); margin: 4px 4px 7px; padding: 3px; border-radius: 9px; background: var(--fog); }
+.model-list .auto-tiers button { min-height: 28px; font-size: 12px; font-weight: 500; justify-content: center; }
+.model-list .auto-tiers button[aria-pressed=true] { background: var(--raised); box-shadow: 0 1px 3px #1117241a; }
+.auto-models .model-row .row { gap: 6px; }
+.auto-models .model-row .row small { white-space: nowrap; }
+.auto-models .curate-models { color: var(--muted); }
 .model-list .model-commit { border-top: 1px solid var(--line); padding: 7px 10px; font-size: 12px; }
 .model-commit button:first-child { margin-right: auto; }
 .model-list .model-commit button.primary { padding-inline: 13px; }
@@ -130,9 +138,9 @@
   .model-list { right: 0; width: min(554px,100%); }
 }
 @container composer (max-width: 560px) {
-  [data-inline-composer] [data-chat-provider-model-picker] { max-width: 100px; }
+  [data-inline-composer] [data-chat-provider-model-picker] { max-width: 155px; }
   [data-inline-composer] [data-chat-provider-model-picker-icon],
-  [data-inline-composer] [data-chat-provider-model-picker-label] ~ span { display: none; }
+  [data-inline-composer] [data-chat-provider-model-picker] .model-fast { display: none; }
 }
 @container composer (max-width: 540px) {
   .mode-assignment { grid-template-columns: 1fr 104px 32px; gap: 4px; }

@@ -242,7 +242,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     return reply;
   }
   async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice, chatModes, seen, pagesOnly }, signal) {
+    focusId, section, projectId, choice, chatModes, autoTiers, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
         (mode === "thread" && originRef?.source !== "chatgpt") || (["spaces", "space"].includes(mode) && originRef) ||
@@ -274,7 +274,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        parentThreadId, spaceId, originRef, focusId, section, projectId, choice, chatModes });
+        parentThreadId, spaceId, originRef, focusId, section, projectId, choice, chatModes, autoTiers });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // A quick projection fits in the opening reply. For a slow read, let the
@@ -425,7 +425,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
         return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
-      case "checkProviders": case "chooseModel": case "react": case "search": case "library": case "startWork":
+      case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal":
       case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":

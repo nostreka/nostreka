@@ -206,6 +206,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-tab-attention");
   tab.removeAttribute("nostreka-status");
   tab.removeAttribute("nostreka-unread");
+  tab.removeAttribute("nostreka-pinned");
   tab.removeAttribute("aria-description");
 }
 
@@ -407,6 +408,7 @@ function mark(tab) {
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && view.mode !== "spaces" && view.mode !== "space");
   tab.toggleAttribute("nostreka-unread", unread);
+  tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
     const file = owner?.byVersion.get(view.attachmentId);
     const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
@@ -424,7 +426,10 @@ function mark(tab) {
     return;
   }
   if (!owner?.ready) closing.delete(view);
-  if (view.resuming && thread && !thread.settledAt && !thread.archivedAt) view.resuming = false;
+  if ((view.resuming || view.inspecting) && thread && !thread.settledAt && !thread.archivedAt) {
+    view.resuming = false;
+    view.inspecting = false;
+  }
   const state =
     !owner?.ready || missingDraftProject(view, owner)
       ? "offline"
@@ -954,6 +959,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
       return call(method, params);
     case "visit":
+      // Rewinding the read marker also makes the visible transcript report a visit.
+      if (view.unreadRunId && view.unreadRunId === threadFor(view)?.latestRunId) return;
       if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
@@ -2003,17 +2010,17 @@ async function projectForFolder(owner, folder) {
 
 async function chooseProject(owner, context, tab, view) {
   const win = tab.ownerDocument.defaultView;
-  const page = context.browsingContext.currentWindowGlobal;
+  const page = context?.browsingContext.currentWindowGlobal;
   const thread = threadFor(view);
   const projectId = thread ? thread.projectId : view.projectId;
   const space = win.gZenWorkspaces.activeWorkspace;
   const current = () => {
     const now = threadFor(view);
     return (
-      win.gBrowser?.selectedTab === tab &&
+      tab.isConnected && !tab.closing && ownerOf(view) === owner && owner.ready &&
       viewFor(tab) === view &&
-      context.browsingContext.currentWindowGlobal === page &&
-      authorized(context.browsingContext, context.principal, owner) &&
+      (!context || (win.gBrowser?.selectedTab === tab && context.browsingContext.currentWindowGlobal === page &&
+        authorized(context.browsingContext, context.principal, owner))) &&
       !view.sending &&
       !closing.has(view) &&
       win.gZenWorkspaces.activeWorkspace === space &&
@@ -2192,7 +2199,7 @@ export function keepVisible(tab) {
   return Boolean((view?.sending || view?.threadId) && !view.threadTab && !allowClose.has(tab));
 }
 
-function closeSettled(owner, thread) {
+function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
   if (!owner.ready || busy(thread)) return;
   endBrowserAccess(thread.id, true, owner);
   for (const win of windows) {
@@ -2202,14 +2209,12 @@ function closeSettled(owner, thread) {
         ownerOf(view) === owner &&
         view.threadId === thread.id &&
         !view.sending &&
-        !view.resuming && !view.inspecting
+        !view.resuming && (!view.inspecting || includeInspectors)
       ) {
         allowClose.add(other);
         const request = closing.get(view);
-        win.gBrowser.removeTab(
-          other,
-          other === request?.tab ? request.options : { animate: false }
-        );
+        const options = other === request?.tab ? request.options : { animate: false };
+        win.gBrowser.removeTab(other, skipSessionStore ? { ...options, skipSessionStore } : options);
       }
     }
   }
@@ -2220,16 +2225,10 @@ export function holdClose(tab, options) {
   const view = viewFor(tab);
   const owner = ownerOf(view);
   const thread = threadFor(view);
-  if ((view.inspecting && !busy(thread || {})) || (!owner?.ready && !view.sending)) return false;
-  if (
-    !owner?.ready ||
-    !thread ||
-    view.sending ||
-    view.resuming ||
-    busy(thread) ||
-    closing.has(view)
-  )
-    return true;
+  if (view.sending) return true;
+  if (!owner?.ready || !thread || thread.readOnly || thread.recipient || owner.threadMenu?.operate === false) return false;
+  if (view.inspecting && !busy(thread)) return false;
+  if (view.resuming || busy(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options });
@@ -2630,6 +2629,222 @@ function cancelBrowserPrompts() {
   }
 }
 
+function snoozeChoices(presets, locale, pl) {
+  const now = new Date();
+  const days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const choices = new Map();
+  for (const { minutes, day, time } of presets) {
+    const wake = new Date(now);
+    let label;
+    if (minutes) {
+      wake.setTime(now.getTime() + minutes * 60000);
+      const hours = minutes % 60 === 0;
+      const unit = hours ? "hour" : "minute";
+      label = new Intl.RelativeTimeFormat(locale).format(hours ? minutes / 60 : minutes, unit);
+      label = label[0].toLocaleUpperCase(locale) + label.slice(1);
+    } else {
+      const ahead = day === "today" ? 0 : day === "tomorrow" ? 1 : (days.indexOf(day) - now.getDay() + 7) % 7 || 7;
+      const [hour, minute] = time.split(":").map(Number);
+      wake.setDate(now.getDate() + ahead);
+      wake.setHours(hour, minute, 0, 0);
+      if (wake <= now) continue;
+      if (!ahead) label = hour < 12 ? (pl ? "Dziś rano" : "This morning")
+        : hour < 17 ? (pl ? "Dziś po południu" : "This afternoon") : (pl ? "Dziś wieczorem" : "This evening");
+      else if (ahead === 1) label = pl ? "Jutro" : "Tomorrow";
+      else if (day === "monday") label = pl ? "W przyszłym tygodniu" : "Next week";
+      else label = wake.toLocaleDateString(locale, { weekday: "long" });
+    }
+    const key = Math.floor(wake.getTime() / 60000);
+    const when = wake.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+    if (!choices.has(key)) choices.set(key, { label: label + " · " + when, minutes, wake });
+  }
+  return [...choices.values()].sort((a, b) => a.wake - b.wake);
+}
+
+// Seszat pastes the HTML fragment as a thread chip. Other apps get the same link as plain text.
+function copyThread(environmentId, { id: threadId, title }) {
+  const segment = id => encodeURIComponent(id).replace(/[.!~*'()]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  const link = "seszat://threads/" + segment(environmentId) + "/" + segment(threadId);
+  const label = title.replace(/[[\]\\\s]+/g, " ").trim().slice(0, 200) || "thread";
+  const contextId = /^[a-z0-9_-]{1,121}$/i.test(threadId) ? "thread_" + threadId : uuid();
+  const record = { version: 1, kind: "thread", environmentId, threadId, contextId, label, title: label };
+  const fragment = JSON.stringify({ version: 1, source: { environmentId }, records: [record] });
+  const html = `<pre data-t3-context-fragment="${encodeURIComponent(fragment)}">${link}</pre>`;
+  const transfer = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+  transfer.init(null);
+  for (const [type, text] of [["text/plain", link], ["text/html", html]]) {
+    const value = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+    value.data = text;
+    transfer.setTransferData(type, value);
+  }
+  Services.clipboard.setData(transfer, null, Ci.nsIClipboard.kGlobalClipboard);
+}
+
+function chooseHandoff(win, title, options, pl) {
+  const targets = options.flatMap(({ environmentId, label, reason, projectSelectionRequired, projectChoices }) => {
+    if (!projectSelectionRequired) return reason ? [] : [{ environmentId, label }];
+    const projects = new Map((projectChoices ?? []).map(project => [project.id, project]));
+    const target = hostFor(environmentId);
+    if (target?.ready) for (const project of target.projects.values()) {
+      if (!project.archivedAt) projects.set(project.id, project);
+    }
+    return [...projects.values()].map(project => ({ environmentId,
+      projectId: project.id, label: label + " · " + project.title + " · " + project.workspaceRoot }));
+  });
+  if (!targets.length) {
+    Services.prompt.alert(win, title, pl ? "Brak dostępnych komputerów." : "No available machines.");
+    return;
+  }
+  const selection = {};
+  const message = pl ? "Przenieś rozmowę i kod, w tym lokalne zmiany. Ta kopia będzie tylko do odczytu."
+    : "Move the conversation and code, including local changes. This copy will become read-only.";
+  if (Services.prompt.select(win, title, message, targets.map(target => target.label), selection)) {
+    const { environmentId, projectId } = targets[selection.value];
+    return { environmentId, projectId };
+  }
+}
+
+function installThreadMenu(win, locale) {
+  const pl = /^pl\b|-PL$/i.test(locale);
+  const doc = win.document;
+  const menu = doc.getElementById("tabContextMenu");
+  const prompt = Services.prompt;
+  menu.addEventListener("popupshowing", event => {
+    if (event.target !== menu) return;
+    for (const item of menu.querySelectorAll(".nostreka-thread-action")) item.remove();
+    const tab = win.TabContextMenu.contextTab;
+    const view = tab && viewFor(tab);
+    const conversation = !!view?.threadId && !view.mode && !view.attachmentId && !view.threadTab;
+    menu.toggleAttribute("nostreka-thread", conversation);
+    if (!conversation) return;
+    const owner = ownerOf(view);
+    const thread = owner?.threads.get(view.threadId);
+    if (!owner?.ready || !thread || thread.nested || isContactThread(owner, thread.id)) return;
+    const { id: threadId, title, settledAt, archivedAt } = thread;
+    const section = doc.createDocumentFragment();
+    const current = () => tab.isConnected && !tab.closing && viewFor(tab) === view && ownerOf(view) === owner &&
+      owner.ready && view.threadId === threadId && owner.threads.has(threadId);
+    const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
+      !view.sending && !view.resuming && !closing.has(view) && !view.originRef &&
+      !catalog?.spaces.some(space => space.id === spaceOf(view) && space.archived);
+    const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
+    function organize(type, fields) {
+      if (!canOrganize()) throw new Error("Conversation changed");
+      return dispatch(owner, { type, threadId, ...fields });
+    }
+    function send(type, fields) {
+      if (!writable()) throw new Error("Conversation changed");
+      return dispatch(owner, { type, threadId, ...fields });
+    }
+    function action(parent, label, run, disabled = false) {
+      const item = doc.createXULElement(run ? "menuitem" : "menu");
+      item.label = label;
+      item.disabled = disabled;
+      parent.append(item);
+      if (!run) {
+        const popup = doc.createXULElement("menupopup");
+        item.append(popup);
+        return popup;
+      }
+      item.addEventListener("command", async () => {
+        if (disabled || !current()) return;
+        try {
+          await run();
+        } catch {
+          if (!win.closed) prompt.alert(win, label, pl ? "Nie udało się wykonać tej czynności." : "Could not complete this action.");
+        }
+      });
+    }
+    const separator = () => section.append(doc.createXULElement("menuseparator"));
+    const idle = !busy(thread) && !thread.runningSubagentCount;
+    const edit = writable();
+    const markUnread = thread.canMarkUnread && idle;
+    if (canOrganize() && !archivedAt) {
+      if (thread.pinned) action(section, pl ? "Odepnij wątek" : "Unpin thread", () => organize("thread.unpin"));
+      else action(section, pl ? "Przypnij wątek" : "Pin thread", () => organize("thread.pin"));
+      if (edit) {
+        if (settledAt) action(section, pl ? "Cofnij dokończenie wątku" : "Un-settle thread",
+          () => send("thread.unsettle", { reason: "user" }));
+        else action(section, pl ? "Dokończ wątek" : "Settle thread", () => send("thread.settle"), !idle);
+      }
+      if (Date.parse(thread.snoozedUntil) > Date.now()) {
+        action(section, pl ? "Wybudź wątek" : "Wake thread", () => organize("thread.unsnooze", { reason: "user" }));
+      } else {
+        const snooze = action(section, pl ? "Uśpij" : "Snooze", null, !thread.canSnooze);
+        const until = snoozedUntil => organize("thread.snooze", { snoozedUntil });
+        for (const { label, minutes, wake } of snoozeChoices(owner.threadMenu.presets, locale, pl)) {
+          action(snooze, label, () => until((minutes ? new Date(Date.now() + minutes * 60000) : wake).toISOString()));
+        }
+        action(snooze, pl ? "Bezterminowo" : "Indefinitely", () => until("9999-12-31T23:59:59.000Z"));
+        snooze.append(doc.createXULElement("menuseparator"));
+        action(snooze, pl ? "Niestandardowe…" : "Custom…", () => {
+          const input = { value: "" };
+          if (!prompt.prompt(win, title, pl ? "Uśpij do (RRRR-MM-DD GG:MM)" : "Snooze until (YYYY-MM-DD HH:MM)", input, null, {})) return;
+          const wake = new Date(input.value.trim().replace(" ", "T"));
+          if (!(wake > new Date())) return prompt.alert(win, title, pl ? "Wybierz przyszłą datę." : "Choose a future time.");
+          return until(wake.toISOString());
+        });
+      }
+      if (edit || markUnread) separator();
+      if (edit) {
+        const rename = pl ? "Zmień nazwę wątku" : "Rename thread";
+        action(section, rename, () => {
+          const input = { value: title };
+          if (!prompt.prompt(win, rename, pl ? "Tytuł wątku" : "Thread title", input, null, {})) return;
+          const next = input.value.trim();
+          if (next && next !== title) return send("thread.metadata.update", { title: next });
+        });
+        action(section, thread.regenerating ? (pl ? "Ponowne generowanie…" : "Regenerating…")
+          : (pl ? "Wygeneruj ponownie tytuł" : "Regenerate title"),
+        () => send("thread.metadata.update", { regenerateTitle: true }), thread.regenerating);
+      }
+      if (markUnread) action(section, pl ? "Oznacz jako nieprzeczytane" : "Mark unread", async () => {
+        if (tab.selected) view.unreadRunId = thread.latestRunId;
+        try {
+          await organize("thread.mark-unread");
+        } catch (error) {
+          delete view.unreadRunId;
+          throw error;
+        }
+      });
+      if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
+        () => chooseProject(owner, null, tab, view), !idle || !!settledAt);
+      if (edit && owner.threadMenu.handoff && !thread.fenced) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
+        const { options } = await send("threadHandoff.options");
+        if (!writable()) return;
+        const target = chooseHandoff(win, title, options, pl);
+        if (target) await send("threadHandoff.start", target);
+      }, !idle);
+      separator();
+    }
+    const copy = action(section, pl ? "Kopiuj" : "Copy");
+    const clipboard = Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper);
+    const path = thread.worktreePath || thread.workspaceRoot || owner.projects.get(thread.projectId)?.workspaceRoot;
+    action(copy, pl ? "Ścieżka" : "Path", () => clipboard.copyString(path), !path);
+    if (thread.branch) action(copy, pl ? "Gałąź" : "Branch", () => clipboard.copyString(thread.branch));
+    action(copy, pl ? "Wątek" : "Thread", () => copyThread(owner.environmentId, thread));
+    action(copy, pl ? "Identyfikator wątku" : "Thread ID", () => clipboard.copyString(threadId));
+    if (edit) {
+      separator();
+      if (archivedAt) action(section, pl ? "Przywróć wątek z archiwum" : "Unarchive thread", () => send("thread.unarchive"));
+      else action(section, pl ? "Zarchiwizuj wątek" : "Archive thread", async () => {
+        await send("thread.archive");
+        if (settledAt) closeSettled(owner, thread, { includeInspectors: true });
+      }, !idle);
+      action(section, pl ? "Usuń" : "Delete", async () => {
+        if (!prompt.confirm(win, pl ? "Usuń wątek" : "Delete thread", pl
+          ? `Usunąć wątek „${title}”?\nHistoria rozmowy zostanie trwale usunięta.`
+          : `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;
+        await send("thread.delete");
+        closeSettled(owner, thread, { includeInspectors: true, skipSessionStore: true });
+      }, !idle);
+    }
+    separator();
+    for (const item of section.children) item.classList.add("nostreka-thread-action");
+    menu.prepend(section);
+  });
+}
+
 function installBrowserAccess(win, locale) {
   const pl = /^pl\b|-PL$/i.test(locale);
   const doc = win.document;
@@ -2889,6 +3104,7 @@ export function initWindow(win) {
     });
     installPanel(win);
     initBrowser(win, installBrowserAccess(win, locale));
+    installThreadMenu(win, locale);
     keepSectionOrder(win);
     // The title of the sandboxed document alone cannot distinguish revisions.
     win.addEventListener("TabAttrModified", ({ target, detail }) => {
@@ -2905,7 +3121,11 @@ export function initWindow(win) {
     win.addEventListener("TabSelect", () => {
       updateAddress(win);
       const tab = win.gBrowser.selectedTab;
-      if (viewFor(tab)) restore(tab);
+      const view = viewFor(tab);
+      if (view) {
+        delete view.unreadRunId;
+        restore(tab);
+      }
     });
     addSelectionAction(win, pick);
     addDraftShortcuts(win);

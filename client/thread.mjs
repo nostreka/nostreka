@@ -2,6 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ORCHESTRATION_V2_WS_METHODS } from "@seszat/contracts";
 import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { personalState } from "./hosts.mjs";
 import { childOf } from "./inspection.mjs";
 import { expandTranscript, transcript } from "./transcript.mjs";
 import { expandable, stepId, workSections } from "./work-detail.mjs";
@@ -11,8 +12,8 @@ const time = date => Date.parse(date?.toJSON?.() ?? date) || 0;
 
 // Use only the projection on screen. A newer shell can arrive before its
 // messages, and inherited messages belong to the original thread.
-function reading({ thread, runs }, messages, cursor, page) {
-  const visited = time(thread.lastVisitedAt);
+function reading(host, { thread, runs }, messages, cursor, page) {
+  const visited = time(personalState(host, thread)?.lastVisitedAt);
   const last = messages.findLast(m => m.ref.threadId === thread.id && m.role === "assistant" && !m.streaming);
   let through = time(last?.createdAt);
   // A later queue entry can be withdrawn before the active turn finishes.
@@ -145,7 +146,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       const located = focus && mapped.messages.some(message =>
         message.id === focus && message.ref.threadId === threadId);
       const read = host.config?.environment.capabilities.threadVisitedTracking &&
-        reading(projection, mapped.messages, state.historyCursor, pages.size);
+        reading(host, projection, mapped.messages, state.historyCursor, pages.size);
       update({ ...mapped, error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();

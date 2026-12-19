@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
+/* Leave Zen in charge of each item's visibility on ordinary tabs. */
+#tabContextMenu[nostreka-thread] > :not(
+  .nostreka-thread-action, [id^="nostreka-"], #context_zenMoveToFolder,
+  #context_zenSplitTabs, #context_moveTabOptions, #context_closeTab,
+  #context_closeTabOptions, #context_undoCloseTab
+) {
+  display: none !important;
+}
+
 .tabbrowser-tab[nostreka-view] .tab-icon-stack {
   position: relative;
 

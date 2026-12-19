@@ -17,9 +17,9 @@
 **Alpha for Linux x86-64 and macOS on Apple silicon**
 
 - [Browser · v0.1.0-alpha.10](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.11](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.11) includes [Seszat 1.2.15](https://github.com/nostreka/seszat/releases/tag/v1.2.15), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- [Nostreka AI · ai-v0.1.0-alpha.12](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12) includes [Seszat 1.2.16](https://github.com/nostreka/seszat/releases/tag/v1.2.16), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
 
-**Browser 0.1a10** installs AI 0.1a11 (build 238). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
+**Browser 0.1a10** installs AI 0.1a12 (build 276). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
 
 For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
 

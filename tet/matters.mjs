@@ -209,7 +209,8 @@ export function createMatters(db, {
       Object.assign(card, { title, thread: work.ref, runId, stopping,
         request: waiting && !stopping ? JSON.parse(row.checkpoint)?.card : undefined,
         report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
-        missingReport: settled(current?.status) && current.reportRequired && !current.report,
+        // A stopped run owes nothing; only a run that ended on its own can miss its report.
+        missingReport: ["completed", "failed"].includes(current?.status) && current.reportRequired && !current.report,
         log: changes.filter(c => !c.stop).map(c => ({
           text: c.text, files: c.files, tet: !!c.origin,
           status: c.acknowledged ? "delivered" : c.returned ? "returned" : "unconfirmed",
@@ -344,8 +345,10 @@ export function createMatters(db, {
     // Card text is the person's answers, already in replies. Tet may add separate instructions.
     const words = replies.length ? (origin ? [...replies, text] : replies).join("\n") : text;
     const revision = nextRevision(changes);
+    // The card's log shows the chosen answers and Tet's words, never the helper's question again.
+    const chosen = question ? question.questions.filter(item => answers?.[item.id] !== undefined).map(item => [answers[item.id]].flat().join(", ")) : [];
     // A write while the helper's report asks a question answers it, so it never counts as a correction.
-    changes.push({ revision, commandId, origin, text: origin ? words : text,
+    changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,
       ...((question || data.state === "question") && { answer: question?.id ?? true }),
       ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
     row = saveJob(row, data, "Write unconfirmed.");

@@ -680,10 +680,18 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
     },
   });
 
+  // Set default storage to Demeter BEFORE project discovery so the newly discovered project Space
+  // must materialize its folder on Demeter automatically without a manual recreate/rebind.
+  await home.call("setSpaceStorage", "personal", {
+    scope: "default", storageHostId: "demeter", storageRootId: "onedrive",
+  }, t.signal, true);
+
   home.start();
   await discovered.promise;
   const spaceId = "kata-" + project.uid.toLowerCase();
-  await home.call("setSpaceStorage", spaceId, { storageHostId: "demeter", storageRootId: "onedrive" }, t.signal, true);
+  await t.waitFor(() => {
+    assert.equal(home.db.prepare("SELECT folderCreated FROM lib_spaces WHERE id=?").get(spaceId).folderCreated, 1);
+  });
 
   // Exercise /mcp (serveDocuments) over HTTP against the remote project Space.
   const mcpServer = createServer(async (req, res) => {
@@ -709,7 +717,7 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
   }
 
   const created = await mcpCall("write_document", {
-    space: "studio", name: "decisions.md", text: "# Decisions\n\nChoose sandstone for the lobby.", baseRevisionId: null,
+    space: "studio", name: "decisions.md", text: "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.", baseRevisionId: null,
   });
   assert.equal(created.isError, false);
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
@@ -725,7 +733,7 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
   const listed = await mcpCall("list_documents", { space: "studio" });
   assert.deepEqual(listed.data.map(d => d.name), ["decisions.md", "plan.png"]);
   const readDoc = await mcpCall("read_document", { space: "studio", name: "decisions.md" });
-  assert.equal(readDoc.data.text, "# Decisions\n\nChoose sandstone for the lobby.");
+  assert.equal(readDoc.data.text, "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
   const readImg = await mcpCall("read_document", { space: "studio", name: "plan.png" });
   assert.equal(readImg.data.mime, "image/png");
   assert.equal(readImg.data.base64, pngBytes);
@@ -735,12 +743,12 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
   assert.ok(fs.existsSync(join(onedriveRoot, sp.folderName, "decisions.md")));
   assert.deepEqual((await home.call("projectDocuments", spaceId, {}, t.signal)).map(d => d.name), ["decisions.md", "plan.png"]);
   assert.equal((await home.call("projectDocuments", spaceId, { name: "decisions.md" }, t.signal)).text,
-    "# Decisions\n\nChoose sandstone for the lobby.");
+    "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
 
-  // Confirm synced remote text is searchable via Tet search (searchSpaceFileRow).
+  // Confirm synced remote text is searchable via Tet search (searchSpaceFileRow) preserving Polish UTF-8 text.
   home.syncStorageHost("demeter", { reconcile: true });
   await t.waitFor(async () => {
-    const res = await home.call("search", "personal", { query: "sandstone", visibleThreads: [] }, t.signal);
-    assert.ok(res.hits.some(hit => hit.title.startsWith("decisions.md:") && hit.text.includes("sandstone")));
+    const res = await home.call("search", "personal", { query: "piaskowiec", visibleThreads: [] }, t.signal);
+    assert.ok(res.hits.some(hit => hit.title.startsWith("decisions.md:") && hit.text.includes("Zażółć")));
   });
 });

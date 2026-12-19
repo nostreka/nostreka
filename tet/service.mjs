@@ -133,6 +133,24 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     });
     syncStorageQueue.set(hostId, task);
   }
+  async function ensurePendingRemoteFolders(targetHostId = null) {
+    if (!lib?.spaceFiles?.enabled) return;
+    const syncedHosts = new Set();
+    for (const sp of lib.uncreatedSpaces()) {
+      const binding = lib.spaceFiles.effectiveBinding(sp);
+      if (lib.spaceFiles.isLocalHost(binding.storageHostId)) continue;
+      if (targetHostId && binding.storageHostId !== targetHostId) continue;
+      if (!work.storage.has(binding.storageHostId)) continue;
+      try {
+        await work.storage.ensureSpace(binding.storageHostId, {
+          id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
+        }, { exclusive: false });
+        lib.markSpaceFolderCreated(sp.id);
+        syncedHosts.add(binding.storageHostId);
+      } catch { /* host may be offline or root unmounted; next reconnect/discovery retries */ }
+    }
+    for (const hostId of syncedHosts) scheduleStorageSync(hostId);
+  }
   const work = workHosts(
     config.connectFile,
     home,
@@ -142,7 +160,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     importGrants => assistant?.reconcileRemoteImportSources(importGrants.map(g => g.sourceId)),
     event => {
       if (event.type === "connected") {
-        scheduleStorageSync(event.hostId, { reconcile: true });
+        void ensurePendingRemoteFolders(event.hostId).finally(() => scheduleStorageSync(event.hostId, { reconcile: true }));
         if (event.hostId === config.backup?.storageHostId) void backup?.start();
       } else if (event.type === "hint") {
         scheduleStorageSync(event.hostId, { reconcile: false });
@@ -215,6 +233,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       links = result.links;
       decisions = result.decisions;
       if (lib.linkProjects(result.rows) || updated) changed();
+      await ensurePendingRemoteFolders();
+      if (signal.aborted) return;
       await assistant.taskReviews.refresh(signal).catch(() => {});
       if (signal.aborted) return;
       projectTimer = setTimeout(discoverProjects, 60_000).unref();
@@ -268,7 +288,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
             binding.storageHostId,
             client => client.read(spaceRef, name, {
               revisionId: args.revisionId ?? null,
-              allowHydrate: true,
+              allowHydrate: false,
               asBase64: binary,
             }, signal),
           );

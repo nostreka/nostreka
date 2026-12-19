@@ -606,7 +606,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           const sp = requireProjectSpace();
           const { entries } = spaceFiles.list(sp, '');
           return entries
-            .filter(entry => entry.kind === 'file' && documentType(entry.name))
+            .filter(entry => entry.kind === 'file' && !entry.conflict && documentType(entry.name))
             .map(({ name, revisionId }) => ({ name, revisionId }))
             .sort((a, b) => Number(b.name === 'decisions.md') - Number(a.name === 'decisions.md')
               || a.name.localeCompare(b.name));
@@ -1101,6 +1101,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return storageStatus('personal', { all: true });
   }
 
+  function uncreatedSpaces() {
+    return sql.all`SELECT * FROM lib_spaces WHERE folderCreated=0 AND archived=0 ORDER BY rowid`.map(spaceInfo);
+  }
+
   function markSpaceFolderCreated(id) {
     sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${id}`;
   }
@@ -1125,5 +1129,5 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
-    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, markSpaceFolderCreated };
+    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

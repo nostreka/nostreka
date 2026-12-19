@@ -189,6 +189,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   let current = encoder(directory, provider, key);
   let timer, resident, switching, ready = false, failed = false;
   const stamps = new Map();
+  // A large thread's full snapshot can time out on every try. Rebuilding it each pass loads its host.
+  const snapshotRetries = new Map();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
   const sameModel = saved?.model === current.model && saved.provider === provider;
   // A configuration change also needs a successful probe before discarding a working index.
@@ -204,6 +206,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     ready = !!keep?.ready;
     failed = false;
     stamps.clear();
+    snapshotRetries.clear();
     const savedKey = secret ? null : key;
     sql.run`INSERT OR REPLACE INTO tet_search VALUES(1,${provider},${model},${savedKey},${Number(ready)})`;
     sql.run`DELETE FROM tet_vectors WHERE provider!=${provider} OR model!=${model} OR length(vector)!=${dimensions[provider] * 4}`;
@@ -367,9 +370,19 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       if (stamps.get(thread) === stamp) { threads.add(thread); continue; }
       if (parent) sql.run`INSERT OR REPLACE INTO tet_delegations VALUES(${thread},${JSON.stringify(parent)})`;
       else sql.run`DELETE FROM tet_delegations WHERE thread=${thread}`;
+      if (snapshotRetries.get(thread) > Date.now()) {
+        skip(engine, pass, "snapshot", { reason: "backoff" });
+        threads.add(thread);
+        continue;
+      }
       const snapshot = await client.threads.getSnapshot(shell.id).catch(error => skip(engine, pass, "snapshot", error));
       engine.signal.throwIfAborted();
-      if (!snapshot) { threads.add(thread); continue; }
+      if (!snapshot) {
+        snapshotRetries.set(thread, Date.now() + 3_600_000);
+        threads.add(thread);
+        continue;
+      }
+      snapshotRetries.delete(thread);
       const { projection } = snapshot;
       if (!active(ref) || projection.thread.id !== shell.id || projection.thread.deletedAt || !ownsThread(host, projection.thread)) continue;
       threads.add(thread);

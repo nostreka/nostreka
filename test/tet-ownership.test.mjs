@@ -203,6 +203,7 @@ test("search_history applies the request Space and turn allowlist without genera
 // Hidden posts must not crowd a visible meaning hit out of the shortlist or leak through its context.
 test("semantic history filters the shared Tet thread before ranking and after the SDK read", async t => {
   using db = new DatabaseSync(":memory:");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId)");
   const contact = { source: "seszat", environmentId: "home", threadId: "tet" };
   const thread = { id: "tet", title: "Tet" };
@@ -245,6 +246,7 @@ test("semantic history filters the shared Tet thread before ranking and after th
   await embeddings.sync();
   assert.match((await search()).gaps[0], /Word matches only/);
   unavailable = false;
+  t.mock.timers.tick(3_600_000);
   await embeddings.sync();
   assert.deepEqual((await search()).passages.map(row => row.text), ["bench"]);
   assert.deepEqual(read, ["bench"]);
@@ -294,8 +296,9 @@ test("library vectors follow deletion and provider selection without returning t
 });
 
 // One thread whose snapshot or embedding keeps failing must not keep the index unready forever.
-test("a failing thread does not block search readiness and is retried on the next pass", async t => {
+test("a failing thread does not block search readiness and is retried after its backoff", async t => {
   using db = new DatabaseSync(":memory:");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const updatedAt = new Date().toISOString();
   const threads = ["ok", "snapshot", "embed"].map(id => ({ id, title: id, updatedAt, itemCount: 1 }));
   let broken = true;
@@ -323,6 +326,9 @@ test("a failing thread does not block search readiness and is retried on the nex
   assert.deepEqual([embeddings.settings().ready, embeddings.settings().failed], [true, true]);
   assert.deepEqual(await found(), ["ok"]);
   broken = false;
+  await embeddings.sync();
+  assert.deepEqual([embeddings.settings().failed, await found()], [true, ["embed", "ok"]]);
+  t.mock.timers.tick(3_600_000);
   await embeddings.sync();
   assert.equal(embeddings.settings().failed, false);
   assert.deepEqual(await found(), ["embed", "ok", "snapshot"]);

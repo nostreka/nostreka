@@ -183,7 +183,7 @@ verify_downloads mar
 
 remote=${NOSTREKA_GIT_REMOTE:-$(git remote get-url origin)}
 branch=${BROWSER_UPDATES_BRANCH:-browser-updates}
-git init -q "$work/repo"
+git init -q -b __init__ "$work/repo"
 if git -C "$work/repo" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
   git -C "$work/repo" fetch --depth=1 "$remote" "refs/heads/$branch:refs/heads/$branch"
   git -C "$work/repo" checkout -q "$branch"

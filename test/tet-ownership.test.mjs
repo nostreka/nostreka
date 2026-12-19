@@ -292,3 +292,38 @@ test("library vectors follow deletion and provider selection without returning t
   assert.equal((await embeddings.settings({ provider: "local" })).ready, false);
   assert.equal(count(), 0);
 });
+
+// One thread whose snapshot or embedding keeps failing must not keep the index unready forever.
+test("a failing thread does not block search readiness and is retried on the next pass", async t => {
+  using db = new DatabaseSync(":memory:");
+  const updatedAt = new Date().toISOString();
+  const threads = ["ok", "snapshot", "embed"].map(id => ({ id, title: id, updatedAt, itemCount: 1 }));
+  let broken = true;
+  const home = { ready: true, environmentId: "home", client: { threads: {
+    list: () => threads,
+    async getSnapshot(id) {
+      if (broken && id === "snapshot") throw new Error("timeout");
+      return { projection: { thread: threads.find(row => row.id === id), messages: [], runs: [],
+        visibleTurnItems: [{ sourceThreadId: id, item: { type: "user_message", messageId: id, text: id } }] } };
+    },
+  } } };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    const { input } = JSON.parse(body);
+    if (broken && input.includes("embed")) return { ok: false, status: 500 };
+    return { ok: true, json: async () => ({ data: input.map((_, index) => ({ index, embedding: Array(1024).fill(1) })) }) };
+  });
+  t.mock.method(console, "warn", () => {});
+  const embeddings = createEmbeddings(db, { lib, hosts, home, contact: () => null, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  const found = async () => (await embeddings.search("personal", "q", () => true)).map(hit => hit.ref.threadId).sort();
+  await embeddings.sync();
+  assert.deepEqual([embeddings.settings().ready, embeddings.settings().failed], [true, true]);
+  assert.deepEqual(await found(), ["ok"]);
+  broken = false;
+  await embeddings.sync();
+  assert.equal(embeddings.settings().failed, false);
+  assert.deepEqual(await found(), ["embed", "ok", "snapshot"]);
+});

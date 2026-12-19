@@ -710,19 +710,21 @@ export function createSpaceFiles(db, options = {}) {
     }
 
     const pinnedIds = [];
-    const changed = nextHostId !== prevRawHostId || nextRootId !== prevRootId;
+    const prevEffectiveHostId = prevRawHostId ?? localHostId ?? null;
+    const nextEffectiveHostId = nextHostId ?? localHostId ?? null;
+    const changed = nextEffectiveHostId !== prevEffectiveHostId || nextRootId !== prevRootId;
     if (changed) {
       db.exec("SAVEPOINT set_default_storage");
       try {
         // Pin each inherited column separately on materialized Spaces so changing the default never orphans files.
         for (const row of sql.all`SELECT id FROM lib_spaces
-          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`) {
+          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevEffectiveHostId} IS NOT NULL))`) {
           pinnedIds.push(row.id);
         }
         sql.run`UPDATE lib_spaces
-          SET storageHostId = coalesce(storageHostId, ${prevRawHostId}),
+          SET storageHostId = coalesce(storageHostId, ${prevEffectiveHostId}),
               storageRootId = coalesce(storageRootId, ${prevRootId})
-          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`;
+          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevEffectiveHostId} IS NOT NULL))`;
         sql.run`UPDATE lib_storage_defaults SET hostId=${nextHostId ?? null}, rootId=${nextRootId} WHERE id=1`;
         db.exec("RELEASE set_default_storage");
       } catch (err) {

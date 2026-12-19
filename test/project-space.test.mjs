@@ -87,12 +87,12 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   await assert.rejects(call("projectTasks", { issue: "gone" }), { status: 404 });
   await assert.rejects(call("library"), { status: 403 });
   const write = (name, text, baseRevisionId = null) =>
-    home.documentTool("write_document", { space: project.name, name, text, baseRevisionId });
-  const html = write("brief.html", "<h1>Preview</h1>");
-  const first = write("decisions.md", "# Decisions");
-  const latest = write("decisions.md", "# Decisions\n\n[Brief](brief.html)", first.revisionId);
-  assert.throws(() => write("decisions.md", "Stale", first.revisionId), { status: 409 });
-  assert.throws(() => write("decisions.md", "Duplicate"), { status: 409 });
+    home.documentTool("write_document", { space: project.name, name, text, baseRevisionId }, t.signal);
+  const html = await write("brief.html", "<h1>Preview</h1>");
+  const first = await write("decisions.md", "# Decisions");
+  const latest = await write("decisions.md", "# Decisions\n\n[Brief](brief.html)", first.revisionId);
+  await assert.rejects(() => write("decisions.md", "Stale", first.revisionId), { status: 409 });
+  await assert.rejects(() => write("decisions.md", "Duplicate"), { status: 409 });
   assert.deepEqual(await call("projectDocuments"), [latest, html]);
   assert.equal((await call("projectDocuments", { name: latest.name })).revisionId, latest.revisionId);
   assert.equal((await call("projectDocuments", first)).text, "# Decisions");

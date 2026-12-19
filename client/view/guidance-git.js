@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, date, el, field, request, t } from "./ui.js";
-import { repositoryHref } from "./guidance-data.js";
+import { repositoryAddress } from "./guidance-data.js";
 
 const local = t("This computer only", "Tylko ten komputer");
 const sync = t("All my computers", "Wszystkie moje komputery");
@@ -8,12 +8,13 @@ const detach = t("Detach", "Odłącz");
 const attach = t("Attach Git repository", "Podłącz repozytorium Git");
 const hostLabel = t("Source computer", "Komputer źródłowy");
 const short = sha => sha?.slice(0, 8);
+const errorText = message => message.replace(/\b([a-z][\w+.-]*:\/\/)[^\s/]+@/gi, "$1");
 
 export function repository(row) {
   const { repoUrl, branch, subpath, commitSha } = row;
-  const href = repositoryHref(repoUrl);
-  const link = href ? Object.assign(el("a", "accent", repoUrl), { href, target: "_blank", rel: "noopener noreferrer" }) :
-    el("code", "", repoUrl);
+  const { href, text } = repositoryAddress(repoUrl);
+  const link = href ? Object.assign(el("a", "accent", text), { href, target: "_blank", rel: "noopener noreferrer" }) :
+    el("code", "", text);
   const host = row.sourceHostName || row.hostName || row.sourceHostEnvironmentId || row.hostEnvironmentId;
   return el("div", "guidance-repo", link,
     el("small", "", [host, branch, subpath, short(commitSha)].filter(Boolean).join(" · ")));
@@ -40,7 +41,7 @@ function sourceError(source) {
   const { lastError, lastErrorSha, lastErrorFile } = source;
   if (!lastError) return;
   const failure = [short(lastErrorSha), lastErrorFile].filter(Boolean).join(" · ");
-  return Object.assign(el("div", "warning", failure && el("strong", "", failure), el("p", "", lastError),
+  return Object.assign(el("div", "warning", failure && el("strong", "", failure), el("p", "", errorText(lastError)),
     el("p", "", t("The last good version is still active. Fix the source and refresh.",
       "Nadal działa ostatnia poprawna wersja. Popraw źródło i odśwież."))), { ariaLive: "assertive" });
 }
@@ -86,12 +87,13 @@ export function gitSources(state, spaceId) {
   async function run(action) {
     body.disabled = true;
     status.className = "muted";
+    status.textContent = "";
     try {
       await action();
     } catch (error) {
       if (error.name === "AbortError") return;
       status.className = "warning";
-      status.textContent = error.message;
+      status.textContent = errorText(error.message);
       status.scrollIntoView({ block: "nearest" });
     } finally { body.disabled = false; }
   }
@@ -108,7 +110,8 @@ export function gitSources(state, spaceId) {
     const grant = grants.find(row => row.sourceId === sourceId && row.environmentId === params.hostEnvironmentId);
     if (scope === "sync" && host !== home) {
       const { device, environmentId } = host;
-      if (!await fleet("importGuidance", { target: { device, environmentId }, sourceId, repoUrl })) return;
+      if (!await fleet("importGuidance", { target: { device, environmentId }, sourceId,
+        repoUrl: repositoryAddress(repoUrl).text })) return;
     } else if (grant && (scope === "local" || method === "detachGitSource")) {
       if (!await fleet("revokeImportGuidance", { id: grant.id })) return;
     }
@@ -138,7 +141,8 @@ export function gitSources(state, spaceId) {
     // Fleet prompts only for a new grant. An existing grant still needs owner confirmation here.
     if (host !== home && !grants.some(row => row.sourceId === params.sourceId)) return action();
     const question = el("span", "", t("Sync rules and skills to all your computers?",
-      "Synchronizować zasady i umiejętności na wszystkich komputerach?"), el("small", "", host.label, " · ", params.repoUrl));
+      "Synchronizować zasady i umiejętności na wszystkich komputerach?"),
+    el("small", "", host.label, " · ", repositoryAddress(params.repoUrl).text));
     confirmAction(controls, question, t("Sync", "Synchronizuj"), action);
   }
 
@@ -173,6 +177,7 @@ export function gitSources(state, spaceId) {
 
   function attachForm() {
     const url = field(t("Repository URL", "Adres repozytorium"));
+    const warning = Object.assign(el("small", "warning"), { ariaLive: "polite" });
     const branch = field(t("Branch", "Gałąź"), false, "main");
     const subpath = field(t("Subpath (optional)", "Podkatalog (opcjonalnie)"));
     const select = el("select", "", ...hosts.map(host => el("option", "", host.label)));
@@ -187,11 +192,17 @@ export function gitSources(state, spaceId) {
       return publish(form, host, "attachGitSource", params);
     }, "primary");
     submit.disabled = true;
-    url.oninput = () => { submit.disabled = !url.value.trim(); };
+    url.oninput = () => {
+      const { invalidCredentials } = repositoryAddress(url.value.trim());
+      if (invalidCredentials) url.value = "";
+      warning.textContent = invalidCredentials ? t("Enter a URL without credentials. Use the source computer’s Git credentials.",
+        "Podaj adres bez danych logowania. Użyj danych Git zapisanych na komputerze źródłowym.") : "";
+      submit.disabled = !url.value.trim();
+    };
     const form = el("section", "stack guidance-source", el("h3", "", attach),
       ...[url, branch, subpath].map(input => {
         input.placeholder = "";
-        return el("label", "stack", input.ariaLabel, input);
+        return el("label", "stack", input.ariaLabel, input, input === url && warning);
       }),
       hosts.length > 1 ? el("label", "stack", hostLabel, select) : el("small", "", hostLabel, " · ", home.label),
       !session.target.standalone && el("label", "stack", t("Scope", "Zasięg"), scope),

@@ -7,13 +7,29 @@ import { buildTimelineRows } from "../client/t3/timelineRows.js";
 import { summarizeToolGroup } from "../client/t3/presentation.js";
 import { linkedFile } from "../client/view/file-links.js";
 
-// A repository address must never turn an SSH path or executable scheme into a browser link.
-test("only valid HTTP(S) repository links open in the browser", async () => {
-  const { repositoryHref } = await import("../client/view/guidance-data.js");
+// Links and plain-text fallbacks must not expose credentials embedded in a repository URL.
+test("repository addresses hide credentials and link only clean HTTP(S) URLs", async () => {
+  const { repositoryAddress } = await import("../client/view/guidance-data.js");
   for (const url of ["https://example.com/rules", "http://localhost:3000/skills"])
-    assert.equal(repositoryHref(url), url);
+    assert.equal(repositoryAddress(url).href, url);
   for (const url of ["javascript:alert(1)", "git@host:rules.git", "file:///tmp", "/tmp/rules", "https://", "http:///x"])
-    assert.equal(repositoryHref(url), undefined);
+    assert.equal(repositoryAddress(url).href, undefined);
+  for (const scheme of ["http", "https", "ssh"])
+    assert.deepEqual(repositoryAddress(scheme + "://example:placeholder@host/rules"),
+      { text: scheme + "://host/rules", invalidCredentials: true });
+  assert.deepEqual(repositoryAddress("ssh://git@host/rules"), { text: "ssh://host/rules", invalidCredentials: false });
+  assert.equal(repositoryAddress("https://example@host/rules").invalidCredentials, true);
+});
+
+// Changing the recipient must not let a local-only entry leave its source computer.
+test("guidance sharing respects the selected agent’s host", async () => {
+  const { shareableWith } = await import("../client/view/guidance-data.js");
+  const entry = { sourceKind: "repo", repoScope: "local", sourceHostEnvironmentId: "home" };
+  const other = { environmentId: "work" };
+  assert.equal(shareableWith(entry, { environmentId: "home" }), true);
+  assert.equal(shareableWith(entry, other), false);
+  assert.equal(shareableWith({ ...entry, repoScope: "sync" }, other), true);
+  assert.equal(shareableWith({ sourceKind: "native" }, other), true);
 });
 
 // A dual-role skill delivered as a rule must keep its explanation and text before unlock.

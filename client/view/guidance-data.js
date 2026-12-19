@@ -36,10 +36,21 @@ export function previewEntries(data, tet, active) {
   return [...instructions.map(row => explain(row, "always")), ...skills.map(row => explain(row, "skill"))];
 }
 
-export function repositoryHref(value) {
-  if (!/^https?:\/\/[^/\s]/i.test(value) || /[\s\\]/.test(value) || !URL.canParse(value)) return;
+export function repositoryAddress(value) {
+  if (!URL.canParse(value)) return { text: value };
   const url = new URL(value);
-  if (!url.username && !url.password) return url.href;
+  if (url.username || url.password) {
+    const invalidCredentials = url.protocol !== "ssh:" || !!url.password;
+    url.username = url.password = "";
+    return { text: url.href, invalidCredentials };
+  }
+  const link = /^https?:\/\/[^/\s]/i.test(value) && !/[\s\\]/.test(value);
+  return { text: value, href: link ? url.href : undefined };
+}
+
+export function shareableWith(row, target) {
+  return row.sourceKind !== "repo" || row.repoScope !== "local" ||
+    row.sourceHostEnvironmentId === target.environmentId;
 }
 
 export function sameEntry(a, b) {

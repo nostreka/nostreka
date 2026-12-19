@@ -223,6 +223,7 @@ pub fn validate(source: &Path) -> AppResult<()> {
         "tet/library-main.mjs",
         "shared/library-store.mjs",
         "shared/owner-library.mjs",
+        "shared/providers.mjs",
         "ai-release.mjs",
         "connect/listener.mjs",
         "connect/worker.mjs",

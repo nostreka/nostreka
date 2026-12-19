@@ -5,7 +5,7 @@ import { link, open, rename, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { downloadStream } from "./space-download.mjs";
 import { randomUUID } from "node:crypto";
-import { PROVIDER_DISPLAY_NAMES, WS_METHODS } from "@seszat/contracts";
+import { openProviders } from "../shared/providers.mjs";
 import { pages } from "./pages.mjs";
 import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
@@ -118,19 +118,52 @@ function configure(filename) {
   }
 }
 
-function providerStatus({ displayName, driver, instanceId, enabled, installed, auth, availability, status }) {
-  const name = displayName && displayName !== instanceId ? displayName : PROVIDER_DISPLAY_NAMES[driver];
-  const url = URL.parse(auth.endpoint);
-  const origin = url && ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
-  const state = !enabled || status === "disabled" ? "disabled"
-    : !installed ? "missing"
-    : auth.status === "unauthenticated" ? "login"
-    : availability === "unavailable" ? "unavailable"
-    : status === "ready" ? "ready" : status === "warning" ? "warning" : "error";
-  return { name, origin, state, codexLogin: driver === "codex" && !origin && state === "login" };
+const panels = new Map();
+
+async function openPanel({ panel, routeId }) {
+  if (managed || !panel || panels.has(panel)) throw new Error();
+  const stop = new AbortController();
+  const { signal } = stop;
+  const entry = { stop, routeId };
+  panels.set(panel, entry);
+  const notify = state => {
+    if (!signal.aborted) emit("providerAuth", { panel, state });
+  };
+  signal.addEventListener("abort", () => {
+    panels.delete(panel);
+    emit("providerAuth", { panel, closed: true });
+    entry.closed = Promise.resolve(entry.manager?.close()).catch(() => {}).finally(() => entry.link?.close());
+  }, { once: true });
+  try {
+    if (routeId) {
+      entry.manager = await updateRoutes.openProviders(routeId, notify, stop);
+    } else {
+      const host = localService?.host;
+      if (!localOwner(host)) throw new Error();
+      const { home, root } = localService;
+      const { attach } = await import(pathToFileURL(join(root, "web/host.mjs")));
+      signal.throwIfAborted();
+      entry.link = await attach(home, false, host.environmentId, () => stop.abort(), { manage: true });
+      const { origin, access } = entry.link.frame;
+      if (signal.aborted || !localOwner(host) || host.url !== origin) {
+        entry.link.close();
+        throw new Error();
+      }
+      entry.manager = await openProviders({ url: origin, environmentId: host.environmentId,
+        auth: { type: "bearer", token: access } }, notify, signal, true);
+    }
+    signal.throwIfAborted();
+    return true;
+  } catch {
+    stop.abort();
+    throw new Error("Cannot open provider management.");
+  }
 }
 
 async function command(method, args) {
+  if ((method === "detach" || method === "suspend") && args.environmentId === localService?.host.environmentId) {
+    for (const entry of panels.values()) if (!entry.routeId) entry.stop.abort();
+  }
   switch (method) {
     case "configure": return configure(args.path);
     case "prepareBrowserTabs":
@@ -182,15 +215,17 @@ async function command(method, args) {
       }
       return { hosts, currentPolicy: document?.policy ?? null, revision: document?.revision ?? null };
     }
-    case "localProviders": {
-      const host = localService?.host;
-      if (!localOwner(host)) throw new Error();
-      const { signal } = host.controller;
-      const config = args.refresh === true
-        ? await host.client.rpc(WS_METHODS.serverRefreshProviders, {}, signal).catch(() => { throw new Error(); })
-        : host.config;
-      signal.throwIfAborted();
-      return config.providers.map(providerStatus);
+    case "openProviders": return openPanel(args);
+    case "closeProviders": return panels.get(args.panel)?.stop.abort();
+    case "revokeProviders": return updateRoutes.closeProviders(args.routeId);
+    case "providerRequest": {
+      const entry = panels.get(args.panel);
+      if (!entry?.manager || (!entry.routeId && !localOwner(localService?.host))) throw new Error();
+      try {
+        const value = await entry.manager.request(args.method, args.input);
+        entry.stop.signal.throwIfAborted();
+        return value;
+      } catch { throw new Error("Provider request failed."); }
     }
     case "startLocalPair":
     case "cancelLocalPair": {
@@ -282,12 +317,14 @@ input.on("line", line => {
 input.on("close", async () => {
   closing = true;
   queued.clear();
+  const closingPanels = [...panels.values()];
+  for (const entry of closingPanels) entry.stop.abort();
   listener.close();
   updateRoutes([]);
   app.dispose();
   for (const entry of waiting.values()) entry.reject(new Error("Browser closed."));
   waiting.clear();
-  await Promise.allSettled([...pool.hosts.values()].map(host => host.close()));
+  await Promise.allSettled([...pool.hosts.values()].map(host => host.close()).concat(closingPanels.map(p => p.closed)));
   process.exit(0);
 });
 emit("listening", { origin: listener.origin });

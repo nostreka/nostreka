@@ -155,6 +155,25 @@ details[open] > summary::before { transform: rotate(45deg); }
 .device-editor button { margin: 0; }
 .destination { display: block; width: 100%; text-align: left; padding: 14px; margin-bottom: 10px; }
 .destination span { display: block; color: var(--sub); font-weight: 400; }
+#providerList + .actions { margin-top: 16px; }
+#providerList .provider-name { flex: 1 1 145px; }
+#providerList .badge.online { display: inline-flex; margin-left: 0; gap: 5px; }
+#providerList .badge.online::before { flex: none; }
+#providerList .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--hover); }
+#providerList .toggle { appearance: none; margin-left: auto; width: 36px; height: 21px; border-radius: 12px; background: var(--sub); cursor: pointer; }
+#providerList .toggle:checked { background: #245aea; }
+#providerList .toggle::before { content: ""; display: block; margin: 2px; width: 15px; height: 15px; border-radius: 50%; background: white; }
+#providerList .toggle:checked::before { transform: translateX(15px); }
+#providerList .limits, #providerList .auth { flex: 1 0 100%; }
+#providerList .limits > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+#providerList progress { width: 105px; height: 8px; accent-color: var(--blue); }
+#providerList .auth { padding: 14px; background: var(--hover); border-radius: 8px; }
+#providerList .auth pre {
+  white-space: pre-wrap; max-height: 220px; overflow: auto; cursor: text;
+  padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--hover);
+}
+#providerList .auth .actions { margin-top: 10px; }
+#providerList .auth code { font-size: 16px; }
 #providerList p { margin: 2px 0 0; font-size: 13px; }
 #servers p { margin: 2px 0 0 27px; font-size: 13px; }
 #servers label + p + label { margin: 10px 0 0 27px; }

@@ -36,6 +36,28 @@ export async function requirePersonal(client) {
   }
 }
 
+export const MANAGE_SCOPES = ["orchestration:read", "providers:manage"];
+
+export async function requireManagement({ client, url, auth, person }, signal) {
+  const response = await fetch(url + "/api/auth/session", {
+    headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+  });
+  const session = response.ok && await response.json();
+  const exact = scopes => Array.isArray(scopes) && scopes.length === MANAGE_SCOPES.length &&
+    MANAGE_SCOPES.every(s => scopes.includes(s));
+  if (session?.authenticated !== true || session.sessionMethod !== "bearer-access-token" ||
+      !(Date.parse(session.expiresAt) > Date.now()) || !exact(session.scopes) || !exact(session.permissions)) {
+    fail(403, "Invalid management session.");
+  }
+  if (!person) return requirePersonal(client);
+  const { selfSubject, environmentOwnerSubject, people } = await client.rpc("people.get", {}, signal);
+  if (!selfSubject || selfSubject !== environmentOwnerSubject || selfSubject !== person.subject ||
+      !people.some(p => p.subject === selfSubject) || person.expiresAt !== session.expiresAt) {
+    fail(403, "Only the environment owner can manage providers.");
+  }
+}
+
 export async function requirePerson({ client, person, url, auth }, fetch, signal) {
   const [sessionResult, peopleResult] = await Promise.allSettled([
     fetch(url + "/api/auth/session", {

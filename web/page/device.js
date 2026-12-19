@@ -109,7 +109,7 @@ async function finishSignOut() {
   localStorage.removeItem(slot);
   await forgetDevice(id, true);
   if (profile?.credentials.origin === location.origin) {
-    const client = await Connect.restore(profile.credentials);
+    const client = await Connect.restore({ ...profile.credentials, web: true });
     if (client.id === id) void client.leaveTab().catch(() => {});
   }
 }
@@ -140,7 +140,7 @@ export async function device(gate, signal) {
     await forgetDevice(id, !!remembered);
     return signIn(gate, signal);
   }
-  const client = await Connect.restore(profile.credentials);
+  const client = await Connect.restore({ ...profile.credentials, web: true });
   if (client.id !== id) throw new Error();
   let trusted = !!remembered;
   let approved = false;

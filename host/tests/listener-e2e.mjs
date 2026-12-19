@@ -210,11 +210,55 @@ try {
   assert.match(tree, /connect\/worker\.mjs/);
   assert.doesNotMatch(tree, /listener\.mjs/);
 
+  // A management grant must never upgrade, expose or revoke the native conversation session.
+  step("independent provider management");
+  const ordinary = JSON.parse(session.body);
+  assert.ok(!ordinary.scopes.some(s => s === "settings:write" || s === "providers:manage"));
+  const manage = await grant(owner.id, "manage");
+  await post("grant", ownerCredentials.access, manage.route);
+  const settings = await waitFor(() => open(manage.device), "provider management");
+  const list = await call(settings, { id: 10, method: "listProviders" });
+  const { instanceId, enabled } = list.value.find(p => p.driver === "codex");
+  assert.ok((await call(settings, { id: 11, method: "server.updateSettings", input: {} })).error);
+  assert.ok((await call(settings, { id: 12, method: "setProviderEnabled", input: { instanceId, enabled: !enabled } })).value);
+  await waitFor(async () => {
+    const reply = await call(settings, { id: 13, method: "listProviders", input: { refresh: true } });
+    return reply.value.some(p => p.instanceId === instanceId && p.enabled !== enabled);
+  }, "provider toggle");
+  await post("revoke", ownerCredentials.access, { id: manage.route.id });
+  await waitFor(async () => !settings.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")),
+    "management session revocation");
+  assert.ok(channel.active);
+  assert.equal((await call(channel, { id: 14, fetch: { method: "GET", path: "/api/auth/session", headers: {} } })).status, 200);
+
   step("revocation");
   await post("revoke", ownerCredentials.access, { id });
   await waitFor(async () => closed, "the channel to close");
   assert.equal(closed.code, 4003);
   await waitFor(async () => (await sessions()).length === 0, "the session to be revoked");
+
+  // A Fleet lock must retire an in-use management channel even while the server grant still exists.
+  step("lock during provider subscription");
+  control.close();
+  const next = await grant(owner.id, "manage");
+  await post("grant", ownerCredentials.access, next.route);
+  const { connectedServices } = await import(pathToFileURL(join(staged, "client/routes.mjs")));
+  const apply = connectedServices({ hosts: new Map() }, {}, () => false, () => {});
+  cleanups.push(() => apply([]));
+  const route = { ...next.device, fleetUnlocked: true };
+  const directory = { origin: srv.origin, device: owner.id, info: await post("/v2/attach", ownerCredentials.access) };
+  assert.ok(await apply([route], null, null, directory));
+  const stop = new AbortController();
+  let state;
+  const panel = await apply.openProviders(route.id, update => { state = update; }, stop);
+  await panel.request("setProviderEnabled", { instanceId, enabled });
+  await panel.request("listProviders", { refresh: true });
+  await panel.request("provider.auth.subscribe", { instanceId });
+  await waitFor(async () => state?.phase === "idle", "provider auth subscription");
+  await apply([]);
+  assert.ok(stop.signal.aborted);
+  await assert.rejects(panel.request("listProviders"));
+  await waitFor(async () => !(await sessions()).some(s => s.scopes.includes("providers:manage")), "management logout");
 
   step("web page");
   const phoneControl = await attachControl(srv.origin, await post("/v2/attach", phone.credentials().access), {});
@@ -240,7 +284,7 @@ try {
   const request = workClient(work);
   const greeting = await request("hello");
   assert.equal(greeting.environmentId, environmentId);
-  assert.equal(greeting.result, true);
+  assert.equal(greeting.result, 3);
   assert.deepEqual(await request("jobs", { space: "personal" }), []);
   if (own) {
     step("guidance");

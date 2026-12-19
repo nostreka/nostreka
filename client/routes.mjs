@@ -6,6 +6,7 @@ import { guidanceSession } from "../shared/channel.mjs";
 import { attachControl } from "../shared/control.mjs";
 import { connectRoute } from "../shared/transport.mjs";
 import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { remoteProviders } from "../shared/providers.mjs";
 import { remote } from "../shared/remote.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { draftAccount } from "./hosts.mjs";
@@ -39,7 +40,7 @@ async function verify({ host, tet }, signal) {
 // Probe on temporary channels, without registering hosts, emitting a snapshot,
 // reading drafts or changing the running profile. Preserve its draft namespace.
 export async function checkRoutes(config, list, directory) {
-  const assignments = list.filter(route => route.service !== "guidance" && route.service !== "storage");
+  const assignments = list.filter(route => !["guidance", "storage", "manage"].includes(route.service));
   match(assignments.length === config.hosts.length + Number(!!config.tet) && new Set(list.map(r => r.id)).size === list.length);
   const expected = new Map(config.hosts.map(host => [host.environmentId, host]));
   const result = { hosts: [] };
@@ -79,6 +80,8 @@ export async function checkRoutes(config, list, directory) {
 export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60_000 } = {}) {
   const owners = new Map(), services = new Map(), views = new Map();
   const fleet = new Set();
+  const management = new Map();
+  const channels = new Map();
   const jobs = new Map();
   let home, verified, selected, control, identityKey, generation = 0;
 
@@ -375,11 +378,21 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const current = ++generation;
     verified ??= pins;
     selected = verified?.tet?.routeId ?? tetRouteId;
+    management.clear();
+    for (const route of list) {
+      if (route.service === "manage" && route.side === "device" && route.device === directory?.device &&
+          route.fleetUnlocked === true && !route.web && route.expires === undefined && route.tetRouteId === undefined &&
+          route.mode === "control") management.set(route.id, route);
+    }
+    for (const [id, { channel, route }] of channels) {
+      const next = management.get(id);
+      if (!next || next.token !== route.token || next.secret !== route.secret || next.host !== route.host) channel.close();
+    }
     const homes = list.filter(r => r.service === "tet");
     const wanted = selected ?? (!assignedHome() && homes.length === 1 ? homes[0].id : null);
     const contact = homes.find(r => r.id === wanted && r.side === "device" && r.fleetUnlocked &&
       r.device === directory?.device);
-    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || r.id === wanted ||
+    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || (r.service === "tet" && r.id === wanted) ||
       (r.service === "guidance" && r.fleetUnlocked === true && contact &&
         r.host === contact.host && r.device === contact.device && r.guidance?.access === "edit")));
     // The privileged client marks verified routes while locally unlocked.
@@ -454,6 +467,30 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
 
   apply.routingAllowed = environmentId => !!control?.active && fleet.has(home) &&
     services.get(home)?.environmentId === environmentId;
+
+  apply.openProviders = (id, onState, stop) => {
+    const route = management.get(id);
+    if (!route || !control?.active) fail(403, "Provider management unavailable.");
+    channels.get(id)?.channel.close();
+    const ready = Promise.withResolvers();
+    const timer = setTimeout(() => stop.abort(), 30000);
+    const channel = connectRoute(route, { control, Peer: null,
+      onopen(link) { ready.resolve(remoteProviders(link, onState)); },
+      onclose() {
+        if (channels.get(id)?.channel === channel) channels.delete(id);
+        ready.reject(new Error("Management disconnected."));
+        stop.abort();
+      },
+    });
+    channels.set(id, { route, channel });
+    stop.signal.addEventListener("abort", () => channel.close(), { once: true });
+    return ready.promise.finally(() => clearTimeout(timer));
+  };
+  apply.closeProviders = id => {
+    management.delete(id);
+    channels.get(id)?.channel.close();
+  };
+
   apply.hostLoad = async routeId => {
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;

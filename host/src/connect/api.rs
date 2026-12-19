@@ -476,7 +476,7 @@ impl ConnectClient {
                     && text("issuer") == Some(pin)
                     && fingerprint(route.get("sender"))? == pin
                     && ["control", "offline"].contains(&mode)
-                    && ["tet", "tools", "host", "guidance", "storage"].contains(&service)
+                    && ["tet", "tools", "host", "guidance", "storage", "manage"].contains(&service)
                     && (side == "host" || service == "tools" || service == "guidance" || service == "storage"),
                 403,
             )?;
@@ -492,6 +492,15 @@ impl ConnectClient {
                 403,
             )?;
             require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
+            if service == "manage" {
+                require(
+                    side == "host" && web.is_none() && expires.is_none() && field("tetRouteId").is_none()
+                        && !truthy(route.get("web")) && route.get("expires").is_none() && route.get("tetRouteId").is_none()
+                        && own.get("services").and_then(Value::as_array).is_some_and(|services|
+                            services.iter().any(|s| s == "host" || s == "tet")),
+                    403,
+                )?;
+            }
             let expires = safe_integer(expires);
             if expires.is_some_and(|expires| expires <= now_ms()) {
                 continue;

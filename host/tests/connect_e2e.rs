@@ -224,13 +224,13 @@ async fn rust_directory_client_matches_javascript_on_real_grants() {
         list
     };
     let routes = serde_json::to_value(client.routes(&status, manager).await.unwrap()).unwrap();
-    assert_eq!(sorted(&routes), sorted(&setup["routes"]));
+    assert!(sorted(&routes) == sorted(&setup["routes"]), "Decrypted grants differ");
     let mut kinds: Vec<String> = sorted(&routes)
         .iter()
         .map(|r| format!("{}/{}", r["service"].as_str().unwrap(), r["side"].as_str().unwrap()))
         .collect();
     kinds.sort();
-    assert_eq!(kinds, ["guidance/device", "host/host", "tools/host"]);
+    assert_eq!(kinds, ["guidance/device", "host/host", "manage/host", "tools/host"]);
 
     let ticket = client.attach().await.unwrap();
     assert!(ticket["ticket"].is_string());

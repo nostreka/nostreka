@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+
+const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
+const source = settings.slice(settings.indexOf('  const providers = get("providerDetails")'), settings.indexOf("  function renderLocalHost()"));
+
+function element(tag, textContent) {
+  return {
+    tag, textContent, children: [], setAttribute() {},
+    append(...items) { for (const item of items) { item.parent = this; this.children.push(item); } },
+    replaceChildren(...items) { this.children = []; this.append(...items); },
+    remove() { this.parent.children = this.parent.children.filter(c => c !== this); },
+    contains(item) { return item === this || this.children.some(c => c.contains(item)); },
+    querySelectorAll(tags) {
+      return this.children.flatMap(c => [...(tags.split(", ").includes(c.tag) ? [c] : []), ...c.querySelectorAll(tags)]);
+    },
+    addEventListener(event, callback) { this[event] = callback; },
+  };
+}
+
+async function providers() {
+  const elements = {};
+  const get = id => elements[id] ??= element(id);
+  const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
+    { id: "b", name: "Two", services: ["host"] }] };
+  const sync = { devices: [{ id: "b", online: true }], services: [{ host: "a", device: "browser", id: "grant", service: "manage" }] };
+  const rows = [{ instanceId: "test", displayName: "Test", enabled: true, installed: true, auth: { canAuthenticate: true } }];
+  const refresh = Promise.withResolvers(), keys = [];
+  let notify, closes = 0;
+  const panel = {
+    close() { closes++; },
+    async request(method, input) {
+      if (method === "listProviders") return input.refresh ? refresh.promise : rows;
+      if (method === "provider.auth.subscribe") notify({ phase: "idle" });
+      if (method === "provider.auth.respond") keys.push(input.response.data);
+      if (method === "provider.auth.cancel") throw new Error("Expired");
+    },
+  };
+  const Hosts = { allHosts: () => [], host: {}, providerPanel(id, listener) {
+    assert.equal(id, "grant");
+    notify = state => listener({ instanceId: "test", ...state });
+    return panel;
+  } };
+  const render = runInNewContext(source + '\nproviderId = "a"; renderProviders', {
+    get, element, pairFleet, sync, Hosts, URL, signedIn: () => true, offline: () => false, t: en => en,
+    message: (id, value) => { get(id).textContent = value; },
+    button: (label, click) => Object.assign(element("button", label), { click }),
+  });
+  render();
+  await setImmediate();
+  const list = get("providerList");
+  const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
+  return { get, list, button, render, refresh, pairFleet, sync, keys, notify, closes: () => closes };
+}
+
+// A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
+test("Check again cannot overwrite an active sign-in", async () => {
+  const ui = await providers();
+  const login = ui.button("Sign in");
+  const pending = ui.get("refreshProviders").click();
+  assert.ok(login.disabled);
+  await login.click();
+  const proceed = ui.button("Continue");
+  assert.ok(proceed);
+  ui.refresh.resolve([]);
+  await pending;
+  assert.equal(ui.button("Continue"), proceed);
+  assert.equal(proceed.disabled, false);
+});
+
+// Directory ticks and duplicate browser prompts must leave a partially entered callback in place.
+test("another host changing cannot restart sign-in or clear the redirect field", async () => {
+  const ui = await providers();
+  await ui.button("Sign in").click();
+  await ui.button("Continue").click();
+  const state = { phase: "waiting", flowId: "flow", interaction: { id: "callback", type: "browser",
+    url: "https://example.org", acceptsCallback: true, callbackKind: "code" } };
+  ui.notify(state);
+  const field = ui.list.querySelectorAll("label")[0];
+  assert.equal(field.textContent, "Paste the sign-in code");
+  field.children[0].value = "partial";
+  ui.pairFleet.hosts[1].name = "Renamed";
+  ui.sync.devices[0].online = false;
+  ui.render();
+  ui.notify(structuredClone(state));
+  assert.equal(ui.get("providerHosts").children.at(-1).textContent, "Renamed");
+  assert.equal(ui.closes(), 0);
+  assert.equal(ui.list.querySelectorAll("label")[0], field);
+  assert.equal(field.children[0].value, "partial");
+});
+
+// Losing the stream before or during a login must allow an immediate retry, including keyboard-only terminal auth.
+test("stream failure resets sign-in, and a retried PTY accepts raw keys", async () => {
+  const ui = await providers();
+  for (const started of [false, true]) {
+    await ui.button("Sign in").click();
+    if (started) {
+      await ui.button("Continue").click();
+      ui.notify({ phase: "waiting", flowId: "flow" });
+    }
+    ui.notify({ phase: "failed" });
+    assert.equal(ui.button("Sign in").disabled, false);
+    assert.match(ui.get("providerStatus").textContent, /failed/);
+  }
+  await ui.button("Sign in").click();
+  await ui.button("Continue").click();
+  ui.notify({ phase: "waiting", flowId: "new", interaction: { id: "pty", type: "terminal",
+    output: "\x1b]0;title\x07\x1b[31mLoading\x1b[0m\rNext\x1b[K\r\nYex\bs" } });
+  const pre = ui.list.querySelectorAll("pre")[0];
+  assert.equal(pre.textContent, "Next\nYes");
+  for (const key of ["y", "Enter", "ArrowLeft", "Escape", "Backspace", "c", "Tab"]) {
+    pre.keydown({ key, ctrlKey: key === "c", preventDefault() { assert.notEqual(key, "Tab"); } });
+  }
+  pre.keydown({ key: "x", isComposing: true });
+  assert.deepEqual(ui.keys, ["y", "\r", "\x1b[D", "\x1b", "\x7f", "\x03"]);
+  await ui.button("Cancel").click();
+  assert.equal(ui.button("Sign in").disabled, false);
+  assert.equal(ui.list.querySelectorAll("pre").length, 0);
+});
+
+// Returning the cursor must preserve the prompt, while a menu redraw must remove stale choices.
+test("terminal auth preserves prompts and applies PTY cursor and erase commands", () => {
+  const terminalText = runInNewContext("(" + source.match(/^  function terminalText\([\s\S]*?^  }/m)[0] + ")");
+  assert.equal(terminalText("Continue? [y/N]\r"), "Continue? [y/N]");
+  assert.equal(terminalText("Progress 10%\rProgress 50%"), "Progress 50%");
+  assert.equal(terminalText("Pick:\r\n> Browser\r\n  Code\r\n  More\r\x1b[2A\x1b[2K  Code\r\n> API\x1b[J"), "Pick:\n  Code\n> API");
+  assert.equal(terminalText("Old menu\r\nUnused\x1b[2J\x1b[HNew"), "New");
+  assert.equal(terminalText("Old\x1b[?1049habc\x1b[2D!\x1b[2C?"), "a!c ?");
+  assert.equal(terminalText("1234\x1b[2G\x1b[1K\x1b[Esecond\x1b[F!"), "! 34\nsecond");
+  assert.equal(terminalText("Old\x1b[3J\x1b[2;3fY\x1b[BZ"), "\n  Y\n   Z");
+});

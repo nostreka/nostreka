@@ -18,6 +18,7 @@ const serviceNames = {
   host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   storage: t("Space files", "Pliki Spaces"),
+  manage: t("Provider management", "Zarządzanie dostawcami"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
@@ -71,7 +72,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const controller = new AbortController();
   const sections = {
     fleet: t("Fleet", "Flota"),
-    providers: t("Providers", "Providery"),
+    providers: t("Providers", "Dostawcy"),
     models: t("Models (Auto)", "Modele (Auto)"),
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
@@ -785,7 +786,7 @@ window.addEventListener("DOMContentLoaded", () => {
           : t(`Space files from ${peer}`, `Pliki Spaces z ${peer}`)
         : `${serviceNames[route.service]} ${route.device === device.id ? "←" : "→"} ${peer}`;
       if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
-      else if (!sync.canApprove) row(name, t("Granted", "Dostęp nadany"));
+      else if (!sync.canApprove && route.service !== "manage") row(name, t("Granted", "Dostęp nadany"));
       else row(name, t("Revoke", "Cofnij"), () => {
         const question = storage
           ? t(`Revoke access for ${deviceName(route.device)} to Space files on ${deviceName(route.host)}?`,
@@ -1189,43 +1190,11 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const providers = get("localProviders");
-  let providerId = "";
-  let requestedProvider;
-  let providerKey;
-  function renderProviders() {
-    const hosts = pairFleet?.hosts.filter(h => h.services.includes("host")) ?? [];
-    for (const owner of Hosts.allHosts()) {
-      if (owner === Hosts.host) continue;
-      const id = owner.routeId ? hostRoute(owner)?.host : "direct:" + owner.environmentId;
-      if (!id) continue;
-      if (!owner.routeId) hosts.push({ id, name: owner.name });
-      if (requestedProvider === owner.environmentId) providerId = id;
-    }
-    if (!hosts.some(h => h.id === providerId)) providerId = "";
-    const key = JSON.stringify([hosts, providerId, Hosts.managed, Hosts.host.ready, Hosts.host.enabled, get("panel-providers").hidden]);
-    if (providerKey === key) return;
-    providerKey = key;
-    const local = { id: "", name: t("This computer", "Ten komputer") };
-    get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
-      const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
-      chip.className = "chip";
-      chip.setAttribute("aria-pressed", String(providerId === id));
-      return chip;
-    }));
-    const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
-    providers.hidden = !!providerId || !available || get("panel-providers").hidden;
-    get("providerSetup").hidden = !!providerId || available || Hosts.managed;
-    message("providerHint", providerId ? t("Remote provider management requires elevated host access, which isn’t available yet.",
-      "Zdalne zarządzanie dostawcami wymaga rozszerzonych uprawnień na hoście. Ta funkcja nie jest jeszcze dostępna.") :
-      Hosts.managed ? t("Providers are managed externally.", "Dostawcami zarządza administrator.") :
-      !available ? t("Start local AI to check providers.", "Uruchom lokalne AI, żeby sprawdzić dostawców.") :
-      t("Sign-in sessions stay on this computer.", "Sesje logowania pozostają na tym komputerze."));
-    readProviders(false);
-  }
-
-  get("providerLogin").append(t("In a terminal on this computer, run ", "W terminalu na tym komputerze uruchom "),
-    element("code", "codex login"), t(" and finish signing in.", " i dokończ logowanie."));
+  const providers = get("providerDetails");
+  const providerList = get("providerList");
+  const refreshProviders = get("refreshProviders");
+  let providerId = "", requestedProvider, providerKey, chipsKey, panel, auth;
+  let latestReadId = 0, reading = false;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
   message("refreshProviders", t("Check again", "Sprawdź ponownie"));
@@ -1238,48 +1207,409 @@ window.addEventListener("DOMContentLoaded", () => {
     warning: t("Needs attention", "Wymaga uwagi"),
     error: t("Error", "Błąd"),
   };
-  let providerRead = 0;
-  async function readProviders(refresh) {
-    const read = ++providerRead;
-    const list = get("providerList");
-    list.replaceChildren();
-    get("providerLogin").hidden = true;
-    get("providerProxy").hidden = true;
-    if (providers.hidden) return;
-    get("refreshProviders").disabled = true;
-    message("providerStatus", t("Checking…", "Sprawdzam…"));
-    const rows = await Hosts.broker("localProviders", { refresh }).catch(() => null);
-    if (read !== providerRead || controller.signal.aborted || providers.hidden) return;
-    get("refreshProviders").disabled = false;
-    if (!rows) {
-      message("providerStatus", t("Couldn’t check providers. Try again.", "Nie udało się sprawdzić dostawców. Spróbuj ponownie."));
+
+  function closeProviders() {
+    panel?.close();
+    panel = auth = null;
+    reading = false;
+    providerList.replaceChildren();
+    refreshProviders.disabled = false;
+  }
+
+  function renderProviders() {
+    const hidden = get("panel-providers").hidden;
+    const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
+    const requested = Hosts.allHosts().find(h => h.environmentId === requestedProvider);
+    if (requested?.routeId && pairFleet) providerId = hostRoute(requested)?.host ?? "";
+    if (!hosts.some(h => h.id === providerId)) providerId = "";
+    const route = sync.services.find(r => r.service === "manage" && r.device === pairFleet?.recipient &&
+      r.host === providerId && !r.pending);
+    const online = sync.devices.find(d => d.id === providerId)?.online;
+    const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
+    const locked = signedIn() && !pairFleet;
+    const chips = JSON.stringify([providerId, hosts]);
+    if (!hidden && chipsKey !== chips) {
+      chipsKey = chips;
+      const local = { id: "", name: t("This computer", "Ten komputer") };
+      get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
+        const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
+        chip.className = "chip";
+        chip.setAttribute("aria-pressed", String(providerId === id));
+        return chip;
+      }));
+    }
+    const key = JSON.stringify([hidden, providerId, route?.id, locked, providerId ? online : available,
+      providerId && (offline() || sync.routeError), requestedProvider]);
+    if (providerKey === key) return;
+    providerKey = key;
+    closeProviders();
+    if (hidden) return;
+    const access = get("providerAccess");
+    access.replaceChildren();
+    get("providerRevoke").replaceChildren();
+    get("providerSetup").hidden = !!providerId || available || Hosts.managed;
+    providers.hidden = true;
+    if (locked) {
+      access.append(button(t("Unlock Fleet", "Odblokuj Flotę"), () => {
+        show("fleet");
+        get("passphrase").focus();
+      }));
+      access.append(element("small", t("Unlock Fleet to manage providers on other computers.",
+        "Odblokuj Flotę, żeby zarządzać dostawcami na innych komputerach.")));
+    }
+    if (!providerId && requestedProvider && requestedProvider !== Hosts.host.environmentId) {
+      message("providerHint", t("Select a Fleet host to manage this provider.",
+        "Wybierz host we Flocie, żeby zarządzać tym dostawcą."));
       return;
     }
-    const setup = !rows.some(row => row.state === "ready");
-    const login = rows.some(row => row.codexLogin);
-    const connectionError = setup && rows.some(row => row.origin && row.state !== "disabled");
-    get("providerLogin").hidden = !login;
-    get("providerProxy").hidden = !connectionError && !login && !!rows.length;
-    message("providerProxy", connectionError ?
-      t("Check the provider address and connection on this computer, then check again.",
-        "Sprawdź adres dostawcy i połączenie na tym komputerze, a potem ponów sprawdzanie.") :
-      t("For your own CLIProxyAPI, set model_provider in Codex’s config.toml. Keep credentials on this computer.",
-        "Jeśli używasz własnego CLIProxyAPI, ustaw model_provider w pliku config.toml Codexa. Klucze zostaw na tym komputerze."));
-    for (const { name, origin, state } of rows) {
-      const row = element("li");
-      const block = element("div");
-      block.append(element("strong", name || t("Provider", "Dostawca")));
-      if (origin) block.append(element("p", origin));
-      const badge = element("small", states[state]);
-      if (state === "ready") badge.className = "online";
-      if (state === "error") badge.className = "error";
-      row.append(block, badge);
-      list.append(row);
+    if (!providerId && !available) {
+      message("providerHint", Hosts.managed ? t("Providers are managed externally.", "Dostawcami zarządza administrator.") :
+        t("Start local AI to check providers.", "Uruchom lokalne AI, żeby sprawdzić dostawców."));
+      return;
     }
-    message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
-      : refresh ? t("Status updated.", "Status odświeżony.") : "");
+    if (providerId && Hosts.managed) {
+      message("providerHint", t("Switch to Connect hosts before managing providers.",
+        "Przełącz się na hosty Connect, żeby zarządzać dostawcami."));
+      access.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
+      return;
+    }
+    if (providerId && !route) {
+      message("providerHint", t("Conversation access doesn’t include provider settings or sign-in. Grant this browser access on the selected host.",
+        "Dostęp do rozmów nie obejmuje ustawień dostawców ani logowania. Nadaj tej przeglądarce dostęp na wybranym hoście."));
+      const host = providerId, fleet = pairFleet;
+      const grant = button(t("Grant provider management", "Nadaj zarządzanie dostawcami"), () => run(() => {
+        if (sync.fleet !== fleet || providerId !== host) return;
+        return sync.allowFleet({ recipient: fleet.recipient, services: [{ host, service: "manage" }] });
+      }));
+      grant.className = "primary";
+      grant.disabled = offline();
+      access.append(grant);
+      return;
+    }
+    message("providerHint", t("Sign-in sessions stay on the selected computer.",
+      "Sesje logowania pozostają na wybranym komputerze."));
+    providers.hidden = false;
+    if (route) {
+      const revoke = button(t("Revoke management access", "Odbierz zarządzanie"), () => run(() => sync.revoke(route.id)));
+      revoke.className = "plain";
+      get("providerRevoke").append(revoke);
+    }
+    if (route && (online === false || offline())) {
+      message("providerStatus", t("Host offline. Start Nostreka AI on this host and check again.",
+        "Host jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
+      return;
+    }
+    if (route && sync.routeError) return providerUnavailable();
+    const current = panel = Hosts.providerPanel(route?.id, state => {
+      if (panel === current && auth?.instanceId === state.instanceId) renderAuth(state);
+    }, () => {
+      if (panel === current) providerUnavailable();
+    });
+    readProviders(false);
   }
-  get("refreshProviders").addEventListener("click", () => readProviders(true));
+
+  function providerUnavailable() {
+    closeProviders();
+    message("providerStatus", t("Can’t reach provider settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
+      "Brak dostępu do ustawień dostawców. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
+  }
+
+  async function readProviders(refresh) {
+    const current = panel, readId = ++latestReadId;
+    reading = true;
+    configureActions(true);
+    message("providerStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      const rows = await current.request("listProviders", { refresh });
+      if (panel !== current || auth || readId !== latestReadId) return;
+      providerList.replaceChildren(...rows.map(providerItem));
+      message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
+        : refresh ? t("Status updated.", "Status odświeżony.") : "");
+    } catch {
+      if (panel === current && !auth && readId === latestReadId) providerUnavailable();
+    } finally {
+      if (panel === current && readId === latestReadId) {
+        reading = false;
+        configureActions();
+      }
+    }
+  }
+  refreshProviders.addEventListener("click", () => {
+    if (panel) return readProviders(true);
+    providerKey = null;
+    renderProviders();
+  });
+
+  function providerItem(row) {
+    const { instanceId, displayName, origin, enabled, installed, status, availability } = row;
+    const state = !enabled || status === "disabled" ? "disabled" : !installed ? "missing"
+      : row.auth.status === "unauthenticated" ? "login" : availability === "unavailable" ? "unavailable"
+      : status === "ready" ? "ready" : status === "warning" ? "warning" : "error";
+    const item = element("li");
+    const name = element("div");
+    name.className = "provider-name";
+    name.append(element("strong", displayName));
+    if (origin) name.append(element("p", origin));
+    const badge = element("small", states[state]);
+    badge.className = "badge " + (state === "ready" ? "online" : state === "error" ? "error" : "");
+    const toggle = element("input");
+    toggle.type = "checkbox";
+    toggle.className = "toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", displayName);
+    toggle.checked = enabled;
+    toggle.addEventListener("change", async () => {
+      toggle.disabled = true;
+      if (!await providerAction("setProviderEnabled", { instanceId, enabled: toggle.checked })) toggle.checked = enabled;
+      toggle.disabled = false;
+    });
+    item.append(name, badge);
+    if (enabled && row.auth.canAuthenticate) {
+      const login = button(row.auth.status === "authenticated" ? t("Sign in again", "Zaloguj ponownie") :
+        t("Sign in", "Zaloguj"), async () => {
+        const box = element("div");
+        box.className = "auth";
+        item.append(box);
+        auth = { box, instanceId };
+        configureActions();
+        await providerAction("provider.auth.subscribe", { instanceId }, false);
+      });
+      item.append(login);
+    }
+    if (enabled && row.auth.canLogout) item.append(button(t("Sign out", "Wyloguj"), () =>
+      providerAction("provider.auth.logout", { instanceId })));
+    item.append(toggle);
+    const usage = row.usageLimits;
+    if (usage) {
+      const limits = element("div");
+      limits.className = "limits";
+      if (usage.zeroSpendCap) limits.append(element("small", t("Monthly spending limit is $0.", "Miesięczny limit wydatków wynosi 0 USD.")));
+      if (usage.needsUsageAccess) limits.append(element("small", t("Allow usage access on this host to see limits.",
+        "Zezwól na odczyt zużycia na tym hoście, żeby zobaczyć limity.")));
+      if (usage.unavailable) limits.append(element("small", usage.unavailable.reason === "unsupported"
+        ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
+        : t("Couldn’t refresh usage limits. Check again.", "Nie udało się odświeżyć limitów zużycia. Sprawdź ponownie.")));
+      for (const { label, usedPercent, exhausted, resetsAt } of usage.windows) {
+        const remaining = exhausted ? 0 : Math.round(100 - usedPercent);
+        const line = element("div");
+        const bar = element("progress");
+        bar.max = 100;
+        bar.value = remaining;
+        bar.setAttribute("aria-label", label);
+        const reset = resetsAt && new Date(resetsAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+        line.append(element("small", label), bar, element("small", t(remaining + "% left", "Pozostało " + remaining + "%")));
+        if (reset) line.append(element("small", t("Resets ", "Odnowienie ") + reset));
+        limits.append(line);
+      }
+      if (limits.childElementCount) item.append(limits);
+    }
+    return item;
+  }
+
+  function configureActions(saving = false) {
+    saving ||= reading;
+    refreshProviders.disabled = saving || !!auth;
+    for (const control of providerList.querySelectorAll("button, input, select")) {
+      control.disabled = saving || (!!auth && !auth.box.contains(control));
+    }
+  }
+
+  async function providerAction(method, input, refresh = true) {
+    const current = panel;
+    configureActions(true);
+    message("providerStatus", "");
+    try {
+      await current.request(method, input);
+      if (current !== panel) return false;
+      if (refresh) await readProviders(true);
+      return true;
+    } catch {
+      if (current === panel) {
+        if (method === "provider.auth.subscribe") endAuth();
+        message("providerStatus", t("Couldn’t complete the action. Check the host and try again.",
+          "Nie udało się wykonać tej czynności. Sprawdź host i spróbuj ponownie."), true);
+      }
+      return false;
+    } finally { if (current === panel) configureActions(); }
+  }
+
+  function endAuth() {
+    auth?.box.remove();
+    auth = null;
+    configureActions();
+  }
+
+  // A PTY sends a screen transcript. Keep the latest text of each redrawn line.
+  function terminalText(output) {
+    const lines = [];
+    let row = 0, col = 0;
+    // Consume control strings and other escapes whole, bounding cursor jumps to Seszat's PTY size.
+    const tokens = /(?:\x1b\[|\x9b)([0-?]*)[ -/]*([@-~])|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)|\x1b[ -/]*[0-~]|./gsu;
+    for (const [char, params, command] of output.matchAll(tokens)) {
+      if (command) {
+        const [mode, x] = params.split(";").map(Number);
+        const n = mode || 1;
+        switch (command) {
+          case "A": case "F": row = Math.max(0, row - n); break;
+          case "B": case "E": row = Math.min(499, row + n); break;
+          case "C": col = Math.min(499, col + n); break;
+          case "D": col = Math.max(0, col - n); break;
+          case "G": col = Math.min(499, n - 1); break;
+          case "H": case "f": row = Math.min(499, n - 1); col = Math.min(499, (x || 1) - 1); break;
+          case "K":
+            if (mode === 0) lines[row]?.splice(col);
+            if (mode === 1) lines[row]?.fill(" ", 0, col + 1);
+            if (mode === 2) lines[row] = [];
+            break;
+          case "J":
+            if (mode === 0) { lines[row]?.splice(col); lines.splice(row + 1); }
+            if (mode === 2 || mode === 3) lines.length = 0;
+            break;
+          case "h":
+            if (params === "?1049") { lines.length = 0; row = col = 0; }
+            break;
+        }
+        if (command === "E" || command === "F") col = 0;
+      } else if (char === "\r") col = 0;
+      else if (char === "\n") row++;
+      else if (char === "\b") col = Math.max(0, col - 1);
+      else if (char === "\t") col += 8 - col % 8;
+      else if (!/^[\x00-\x1f\x7f-\x9f]/.test(char)) {
+        const line = lines[row] ??= [];
+        while (line.length < col) line.push(" ");
+        line[col++] = char;
+      }
+    }
+    return lines.map(line => line.join("").trimEnd()).join("\n").replace(/\n+$/, "");
+  }
+
+  function renderAuth(state) {
+    const { box, instanceId } = auth;
+    const { phase, interaction, flowId, methods = [] } = state;
+    const finished = ["succeeded", "failed", "cancelled"].includes(phase);
+    if ((auth.started && finished) || (phase === "failed" && !flowId && !methods.length)) {
+      endAuth();
+      if (phase === "failed") message("providerStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
+      else readProviders(true);
+      return;
+    }
+    const actions = element("div");
+    actions.className = "actions";
+    const call = (action, data = {}) => providerAction("provider.auth." + action, { instanceId, flowId, ...data }, false);
+    const respond = response => call("respond", { interactionId: interaction.id, response });
+    const cancel = button(t("Cancel", "Anuluj"), async () => {
+      if (!flowId || finished) return endAuth();
+      if (!await call("cancel") && auth?.box === box) endAuth();
+    });
+    if (!auth.started && (!flowId || finished)) {
+      box.replaceChildren();
+      if (["starting", "waiting", "verifying"].includes(phase)) {
+        box.append(element("p", t("Sign-in is in progress in another session.", "Logowanie trwa w innej sesji.")));
+        actions.append(cancel);
+      } else {
+        const method = element("select");
+        method.setAttribute("aria-label", t("Sign-in method", "Metoda logowania"));
+        for (const { name, id } of methods) method.append(option(name, id));
+        if (methods.length) actions.append(method);
+        actions.append(button(t("Continue", "Kontynuuj"), async () => {
+          const selected = auth;
+          selected.started = true;
+          if (!await call("start", { methodId: method.value || undefined })) selected.started = false;
+        }), cancel);
+      }
+      box.append(actions);
+      return;
+    }
+    const terminal = interaction?.type === "terminal";
+    const signature = JSON.stringify([flowId, terminal ? ["terminal", interaction.id] :
+      interaction ?? [phase, state.authorizationUrl]]);
+    if (auth.signature === signature) {
+      if (terminal) {
+        auth.output.textContent = terminalText(interaction.output);
+        auth.output.scrollTop = auth.output.scrollHeight;
+      }
+      return;
+    }
+    auth.signature = signature;
+    box.replaceChildren();
+    function field(label, secret = true) {
+      const input = element("input");
+      input.type = secret ? "password" : "text";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      const title = element("label", label);
+      title.append(input);
+      box.append(title);
+      return input;
+    }
+    function submit(label, inputs, action) {
+      const send = button(label, () => {
+        action();
+        for (const input of inputs) input.value = "";
+      });
+      for (const input of inputs) input.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing) send.click();
+      });
+      actions.append(send);
+    }
+    const address = interaction?.url ?? state.authorizationUrl;
+    if (address) {
+      const consent = interaction?.requiresConsent;
+      const open = button(consent ? t("Allow and open in browser", "Zezwól i otwórz w przeglądarce") :
+        t("Open in browser", "Otwórz w przeglądarce"), () => {
+        Nostreka.openProviderSignIn(win(), address);
+        if (consent) respond({ type: "browser", action: "accept" });
+      });
+      const origin = URL.parse(address)?.origin;
+      if (origin) box.append(element("p", origin), open);
+      if (consent) actions.append(button(t("Decline", "Odmów"), () => respond({ type: "browser", action: "decline" })));
+    }
+    if (interaction?.type === "browser" && interaction.acceptsCallback) {
+      const input = field(interaction.callbackKind === "code"
+        ? t("Paste the sign-in code", "Wklej kod logowania")
+        : t("Paste the redirect URL", "Wklej adres przekierowania"));
+      submit(t("Finish sign-in", "Dokończ logowanie"), [input], () => call("complete", { callbackUrl: input.value.trim() }));
+    } else if (interaction?.type === "deviceCode") {
+      const code = element("code", interaction.userCode);
+      box.append(code);
+      actions.append(button(t("Copy code", "Kopiuj kod"), () =>
+        Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(code.textContent)));
+    } else if (interaction?.type === "credentials") {
+      const inputs = interaction.fields.map(f => field(f.label, f.secret));
+      submit(t("Sign in", "Zaloguj"), inputs, () => respond({ type: "credentials",
+        values: Object.fromEntries(interaction.fields.map((f, index) => [f.name, inputs[index].value])) }));
+    } else if (terminal) {
+      const send = data => respond({ type: "terminal", data });
+      const keys = { Enter: "\r", Backspace: "\x7f", Escape: "\x1b",
+        ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
+      const output = auth.output = element("pre", terminalText(interaction.output));
+      output.tabIndex = 0;
+      output.setAttribute("aria-label", t("Terminal. Type here to send individual keys.",
+        "Terminal. Pisz tutaj, żeby wysyłać pojedyncze klawisze."));
+      output.addEventListener("keydown", event => {
+        if (event.isComposing || event.altKey || event.metaKey || event.key === "Tab") return;
+        const key = event.key;
+        const data = event.ctrlKey ? (key.toLowerCase() === "c" ? "\x03" : null)
+          : Object.hasOwn(keys, key) ? keys[key] : [...key].length === 1 ? key : null;
+        if (!data) return;
+        event.preventDefault();
+        send(data);
+      });
+      box.append(output);
+      output.scrollTop = output.scrollHeight;
+      const input = field(t("Terminal input", "Dane dla terminala"));
+      submit(t("Send", "Wyślij"), [input], () => send(input.value + "\r"));
+      for (const [label, data] of [["Enter", keys.Enter], ["↑", keys.ArrowUp], ["↓", keys.ArrowDown],
+        ["Tab", "\t"], ["Esc", keys.Escape], ["Ctrl+C", "\x03"]]) {
+        actions.append(button(label, () => send(data)));
+      }
+    } else if (!address) {
+      box.append(element("p", phase === "verifying" ? t("Verifying…", "Weryfikuję…") :
+        t("Waiting for sign-in…", "Czekam na logowanie…")));
+    }
+    actions.append(cancel);
+    box.append(actions);
+  }
 
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
@@ -2081,6 +2411,7 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(timer);
     checkController?.abort();
     controller.abort();
+    closeProviders();
     closeLibrary();
     get("panels").replaceChildren();
     for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);

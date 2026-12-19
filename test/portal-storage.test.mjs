@@ -202,7 +202,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     // Browser imports are served by Connect at runtime. Supply just the page and control endpoint here.
     const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
     const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-      "\nconnectPortal", { ...exchanges, connectRoute, AbortController, AbortSignal, ReadableStream, BroadcastChannel,
+      "\nconnectPortal", { ...exchanges, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
       crypto, isSecureContext: true, location: {}, window, document: Object.assign(new EventTarget(), { documentElement: {} }),
       setTimeout, clearTimeout, t: en => en, button() {}, device: async () => ({ client, names: new Map() }),
       attachControl(origin, info, options) { changes = () => options.onchange(control); return control; } });
@@ -213,7 +213,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     await ready.promise;
     assert.deepEqual(subscriptions, ["tet"]);
     assert.equal(storageLink, undefined);
-    const route = { mode: "spaces", spaceId: shots.id };
+    const route = { mode: "space", spaceId: shots.id };
     portal.target(route);
     const { value: { id } } = await portal.post("open", route);
     const call = async (method, params) => (await portal.post("call", { id, method, params })).value;
@@ -232,10 +232,22 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     assert.deepEqual(methods, ["spaceStorageBindings", "spaceStorageBindings"]);
     const path = "note.txt", bytes = new TextEncoder().encode("one hop");
     const { uploadId } = await call("spaceFilesUploadStart", { path, size: bytes.length });
-    await portal.uploadSpaceFileChunk(id, { uploadId, offset: 0, bytes });
+    await call("spaceFilesUploadChunk", { uploadId, offset: 0, files: [{ file: new Blob([bytes]) }] });
     const sha256 = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
     await call("spaceFilesUploadCommit", { uploadId, sha256 });
     assert.equal((await call("spaceFilesRead", { path })).text, "one hop");
+    const chunk = await call("spaceFilesDownloadChunk", { path, offset: 1, length: 3 });
+    assert.deepEqual(chunk.bytes, bytes.slice(1, 4));
+    assert.equal(chunk.etag, JSON.stringify((await call("spaceFilesStat", { path })).revisionId));
+    const original = await call("spaceFilesRead", { path });
+    const staleFolder = { expectedKind: "folder", baseRevisionId: original.revisionId };
+    await assert.rejects(call("spaceFilesMove", { ...staleFolder, from: path, to: "other.txt" }), { status: 409 });
+    await assert.rejects(call("spaceFilesRemove", { ...staleFolder, path, recursive: true }), { status: 409 });
+    const edited = await call("spaceFilesWrite", { path, text: "edited", baseRevisionId: original.revisionId });
+    await assert.rejects(call("spaceFilesWrite", { path, text: "stale", baseRevisionId: original.revisionId }), { status: 409 });
+    const { revisionId } = (await call("spaceFilesUndoList", { path })).find(row => row.revisionId === original.revisionId);
+    assert.equal((await call("spaceFilesUndoRead", { path, revisionId })).text, "one hop");
+    await call("spaceFilesUndoRestore", { path, revisionId, baseRevisionId: edited.revisionId });
     const { stream } = await portal.readSpaceFileStream(id, { path });
     assert.deepEqual(await new Response(stream).bytes(), bytes);
     assert.equal(methods.some(method => method.startsWith("spaceFiles")), false);

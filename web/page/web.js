@@ -2,7 +2,7 @@
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { jobPages, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
@@ -280,7 +280,7 @@ function chooseSpaces() {
       recent();
     };
     return el("div", "row", el("label", "row choice grow", check, marker(space)),
-      tool(t("Open Space", "Otwórz Space") + " · " + space.name, "open", () => open({ mode: "space", spaceId: space.id })));
+      openSpaceButton(space, () => open({ mode: "space", spaceId: space.id })));
   });
   const box = dialog(filterLabel, el("div", "choices", ...choices), button(t("All Spaces", "Wszystkie Spaces"), () => {
     selectedSpaces.clear();

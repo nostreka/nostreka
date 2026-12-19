@@ -78,7 +78,7 @@ function target(href, links) {
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
   }
   if (links.openDocument && !href.startsWith("#")) {
-    const position = documentLink(href, links.path);
+    const position = documentLink(href, links.path, links.project);
     if (position) return { icon: FileText, action: () => links.openDocument(position) };
     return;
   }
@@ -178,7 +178,7 @@ function ImageLink({ src, alt }) {
   if (!links) return label;
   const fallback = <Link href={src}>{label}</Link>;
   if (links.openDocument && src) {
-    const position = documentImage(src, links.path);
+    const position = documentImage(src, links.path, links.project);
     return position ? <InlineImage key={src} position={position} links={links} alt={label} fallback={fallback} /> : fallback;
   }
   if (!links.screenshots || !links.canRead(links.source)) return fallback;

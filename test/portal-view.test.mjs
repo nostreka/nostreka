@@ -31,6 +31,38 @@ function webContact(t, tet) {
   return binaryExchange(browser);
 }
 
+// A fresh Tet channel can receive navigation and History opens before either catalog read finishes.
+test("reopening History waits for the current Tet catalog", async t => {
+  const reads = [];
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method }) {
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") {
+      const read = Promise.withResolvers();
+      reads.push(read);
+      await read.promise;
+      return { status: 200, data: { value: { homeEnvironmentId: "home", assignments: [], spaces: [{ id: "personal" }] } } };
+    }
+    if (method === "panel") return { status: 200, data: { value: { notifications: [] } } };
+    throw new Error(method);
+  } });
+  const history = request("open", { mode: "spaces" });
+  const navigation = request("navigation", {});
+  await setImmediate();
+  reads[0].resolve();
+  await setImmediate();
+  reads[1].resolve();
+  assert.equal((await history).state.mode, "spaces");
+  assert.equal((await navigation).home, true);
+});
+
+// A table exported from NostrekaWork must only open files in its own project.
+test("project document links resolve exported siblings inside the Space", () => {
+  const link = "/home/user/NostrekaWork/demo/screen%201.png";
+  assert.equal(documentImage(link, "index.md", "demo").name, "screen 1.png");
+  assert.equal(documentLink(link, "index.md", "other"), undefined);
+  assert.equal(documentLink(link + "%2fother.md", "index.md", "demo"), undefined);
+});
+
 // Nested HTML and Markdown must resolve from the containing folder without escaping the Space.
 test("Space links allow siblings, parents and anchors but reject encoded traversal", () => {
   const page = "docs/index.md";

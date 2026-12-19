@@ -12,7 +12,8 @@ const serviceNames = {
   host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   storage: t("Space files", "Pliki Spaces"),
-  guidance: t("Rules & Skills", "Zasady i umiejętności"),
+  guidance: t("Sync Rules, Skills and Tasks with Tet home",
+      "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
 
 function element(tag, value) {
@@ -613,8 +614,8 @@ window.addEventListener("DOMContentLoaded", () => {
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
         if (!local) ownerFields(pairPanel);
         if (services.includes("tools")) pairPanel.append(element("p",
-          t("After connecting tools to Tet, you can turn on Rules & Skills sync below on supported computers.",
-            "Po połączeniu narzędzi z Tetem możesz poniżej włączyć synchronizację zasad i umiejętności na obsługiwanych komputerach.")));
+          t("After connecting tools to Tet, you can sync Rules, Skills and Tasks with Tet home on supported computers.",
+            "Po połączeniu narzędzi z Tetem możesz synchronizować Zasady, Umiejętności i Zadania z domem Teta na obsługiwanych komputerach.")));
         pairActions(t("Back to Fleet", "Wróć do Fleet"), () => pairPage(), null);
       }, t("Adding computer…", "Dodaję komputer…"), pairingFailure);
     }, local ? cancelHere : undefined);

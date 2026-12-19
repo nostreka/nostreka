@@ -339,7 +339,8 @@ async function guidance(state, settings, intent) {
     const available = syncHosts.filter(host => !syncGrants.some(row =>
       row.device === host.device && row.environmentId === host.environmentId));
     if (!available.length && !syncGrants.length) return;
-    const controls = details(t("Sync with computers", "Synchronizacja z komputerami"));
+    const controls = details(t("Sync Rules, Skills and Tasks with Tet home",
+      "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"));
     for (const { id, label } of syncGrants) {
       controls.append(el("section", "row wrap guidance-grant", el("strong", "", label),
         button(t("Stop syncing", "Zatrzymaj synchronizację"), async () => {

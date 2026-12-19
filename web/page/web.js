@@ -1243,6 +1243,10 @@ bind(async (method, params) => {
       edit(draft());
       return;
     }
+    case "openTask": {
+      const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
+      return open({ mode: "space", spaceId, section: { issue } });
+    }
     case "openLink": {
       const url = new URL(params.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid link.");

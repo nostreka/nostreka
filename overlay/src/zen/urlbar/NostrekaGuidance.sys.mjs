@@ -124,14 +124,14 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
     }
     const cache = params.cache === true;
     const message = unsync
-      ? t("Stop syncing Rules & Skills to this computer? Its cached copy will be cleared on reconnect.",
-          "Zatrzymać synchronizację Zasad i umiejętności z tym komputerem? Lokalna kopia zostanie usunięta po połączeniu.")
+      ? t("Stop syncing Rules, Skills and Tasks with Tet home? The cached Rules and Skills will be cleared on reconnect.",
+          "Zatrzymać synchronizację Zasad, Umiejętności i Zadań z domem Teta? Lokalna kopia Zasad i Umiejętności zostanie usunięta po połączeniu.")
       : cache
-        ? t("Sync your Rules & Skills to this computer and keep a dated offline copy when your home is offline?",
-            "Synchronizować Zasady i umiejętności na ten komputer i trzymać datowaną kopię offline, gdy dom jest niedostępny?")
-        : t("Sync your Rules & Skills to this computer while your home is online?",
-            "Synchronizować Zasady i umiejętności na ten komputer, gdy dom jest online?");
-    if (!confirm(t("Rules & Skills · Sync", "Zasady i umiejętności · Synchronizacja"),
+        ? t("Sync Rules, Skills and Tasks with Tet home and keep a dated offline copy of Rules and Skills?",
+            "Synchronizować Zasady, Umiejętności i Zadania z domem Teta i zachować datowaną kopię offline Zasad i Umiejętności?")
+        : t("Sync Rules, Skills and Tasks with Tet home while it’s online?",
+            "Synchronizować Zasady, Umiejętności i Zadania z domem Teta, gdy jest online?");
+    if (!confirm(t("Sync with Tet home", "Synchronizacja z domem Teta"),
       [message, "", computer(source) + " → " + row.label].join("\n"))) return false;
     if (unsync) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
     else await sync.syncGuidance({ fleet, host: source.id, recipient: row.device, guidance: {

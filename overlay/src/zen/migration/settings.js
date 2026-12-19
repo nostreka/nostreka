@@ -1464,53 +1464,418 @@ window.addEventListener("DOMContentLoaded", () => {
     high: t("High", "wysoki"), xhigh: t("Extra high", "bardzo wysoki"), max: t("Maximum", "maksymalny"),
   };
   const familyName = family => ({ openai: "OpenAI", google: "Google", anthropic: "Anthropic" })[family] || family;
-  let modelKey, modelRead = 0;
+  const levels = Object.keys(levelNames);
+  const modelEditor = get("modelEditor");
+  let modelKey, modelRead = 0, editor, draft;
+
+  function modelAccess() {
+    const { catalog, host } = Hosts;
+    if ((sync.connected || catalog?.remote || sync.tetRouteId || sync.status === "locked") &&
+        (!pairFleet || pairFleet !== sync.fleet || !signedIn())) return null;
+    if (Hosts.managed) return {};
+    if (catalog) return { account: catalog.account, homeEnvironmentId: catalog.homeEnvironmentId, remote: !!catalog.remote };
+    if (host.enabled && !sync.tetRouteId) return { environmentId: host.environmentId };
+    return {};
+  }
+
+  function modelChoice(label, value, options, onChange) {
+    const field = element("label", label);
+    const select = element("select");
+    for (const [id, name] of options) select.append(option(name, id));
+    if (!options.some(([id]) => id === value)) select.append(option(value + " · " + t("Unavailable", "Niedostępny"), value));
+    select.value = value;
+    select.addEventListener("change", () => onChange(select.value));
+    field.append(select);
+    return field;
+  }
+
+  function modelCheck(label, checked, onChange) {
+    const field = element("label");
+    field.className = "choice";
+    const input = element("input");
+    input.type = "checkbox";
+    input.checked = checked;
+    input.addEventListener("change", () => onChange(input.checked));
+    field.append(input, label);
+    return field;
+  }
+
+  const modelId = model => model.harness + "/" + (model.slug ?? model.model);
+  const candidateKey = (target, model = target) => JSON.stringify([modelId(model),
+    target.options.map(o => [o.id, o.value]).sort()]);
+  const catalogEntry = target => editor.models.get(modelId(target)) ?? editor.aliases.get(modelId(target));
+  const targetFor = model => ({ harness: model.harness, model: model.slug, options: [] });
+  const controlLabel = c => c.reasoning ? t("Effort", "Wysiłek") :
+    c.id === "fastMode" ? t("Fast mode", "Tryb szybki") :
+    c.id === "serviceTier" ? t("Service tier", "Poziom usługi") : c.label;
+
+  // Different host versions can expose different choices for the same portable target.
+  function catalogModels(hosts) {
+    const models = new Map();
+    const aliases = new Map();
+    for (const host of hosts) {
+      if (!host.ready) continue;
+      for (const model of host.models) {
+        const id = modelId(model);
+        if (!models.has(id)) models.set(id, { ...model, controls: [], variants: [] });
+        const entry = models.get(id);
+        for (const alias of model.aliases ?? []) aliases.set(model.harness + "/" + alias, entry);
+        entry.variants.push(model.controls);
+        for (const control of model.controls) {
+          const known = entry.controls.find(c => c.id === control.id);
+          if (!known) entry.controls.push(structuredClone(control));
+          else if (known.type === "select" && control.type === "select") {
+            for (const choice of control.options) {
+              if (!known.options.some(o => o.id === choice.id)) known.options.push(choice);
+            }
+          }
+        }
+      }
+    }
+    return { models, aliases };
+  }
+
+  function validateDraft() {
+    const { currentPolicy } = editor;
+    const saved = new Set(Object.values(currentPolicy?.classes ?? {}).flatMap(t => t.targets.map(target => candidateKey(target))));
+    for (const level of levels) {
+      const { enabled, targets } = draft.policy.classes[level];
+      const prefix = levelNames[level] + " · ";
+      if (enabled && !targets.length) return prefix + t("Add a model or disable this tier.", "Dodaj model lub wyłącz ten poziom.");
+      const seen = new Set();
+      for (const target of targets) {
+        const entry = catalogEntry(target);
+        if (!saved.has(candidateKey(target)) && !entry?.variants.some(controls => target.options.every(({ id, value }) => {
+          const control = controls.find(c => c.id === id);
+          return control?.type === "boolean" ? typeof value === "boolean" : control?.options?.some(o => o.id === value);
+        }))) return prefix + t("Check the model and its options.", "Sprawdź model i jego opcje.");
+        const key = candidateKey(target, entry);
+        if (seen.has(key)) return prefix + t("Remove the duplicate or change its options.", "Usuń duplikat lub zmień opcje.");
+        seen.add(key);
+      }
+    }
+    if (draft.policy.boostedFamilies.some(f => !editor.families.has(f) && !currentPolicy?.boostedFamilies?.includes(f))) {
+      return t("Clear unavailable preferred families.", "Odznacz niedostępne rodziny.");
+    }
+  }
+
+  function modelFeedback() {
+    const problem = validateDraft();
+    const conflict = draft.revision !== editor.revision;
+    get("saveModels").disabled = !!problem || !draft.dirty || conflict;
+    get("discardModels").disabled = !draft.dirty;
+    get("keepModels").hidden = !conflict;
+    message("modelFeedback", conflict ? t("The saved policy changed. Choose which version to keep.",
+      "Zapisane ustawienia zmieniły się. Wybierz wersję, którą chcesz zachować.") :
+      problem || (draft.dirty ? t("Unsaved changes", "Niezapisane zmiany") : ""), conflict || !!problem);
+  }
+
+  function editTier(panel, level) {
+    panel.replaceChildren();
+    const tier = draft.policy.classes[level];
+    const { targets } = tier;
+    const change = () => { draft.dirty = true; modelFeedback(); };
+    panel.append(modelCheck(t("Enable tier", "Włącz poziom"), tier.enabled, value => {
+      tier.enabled = value;
+      change();
+    }));
+    function redraw(index) {
+      change();
+      editTier(panel, level);
+      const rows = panel.querySelectorAll(".candidate");
+      (rows[index]?.querySelector("select") ?? panel.lastElementChild).focus();
+    }
+    targets.forEach((target, index) => {
+      const row = element("div");
+      row.className = "candidate";
+      const entry = catalogEntry(target);
+      row.append(modelChoice((index + 1) + ". " + t("Model · harness", "Model · narzędzie"), modelId(entry ?? target),
+        Array.from(editor.models, ([id, m]) => [id, m.slug + " · " + m.harness]), id => {
+          targets[index] = targetFor(editor.models.get(id));
+          redraw(index);
+        }));
+      for (const control of entry?.controls ?? []) {
+        const { id, type, reasoning } = control;
+        const selected = target.options.find(o => o.id === id);
+        const choices = type === "boolean" ? [["true", t("On", "Wł.")], ["false", t("Off", "Wył.")]] :
+          control.options.map(o => [o.id, reasoning ? efforts[o.id] || o.label : o.label]);
+        choices.unshift(["", t("Default", "Domyślne")]);
+        row.append(modelChoice(controlLabel(control),
+          String(selected?.value ?? ""), choices, value => {
+            target.options = target.options.filter(o => o.id !== id);
+            if (value) target.options.push({ id, value: type === "boolean" ? value === "true" : value });
+            change();
+          }));
+      }
+      const actions = element("div");
+      actions.className = "actions";
+      for (const [offset, symbol, label] of [[-1, "↑", t("Move up", "Przenieś wyżej")], [1, "↓", t("Move down", "Przenieś niżej")]]) {
+        const next = index + offset;
+        const move = button(symbol, () => {
+          [targets[index], targets[next]] = [targets[next], targets[index]];
+          redraw(next);
+        });
+        move.title = label;
+        move.setAttribute("aria-label", label + " · " + target.model);
+        move.disabled = next < 0 || next >= targets.length;
+        actions.append(move);
+      }
+      const remove = button(t("Remove", "Usuń"), () => {
+        targets.splice(index, 1);
+        redraw(Math.min(index, targets.length - 1));
+      });
+      remove.setAttribute("aria-label", remove.textContent + " · " + target.model);
+      actions.append(remove);
+      row.append(actions);
+      panel.append(row);
+    });
+    const first = Array.from(editor.models.values()).find(m => !targets.some(row => catalogEntry(row) === m)) ??
+      editor.models.values().next().value;
+    const add = button(t("+ Add model", "+ Dodaj model"), () => {
+      targets.push(targetFor(first));
+      redraw(targets.length - 1);
+    });
+    add.disabled = !first || targets.length >= 32;
+    panel.append(add);
+  }
+
+  function expandedTiers() {
+    return new Set(Array.from(get("tiers").querySelectorAll("details[open]"), node => node.dataset.level));
+  }
+
+  function drawModels(open = expandedTiers()) {
+    const { tiers, families, hosts, revision } = editor;
+    const list = get("tiers");
+    list.replaceChildren();
+    for (const level of levels) {
+      const tier = tiers.find(row => row.complexity === level);
+      const winner = tier?.winner;
+      const preview = element("div");
+      preview.className = "tier-preview";
+      const selection = element("div");
+      selection.append(element("strong", winner?.model || (tier?.enabled === false ? states.disabled :
+        tier?.status === "waiting" ? t("Waiting", "Oczekuje") : t("No available model", "Brak dostępnego modelu"))));
+      if (winner) {
+        const controls = catalogEntry(winner)?.controls ?? [];
+        const effort = tier.reasoning;
+        const values = winner.options.map(({ id, value }) => {
+          const control = controls.find(c => c.id === id);
+          if (id === effort?.id || control?.reasoning) return t("Effort · ", "Wysiłek · ") + (efforts[value] || value);
+          return (control ? controlLabel(control) : id) + " · " + (typeof value === "boolean" ? (value ? t("On", "Wł.") : t("Off", "Wył.")) : value);
+        });
+        if (effort && !winner.options.some(o => o.id === effort.id)) {
+          values.push(t("Effort · ", "Wysiłek · ") + (efforts[effort.value] || effort.value || t("Default", "Domyślny")));
+        }
+        selection.append(element("small", [familyName(winner.modelFamily), ...values].join(" · ")));
+      }
+      const limits = element("div");
+      const shown = new Set();
+      for (const { modelFamily, headroom } of tier?.alternatives ?? []) {
+        if (shown.has(modelFamily)) continue;
+        shown.add(modelFamily);
+        const value = Number.isFinite(headroom) ? Math.round(headroom * 100) + "%" : "—";
+        limits.append(element("small", familyName(modelFamily) + " " + value));
+      }
+      preview.append(element("h3", levelNames[level]), selection, limits);
+      const row = element("li");
+      if (draft) {
+        const details = element("details");
+        details.dataset.level = level;
+        details.open = open.has(level);
+        const summary = element("summary");
+        summary.append(preview);
+        const panel = element("div");
+        panel.className = "tier-edit";
+        if (details.open) editTier(panel, level);
+        details.addEventListener("toggle", () => {
+          if (details.isConnected && details.open && !panel.childElementCount) editTier(panel, level);
+        });
+        details.append(summary, panel);
+        row.append(details);
+      } else row.append(preview);
+      list.append(row);
+    }
+    get("boosts").replaceChildren();
+    get("routingList").replaceChildren();
+    get("modelActions").hidden = !draft;
+    get("preferences").hidden = !draft || (!families.size && !draft.policy.boostedFamilies.length);
+    if (draft) {
+      const boosted = draft.policy.boostedFamilies;
+      for (const family of new Set([...families, ...boosted])) {
+        const name = familyName(family) + (families.has(family) ? "" : t(" (unavailable)", " (niedostępna)"));
+        get("boosts").append(modelCheck(name, boosted.includes(family), checked => {
+          if (checked) boosted.push(family);
+          else boosted.splice(boosted.indexOf(family), 1);
+          draft.dirty = true;
+          modelFeedback();
+        }));
+      }
+      modelFeedback();
+    }
+    for (const host of hosts.filter(h => "override" in h || !h.ready)) {
+      const row = element("li");
+      row.className = "row";
+      const label = element("div");
+      label.append(element("strong", host.name), element("small", host.unsupported ?
+        t("Sync unavailable", "Synchronizacja niedostępna") : !host.ready ? "Offline" :
+        host.override ? t("Local override", "Ustawienia lokalne") :
+        host.revision !== revision ? t("Sync pending", "Czeka na synchronizację") :
+        revision ? t("Uses Fleet policy", "Używa ustawień Floty") : t("Automatic defaults", "Ustawienia domyślne")));
+      row.append(label);
+      if (host.override && revision) row.append(button(t("Use Fleet policy", "Użyj ustawień Floty"),
+        () => saveModels({ environmentId: host.environmentId, hostRevision: host.revision, expectedRevision: revision })));
+      get("routingList").append(row);
+    }
+    get("routingHosts").hidden = !get("routingList").children.length;
+  }
+
+  function startDraft() {
+    const { seedTiers, currentPolicy, revision, scope } = editor;
+    const classes = {};
+    for (const level of levels) {
+      const tier = seedTiers.find(row => row.complexity === level);
+      const targets = (tier?.alternatives ?? []).filter(catalogEntry)
+        .map(({ harness, model, options }) => ({ harness, model, options }));
+      classes[level] = { enabled: tier?.enabled !== false && !!targets.length, targets };
+    }
+    const policy = structuredClone(currentPolicy ?? { schemaVersion: 2, classes });
+    policy.boostedFamilies ??= [];
+    return { policy, revision, scope, dirty: false };
+  }
+
+  let pendingDraft, expandedScope, openTiers;
   async function renderModels(force = false) {
+    const access = modelAccess();
     const owner = Hosts.defaultHost();
-    const available = !!(!get("panel-models").hidden && owner && (!owner.routeId || hostRoute(owner)));
-    const projectId = available ? Hosts.projectFor(owner)?.id : null;
-    const key = available && JSON.stringify([owner.environmentId, owner.ready, owner.denied, projectId, hostLabel(owner)]);
-    get("review").hidden = !Hosts.catalog?.available || (Hosts.catalog.remote && !pairFleet);
+    const visible = !get("panel-models").hidden;
+    const preview = access && owner?.ready && !owner.denied && (!owner.routeId || hostRoute(owner));
+    const projectId = preview ? Hosts.projectFor(owner)?.id : null;
+    const scope = JSON.stringify([pairFleet?.owner, pairFleet?.recipient, access]);
+    const key = JSON.stringify([visible, scope, Hosts.catalog?.available, Hosts.catalog?.routingHostVersion,
+      Hosts.allHosts().map(h => [h.environmentId, h.ready, h.denied]),
+      pairFleet && sync.devices.filter(d => d.operator).map(d => [d.id, d.online, d.blocked]),
+      preview && owner.environmentId, projectId, preview && hostLabel(owner)]);
     if (!force && modelKey === key) return;
     modelKey = key;
     const read = ++modelRead;
-    const list = get("tiers");
-    list.replaceChildren();
-    message("modelHost", available ? t("New conversations · ", "Nowe rozmowy · ") + hostLabel(owner) : "");
-    const ready = available && owner.ready && !owner.denied;
-    get("refreshModels").disabled = !!ready;
-    get("modelSetup").hidden = !!ready;
-    if (!ready) {
-      message("modelStatus", t("Choose an online conversation host to see its models.",
-        "Wybierz dostępny komputer do rozmów, żeby zobaczyć jego modele."));
+    if (editor) {
+      expandedScope = editor.scope;
+      openTiers = expandedTiers();
+    }
+    if (draft?.dirty || draft?.saving) pendingDraft = draft;
+    draft = editor = null;
+    modelEditor.hidden = true;
+    modelEditor.disabled = false;
+    for (const id of ["tiers", "boosts", "routingList"]) get(id).replaceChildren();
+    for (const id of ["modelHost", "tierHint", "modelFeedback", "modelStatus"]) message(id, "");
+    get("review").hidden = !access || !Hosts.catalog?.available;
+    get("refreshModels").hidden = !access;
+    get("refreshModels").disabled = false;
+    get("modelSetup").hidden = !access || !!preview;
+    if (!visible) return;
+    if (!access) {
+      message("modelStatus", t("Unlock Fleet to manage models.", "Odblokuj Flotę, żeby zarządzać modelami."));
       return;
     }
+    if (pendingDraft?.scope === scope && pendingDraft.saving) {
+      get("refreshModels").disabled = true;
+      message("modelStatus", t("Saving…", "Zapisuję…"));
+      return;
+    }
+    const editable = access.homeEnvironmentId ? Hosts.catalog.available : access.environmentId && Hosts.host.ready;
+    if (!preview && !editable) {
+      message("modelStatus", t("Connect to Tet or choose an online conversation host.",
+        "Połącz się z Tetem lub wybierz dostępny komputer do rozmów."));
+      return;
+    }
+    get("refreshModels").disabled = true;
     message("modelStatus", t("Checking…", "Sprawdzam…"));
-    const tiers = await Hosts.broker("modelRouting", { environmentId: owner.environmentId, projectId }).catch(() => null);
-    if (read !== modelRead || controller.signal.aborted || owner !== Hosts.defaultHost() ||
-        (owner.routeId && !hostRoute(owner))) return;
+    const [settings, live] = await Promise.all([
+      editable && Hosts.broker("routingSettings", access).catch(() => null),
+      preview && Hosts.broker("modelRouting", { environmentId: owner.environmentId, projectId }).catch(() => null),
+    ]);
+    if (read !== modelRead || controller.signal.aborted || !modelAccess()) return;
     get("refreshModels").disabled = false;
-    message("modelStatus", !tiers ? t("Couldn’t load the preview. Try again.", "Nie udało się pobrać podglądu. Spróbuj ponownie.") :
-      !tiers.length ? t("This host doesn’t provide an Auto preview.", "Ten host nie udostępnia podglądu Auto.") :
-      !tiers.some(tier => tier.complexity === "routine") ? t("This host doesn’t expose the Routine tier.",
-        "Ten host nie udostępnia poziomu rutynowego.") : "");
-    for (const { complexity, enabled, status, model, family, effort, families } of tiers ?? []) {
-      const row = element("li");
-      const selection = element("div");
-      const label = !enabled ? states.disabled : !model ? status === "waiting" ? t("Waiting", "Oczekuje") :
-        t("No available model", "Brak dostępnego modelu") : model;
-      selection.append(element("strong", label));
-      if (model) selection.append(element("small", [familyName(family), effort &&
-        t("Effort · ", "Wysiłek · ") + (efforts[effort] || effort)].filter(Boolean).join(" · ")));
-      const limits = element("div");
-      for (const { modelFamily, headroom } of families) {
-        const value = Number.isFinite(headroom) ? Math.round(headroom * 100) + "%" : "—";
-        limits.append(element("small", t("Headroom", "Zapas") + " · " + familyName(modelFamily) + " " + value));
+    const tiers = live?.length ? live : settings?.tiers ?? [];
+    const hosts = settings?.hosts ?? [];
+    const { models, aliases } = catalogModels(hosts);
+    const families = new Set(Array.from(models.values(), m => m.modelFamily));
+    // The selected conversation host can have a local override. Only seed Fleet from Tet.
+    const seedTiers = access.homeEnvironmentId ? settings?.tiers ?? [] : tiers;
+    const missingPreview = settings && !settings.currentPolicy && !seedTiers.length;
+    editor = { ...settings, access, scope, tiers, seedTiers, hosts, models, aliases, families };
+    if (settings && !missingPreview) {
+      draft = pendingDraft?.scope === scope ? pendingDraft : startDraft();
+      pendingDraft = null;
+    }
+    const name = live?.length ? hostLabel(owner) : settings?.host;
+    const override = live?.length && hosts.some(h => h.environmentId === owner.environmentId && h.override);
+    message("modelHost", name ? t("Live preview · ", "Podgląd na żywo · ") + name +
+      (override ? t(" · Local override", " · Ustawienia lokalne") : "") : "");
+    message("modelStatus", !settings ? t("Editing unavailable. Check your connection and access to Tet.",
+      "Edycja niedostępna. Sprawdź połączenie i dostęp do Teta.") :
+      missingPreview ? t("Couldn’t load the initial Auto settings. Select Refresh to try again before editing.",
+        "Nie udało się wczytać początkowych ustawień Auto. Przed edycją wybierz Odśwież, żeby spróbować ponownie.") :
+      !models.size ? t("Connect a provider to add models.", "Połącz się z dostawcą, żeby dodać modele.") :
+      !tiers.length ? t("Preview unavailable.", "Podgląd niedostępny.") : "");
+    message("tierHint", (draft ? (pairFleet && access.homeEnvironmentId ?
+      t("Expand a tier to edit the Fleet policy.", "Rozwiń poziom, żeby zmienić ustawienia Floty.") :
+      t("Expand a tier to edit models on this computer.", "Rozwiń poziom, żeby zmienić modele na tym komputerze.")) + " " : "") +
+      t("Percentages show headroom by family.", "Procenty pokazują zapas dla każdej rodziny."));
+    if (!draft && !tiers.length) return;
+    drawModels(expandedScope === scope ? openTiers : new Set());
+    modelEditor.hidden = false;
+  }
+
+  async function saveModels(reset) {
+    if (!editor || !draft || modelEditor.disabled || JSON.stringify(modelAccess()) !== JSON.stringify(editor.access)) return;
+    if (!reset && (validateDraft() || draft.revision !== editor.revision || !draft.dirty)) return;
+    const current = editor;
+    const submitted = draft;
+    submitted.saving = true;
+    modelEditor.disabled = get("refreshModels").disabled = true;
+    message("modelFeedback", t("Saving…", "Zapisuję…"));
+    let error;
+    try {
+      const result = await Hosts.broker(reset ? "resetModelRouting" : "updateModelRouting", { ...current.access,
+        params: reset ?? { expectedRevision: submitted.revision, policy: submitted.policy } });
+      if (!reset) {
+        submitted.dirty = false;
+        submitted.revision = result.revision;
       }
-      row.append(element("h3", levelNames[complexity]), selection, limits);
-      list.append(row);
+    } catch (failure) {
+      error = failure;
+    } finally {
+      submitted.saving = false;
+    }
+    if (controller.signal.aborted || (current !== editor && pendingDraft !== submitted)) return;
+    if (!submitted.dirty && pendingDraft === submitted) pendingDraft = null;
+    if (!error || error.status === 409 || current !== editor) await renderModels(true);
+    if (!draft || editor.scope !== current.scope) return;
+    modelEditor.disabled = get("refreshModels").disabled = false;
+    if (draft.revision !== editor.revision) return;
+    if (!error) {
+      if (!draft.dirty) message("modelFeedback", t("Saved", "Zapisano"));
+    } else if (error.status === 409) {
+      message("modelFeedback", t("Settings changed. Review the current version before trying again.",
+        "Ustawienia zmieniły się. Przejrzyj bieżącą wersję i spróbuj ponownie."), true);
+    } else {
+      message("modelFeedback", error.status === 400 ?
+        t("Check the models and options against the latest catalog.", "Sprawdź modele i opcje w aktualnym katalogu.") :
+        t("Couldn’t confirm the save. Your edits are here. Check access and refresh.",
+          "Nie udało się potwierdzić zapisu. Zmiany są w szkicu. Sprawdź dostęp i odśwież."), true);
     }
   }
+
+  get("saveModels").addEventListener("click", () => saveModels());
+  get("discardModels").addEventListener("click", () => {
+    draft = startDraft();
+    drawModels();
+  });
+  get("keepModels").addEventListener("click", () => {
+    draft.revision = editor.revision;
+    modelFeedback();
+  });
   get("review").addEventListener("click", () => {
     Nostreka.reviewModels(win()).catch(() => message("status",
       t("Couldn’t update Tet’s draft. Try again.", "Nie udało się uzupełnić szkicu Teta. Spróbuj ponownie."), true));
@@ -1676,6 +2041,7 @@ window.addEventListener("DOMContentLoaded", () => {
       checkController?.abort();
       return;
     }
+    if (!get("panel-models").hidden && !modelEditor.disabled) modelKey = null;
     update();
     if (session?.snapshot().drafts.length) session.reconcile().catch(() => {});
     else session?.refresh().catch(() => {});

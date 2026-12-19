@@ -11,7 +11,8 @@ import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
-import { controls, fail, online } from "../shared/seszat.mjs";
+import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
+import { fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
@@ -154,19 +155,32 @@ async function command(method, args) {
       const host = online(pool.hosts, args.environmentId);
       if (!host.config.environment.capabilities.threadModelRouting) return [];
       const { signal } = host.controller;
-      const { tiers } = await host.client.rpc(WS_METHODS.serverPreviewModelRouting, {
-        projectId: args.projectId ?? null, locationContext: false, tiers: ["routine", "standard", "complex", "all_in"],
-      }, signal);
+      const tiers = await modelRouting(host.client, args.projectId, signal, host.config);
       signal.throwIfAborted();
       if (online(pool.hosts, args.environmentId) !== host) fail(409, "Host changed.");
-      return tiers.map(({ complexity, enabled, status, winner, alternatives }) => {
-        const provider = host.config.providers.find(p => p.instanceId === winner?.instanceId);
-        const model = provider?.models.find(m => m.slug === winner.model);
-        const effort = controls(model).find(c => c.reasoning);
-        return { complexity, enabled, status, model: winner?.model, family: winner?.modelFamily,
-          effort: winner?.options.find(o => o.id === effort?.id)?.value ?? effort?.value,
-          families: alternatives.map(({ modelFamily, headroom }) => ({ modelFamily, headroom })) };
-      });
+      return tiers;
+    }
+    case "routingSettings":
+    case "updateModelRouting":
+    case "resetModelRouting": {
+      if (args.homeEnvironmentId) {
+        if (managed || (args.remote ? !updateRoutes.routingAllowed(args.homeEnvironmentId) :
+            !localOwner(pool.hosts.get(args.homeEnvironmentId), true))) fail(403, "Routing access unavailable.");
+        return app.routingSettings(method, args);
+      }
+      const host = localService?.host;
+      if (!localOwner(host) || host.environmentId !== args.environmentId || selectedHome || localHome ||
+          method === "resetModelRouting") fail(403, "Use your own Tet home.");
+      const { signal } = host.controller;
+      const hosts = [{ name: host.name, environmentId: host.environmentId, ready: true, models: routingCatalog(host.config) }];
+      const document = await routingDocument(host.client, signal);
+      signal.throwIfAborted();
+      if (method === "updateModelRouting") {
+        const { policy, expectedRevision } = args.params;
+        if ((document?.revision ?? null) !== expectedRevision) fail(409, "Model routing changed. Refresh before saving.");
+        return publishRouting(host.client, validateRouting(policy, hosts, document?.policy), expectedRevision, signal);
+      }
+      return { hosts, currentPolicy: document?.policy ?? null, revision: document?.revision ?? null };
     }
     case "localProviders": {
       const host = localService?.host;

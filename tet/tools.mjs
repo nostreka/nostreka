@@ -24,7 +24,7 @@ const routingOption = z.strictObject({
 const routingTarget = z.strictObject({
   harness: key,
   model: z.string().trim().min(1).max(200),
-  options: z.array(routingOption).max(16).optional(),
+  options: z.array(routingOption).max(16).default([]),
 });
 const routingClass = z.strictObject({
   enabled: z.boolean(),
@@ -83,9 +83,9 @@ const actions = {
   read_matter: tool("Read a matter by ID: its state, pending question, every run with the helper's report, and your writes with their revisions.",
     { id: key }),
   stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),
-  model_routing: tool("Inspect connected Seszat harnesses, live model catalogs and current model routing policy (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Always inspect first and use only model slugs and options present in the live catalog.",
-    { action: z.enum(["inspect", "update"]), environmentId: key.optional(),
-      expectedRevision: z.string().max(64).nullable().optional(),
+  model_routing: tool("Inspect connected Seszat harnesses, live model catalogs and current model routing policy (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Inspect the Fleet first. Supply its revision as expectedRevision (null for the first save), and use only slugs and options in its live catalog.",
+    { action: z.enum(["inspect", "update"]),
+      expectedRevision: z.string().max(64).nullable().default(null),
       policy: routingPolicy.optional(), summary: text.max(500).optional() }, true),
 };
 

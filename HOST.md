@@ -27,6 +27,8 @@ Choose **agent** to run work and ordinary conversations, **tet** for a dedicated
 
 Enter the HTTPS origin of your trusted Connect server or press Enter to use the service locally. You can also run `nostreka-ai setup --role agent --origin https://connect.example.org` or pair later with `nostreka-ai pair --origin https://connect.example.org`. Substitute your own server address. Open the private link on a trusted device. Check the account, computer, roles and comparison words before approving in Fleet. Confirm the approving device in the terminal. Retry pairing if the request expires. The service picks up the grant automatically. Repeating the same setup or pairing keeps the existing identity and valid approval. Ordinary web sign-in and permission to use a machine's tools are separate.
 
+Tet syncs the Fleet `ModelRoutingPolicy` to paired work hosts over the encrypted `tools` channel. Each host keeps its local override until you select **Use Fleet policy** in **Settings → Models (Auto)**.
+
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
 All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.

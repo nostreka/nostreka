@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
+import { publishRouting, routingCatalog, routingDocument } from "../client/model-routing.mjs";
 import { outgoing } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
@@ -67,15 +68,35 @@ function normalizeResult(value, threadId) {
   return result;
 }
 
-// A tools grant can start matters, list its own, read their results, write to
-// them and stop their current runs. It cannot browse other threads or use a
-// general SDK socket.
+// A tools grant carries its own matters and Fleet model routing, never a general SDK socket.
 export function serveWork(channel, path, grant, host) {
   host.fetch ??= globalThis.fetch;
   const db = new DatabaseSync(path);
   db.exec(`CREATE TABLE IF NOT EXISTS jobs (grantId TEXT, commandId TEXT, space TEXT, threadId TEXT UNIQUE,
-    messageId TEXT, PRIMARY KEY(grantId,commandId))`);
+    messageId TEXT, PRIMARY KEY(grantId,commandId));
+    CREATE TABLE IF NOT EXISTS routing_sync (grantId TEXT PRIMARY KEY, revision TEXT NOT NULL)`);
   const { environmentId, name, client } = host;
+  // The listener has already verified the tools grant and the local identity.
+  // Non-owner people on shared installations cannot change environment routing.
+  const routing = !host.person || host.environmentOwnerSubject === host.person.subject;
+  async function syncRouting({ document, resetRevision }) {
+    const current = await routingDocument(client, signal);
+    signal.throwIfAborted();
+    const revision = current?.revision ?? null;
+    const last = db.prepare("SELECT revision FROM routing_sync WHERE grantId=?").get(grant)?.revision;
+    if (resetRevision !== undefined && resetRevision !== revision) fail(409, "Local model routing changed.");
+    if (!document?.revision || !document.policy) fail(400, "Missing Fleet policy.");
+    if (revision && revision !== document.revision && revision !== last && resetRevision === undefined) {
+      return { revision, override: true };
+    }
+    // A Fleet target need not be installed here. The home validates against the
+    // union of live catalogs. Seszat will skip unavailable targets at selection.
+    const applied = revision === document.revision ? current : await publishRouting(client,
+      { boostedFamilies: [], ...document.policy }, revision, signal);
+    signal.throwIfAborted();
+    if (last !== applied.revision) db.prepare("INSERT OR REPLACE INTO routing_sync VALUES (?,?)").run(grant, applied.revision);
+    return { revision: applied.revision, override: false };
+  }
   const contexts = new Map();
   // The receipt is immutable. Keep only the verified run ID for this grant and SDK generation.
   const verified = new Map();
@@ -126,7 +147,18 @@ export function serveWork(channel, path, grant, host) {
   async function handle({ id, action, space, text, commandId, threadId, messageId, runId, after, requireResult, files, fileId, response, lookup, report, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
     // Result 3: matters with a write action and reports through the run output schema.
-    if (action === "hello") return { name, environmentId, result: 3, prepare: true, guidanceSync: true, gitSources: typeof host.gitSources === "function" };
+    if (action === "hello") return { name, environmentId, result: 3, prepare: true, guidanceSync: true,
+      modelRouting: routing, gitSources: typeof host.gitSources === "function" };
+    if (action === "routingCatalog" && routing) {
+      const config = await client.getConfig();
+      if (!config.environment.capabilities.threadModelRouting) fail(426, "Model routing unavailable.");
+      const current = await routingDocument(client, signal);
+      signal.throwIfAborted();
+      const last = db.prepare("SELECT revision FROM routing_sync WHERE grantId=?").get(grant)?.revision;
+      return { models: routingCatalog(config), revision: current?.revision ?? null,
+        override: !!current && current.revision !== last };
+    }
+    if (action === "syncRouting" && routing) return syncRouting(rest);
     if (action === "gitSources") {
       if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");
       return host.gitSources(rest, signal);

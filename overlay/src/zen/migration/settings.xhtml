@@ -158,15 +158,33 @@
         <h1></h1>
         <p id="modelHost"></p>
         <div class="actions">
-          <button class="primary" id="review" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
+          <button id="review" hidden="hidden" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
           <button id="refreshModels" data-pl="Odśwież">Refresh</button>
           <button id="modelSetup" data-go="computer" data-pl="Wybierz komputer do rozmów">Choose conversation host</button>
         </div>
-        <section>
-          <h2 data-pl="Wybór Auto">Auto selection</h2>
-          <p id="modelStatus" role="status"></p>
-          <ul id="tiers"></ul>
-        </section>
+        <p id="modelStatus" role="status"></p>
+        <fieldset id="modelEditor" hidden="hidden">
+          <section>
+            <h2 data-pl="Bieżący wybór Auto">Current Auto selection</h2>
+            <p id="tierHint"></p>
+            <ul id="tiers"></ul>
+          </section>
+          <section id="preferences">
+            <h2 data-pl="Preferowane rodziny">Preferred families</h2>
+            <p data-pl="Auto częściej wybierze modele z zaznaczonych rodzin.">Auto will choose models from these families more often.</p>
+            <div class="actions" id="boosts"></div>
+          </section>
+          <div class="actions" id="modelActions">
+            <button class="primary" id="saveModels" data-pl="Zapisz zmiany">Save changes</button>
+            <button id="discardModels" data-pl="Odrzuć zmiany">Discard changes</button>
+            <button id="keepModels" hidden="hidden" data-pl="Zachowaj moją wersję">Keep my version</button>
+            <p id="modelFeedback" role="status"></p>
+          </div>
+          <section id="routingHosts">
+            <h2 data-pl="Komputery we Flocie">Fleet hosts</h2>
+            <ul id="routingList"></ul>
+          </section>
+        </fieldset>
       </article>
       <article id="panel-guidance" hidden="hidden">
         <h1></h1>

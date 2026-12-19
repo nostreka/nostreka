@@ -180,12 +180,13 @@ export function channelTransport(channel) {
   return { mode, relayLimited, retryAt: relayLimited ? channel.limitedUntil : null };
 }
 
-export function homeGrant(tet) {
+export function homeGrant(tet, native = false) {
   const { owner, homeEnvironmentId } = tet;
   const post = tet.request ?? tetRequest(tet);
   async function request({ method, spaceId, params = {} }, signal) {
     if (method === "reference" && params.ref?.source === "seszat") method = "contactReference";
-    if (!homeMethods.has(method) ||
+    const routing = native && ["routingSettings", "updateModelRouting", "resetModelRouting"].includes(method);
+    if ((!homeMethods.has(method) && !routing) ||
         (method !== "contactReference" && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
         (params.origin && params.origin.source !== "tet") ||
@@ -228,7 +229,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
     hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, media: channel.binary === true,
       person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
   } else {
-    post = homeGrant(tet).request;
+    post = homeGrant(tet, true).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
   }
 

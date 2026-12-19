@@ -100,6 +100,9 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       if (!granted(home) || !home.ready || home.generation !== generation) fail(503, "Reconnect to Tet.");
       available(ref && conversation.contact()?.threadId === ref.threadId);
     }
+    // A card's result files belong to its matter, not to a message in this conversation.
+    const result = messageId => messageId?.startsWith("matter/") && assistant.background.contactWork(() => true).matters
+      .some(matter => matter.result === messageId && lib.canRead(s, matter.thread));
     // Resolve links to Tet without opening ordinary conversations on a dual-role host.
     if (method === "contactReference") {
       const { source, environmentId: env, threadId: id, messageId, fileId } = params.ref ?? {};
@@ -109,7 +112,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       if (source === "seszat" && env === environmentId && id === ref?.threadId) {
         check();
         const target = { ...ref, messageId, fileId };
-        if (messageId) await checkMessage(target, check);
+        if (messageId && !result(messageId)) await checkMessage(target, check);
         check();
         return { ref: target, spaceId: s, contact: true };
       }
@@ -202,7 +205,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     if (method === "contactFile") {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };
-      const file = fileId?.startsWith("job-")
+      const file = result(messageId) ? conversation.jobFile(ref.threadId, messageId, fileId) : fileId?.startsWith("job-")
         ? await checkMessage(target, check) : await readAttachment(home, target).catch(() => null);
       check();
       return available(file);

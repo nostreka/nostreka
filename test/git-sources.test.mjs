@@ -710,7 +710,11 @@ test("enforces source ownership, local isolation, cache expiry, Space boundaries
   const ovRemote = sA.edit("personal", null, { action: "save", kind: "instruction", name: "r1", instructions: "Native override from host-2" }, sA.revision("personal"), { environmentId: "host-2" });
   assert.equal(ovRemote.overridesBundled, true);
   assert.match(sA.compileForWork({ spaceId: "personal", environmentId: "host-2" }).rules, /Native override from host-2/);
+  // Removing that native override from host-2 reports restoredBundled (not restoredRepo from host-1's local repo).
+  const rmRemote = sA.edit("personal", null, { action: "remove", kind: "instruction", name: "r1" }, sA.revision("personal"), { environmentId: "host-2" });
+  assert.equal(rmRemote.restoredBundled, true);
+  assert.equal(rmRemote.restoredRepo, undefined);
   rmSync(join(tmpDefaults, "rules/r1.md"));
   const sB = createLibraryStore(emptyBumpDb, { defaultsDir: tmpDefaults });
-  assert.ok(sB.revision("personal") > ovRemote.revision);
+  assert.ok(sB.revision("personal") > rmRemote.revision);
 });

@@ -1061,7 +1061,11 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         const { baseRevision, context: _ctx, ...fields } = edit;
         lastEdit = skills.edit(s, null, fields, baseRevision, { environmentId: viewContext?.environmentId });
       }
-      const { entries, context, whyById, revision } = skills.snapshot(s);
+      const { entries: homeEntries, context, whyById, revision } = skills.snapshot(s);
+      const remoteHostView = viewContext?.environmentId && viewContext.environmentId !== home.environmentId;
+      const entries = remoteHostView
+        ? skills.list(s, { environmentId: viewContext.environmentId, excludeForeignLocal: true })
+        : homeEntries;
       const workCompiled = skills.compileForWork({
         spaceId: s,
         driver: viewContext?.driver,

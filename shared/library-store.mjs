@@ -925,7 +925,7 @@ export function createLibraryStore(db, options = {}) {
       sql.run`UPDATE tet_guides SET purpose=NULL, body=NULL, files_json=NULL, messageId=NULL,
         enabled=1, revision=${nextRev}, updated_at=${ts}
         WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
-      const revealed = listEntries(s).find(row => row.kind === kind && row.name === name);
+      const revealed = listEntries(s, listOpts).find(row => row.kind === kind && row.name === name);
       return {
         removed: name,
         kind,

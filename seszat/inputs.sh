@@ -9,7 +9,7 @@ if [[ ${1-} == --client ]]; then
     LICENSE TRADEMARK.md ai-release.mjs updates/nostreka-ai.pub.pem \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs \
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
-    overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs
+    overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,media,routes,transport,control,channel,storage-protocol}.mjs
   exit 0
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json} tasks/SHA256SUMS
@@ -25,6 +25,6 @@ if [[ ${1-} != --engine ]]; then
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
     connect/{*.mjs,OWNER.md,README.md} \
-    overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE} \
+    overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs storage/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE} \
     "${defaults_files[@]}"
 fi

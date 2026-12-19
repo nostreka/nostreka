@@ -8,6 +8,7 @@ import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
+import { fail } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
@@ -199,7 +200,11 @@ async function command(method, args) {
     case "warm": return app.warm(args);
     case "open": return app.open(args);
     case "close": return app.close(args.id);
-    case "call": return app.call(args.id, args.method, args.params);
+    case "call":
+      if (["spaceFilesReadStream", "spaceFilesUploadChunk", "spaceFilesUploadBuffer"].includes(args.method)) {
+        fail(400, "Binary streaming requires a dedicated transfer command.");
+      }
+      return app.call(args.id, args.method, args.params);
     case "update": return app.update(args);
     case "file": return app.file(args);
     default: throw new Error();

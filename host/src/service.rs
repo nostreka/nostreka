@@ -27,8 +27,9 @@ fn role_flags(role: &str) -> AppResult<&'static [&'static str]> {
     match role {
         "agent" => Ok(&["--host-only"]),
         "tet" => Ok(&["--tet-only"]),
+        "storage" => Ok(&["--storage-only"]),
         "both" => Ok(&[]),
-        _ => Err(AppError::msg("Invalid role. Expected agent, tet or both.")),
+        _ => Err(AppError::msg("Invalid role. Expected agent, tet, storage or both.")),
     }
 }
 
@@ -287,7 +288,9 @@ fn available_port(home: &Path, mut port: Option<u16>, fresh: bool) -> AppResult<
 
 fn check_home(config: &ManagedConfig) -> AppResult<()> {
     let home = Path::new(&config.home);
-    let _ = available_port(home, Some(config.port), false)?;
+    if config.role != "storage" {
+        let _ = available_port(home, Some(config.port), false)?;
+    }
     let expected = &config.environment_id;
     let initial = if config.initializing {
         Some(expected.as_str())
@@ -518,7 +521,8 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
 
     let previous = read_json_map(&home.join("service.json"))?;
     let data = home.join("userdata");
-    let external = !saved.is_empty() || (environment.is_some() && previous.is_empty());
+    let storage_requested = args.role.as_deref() == Some("storage");
+    let external = !storage_requested && (!saved.is_empty() || (environment.is_some() && previous.is_empty()));
     let binding = if external {
         operator.join("userdata/secrets/seszat.json.lock")
     } else {
@@ -528,14 +532,20 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
         &binding,
         "The previous Connect listener is still running. No service was changed.",
     )?;
-    check_lock(
-        &data.join("secrets/tet/tet.sqlite.lock"),
-        "The previous Tet home is still running.",
-    )?;
+    if !storage_requested {
+        check_lock(
+            &data.join("secrets/tet/tet.sqlite.lock"),
+            "The previous Tet home is still running.",
+        )?;
+    }
 
     let mut prior: Option<&str> = if external { Some("agent") } else { None };
     if !previous.is_empty() {
-        prior = if previous
+        prior = if previous.get("role").and_then(Value::as_str) == Some("storage")
+            || previous.get("storageOnly").and_then(Value::as_bool).unwrap_or(false)
+        {
+            Some("storage")
+        } else if previous
             .get("tetOnly")
             .and_then(Value::as_bool)
             .unwrap_or(false)
@@ -558,8 +568,8 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
         p.to_string()
     } else {
         choose(
-            &["agent", "tet", "both"],
-            "Run agents, Tet or both (--role agent|tet|both)",
+            &["agent", "tet", "storage", "both"],
+            "Run agents, Tet, storage or both (--role agent|tet|storage|both)",
         )?
     };
     if let Some(p) = prior {
@@ -576,11 +586,21 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
     let pairing = read_json_map(&data.join("secrets/connect.json"))?;
     if !pairing.is_empty() {
         let pairing_env = pairing.get("environmentId").and_then(Value::as_str);
+        let pairing_storage_only = pairing
+            .get("storageOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let pairing_host_only = pairing
             .get("hostOnly")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let expected_role = if pairing_host_only { "agent" } else { "both" };
+        let expected_role = if pairing_storage_only {
+            "storage"
+        } else if pairing_host_only {
+            "agent"
+        } else {
+            "both"
+        };
         require(
             !external && pairing_env == environment.as_deref() && role == expected_role,
             "Existing Connect roles differ.",
@@ -591,6 +611,35 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
             role == "agent" && external,
             "A shared installation requires individual grants.",
         )?;
+    }
+
+    if role == "storage" {
+        let env_file = data.join("environment-id");
+        let environment_id = match environment {
+            Some(id) => id,
+            None => {
+                let id = sys::uuid_v4()?;
+                fs::create_dir_all(&data)?;
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&env_file)?;
+                f.write_all(format!("{id}\n").as_bytes())?;
+                id
+            }
+        };
+        return Ok(ManagedConfig {
+            home: home.to_string_lossy().into_owned(),
+            project: home.to_string_lossy().into_owned(),
+            role,
+            port: 0,
+            environment_id,
+            initializing: false,
+            operator: home.to_string_lossy().into_owned(),
+            external: false,
+            env: BTreeMap::new(),
+        });
     }
 
     let expected_port: Option<u16> = if external {
@@ -1001,6 +1050,11 @@ fn ready(base: &Path, config: &ManagedConfig) -> bool {
         .and_then(Value::as_i64)
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
+    if config.role == "storage" {
+        return supervisor > 0
+            && state.get("role").and_then(Value::as_str) == Some("storage")
+            && sys::kill_exists(supervisor);
+    }
     let state_port = state
         .get("port")
         .and_then(Value::as_u64)
@@ -1082,6 +1136,27 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
     }
     unsafe { std::env::set_var("NOSTREKA_HOME", &config.home) };
 
+    if config.role == "storage" {
+        let home = PathBuf::from(&config.home);
+        fs::create_dir_all(&home)?;
+        sys::write_state_atomic(
+            &home.join("service.json"),
+            &serde_json::json!({
+                "role": "storage",
+                "storageOnly": true,
+                "supervisor": std::process::id(),
+            }),
+        )?;
+        let status = Command::new(root.join("node"))
+            .arg(root.join("storage/main.mjs"))
+            .arg(&config.home)
+            .status()?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err(AppError::internal("storage host exited"));
+    }
+
     let mut session_args = vec!["--headless".to_string()];
     for flag in role_flags(&config.role)? {
         session_args.push((*flag).to_string());
@@ -1143,7 +1218,7 @@ fn parse_setup_args(raw: &[String]) -> AppResult<SetupArgs> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: nostreka-ai setup [--role agent|tet|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]"
+                    "Usage: nostreka-ai setup [--role agent|tet|storage|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]"
                 );
                 println!("       nostreka-ai pair --origin HTTPS_URL");
                 return Err(AppError::ExitCode(0));
@@ -1274,10 +1349,14 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
             "Service unavailable. Check the user service and retry setup.",
         )?;
         install::link_user_bins(&base)?;
-        println!(
-            "Nostreka AI ready ({}) at http://127.0.0.1:{}",
-            cfg.role, cfg.port
-        );
+        if cfg.role == "storage" {
+            println!("Nostreka AI storage host ready at {}", cfg.home);
+        } else {
+            println!(
+                "Nostreka AI ready ({}) at http://127.0.0.1:{}",
+                cfg.role, cfg.port
+            );
+        }
         let _ = io::stdout().flush();
         println!("{}", base.join("ai/nostreka-ai").display());
         if args.origin.is_none() && sys::is_tty(0) {

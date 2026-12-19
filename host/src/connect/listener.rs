@@ -531,8 +531,9 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let path = binding_path(home, external);
     let denied = |_| AppError::msg("Pair this host again.");
     let Some(saved) = read_binding(&path).map_err(denied)? else { return Ok(()) };
-    // On a personal host the local Tet process owns the whole binding.
-    if !truthy(saved.get("hostOnly")) {
+    // On a personal host the local Tet process owns the whole binding;
+    // storage-only bindings are owned exclusively by storage/main.mjs.
+    if !truthy(saved.get("hostOnly")) || truthy(saved.get("storageOnly")) {
         return Ok(());
     }
     require_binding(&saved).map_err(denied)?;

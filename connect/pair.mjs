@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
+import { ensureEnvironmentId } from "../storage/store.mjs";
 
 export const bindingPath = (home, external) => join(home, "userdata/secrets", external ? "seszat.json" : "connect.json");
 
@@ -43,14 +44,14 @@ export function requireBinding(saved) {
   }
 }
 
-function offeredServices(owner, hostOnly) {
-  return owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
+function offeredServices(owner, hostOnly, storageOnly = false) {
+  return storageOnly ? ["storage"] : owner ? ["tet"] : hostOnly ? ["host", "tools"] : ["host", "tet"];
 }
 
 export function checkOperator(saved, client, status) {
   const self = status.devices.find(d => d.id === client.id);
   const manager = status.devices.find(d => d.id === saved.managerId);
-  const services = offeredServices(saved.owner, saved.hostOnly);
+  const services = offeredServices(saved.owner, saved.hostOnly, saved.storageOnly);
   if (status.fleet !== 1 || status.wire !== 2 || status.instance !== saved.credentials.instance ||
       status.salt !== saved.credentials.salt || !validId(status.accountId) ||
       (saved.accountId !== undefined && saved.accountId !== status.accountId) ||
@@ -69,23 +70,29 @@ function listen(home, external) {
 }
 
 async function begin(home, name, origin, hostOnly, target = {}, managed = false) {
-  if (!target.owner) {
+  const storageOnly = !!target.storageOnly;
+  if (!target.owner && !storageOnly) {
     const { requireWorkHost } = await import("../shared/host-grant.mjs");
     await requireWorkHost(target.home ?? home);
   }
   const file = target.file ?? bindingPath(home);
   const previous = binding(file);
   if (!target.environmentId) {
-    const runtime = JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
-    process.kill(runtime.pid, 0);
-    target.environmentId = readFileSync(join(home, "userdata/environment-id"), "utf8").trim();
+    if (storageOnly) {
+      target.environmentId = ensureEnvironmentId(home);
+    } else {
+      const runtime = JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
+      process.kill(runtime.pid, 0);
+      target.environmentId = readFileSync(join(home, "userdata/environment-id"), "utf8").trim();
+    }
   }
-  const services = offeredServices(target.owner, hostOnly);
+  const services = offeredServices(target.owner, hostOnly, storageOnly);
   if (previous) {
     requireBinding(previous);
     const prior = await Connect.restore(previous.credentials);
     const url = new URL(origin.trim());
     if (previous.home !== target.home || previous.owner !== target.owner || previous.hostOnly !== hostOnly ||
+        !!previous.storageOnly !== storageOnly ||
         previous.environmentId !== target.environmentId || prior.origin !== url.origin || url.pathname !== "/" ||
         url.username || url.password || url.search || url.hash ||
         (target.localPair && previous.managerId !== target.managerId) ||
@@ -107,8 +114,8 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     if (previous && previous.managerId !== managerId) throw new Error("Different owner.");
     const accountId = status?.accountId ?? previous?.accountId;
     const { environmentId, owner, home: external, person } = target;
-    const data = { environmentId, managerId, accountId, hostOnly, owner, home: external,
-      person: person && { ...person, accountId }, credentials: client.credentials() };
+    const data = { environmentId, managerId, accountId, hostOnly, ...(storageOnly ? { storageOnly: true } : {}),
+      owner, home: external, person: person && { ...person, accountId }, credentials: client.credentials() };
     requireBinding(data);
     if (status) checkOperator(data, client, status);
     if (previous?.accountId && previous.accountId !== accountId) throw new Error("Different Connect account.");
@@ -118,6 +125,10 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     if (hostOnly && !managed) listen(home, external);
   }
   return { client, save };
+}
+
+export async function pairStorageHost(home, { name, origin, managed = true } = {}) {
+  return begin(home, name || hostname(), origin, false, { storageOnly: true }, managed);
 }
 
 export async function startLocalPair(home, { name, origin, hostOnly, managerId }) {
@@ -168,13 +179,15 @@ async function seszatTarget(file) {
 async function main(home, command, args) {
   const { values } = parseArgs({ args, options: { origin: { type: "string" },
     "no-listen": { type: "boolean" }, seszat: { type: "boolean" }, tet: { type: "string" },
+    storage: { type: "boolean" }, "storage-only": { type: "boolean" },
     name: { type: "string", default: hostname() }, "host-only": { type: "boolean" } } });
+  const storageOnly = !!(values.storage || values["storage-only"]);
   if (command === "pair" && !values.origin?.trim()) {
     console.error("Use --origin with the Connect server address from your trusted browser.");
     process.exitCode = 2;
     return;
   }
-  if ([values.seszat, values.tet, values["host-only"]].filter(Boolean).length > 1) throw new Error("Choose one service.");
+  if ([values.seszat, values.tet, values["host-only"], storageOnly].filter(Boolean).length > 1) throw new Error("Choose one service.");
   const file = values.tet ? join(dirname(resolve(values.tet)), "connect.json") : bindingPath(home, values.seszat);
   if (command === "unpair") {
     const saved = binding(file);
@@ -195,10 +208,13 @@ async function main(home, command, args) {
     if (!owner || !homeEnvironmentId || connectFile) throw new Error("Use a standalone Tet home.");
     target = { file, owner, environmentId: homeEnvironmentId };
   }
+  if (storageOnly) {
+    target = { file, storageOnly: true };
+  }
   const pair = await begin(home, values.name, values.origin, !!(values.seszat || values["host-only"]), target, values["no-listen"]);
   if (!pair) return console.log("Already paired with this installation.");
   const { client, save } = pair;
-  console.log("Pairing", JSON.stringify(values.name), "for", values.tet ? "Tet" :
+  console.log("Pairing", JSON.stringify(values.name), "for", storageOnly ? "Space storage" : values.tet ? "Tet" :
     values.seszat || values["host-only"] ? "agent work" : "agent work and Tet");
   console.log("Sign in at", client.signIn.url);
   console.log("Host ID:", client.id);

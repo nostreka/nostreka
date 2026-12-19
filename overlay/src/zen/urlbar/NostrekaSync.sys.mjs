@@ -835,10 +835,14 @@ class SidebarSync {
 
   grant(id, selection) {
     return this.#run(async () => {
-      if (!this.canApprove || selection.service !== "tools" || id !== selection.device) {
+      if (!this.canApprove || !["tools", "storage"].includes(selection.service) || id !== selection.device) {
         throw new Error("Grant host access on the receiving device.");
       }
-      await this.#client.allowTools({ host: selection.host, recipient: id });
+      if (selection.service === "storage") {
+        await this.#client.allowStorage({ host: selection.host, recipient: id });
+      } else {
+        await this.#client.allowTools({ host: selection.host, recipient: id });
+      }
       await this.#members(await this.#client.status());
     });
   }

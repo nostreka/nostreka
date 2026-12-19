@@ -422,6 +422,11 @@ export function createSpaceFiles(db, options = {}) {
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS lib_storage_cursors (
+      hostId TEXT PRIMARY KEY,
+      cursor INTEGER NOT NULL DEFAULT 0,
+      updatedAt TEXT NOT NULL
+    );
   `);
   const undoCols = new Set(db.prepare("PRAGMA table_info(lib_space_undo)").all().map(c => c.name));
   if (!undoCols.has("preserved")) db.exec("ALTER TABLE lib_space_undo ADD COLUMN preserved INTEGER NOT NULL DEFAULT 0");
@@ -551,6 +556,112 @@ export function createSpaceFiles(db, options = {}) {
     sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
   }
 
+  const remoteHosts = options.remoteHosts ?? null;
+  // Transient in-memory small-text cache for remote Space embeddings (never persisted on Tet home disk).
+  const remoteTextCache = new Map();
+  const MAX_REMOTE_TEXT_CACHE = 64;
+
+  function cacheRemoteText(itemId, revisionId, text) {
+    if (typeof text !== "string" || !itemId || !revisionId) return;
+    const key = `${itemId}:${revisionId}`;
+    remoteTextCache.delete(key);
+    remoteTextCache.set(key, text);
+    if (remoteTextCache.size > MAX_REMOTE_TEXT_CACHE) {
+      remoteTextCache.delete(remoteTextCache.keys().next().value);
+    }
+  }
+
+  function isRemoteHostKnown(hostId) {
+    return Boolean(hostId && !isLocalHost(hostId) && remoteHosts?.has?.(hostId));
+  }
+
+  function hasHostRoot(hostId, rootId) {
+    if (isLocalHost(hostId)) return roots.has(rootId);
+    return Boolean(remoteHosts?.hasRoot?.(hostId, rootId));
+  }
+
+  function getRemoteCursor(hostId) {
+    const row = sql.get`SELECT cursor FROM lib_storage_cursors WHERE hostId=${hostId}`;
+    return row?.cursor ?? 0;
+  }
+
+  function applyRemoteChanges(hostId, { cursor, changes = [] } = {}, { allowedSpaceIds = null } = {}) {
+    check(typeof hostId === "string" && hostId.length > 0 && !isLocalHost(hostId), 400, "Invalid remote storage host ID.");
+    // Enforce strict host isolation: a storage host may only update rows for Spaces bound to it.
+    let allowed = allowedSpaceIds;
+    if (!allowed) {
+      allowed = new Set();
+      if (hasTable("lib_spaces")) {
+        for (const sp of sql.all`SELECT id, storageHostId, storageRootId FROM lib_spaces`) {
+          if (effectiveBinding(sp).storageHostId === hostId) allowed.add(sp.id);
+        }
+      }
+    }
+    let updated = 0;
+    const timestamp = new Date(now()).toISOString();
+    for (const entry of changes) {
+      if (!entry || typeof entry !== "object") continue;
+      const { spaceId, path: rawPath, revisionId, sha256 = null, size = 0, mime = "application/octet-stream",
+        deleted = false, dataless = false, text, updatedAt } = entry;
+      if (!spaceId || !rawPath || !allowed.has(spaceId)) continue;
+      let relPath;
+      try { relPath = normalizeRelPath(rawPath, { forWrite: false }); }
+      catch { continue; }
+      const existing = sql.get`SELECT itemId, revisionId, deleted, dataless FROM lib_space_files
+        WHERE spaceId=${spaceId} AND relPath=${relPath}`;
+      // Always own itemId locally per (spaceId, relPath) so a remote host can never collide with or invalidate another Space's vectors.
+      const effectiveItemId = existing?.itemId || randomUUID();
+      if (deleted || dataless) {
+        if (existing) {
+          sql.run`UPDATE lib_space_files SET deleted=${Number(Boolean(deleted))}, dataless=${Number(Boolean(dataless))},
+            words='', updatedAt=${updatedAt ?? timestamp}, changeSeq=${bumpSeq()}
+            WHERE spaceId=${spaceId} AND relPath=${relPath}`;
+          invalidateVectors(existing.itemId);
+          updated++;
+        } else if (dataless) {
+          sql.run`INSERT INTO lib_space_files(spaceId, relPath, itemId, revisionId, diskMtimeNs, diskSize, sha256, mime, kind, searchable, dataless, words, updatedAt, deleted, changeSeq)
+            VALUES (${spaceId}, ${relPath}, ${effectiveItemId}, ${revisionId ?? randomUUID()}, 'remote', ${size}, NULL, ${mime}, 'document', 'name', 1, '', ${updatedAt ?? timestamp}, 0, ${bumpSeq()})`;
+          updated++;
+        }
+        continue;
+      }
+      const textBody = typeof text === "string" ? text : "";
+      const searchable = textBody ? "text" : "name";
+      const words = fold(textBody ? `${relPath}\n${textBody}` : relPath);
+      const kind = mime === "text/markdown" ? "note" : "document";
+      const effectiveRev = revisionId || randomUUID();
+      sql.run`INSERT INTO lib_space_files(spaceId, relPath, itemId, revisionId, diskMtimeNs, diskSize, sha256, mime, kind, searchable, dataless, words, updatedAt, deleted, changeSeq)
+        VALUES (${spaceId}, ${relPath}, ${effectiveItemId}, ${effectiveRev}, 'remote', ${size}, ${sha256}, ${mime}, ${kind}, ${searchable}, 0, ${words}, ${updatedAt ?? timestamp}, 0, ${bumpSeq()})
+        ON CONFLICT(spaceId, relPath) DO UPDATE SET revisionId=excluded.revisionId,
+          diskMtimeNs='remote', diskSize=excluded.diskSize, sha256=excluded.sha256, mime=excluded.mime,
+          kind=excluded.kind, searchable=excluded.searchable, dataless=0, words=excluded.words,
+          updatedAt=excluded.updatedAt, deleted=0, changeSeq=excluded.changeSeq`;
+      if (textBody) cacheRemoteText(effectiveItemId, effectiveRev, textBody);
+      if (!existing || existing.revisionId !== effectiveRev || existing.deleted || existing.dataless) {
+        invalidateVectors(effectiveItemId);
+      }
+      updated++;
+    }
+    if (Number.isSafeInteger(cursor) && cursor >= 0) {
+      sql.run`INSERT INTO lib_storage_cursors(hostId, cursor, updatedAt) VALUES (${hostId}, ${cursor}, ${timestamp})
+        ON CONFLICT(hostId) DO UPDATE SET cursor=excluded.cursor, updatedAt=excluded.updatedAt`;
+    }
+    return updated;
+  }
+
+  function readTextForEmbedding(space, row) {
+    const binding = effectiveBinding(space);
+    if (isLocalHost(binding.storageHostId)) {
+      const local = readTextIfLocal(space, row.relPath);
+      if (!local || local.mtimeNs !== row.diskMtimeNs || local.size !== row.diskSize) return null;
+      return local.text;
+    }
+    const key = `${row.itemId}:${row.revisionId}`;
+    const cached = remoteTextCache.get(key);
+    if (cached !== undefined) return cached;
+    return typeof row.words === "string" && row.words.trim() ? row.words : null;
+  }
+
   function getDefaultBinding() {
     const row = sql.get`SELECT hostId, rootId FROM lib_storage_defaults WHERE id=1`;
     return {
@@ -568,9 +679,12 @@ export function createSpaceFiles(db, options = {}) {
     const nextRootId = storageRootId === undefined ? prevRootId : validateRootId(storageRootId);
     check(nextHostId === null || (typeof nextHostId === "string" && nextHostId.trim().length > 0 && !nextHostId.includes("\0")),
       400, "Invalid storage host ID.");
-    check(isLocalHost(nextHostId), 400, "Remote storage hosts are not connected yet.");
-    check(roots.has(nextRootId), 404, "Storage root not found.");
-    verifyRoot(nextRootId, { requireWritable: true, createBuiltIn: true });
+    const targetIsLocal = isLocalHost(nextHostId);
+    check(targetIsLocal || isRemoteHostKnown(nextHostId), 400, "Remote storage hosts are not connected yet.");
+    check(hasHostRoot(nextHostId, nextRootId), 404, "Storage root not found.");
+    if (targetIsLocal) {
+      verifyRoot(nextRootId, { requireWritable: true, createBuiltIn: true });
+    }
 
     const pinnedIds = [];
     const changed = nextHostId !== prevRawHostId || nextRootId !== prevRootId;
@@ -689,7 +803,6 @@ export function createSpaceFiles(db, options = {}) {
   async function moveSpaceToBinding(space, { storageHostId = null, storageRootId = null, expectedHostId, expectedRootId } = {}) {
     check(storageHostId === null || (typeof storageHostId === "string" && storageHostId.trim().length > 0 && !storageHostId.includes("\0")),
       400, "Invalid storage host ID.");
-    check(isLocalHost(storageHostId), 400, "Remote storage hosts are not connected yet.");
     const normalizedRoot = storageRootId === null ? null : validateRootId(storageRootId);
     const defaults = getDefaultBinding();
     const cur = effectiveBinding(space);
@@ -698,11 +811,47 @@ export function createSpaceFiles(db, options = {}) {
     check((expectedHostId === undefined || expectedHostId === targetHostId) &&
       (expectedRootId === undefined || expectedRootId === targetRootId),
       409, "The default storage location changed. Cancel and choose the destination again.");
-    check(isLocalHost(targetHostId), 400, "Remote storage hosts are not connected yet.");
+    const targetIsLocal = isLocalHost(targetHostId);
+    check(targetIsLocal || isRemoteHostKnown(targetHostId), 400, "Remote storage hosts are not connected yet.");
 
     if (targetHostId === cur.storageHostId && targetRootId === cur.storageRootId) {
       sql.run`UPDATE lib_spaces SET storageHostId=${storageHostId}, storageRootId=${normalizedRoot} WHERE id=${space.id}`;
       return { storageHostId: targetHostId, storageRootId: targetRootId, moved: false };
+    }
+
+    // Refuse rebinding any Space already bound to a remote storage host until cross-host/remote-root move exists:
+    // binary-only files (photos/videos/PDFs) are not indexed in Tet home, so checking lib_space_files alone would strand them.
+    check(isLocalHost(cur.storageHostId), 409,
+      "Moving a Space off a remote storage host is not supported yet; move its folder manually first.");
+
+    if (!targetIsLocal) {
+      check(!movingSpaces.has(space.id), 409, "This Space is already moving to another storage root.");
+      const abandonedCutoff = new Date(now() - 15 * 60 * 1000).toISOString();
+      for (const stale of sql.all`SELECT uploadId, tempPath FROM lib_space_uploads WHERE spaceId=${space.id} AND status='open' AND updatedAt < ${abandonedCutoff}`) {
+        fs.rmSync(stale.tempPath, { force: true });
+        sql.run`DELETE FROM lib_space_uploads WHERE uploadId=${stale.uploadId}`;
+      }
+      check(!sql.get`SELECT 1 FROM lib_space_uploads WHERE spaceId=${space.id} AND status='open' LIMIT 1`,
+        409, "Wait for active uploads to finish before moving this Space.");
+      check(hasHostRoot(targetHostId, targetRootId), 404, "Storage root not found.");
+      const hasIndexedFiles = Boolean(
+        sql.get`SELECT 1 FROM lib_space_files WHERE spaceId=${space.id} AND deleted=0 LIMIT 1`,
+      );
+      let hasLocalEntries = false;
+      try {
+        const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+        hasLocalEntries = fs.readdirSync(spaceDir).some(name => !isIgnoredName(name));
+      } catch (err) {
+        if (err?.status !== 404) throw err;
+      }
+      check(!hasIndexedFiles && !hasLocalEntries, 409,
+        "Move or empty existing Space files before rebinding to a different storage host.");
+      await remoteHosts.ensureSpace(targetHostId, {
+        id: space.id, name: space.name, folderName: space.folderName, storageRootId: targetRootId,
+      }, { exclusive: true });
+      unwatchSpace(space.id);
+      sql.run`UPDATE lib_spaces SET storageHostId=${storageHostId}, storageRootId=${normalizedRoot}, folderCreated=1 WHERE id=${space.id}`;
+      return { storageHostId: targetHostId, storageRootId: targetRootId, moved: false, remote: true };
     }
 
     check(!movingSpaces.has(space.id), 409, "This Space is already moving to another storage root.");
@@ -834,6 +983,7 @@ export function createSpaceFiles(db, options = {}) {
     const binding = effectiveBinding(space);
     const isOverride = space.storageHostId !== null || space.storageRootId !== null;
     if (!isLocalHost(binding.storageHostId)) {
+      const hostLabel = remoteHosts?.name?.(binding.storageHostId) ?? binding.storageHostId;
       return {
         spaceId: space.id,
         name: space.name,
@@ -844,7 +994,7 @@ export function createSpaceFiles(db, options = {}) {
         moving: movingSpaces.has(space.id),
         online: false,
         remote: true,
-        error: "Remote storage host status requires connecting to that host.",
+        error: `${hostLabel} is offline`,
         logicalBytes: null,
         allocatedBytes: null,
         fileCount: null,
@@ -2221,9 +2371,10 @@ export function createSpaceFiles(db, options = {}) {
         cursor = Math.max(cursor, row.changeSeq);
         continue;
       }
-      // Emit a tombstone when a file is deleted OR becomes cloud-only (dataless) so consumers drop stale text.
-      const unavailable = Boolean(row.deleted || row.dataless);
-      if (!unavailable && (row.searchable !== "text" || (row.diskSize ?? 0) > MAX_TEXT_BYTES)) {
+      // Emit a tombstone when a file is deleted, becomes cloud-only (dataless), or a text file grows past MAX_TEXT_BYTES.
+      const oversizedText = !row.deleted && !row.dataless && isSearchableText(row.relPath, row.mime) && (row.diskSize ?? 0) > MAX_TEXT_BYTES;
+      const unavailable = Boolean(row.deleted || row.dataless || oversizedText);
+      if (!unavailable && row.searchable !== "text") {
         cursor = Math.max(cursor, row.changeSeq);
         continue;
       }
@@ -2243,16 +2394,17 @@ export function createSpaceFiles(db, options = {}) {
       if (includeText && !unavailable) {
         const local = readTextIfLocal(space, row.relPath);
         if (!local) {
-          cursor = Math.max(cursor, row.changeSeq);
-          continue;
+          // File disappeared, became dataless, or grew past MAX_TEXT_BYTES since reconcile: emit tombstone so consumers drop stale words/vectors.
+          entry.deleted = true;
+        } else {
+          const byteLen = Buffer.byteLength(local.text, "utf8");
+          if (changes.length > 0 && totalTextBytes + byteLen > maxTextBytes) {
+            hasMore = true;
+            break;
+          }
+          totalTextBytes += byteLen;
+          entry.text = local.text;
         }
-        const byteLen = Buffer.byteLength(local.text, "utf8");
-        if (changes.length > 0 && totalTextBytes + byteLen > maxTextBytes) {
-          hasMore = true;
-          break;
-        }
-        totalTextBytes += byteLen;
-        entry.text = local.text;
       }
       cursor = Math.max(cursor, row.changeSeq);
       changes.push(entry);
@@ -2521,7 +2673,12 @@ export function createSpaceFiles(db, options = {}) {
     enabled: roots.size > 0,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
+    hasHostRoot,
     isLocalHost,
+    isRemoteHostKnown,
+    getRemoteCursor,
+    applyRemoteChanges,
+    readTextForEmbedding,
     getDefaultBinding,
     setDefaultBinding,
     moveSpaceToBinding,

@@ -261,9 +261,12 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const id = randomUUID();
     const trimmed = name.trim();
     if (spaceFiles?.enabled) {
-      check(spaceFiles.isLocalHost(storageHostId), 400, 'Remote storage hosts are not connected yet.');
-      const targetRoot = storageRootId ?? spaceFiles.getDefaultBinding().storageRootId;
-      check(spaceFiles.hasRoot(targetRoot), 404, 'Storage root not found.');
+      const defaults = spaceFiles.getDefaultBinding();
+      const targetHost = storageHostId ?? defaults.storageHostId;
+      const targetRoot = storageRootId ?? defaults.storageRootId;
+      check(spaceFiles.isLocalHost(targetHost) || spaceFiles.isRemoteHostKnown(targetHost),
+        400, 'Remote storage hosts are not connected yet.');
+      check(spaceFiles.hasHostRoot(targetHost, targetRoot), 404, 'Storage root not found.');
     }
     const folderName = allocateFolderName(trimmed, storageRootId);
     let created = 0;

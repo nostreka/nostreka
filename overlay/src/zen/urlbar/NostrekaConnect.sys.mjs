@@ -406,7 +406,7 @@ export class Connect {
       const row = status.devices.find(d => d.id === id && d.operator && !d.pending &&
         !d.blocked && d.approvedBy === this.id);
       requireValid(row && typeof name === "string" && name.trim() && name.length <= 60 &&
-        services.length && services.every(s => ["host", "tet", "tools"].includes(s) && row.services.includes(s)), 403);
+        services.length && services.every(s => ["host", "tet", "tools", "storage"].includes(s) && row.services.includes(s)), 403);
       return { id, name, services };
     });
     requireValid(new Set(pins.map(h => h.id)).size === pins.length);
@@ -534,7 +534,7 @@ export class Connect {
     const device = status.devices.find(d => d.id === id);
     if (!device) return null;
     requireValid(device.operator && !device.blocked && (device.pending || device.approvedBy === fleet.owner) &&
-      Array.isArray(device.services) && device.services.length && device.services.every(s => ["host", "tet", "tools"].includes(s)), 403);
+      Array.isArray(device.services) && device.services.length && device.services.every(s => ["host", "tet", "tools", "storage"].includes(s)), 403);
     return { id, services: [...device.services], pending: device.pending };
   }
 
@@ -589,7 +589,7 @@ export class Connect {
         requireValid(!scoped && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
         return { host, service, expires, guidance: guidanceScope(guidance, "edit") };
       }
-      requireValid(["host", "tet"].includes(service) && hosts.some(h => h.id === host && h.services.includes(service)) &&
+      requireValid(["host", "tet", "storage"].includes(service) && hosts.some(h => h.id === host && h.services.includes(service)) &&
         (service !== "tet" || allowTools === true), 403);
       return { host, service, expires, web };
     });
@@ -645,7 +645,7 @@ export class Connect {
     hosts = structuredClone(hosts);
     requireValid(mobile === (kind === "mobile") && sealed && !syncOwner && instance && validId(owner) && owner !== this.id &&
       Array.isArray(hosts) && hosts.length && hosts.every(h => validId(h?.id) && Array.isArray(h.services) &&
-        h.services.length && h.services.every(s => s === "host" || s === "tet")), 403);
+        h.services.length && h.services.every(s => ["host", "tet", "storage"].includes(s))), 403);
     const status = await this.status(signal);
     const self = status.devices?.find(d => d.id === this.id);
     requireValid(generation === this.#generation && status.status === "connected" && self &&
@@ -662,6 +662,19 @@ export class Connect {
     const { manager } = fleet;
     const { devices } = await manager.status();
     const route = await manager.#route(devices, null, { host, service: "tools", device: recipient });
+    requireValid(fleet === this.#fleet, 403);
+    await manager.#request("grant", route);
+  }
+
+  // Grant a verified operator peer (Tet home or coding host) direct 1-hop storage access.
+  async allowStorage({ host, recipient }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && host !== recipient &&
+      fleet.hosts.some(h => h.id === host && h.services.includes("storage")) &&
+      fleet.hosts.some(h => h.id === recipient && h.services.some(s => ["tet", "host", "tools"].includes(s))), 403);
+    const { manager } = fleet;
+    const { devices } = await manager.status();
+    const route = await manager.#route(devices, null, { host, service: "storage", device: recipient });
     requireValid(fleet === this.#fleet, 403);
     await manager.#request("grant", route);
   }
@@ -794,10 +807,13 @@ export class Connect {
   async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
-    const peerService = service === "tools" ? "tet" : ["use", "sync", "import"].includes(guidance?.access) ? "tools" : null;
-    const target = peerService ? devices.find(d => d.id === device && !d.blocked && !d.pending &&
-      d.operator && d.id !== host && d.approvedBy === this.id && d.services.includes(peerService)) : recipient;
-    requireValid(target && (peerService || !target.operator), 403);
+    const peerServices = service === "tools" ? ["tet"]
+      : ["use", "sync", "import"].includes(guidance?.access) ? ["tools"]
+      : service === "storage" && device ? ["tet", "host", "tools"]
+      : null;
+    const target = peerServices ? devices.find(d => d.id === device && !d.blocked && !d.pending &&
+      d.operator && d.id !== host && d.approvedBy === this.id && d.services.some(s => peerServices.includes(s))) : recipient;
+    requireValid(target && (peerServices || !target.operator), 403);
     const id = random(), secret = random(), hostToken = random(), deviceToken = random();
     const purpose = `fleet/1/route/${id}/${host}/${target.id}/${service}`;
     const grant = { secret, expires, guidance, tetRouteId, web: web || undefined };
@@ -827,8 +843,8 @@ export class Connect {
       const side = host === this.id ? "host" : "device";
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
-        ["tet", "tools", "host", "guidance"].includes(service) &&
-        (operatorPin ? side === "host" || service === "tools" || service === "guidance" :
+        ["tet", "tools", "host", "guidance", "storage"].includes(service) &&
+        (operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
           side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
           fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
       const tabEdit = !operatorPin && fleet.web && service === "guidance";

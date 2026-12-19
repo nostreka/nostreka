@@ -7,6 +7,7 @@ import { attachControl } from "../shared/control.mjs";
 import { connectRoute } from "../shared/transport.mjs";
 import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { remote } from "../shared/remote.mjs";
+import { storageClient } from "../shared/storage-protocol.mjs";
 import { draftAccount } from "./hosts.mjs";
 import { connectHome } from "./home.mjs";
 
@@ -38,7 +39,7 @@ async function verify({ host, tet }, signal) {
 // Probe on temporary channels, without registering hosts, emitting a snapshot,
 // reading drafts or changing the running profile. Preserve its draft namespace.
 export async function checkRoutes(config, list, directory) {
-  const assignments = list.filter(route => route.service !== "guidance");
+  const assignments = list.filter(route => route.service !== "guidance" && route.service !== "storage");
   match(assignments.length === config.hosts.length + Number(!!config.tet) && new Set(list.map(r => r.id)).size === list.length);
   const expected = new Map(config.hosts.map(host => [host.environmentId, host]));
   const result = { hosts: [] };
@@ -88,9 +89,9 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     if (!service.lazy || service.users) return;
     service.idle = setTimeout(() => {
       if (services.get(service.id) !== service || service.users ||
-          [...views.values()].includes(service.environmentId) ||
-          (!service.tet && [...jobs.values()].some(ids => ids.has(service.environmentId)))) return;
-      if (!service.tet && !pool.park(service.environmentId)) return;
+          (!service.storage && [...views.values()].includes(service.environmentId)) ||
+          (!service.tet && !service.storage && [...jobs.values()].some(ids => ids.has(service.environmentId)))) return;
+      if (!service.tet && !service.storage && !pool.park(service.environmentId)) return;
       update.park(service.id);
     }, idleMs);
   }
@@ -138,10 +139,133 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       },
     };
   }
+  function storageTransport(service) {
+    const active = service.storageClient?.transport?.();
+    const now = Date.now();
+    const retryAt = Math.max(active?.retryAt ?? 0, service.retryAt ?? 0);
+    const limited = retryAt > now;
+    if (active && active.mode !== "offline") {
+      return { ...active, relayLimited: active.relayLimited || limited, retryAt: limited ? retryAt : null };
+    }
+    return { mode: "offline", relayLimited: limited, retryAt: limited ? retryAt : null };
+  }
+  function storageHandle(service) {
+    const run = fn => service.lazy
+      ? use(service, () => {
+        if (!service.storageClient) fail(503, `${service.name || service.hostId} is offline`);
+        return fn(service.storageClient);
+      })
+      : (service.storageClient ? fn(service.storageClient) : Promise.reject(Object.assign(new Error(`${service.name || service.hostId} is offline`), { status: 503 })));
+    // Keep a lazy route held in use for the full lifetime of a streamed download,
+    // releasing only when the stream completes, errors, or is cancelled.
+    async function readStream(space, path, opts) {
+      if (!service.lazy) return run(c => c.readStream(space, path, opts));
+      service.users++;
+      clearTimeout(service.idle);
+      let released = false;
+      const releaseHold = () => {
+        if (released) return;
+        released = true;
+        service.users--;
+        idle(service);
+      };
+      try {
+        await update.acquire(service.id);
+        if (services.get(service.id) !== service || !service.storageClient) {
+          fail(503, `${service.name || service.hostId} is offline`);
+        }
+        const opened = await service.storageClient.readStream(space, path, opts);
+        const reader = opened.stream.getReader();
+        // Release the lazy route immediately if the underlying stream closes or stalls even without another pull().
+        void reader.closed.then(releaseHold, releaseHold);
+        const guarded = new ReadableStream({
+          async pull(controller) {
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                releaseHold();
+                controller.close();
+              } else {
+                controller.enqueue(value);
+              }
+            } catch (err) {
+              releaseHold();
+              controller.error(err);
+            }
+          },
+          async cancel(reason) {
+            releaseHold();
+            await reader.cancel(reason).catch(() => {});
+          },
+        });
+        return { ...opened, stream: guarded };
+      } catch (err) {
+        releaseHold();
+        throw err;
+      }
+    }
+    return {
+      hostId: service.hostId,
+      get name() { return service.name; },
+      get roots() { return service.roots; },
+      get limits() { return service.limits; },
+      transport: () => storageTransport(service),
+      call: (action, params, signal) => run(c => c.call(action, params, signal)),
+      readStream,
+      uploadChunk: (space, uploadId, offset, data, opts) => run(c => c.uploadChunk(space, uploadId, offset, data, opts)),
+      uploadBuffer: (space, opts) => run(c => c.uploadBuffer(space, opts)),
+      status: (spaces, signal) => run(c => c.status(spaces, signal)),
+      ensureSpace: (space, opts, signal) => run(c => c.ensureSpace(space, opts, signal)),
+      list: (space, opts, signal) => run(c => c.list(space, opts, signal)),
+      stat: (space, path, signal) => run(c => c.stat(space, path, signal)),
+      read: (space, path, opts, signal) => run(c => c.read(space, path, opts, signal)),
+      write: (space, path, input, signal) => run(c => c.write(space, path, input, signal)),
+      uploadStart: (space, input, signal) => run(c => c.uploadStart(space, input, signal)),
+      uploadStatus: (space, uploadId, signal) => run(c => c.uploadStatus(space, uploadId, signal)),
+      uploadCommit: (space, uploadId, sha256, signal) => run(c => c.uploadCommit(space, uploadId, sha256, signal)),
+      uploadAbort: (space, uploadId, signal) => run(c => c.uploadAbort(space, uploadId, signal)),
+      mkdir: (space, path, signal) => run(c => c.mkdir(space, path, signal)),
+      move: (space, from, to, opts, signal) => run(c => c.move(space, from, to, opts, signal)),
+      remove: (space, path, opts, signal) => run(c => c.remove(space, path, opts, signal)),
+      undoList: (space, path, signal) => run(c => c.undoList(space, path, signal)),
+      undoRead: (space, path, revisionId, signal) => run(c => c.undoRead(space, path, revisionId, signal)),
+      undoRestore: (space, path, revisionId, opts, signal) => run(c => c.undoRestore(space, path, revisionId, opts, signal)),
+    };
+  }
   const update = routes(async (route, channel, current) => {
     if (route.service === "guidance") {
       if (!current() || route.guidance?.access !== "edit") return channel.close();
       app.setGuidance(route.id, guidanceSession(channel, route, current));
+      return;
+    }
+    if (route.service === "storage") {
+      const client = storageClient(channel);
+      const info = await client.hello();
+      if (!current()) return;
+      if (info?.storage !== 1 || typeof info.hostId !== "string" || !info.hostId) {
+        update.park(route.id);
+        return channel.close();
+      }
+      const previous = services.get(route.id);
+      if (previous && previous.hostId !== info.hostId) {
+        update.park(route.id);
+        return channel.close();
+      }
+      if ([...services.values()].some(s => s.storage && s.id !== route.id && s.hostId === info.hostId)) {
+        update.park(route.id);
+        return channel.close();
+      }
+      const entry = previous ?? { id: route.id, storage: true, hostId: info.hostId, users: 0 };
+      entry.lazy = route.mode === "control";
+      entry.retryAt = 0;
+      entry.name = info.name || info.hostId;
+      entry.roots = Array.isArray(info.roots) ? info.roots : [];
+      entry.limits = info.limits ?? null;
+      entry.storageClient = client;
+      entry.handle ??= storageHandle(entry);
+      services.set(route.id, entry);
+      app.setStorageHost?.(info.hostId, entry.handle);
+      if (entry.lazy) idle(entry);
       return;
     }
     const service = await remote(channel);
@@ -209,6 +333,21 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       }
     } else channel.close();
   }, (route, removed, error) => {
+    if (route.service === "storage") {
+      const entry = services.get(route.id);
+      if (entry) {
+        clearTimeout(entry.idle);
+        entry.storageClient = null;
+        if (error?.reason === "relay_limited" && error.retryAt) entry.retryAt = error.retryAt;
+        if (removed) {
+          services.delete(route.id);
+          app.setStorageHost?.(entry.hostId, null, { revoked: true, name: entry.name });
+        } else {
+          app.suspendStorageHost?.(entry.hostId, { name: entry.name, retryAt: entry.retryAt });
+        }
+      }
+      return;
+    }
     if (route.service === "guidance") return app.setGuidance(route.id, null, !removed);
     const entry = services.get(route.id);
     if (entry) {
@@ -238,7 +377,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const wanted = selected ?? (!assignedHome() && homes.length === 1 ? homes[0].id : null);
     const contact = homes.find(r => r.id === wanted && r.side === "device" && r.fleetUnlocked &&
       r.device === directory?.device);
-    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.id === wanted ||
+    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || r.id === wanted ||
       (r.service === "guidance" && r.fleetUnlocked === true && contact &&
         r.host === contact.host && r.device === contact.device && r.guidance?.access === "edit")));
     // The privileged client marks verified routes while locally unlocked.
@@ -285,7 +424,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
     update(targets, control);
     if (control) {
-      control.subscribe(targets.filter(r => r.service !== "guidance").map(r => r.id));
+      control.subscribe(targets.filter(r => r.service !== "guidance" && r.service !== "storage").map(r => r.id));
       if (directory.version !== control.version) notify(false);
     }
     return !!control?.active;
@@ -302,7 +441,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }, { once: true });
     jobs.set(id, next);
     for (const service of services.values()) {
-      if (service.tet || !service.lazy) continue;
+      if (service.tet || service.storage || !service.lazy) continue;
       if (!next.has(service.environmentId)) {
         if (previous?.has(service.environmentId)) idle(service);
       } else if (pool.hosts.get(service.environmentId)?.parked) {
@@ -336,7 +475,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       views.set(args.id, args.environmentId);
     }
     const environment = args.environmentId ?? args.ref?.environmentId ?? views.get(args.id);
-    const requested = [...services.values()].filter(s => !s.tet && s.lazy && s.environmentId === environment);
+    const requested = [...services.values()].filter(s => !s.tet && !s.storage && s.lazy && s.environmentId === environment);
     try {
       if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call"].includes(method)) return await run();
       return await use(requested[0], async () => {

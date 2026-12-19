@@ -476,8 +476,8 @@ impl ConnectClient {
                     && text("issuer") == Some(pin)
                     && fingerprint(route.get("sender"))? == pin
                     && ["control", "offline"].contains(&mode)
-                    && ["tet", "tools", "host", "guidance"].contains(&service)
-                    && (side == "host" || service == "tools" || service == "guidance"),
+                    && ["tet", "tools", "host", "guidance", "storage"].contains(&service)
+                    && (side == "host" || service == "tools" || service == "guidance" || service == "storage"),
                 403,
             )?;
             let (id, host, device) = (id.unwrap_or_default(), host.unwrap_or_default(), device.unwrap_or_default());

@@ -69,6 +69,65 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
+  let lib, embeddings;
+  const syncStorageQueue = new Map();
+  const syncStorageDirty = new Set();
+  const syncStorageReconcile = new Set();
+  function scheduleStorageSync(hostId, { reconcile = false } = {}) {
+    if (!lib?.spaceFiles?.enabled) return;
+    if (syncStorageQueue.has(hostId)) {
+      syncStorageDirty.add(hostId);
+      if (reconcile) syncStorageReconcile.add(hostId);
+      return;
+    }
+    const shouldReconcile = reconcile === true;
+    const task = (async () => {
+      try {
+        const boundSpaces = lib.allSpaces().filter(sp => {
+          const b = lib.spaceFiles.effectiveBinding(sp);
+          return b.storageHostId === hostId;
+        }).map(sp => {
+          const b = lib.spaceFiles.effectiveBinding(sp);
+          return { id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: b.storageRootId };
+        });
+        if (!boundSpaces.length) return;
+        const allowedSpaceIds = new Set(boundSpaces.map(sp => sp.id));
+        let since = lib.spaceFiles.getRemoteCursor(hostId);
+        let changedAny = false;
+        let moreLeft = false;
+        for (let page = 0; page < 20; page++) {
+          const feed = await work.storage.call(hostId, client => client.changes({
+            since,
+            limit: 200,
+            includeText: true,
+            reconcile: shouldReconcile && page === 0,
+            spaces: boundSpaces,
+          }));
+          if (!feed) break;
+          const applied = lib.spaceFiles.applyRemoteChanges(hostId, feed, { allowedSpaceIds });
+          if (applied > 0) changedAny = true;
+          if (Number.isSafeInteger(feed.cursor) && feed.cursor >= 0) since = feed.cursor;
+          if (!feed.hasMore) {
+            moreLeft = false;
+            break;
+          }
+          moreLeft = true;
+        }
+        if (moreLeft) syncStorageDirty.add(hostId);
+        if (changedAny) {
+          changed();
+          void embeddings?.sync?.();
+        }
+      } catch { /* host may have gone offline; next reconnect/hint retries from saved cursor */ }
+    })().finally(() => {
+      syncStorageQueue.delete(hostId);
+      const needsReconcile = syncStorageReconcile.delete(hostId);
+      if (syncStorageDirty.delete(hostId) && work.storage.has(hostId)) {
+        queueMicrotask(() => scheduleStorageSync(hostId, { reconcile: needsReconcile }));
+      }
+    });
+    syncStorageQueue.set(hostId, task);
+  }
   const work = workHosts(
     config.connectFile,
     home,
@@ -76,13 +135,21 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     config.connectTet,
     (...args) => assistant?.people.sync(...args),
     importGrants => assistant?.reconcileRemoteImportSources(importGrants.map(g => g.sourceId)),
+    event => {
+      if (event.type === "connected") {
+        scheduleStorageSync(event.hostId, { reconcile: true });
+      } else if (event.type === "hint") {
+        scheduleStorageSync(event.hostId, { reconcile: false });
+      }
+    },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
-  const lib = createLibrary(db, sourceThread.bind(null, hosts), storageDir ? {
+  lib = createLibrary(db, sourceThread.bind(null, hosts), storageDir ? {
     storage: {
       tetDir: storageDir,
       localHostId: homeEnvironmentId,
       roots: config.storageRoots,
+      remoteHosts: work.storage,
       onChange: changed,
     },
   } : undefined);
@@ -95,7 +162,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         AND spaceId='personal' AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key);
   `);
   const catalog = createCatalog(lib, hosts);
-  const embeddings = createEmbeddings(db, { lib, hosts, home, config, directory: dirname(path),
+  embeddings = createEmbeddings(db, { lib, hosts, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
@@ -252,10 +319,57 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
       }
       case "spaceStorageBindings": return lib.storageBindings(s);
-      case "spaceStorageStatus": return lib.storageStatus(s, { all: ownerRequest });
       case "recreateSpaceFolder":
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
         return modified(lib.recreateSpaceFolder(p.spaceId ?? s));
+      case "spaceStorageStatus": {
+        const snapshot = lib.storageStatus(s, { all: ownerRequest });
+        const remotes = work.storage.list();
+        if (!remotes.length) return snapshot;
+        const remoteSpacesByHost = new Map();
+        for (const sp of snapshot.spaces) {
+          if (!sp.remote) continue;
+          const list = remoteSpacesByHost.get(sp.storageHostId) ?? [];
+          list.push({ id: sp.spaceId, name: sp.name, folderName: sp.folderName, storageRootId: sp.storageRootId });
+          remoteSpacesByHost.set(sp.storageHostId, list);
+        }
+        const hostEntries = [];
+        const spaceOverrides = new Map();
+        await Promise.all(remotes.map(async remote => {
+          const targetSpaces = remoteSpacesByHost.get(remote.hostId) ?? [];
+          try {
+            const remoteSnap = await work.storage.call(remote.hostId, client => client.status(targetSpaces, signal));
+            hostEntries.push({
+              hostId: remote.hostId,
+              name: remote.name,
+              online: true,
+              roots: remoteSnap.roots ?? remote.roots,
+              transport: remote.transport,
+            });
+            for (const sp of remoteSnap.spaces ?? []) {
+              spaceOverrides.set(sp.spaceId, { ...sp, remote: true });
+            }
+          } catch {
+            hostEntries.push({
+              hostId: remote.hostId,
+              name: remote.name,
+              online: false,
+              error: `${remote.name} is offline`,
+              roots: (remote.roots ?? []).map(r => ({ ...r, online: false, error: `${remote.name} is offline` })),
+              transport: remote.transport,
+            });
+          }
+        }));
+        return {
+          ...snapshot,
+          remoteHosts: hostEntries,
+          spaces: snapshot.spaces.map(sp => {
+            const live = spaceOverrides.get(sp.spaceId);
+            if (!live) return sp;
+            return { ...sp, ...live, isOverride: sp.isOverride };
+          }),
+        };
+      }
       case "setSpaceStorage": {
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
         if (p.scope === "default") {
@@ -415,7 +529,25 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
-      case "createSpace": return modified(lib.createSpace(p));
+      case "createSpace": {
+        const created = lib.createSpace(p);
+        if (lib.spaceFiles?.enabled) {
+          const binding = lib.spaceFiles.effectiveBinding(created);
+          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+            try {
+              await work.storage.ensureSpace(binding.storageHostId, {
+                id: created.id, name: created.name, folderName: created.folderName, storageRootId: binding.storageRootId,
+              }, { exclusive: true });
+            } catch (err) {
+              // Roll back the Space row if the remote storage host failed so no half-created Space remains.
+              try { lib.deleteSpace(created.id); } catch { /* ignore */ }
+              throw err;
+            }
+            scheduleStorageSync(binding.storageHostId);
+          }
+        }
+        return modified(created);
+      }
       case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
@@ -543,6 +675,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   return {
     db, call,
     spaceFiles: lib.spaceFiles,
+    workHosts: work,
+    syncStorageHost: scheduleStorageSync,
     isGranted: () => granted(home),
     getSpace(id) {
       return lib.spaces().find(row => row.id === id) ?? null;

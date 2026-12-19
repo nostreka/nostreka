@@ -3,7 +3,8 @@
 // `nostreka-ai files` streaming CLI and stdio `nostreka-documents` MCP server.
 // Resolves Space permissions via the Tet home control plane and streams bytes
 // 1-hop to/from the Space's storage host through the host's private loopback bridge.
-import { createReadStream, createWriteStream, lstatSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream, lstatSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -122,8 +123,34 @@ async function streamGet(endpoint, space, path, outFile, env = process.env) {
           });
           return;
         }
-        const dest = outFile ? createWriteStream(outFile) : process.stdout;
-        pipeline(res, dest).then(resolvePromise, reject);
+        if (!outFile) {
+          pipeline(res, process.stdout).then(resolvePromise, reject);
+          return;
+        }
+        let existingSpecial = false;
+        try {
+          existingSpecial = !statSync(outFile).isFile();
+        } catch { /* destination does not exist yet */ }
+        if (existingSpecial) {
+          pipeline(res, createWriteStream(outFile)).then(resolvePromise, reject);
+          return;
+        }
+        const tempPath = `${outFile}.nostreka-tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+        pipeline(res, createWriteStream(tempPath)).then(
+          () => {
+            try {
+              renameSync(tempPath, outFile);
+              resolvePromise();
+            } catch (err) {
+              try { rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+              reject(err);
+            }
+          },
+          err => {
+            try { rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+            reject(err);
+          },
+        );
       },
     );
     req.on("error", err => reject(Object.assign(new Error(`Bridge connection failed: ${err.message}`), { status: 503 })));
@@ -139,7 +166,7 @@ async function streamPut(endpoint, space, path, src, baseRevisionId, env = proce
   if (!src || src === "-") {
     sourceStream = process.stdin;
   } else {
-    const st = lstatSync(src);
+    const st = statSync(src);
     if (!st.isFile()) throw Object.assign(new Error("Source path must be a regular file."), { status: 400 });
     headers["content-length"] = String(st.size);
     sourceStream = createReadStream(src);
@@ -266,13 +293,22 @@ async function runStdioMcp(env = process.env) {
 function parseFlags(argv) {
   const pos = [];
   const flags = {};
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--json" || arg === "--create" || arg === "--recursive" || arg === "-r") {
+    if (afterDoubleDash) {
+      pos.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      afterDoubleDash = true;
+    } else if (arg === "--json" || arg === "--create" || arg === "--recursive" || arg === "-r") {
       flags[arg.replace(/^-+/, "")] = true;
     } else if (arg === "-o" || arg === "--out") {
+      if (i + 1 >= argv.length) throw Object.assign(new Error(`Missing value for ${arg}.`), { status: 400 });
       flags.out = argv[++i];
     } else if (arg === "--base-revision") {
+      if (i + 1 >= argv.length) throw Object.assign(new Error(`Missing value for ${arg}.`), { status: 400 });
       flags.baseRevision = argv[++i];
     } else if (arg.startsWith("--base-revision=")) {
       flags.baseRevision = arg.slice("--base-revision=".length);
@@ -280,6 +316,8 @@ function parseFlags(argv) {
       flags.out = arg.slice("--out=".length);
     } else if (arg === "-h" || arg === "--help") {
       flags.help = true;
+    } else if (arg.startsWith("-") && arg !== "-") {
+      throw Object.assign(new Error(`Unknown flag: ${arg}`), { status: 400 });
     } else {
       pos.push(arg);
     }
@@ -322,7 +360,7 @@ export async function runFilesCli(argv, env = process.env) {
     if (flags.json) console.log(JSON.stringify(res, null, 2));
     else {
       for (const e of res.entries ?? []) {
-        const type = e.kind === "dir" ? "dir" : `${e.size ?? 0}B`;
+        const type = e.kind === "directory" || e.kind === "dir" ? "dir" : `${e.size ?? 0}B`;
         console.log(`${type}\t${e.revisionId ?? "-"}\t${e.path ?? e.name}`);
       }
     }

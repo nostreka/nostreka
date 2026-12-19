@@ -140,9 +140,7 @@ export function serveStorage(channel, store, {
     // Confirm the Space folder exists inside an approved root before registering its FK row in storage.sqlite.
     spaceFiles.resolveSpaceDir(sp, { requireWritable: false });
     const wasWatched = store.isWatched?.(sp.id) === true;
-    if (!store.registerSpace(sp)) {
-      fail(409, "Space folder binding does not match this storage host.");
-    }
+    store.registerSpace(sp, { throwOnError: true });
     if (!wasWatched) spaceFiles.watchSpace(sp);
   }
 
@@ -612,8 +610,10 @@ export function storageClient(channel, {
       if (!channel.active) return reject(disconnectedError());
       const id = ++nextId;
       let started = false;
+      let queuedBytes = 0;
+      let writtenBytes = 0;
+      let expectedEndBytes = null;
       let timer;
-      let stream;
       const resetTimer = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
@@ -628,46 +628,78 @@ export function storageClient(channel, {
         streams.delete(id);
         signal?.removeEventListener("abort", onAbort);
       }
+      function finishStream() {
+        cleanup();
+        void stream.close().catch(() => {});
+      }
       function failRequest(err) {
         cleanup();
-        if (!started) reject(err);
-        else stream?.abort(err);
+        if (!started) {
+          stream.abort(err);
+          stream.readable.cancel().catch(() => {});
+          reject(err);
+        } else {
+          stream.abort(err);
+        }
       }
       function onAbort() {
         const err = signal.reason ?? Object.assign(new Error("Download aborted."), { status: 499 });
         failRequest(err);
         void channel.send({ id, abort: true }).catch(() => {});
       }
+      // Register the binary receiver before sending the request so lane-1 frames can never race
+      // ahead of lane-0 `start` (or trail behind lane-0 `end`) and drop bytes.
+      const stream = createBoundedStream(signal, {
+        writeTimeoutMs,
+        onStall: () => {
+          cleanup();
+          void channel.send({ id, abort: true }).catch(() => {});
+        },
+      });
+      streams.set(id, {
+        fail: failRequest,
+        async onBinary(bytes) {
+          resetTimer();
+          queuedBytes += bytes.length;
+          if (expectedEndBytes !== null && queuedBytes > expectedEndBytes) {
+            failRequest(Object.assign(new Error("Storage download exceeded declared size."), { status: 502 }));
+            void channel.send({ id, abort: true }).catch(() => {});
+            return;
+          }
+          const ok = await stream.write(Buffer.from(bytes));
+          if (!ok) {
+            cleanup();
+            void channel.send({ id, abort: true }).catch(() => {});
+            return;
+          }
+          writtenBytes += bytes.length;
+          if (expectedEndBytes !== null && writtenBytes === expectedEndBytes && started) {
+            finishStream();
+          }
+        },
+      });
       waiting.set(id, {
         fail: failRequest,
         onMessage(msg) {
           resetTimer();
           if (msg.start) {
             started = true;
-            stream = createBoundedStream(signal, {
-              writeTimeoutMs,
-              onStall: err => {
-                cleanup();
-                void channel.send({ id, abort: true }).catch(() => {});
-              },
-            });
-            streams.set(id, {
-              fail: failRequest,
-              async onBinary(bytes) {
-                resetTimer();
-                const ok = await stream.write(Buffer.from(bytes));
-                if (!ok) {
-                  cleanup();
-                  void channel.send({ id, abort: true }).catch(() => {});
-                }
-              },
-            });
             resolve({ ...msg.start, stream: stream.readable });
+            if (expectedEndBytes !== null && writtenBytes === expectedEndBytes) {
+              finishStream();
+            }
             return;
           }
           if (msg.end) {
-            cleanup();
-            void stream?.close().catch(() => {});
+            const total = Number.isSafeInteger(msg.bytesSent) && msg.bytesSent >= 0 ? msg.bytesSent : queuedBytes;
+            expectedEndBytes = total;
+            if (queuedBytes > total) {
+              failRequest(Object.assign(new Error("Storage download exceeded declared size."), { status: 502 }));
+              return;
+            }
+            if (writtenBytes === total && started) {
+              finishStream();
+            }
             return;
           }
           failRequest(toError(msg, "Storage download failed."));

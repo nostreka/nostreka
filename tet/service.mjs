@@ -235,18 +235,20 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
 
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
     const activeSpaces = lib.spaces().filter(row => !row.archived);
-    let callerSpaceId = "personal";
+    let assignedSpaceId = null;
     if (typeof environmentId === "string" && environmentId && typeof threadId === "string" && threadId) {
       const assigned = lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
       if (assigned) {
-        callerSpaceId = assigned;
+        assignedSpaceId = assigned;
       } else if (typeof parentThreadId === "string" && parentThreadId) {
-        callerSpaceId = lib.spaceOf(liveRef(environmentId, parentThreadId), { requireAssignment: true }) ?? "personal";
+        assignedSpaceId = lib.spaceOf(liveRef(environmentId, parentThreadId), { requireAssignment: true }) ?? null;
       }
     }
-    const callerSpace = activeSpaces.find(row => row.id === callerSpaceId)
-      ?? activeSpaces.find(row => row.id === "personal")
-      ?? { id: "personal", seesOthers: true, visibleToOthers: true };
+    const callerSpace = assignedSpaceId
+      ? (activeSpaces.find(row => row.id === assignedSpaceId)
+        ?? { id: assignedSpaceId, seesOthers: false, visibleToOthers: false, archived: true })
+      : (activeSpaces.find(row => row.id === "personal")
+        ?? { id: "personal", seesOthers: true, visibleToOthers: true });
     const isPermitted = row => row.id === callerSpace.id || (callerSpace.seesOthers && row.visibleToOthers);
     const bindingOf = row => {
       const eff = lib.spaceFiles?.enabled
@@ -297,7 +299,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     const op = p.op;
     if (op === "list") {
       const res = sf.list(row, p.path ?? "");
-      return { ...res, entries: filterAgentEntries(res.entries, { includeConflicts: p.includeConflicts === true }) };
+      const { conflicts, ...rest } = res;
+      return {
+        ...rest,
+        ...(p.includeConflicts === true && Array.isArray(conflicts) ? { conflicts } : {}),
+        entries: filterAgentEntries(res.entries, { includeConflicts: p.includeConflicts === true }),
+      };
     }
     if (op === "stat") return sf.stat(row, p.path);
     if (op === "read") {

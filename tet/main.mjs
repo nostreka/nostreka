@@ -311,15 +311,14 @@ async function main(path) {
         },
         listSpaces: ({ threadId, parentThreadId }) => home.resolveAgentSpaces(home.homeEnvironmentId, threadId, null, { parentThreadId }),
         getRemoteStorage(hostId) {
-          const list = home.workHosts?.storage?.list?.() ?? [];
-          const match = list.find(item => item.hostId === hostId);
-          if (!match) return null;
+          const storage = home.workHosts?.storage;
+          if (!storage) return null;
           return {
-            name: match.name,
-            online: match.online === true,
-            revoked: match.revoked === true,
+            name: storage.name(hostId),
+            online: true,
+            revoked: false,
             client: true,
-            invoke: fn => home.workHosts.storage.call(hostId, fn),
+            invoke: fn => storage.call(hostId, fn),
           };
         },
         localSpaceFiles: home.spaceFiles,
@@ -346,6 +345,7 @@ async function main(path) {
             void handleAgentFilesHttp(req, res, localFilesBackend, { signal: controller.signal });
             return;
           }
+          req.setTimeout(60_000, () => req.destroy());
           void handleTasksProxy(req, res, localTasksGrant);
         },
       ).listen({ host: "127.0.0.1", port: 0 });

@@ -208,16 +208,30 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
   const { stdout: secretListOut } = await runCli(["list", "Secret", "--json"], "thread-secret");
   assert.deepEqual(JSON.parse(secretListOut).entries.map(e => e.name), ["secret.md"]);
 
-  // Media listing excludes *-safeBackup-* and .partial by default.
+  // Media listing excludes *-safeBackup-* and .partial (and omits conflicts array) by default.
   const { stdout: mediaListOut } = await runCli(["list", "Media", "--json"], "thread-personal");
-  assert.deepEqual(JSON.parse(mediaListOut).entries, []);
+  const mediaListJson = JSON.parse(mediaListOut);
+  assert.deepEqual(mediaListJson.entries, []);
+  assert.equal(mediaListJson.conflicts, undefined);
+
+  // Storage host identity validation rejects homeEnvironmentId and duplicate hostIds across routes.
+  assert.equal(bridge.setStorageChannel("rogue-home-route", {
+    hostId: "athena-home", name: "Fake Athena", client: rClient, channel: clientChannel,
+  }), false);
+  assert.equal(bridge.setStorageChannel("rogue-dup-route", {
+    hostId: "demeter-storage", name: "Fake Demeter", client: rClient, channel: clientChannel,
+  }), false);
 
   // Stream a 52 MiB binary file directly 1-hop to Demeter and back without touching Tet home.
   const bigSrc = join(scratchDir, "big-52m.bin");
   const bigDst = join(scratchDir, "big-52m-out.bin");
   const pattern = randomBytes(1024 * 1024);
   const fd = fs.openSync(bigSrc, "w");
-  for (let i = 0; i < 52; i++) fs.writeSync(fd, pattern);
+  for (let i = 0; i < 52; i++) {
+    pattern.writeUInt32BE(i, 0);
+    pattern.writeUInt32BE((i ^ 0x9e3779b9) >>> 0, pattern.length - 4);
+    fs.writeSync(fd, pattern);
+  }
   fs.closeSync(fd);
   const expectedSha = await sha256File(bigSrc);
 
@@ -242,8 +256,13 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
   );
   assert.equal(await sha256File(join(remoteRoot, mediaSpace.folderName, "archive/big.bin")), expectedSha);
 
-  // mkdir, mv, rm work over 1-hop remote storage.
+  // mkdir, mv, rm work over 1-hop remote storage; directory kind renders as "dir" and MCP rejects reading dirs.
   await runCli(["mkdir", "Media", "docs"], "thread-personal");
+  const { stdout: mediaTextList } = await runCli(["list", "Media"], "thread-personal");
+  assert.match(mediaTextList, /^dir\t[^\t]+\tdocs$/m);
+  const readDirMcp = await callMcp(origin, desc.token, "read_document", { space: "Media", name: "docs" }, "thread-personal");
+  assert.equal(readDirMcp.isError, true);
+  assert.match(readDirMcp.content[0].text, /directory/i);
   await runCli(["mv", "Media", "archive/big.bin", "docs/big-moved.bin"], "thread-personal");
   const { stdout: statOut } = await runCli(["stat", "Media", "docs/big-moved.bin"], "thread-personal");
   assert.equal(JSON.parse(statOut).size, 52 * 1024 * 1024);
@@ -268,16 +287,13 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
   assert.equal(conflictRemote.isError, true);
   assert.ok(remoteRev);
 
-  // Transient disconnect of Demeter returns 503; revoking Demeter storage grant returns 401.
+  // Transient disconnect of Demeter returns 503; subsequent revocation without reconnect returns 401.
   bridge.removeStorageChannel("storage-route-1", { revoked: false });
   const offlineRes = await fetch(`${origin}/files/list?space=Media`, {
     headers: { authorization: `Bearer ${desc.token}` },
   });
   assert.equal(offlineRes.status, 503);
 
-  bridge.setStorageChannel("storage-route-1", {
-    hostId: hello.hostId, name: hello.name, roots: hello.roots, client: rClient, channel: clientChannel,
-  });
   bridge.removeStorageChannel("storage-route-1", { revoked: true });
   const revokedStorageRes = await fetch(`${origin}/files/list?space=Media`, {
     headers: { authorization: `Bearer ${desc.token}` },
@@ -292,17 +308,44 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
   assert.equal(revokedHomeRes.status, 401);
 });
 
-// Catches regressions where single-computer local loopback /files/* and widened /mcp break optimistic concurrency or direct local streaming.
-test("local home loopback files bridge streams files and serves widened MCP on Personal without tokens", { timeout: 10000 }, async t => {
+// Catches regressions where single-computer local loopback /files/* and widened /mcp break local or remote-storage Spaces.
+test("local home loopback files bridge streams local and remote-storage Spaces without tokens", { timeout: 15000 }, async t => {
   const root = makeTempDir(t);
   const tetDir = join(root, "tet");
-  fs.mkdirSync(tetDir, { recursive: true, mode: 0o700 });
+  const remoteHome = join(root, "nas-home");
+  const remoteRoot = join(root, "nas-bulk");
+  for (const d of [tetDir, remoteHome, remoteRoot]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   const home = createHome(join(tetDir, "tet.sqlite"), {
     owner: "owner",
     homeEnvironmentId: "local-home",
     hosts: [{ environmentId: "local-home", name: "Local", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } }],
   }, () => {});
   t.after(() => home.close());
+
+  const remoteStore = createStorageStore({
+    home: remoteHome,
+    hostId: "nas-storage",
+    name: "NAS",
+    storageRoots: [{ id: "bulk", name: "Bulk", path: remoteRoot }],
+  });
+  t.after(() => remoteStore.close());
+  const nasSpace = await home.call("createSpace", "personal", { name: "Archive" }, t.signal, true);
+  home.db.prepare("UPDATE lib_spaces SET storageHostId=?, storageRootId=? WHERE id=?").run("nas-storage", "bulk", nasSpace.id);
+  remoteStore.spaceFiles.ensureSpaceFolder({
+    id: nasSpace.id, name: "Archive", folderName: nasSpace.folderName, storageHostId: "nas-storage", storageRootId: "bulk",
+  });
+  const { clientChannel, serverChannel } = makePairedChannels();
+  serveStorage(serverChannel, remoteStore, { hostId: "nas-storage", name: "NAS" });
+  const nasClient = storageClient(clientChannel);
+  // Matches tet/work-hosts.mjs storage facade (list() has ready/transport, not online/revoked).
+  const storageFacade = {
+    name: hostId => (hostId === "nas-storage" ? "NAS" : hostId),
+    list: () => [{ hostId: "nas-storage", name: "NAS", ready: true, transport: { mode: "direct" } }],
+    call: (hostId, fn) => {
+      if (hostId !== "nas-storage") throw Object.assign(new Error(`${hostId} is offline`), { status: 503 });
+      return fn(nasClient);
+    },
+  };
 
   const token = randomBytes(32).toString("base64url");
   const backend = createAgentFilesBackend({
@@ -311,6 +354,13 @@ test("local home loopback files bridge streams files and serves widened MCP on P
       return { callerSpaceId: res.callerSpaceId, space: res.space };
     },
     listSpaces: ({ threadId }) => home.resolveAgentSpaces("local-home", threadId, null),
+    getRemoteStorage: hostId => ({
+      name: storageFacade.name(hostId),
+      online: true,
+      revoked: false,
+      client: true,
+      invoke: fn => storageFacade.call(hostId, fn),
+    }),
     localSpaceFiles: home.spaceFiles,
   });
   const srv = createServer((req, res) => {
@@ -329,6 +379,16 @@ test("local home loopback files bridge streams files and serves widened MCP on P
   const { revisionId } = JSON.parse(putOut);
   const { stdout: got } = await execFileAsync(process.execPath, [CLI_SCRIPT, "get", "personal", "draft.md"], { env });
   assert.equal(got, "# Local draft\n");
+
+  // Single-computer local loopback also reaches remote-storage Spaces (and handles 0-byte files).
+  const emptySrc = join(root, "empty.txt");
+  fs.writeFileSync(emptySrc, "");
+  await execFileAsync(process.execPath, [CLI_SCRIPT, "put", "Archive", "notes.md", src, "--create"], { env });
+  await execFileAsync(process.execPath, [CLI_SCRIPT, "put", "Archive", "empty.txt", emptySrc, "--create"], { env });
+  const { stdout: nasGot } = await execFileAsync(process.execPath, [CLI_SCRIPT, "get", "Archive", "notes.md"], { env });
+  assert.equal(nasGot, "# Local draft\n");
+  const { stdout: emptyGot } = await execFileAsync(process.execPath, [CLI_SCRIPT, "get", "Archive", "empty.txt"], { env });
+  assert.equal(emptyGot, "");
 
   const mcpRead = await callMcp(origin, token, "read_document", { space: "personal", name: "draft.md" });
   const parsed = JSON.parse(mcpRead.content[0].text);

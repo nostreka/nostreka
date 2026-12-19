@@ -112,17 +112,23 @@ export function createStorageStore({
   const watchedIds = new Set();
   const trackedSpaces = new Map(); // id -> { folderName, storageRootId }
 
-  function registerSpace(sp) {
+  function registerSpace(sp, { throwOnError = false } = {}) {
     const rootId = sp.storageRootId ?? null;
     const cached = trackedSpaces.get(sp.id);
     if (cached) {
-      if (cached.folderName !== sp.folderName) return false;
+      if (cached.folderName !== sp.folderName) {
+        if (throwOnError) throw Object.assign(new Error("Space folder binding does not match this storage host."), { status: 409 });
+        return false;
+      }
       if (cached.storageRootId === rootId) return true;
     }
     const existing = selectSpace.get(sp.id);
     if (existing) {
       // Never silently remap an existing Space ID to a different folderName.
-      if (existing.folderName !== sp.folderName) return false;
+      if (existing.folderName !== sp.folderName) {
+        if (throwOnError) throw Object.assign(new Error("Space folder binding does not match this storage host."), { status: 409 });
+        return false;
+      }
       if (existing.storageRootId !== rootId) {
         upsertSpace.run(sp.id, sp.name ?? sp.folderName, existing.folderName, effectiveHostId, rootId);
       }
@@ -130,7 +136,10 @@ export function createStorageStore({
       trackedSpaces.set(sp.id, { folderName: existing.folderName, storageRootId: rootId });
       return true;
     }
-    if ((countSpaces.get()?.n ?? 0) >= MAX_TRACKED_SPACES) return false;
+    if ((countSpaces.get()?.n ?? 0) >= MAX_TRACKED_SPACES) {
+      if (throwOnError) throw Object.assign(new Error("Storage host tracked Space limit reached."), { status: 409 });
+      return false;
+    }
     upsertSpace.run(sp.id, sp.name ?? sp.folderName, sp.folderName, effectiveHostId, rootId);
     watchedIds.add(sp.id);
     trackedSpaces.set(sp.id, { folderName: sp.folderName, storageRootId: rootId });

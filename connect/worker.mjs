@@ -33,7 +33,7 @@ const importRouteSources = new Map(); // routeId -> sourceId
 async function ensureTasksBridge() {
   if (tasksBridge || !init) return tasksBridge;
   tasksBridgePromise ??= import("./tasks-bridge.mjs").then(({ createTasksBridge }) => {
-    tasksBridge = createTasksBridge({ home: init.home });
+    tasksBridge = createTasksBridge({ home: init.home, environmentId: init.saved?.environmentId ?? null });
     if (lastConfirmedSyncRoutes !== null) {
       void tasksBridge.reconcileActiveRoutes(lastConfirmedSyncRoutes);
     }
@@ -265,13 +265,15 @@ async function openStorage({ ch, route }) {
     if (!channel.active || info?.storage !== 1 || typeof info?.hostId !== "string" || !info.hostId) {
       throw new Error("Invalid storage host hello.");
     }
-    bridge.setStorageChannel(route.id, {
+    const accepted = bridge.setStorageChannel(route.id, {
       hostId: info.hostId,
       name: info.name || info.hostId,
-      roots: Array.isArray(info.roots) ? info.roots : [],
       client,
       channel,
     });
+    if (!accepted) {
+      throw new Error("Rejected storage host identity.");
+    }
     post({ t: "opened", ch, ok: channel.active });
   } catch {
     const entry = channels.get(ch);

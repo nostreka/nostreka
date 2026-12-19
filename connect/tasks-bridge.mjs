@@ -56,7 +56,7 @@ async function readBoundedBody(stream, limit, signal) {
   return Buffer.concat(chunks);
 }
 
-export function createTasksBridge({ home, author = "seszat" }) {
+export function createTasksBridge({ home, author = "seszat", environmentId = null }) {
   const descriptorPath = join(home, "userdata/secrets/tasks-bridge.json");
   const authSalt = randomBytes(32);
   let server = null;
@@ -65,8 +65,9 @@ export function createTasksBridge({ home, author = "seszat" }) {
   let url = null;
   const routes = new Map(); // routeId -> { routeId, guidance, request }
   const knownRoutes = new Set();
-  const storageByRoute = new Map(); // routeId -> { routeId, hostId, name, roots, client, channel }
+  const storageByRoute = new Map(); // routeId -> { routeId, hostId, name, client, channel }
   const storageByHostId = new Map(); // hostId -> entry
+  const routeStorageHost = new Map(); // routeId -> { hostId, name } (pinned across disconnects until revoked)
   const knownStorageHosts = new Map(); // hostId -> { name }
   const revokedStorageHosts = new Set();
   let inFlight = 0;
@@ -74,6 +75,13 @@ export function createTasksBridge({ home, author = "seszat" }) {
   let revoked = false;
   let closed = false;
   let queue = Promise.resolve();
+
+  function isKnownHomeId(hostId) {
+    for (const route of routes.values()) {
+      if (route.guidance?.homeEnvironmentId === hostId) return true;
+    }
+    return false;
+  }
 
   function pickRoute() {
     let selected = null;
@@ -204,6 +212,12 @@ export function createTasksBridge({ home, author = "seszat" }) {
       if (rawUrl.startsWith("/files/") || rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
         return await handleAgentFilesHttp(request, response, filesBackend, { signal });
       }
+      const timeoutTimer = setTimeout(() => {
+        controller.abort(Object.assign(new Error("Tasks request timed out."), { status: 504 }));
+        sendJson(response, 504, { error: "Tasks request timed out." });
+      }, BRIDGE_REQUEST_TIMEOUT_MS);
+      response.once("close", () => clearTimeout(timeoutTimer));
+      response.once("finish", () => clearTimeout(timeoutTimer));
       const method = request.method ?? "";
       const parsed = parseTasksProxyPath(request.url ?? "", "/tasks");
       if (!parsed || parsed.pathname === "/api/v1/events/stream" || !isAllowedTasksRoute(method, parsed.pathname)) {
@@ -348,6 +362,19 @@ export function createTasksBridge({ home, author = "seszat" }) {
         routes.set(routeId, { routeId, ...grant });
         knownRoutes.add(routeId);
         if (confirmedRoutes) confirmedRoutes.add(routeId);
+        // Evict any storage channel that claimed the Tet home's own environment ID before sync arrived.
+        const homeId = grant.guidance?.homeEnvironmentId;
+        if (homeId) {
+          for (const [sRouteId, pinned] of [...routeStorageHost.entries()]) {
+            if (pinned.hostId !== homeId) continue;
+            const active = storageByRoute.get(sRouteId);
+            storageByRoute.delete(sRouteId);
+            if (active && storageByHostId.get(homeId) === active) storageByHostId.delete(homeId);
+            routeStorageHost.delete(sRouteId);
+            knownStorageHosts.delete(homeId);
+            try { active?.channel?.close?.(); } catch { /* ignore */ }
+          }
+        }
         await ensureServer();
       });
     },
@@ -369,23 +396,37 @@ export function createTasksBridge({ home, author = "seszat" }) {
       });
     },
     setStorageChannel(routeId, info) {
-      if (!info?.hostId || !info?.client) return;
+      const hostId = typeof info?.hostId === "string" ? info.hostId : "";
+      if (!hostId || hostId.trim() !== hostId || hostId.length > 256 || !info?.client) return false;
+      if ((environmentId && hostId === environmentId) || isKnownHomeId(hostId)) return false;
+      const pinned = routeStorageHost.get(routeId);
+      if (pinned && pinned.hostId !== hostId) return false;
+      for (const [otherRouteId, otherPinned] of routeStorageHost.entries()) {
+        if (otherRouteId !== routeId && otherPinned.hostId === hostId) return false;
+      }
       const prev = storageByRoute.get(routeId);
       if (prev && storageByHostId.get(prev.hostId) === prev) storageByHostId.delete(prev.hostId);
-      const entry = { routeId, hostId: info.hostId, name: info.name || info.hostId, roots: info.roots ?? [], client: info.client, channel: info.channel };
+      const entry = { routeId, hostId, name: info.name || hostId, client: info.client, channel: info.channel };
       storageByRoute.set(routeId, entry);
-      storageByHostId.set(entry.hostId, entry);
-      knownStorageHosts.set(entry.hostId, { name: entry.name });
-      revokedStorageHosts.delete(entry.hostId);
+      storageByHostId.set(hostId, entry);
+      routeStorageHost.set(routeId, { hostId, name: entry.name });
+      knownStorageHosts.set(hostId, { name: entry.name });
+      revokedStorageHosts.delete(hostId);
+      return true;
     },
     removeStorageChannel(routeId, { revoked: isRevoked = false } = {}) {
       const prev = storageByRoute.get(routeId);
-      if (!prev) return;
-      storageByRoute.delete(routeId);
-      if (storageByHostId.get(prev.hostId) === prev) storageByHostId.delete(prev.hostId);
+      const pinned = routeStorageHost.get(routeId);
+      const hostId = prev?.hostId ?? pinned?.hostId;
+      if (!hostId) return;
+      if (prev) {
+        storageByRoute.delete(routeId);
+        if (storageByHostId.get(prev.hostId) === prev) storageByHostId.delete(prev.hostId);
+      }
       if (isRevoked) {
-        knownStorageHosts.delete(prev.hostId);
-        revokedStorageHosts.add(prev.hostId);
+        routeStorageHost.delete(routeId);
+        knownStorageHosts.delete(hostId);
+        revokedStorageHosts.add(hostId);
       }
     },
     close() {
@@ -394,6 +435,7 @@ export function createTasksBridge({ home, author = "seszat" }) {
       knownRoutes.clear();
       storageByRoute.clear();
       storageByHostId.clear();
+      routeStorageHost.clear();
       knownStorageHosts.clear();
       removeDescriptor();
       return enqueue(() => stopServer());

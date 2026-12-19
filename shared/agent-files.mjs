@@ -13,6 +13,7 @@ const MAX_JSON_BODY_BYTES = 256 * 1024;
 const MAX_MCP_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_HOME_OP_BYTES = 10 * 1024 * 1024;
 const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+const DOWNLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
 const SAFE_STATUSES = new Set([400, 401, 403, 404, 405, 409, 413, 416, 429, 502, 503, 504]);
 
 const SAFE_BACKUP_RE = /-safeBackup-/i;
@@ -40,7 +41,7 @@ export function isIgnoredAgentEntry(entry) {
 
 export function filterAgentEntries(entries, { includeConflicts = false } = {}) {
   const list = Array.isArray(entries) ? entries : [];
-  if (includeConflicts) return list.filter(e => !String(e?.name ?? "").endsWith(".partial"));
+  if (includeConflicts) return list.filter(e => e && typeof e === "object" && !String(e.name ?? "").endsWith(".partial"));
   return list.filter(e => !isIgnoredAgentEntry(e));
 }
 
@@ -175,8 +176,10 @@ export function createAgentFilesBackend({
     } else {
       result = await homeOp({ space, op: "list", path, includeConflicts, ctx, signal });
     }
+    const { conflicts, ...rest } = result ?? {};
     return {
-      ...result,
+      ...rest,
+      ...(includeConflicts && Array.isArray(conflicts) ? { conflicts } : {}),
       space: binding.kataProject || binding.name || binding.id,
       spaceId: binding.id,
       entries: filterAgentEntries(result.entries, { includeConflicts }),
@@ -205,13 +208,63 @@ export function createAgentFilesBackend({
       };
     }
     if (target.kind === "remote") {
-      const opened = await withRemote(target, client => client.readStream(target.space, path, { allowHydrate: true, signal }));
+      // Pull fixed-size ranges on demand so a slow downstream consumer can pause
+      // indefinitely without hitting the storage channel's 8s lane-1 stall timeout.
+      const info = await withRemote(target, client => client.stat(target.space, path, signal));
+      if (info.kind !== "file") fail(404, "File not found.");
+      const readRangeChunk = (offset, length) => withRemote(target, async client => {
+        const opened = await client.readStream(target.space, path, { offset, length, allowHydrate: true, signal });
+        const parts = [];
+        let total = 0;
+        for await (const piece of opened.stream) {
+          signal?.throwIfAborted();
+          const buf = Buffer.isBuffer(piece) ? piece : Buffer.from(piece);
+          parts.push(buf);
+          total += buf.length;
+        }
+        return {
+          name: opened.name,
+          mime: opened.mime,
+          revisionId: opened.revisionId,
+          totalSize: opened.totalSize,
+          bytes: parts.length === 1 ? parts[0] : Buffer.concat(parts, total),
+        };
+      });
+      if (info.size === 0) {
+        return {
+          name: info.name,
+          mime: info.mime,
+          length: 0,
+          revisionId: info.revisionId,
+          stream: Readable.from([]),
+        };
+      }
+      const firstExpected = Math.min(DOWNLOAD_CHUNK_BYTES, info.size);
+      const first = await readRangeChunk(0, firstExpected);
+      if (first.bytes.length !== Math.min(firstExpected, first.totalSize)) {
+        fail(502, "Short read from storage host.");
+      }
+      async function* pullChunks() {
+        if (first.bytes.length) yield first.bytes;
+        let offset = first.bytes.length;
+        while (offset < first.totalSize) {
+          signal?.throwIfAborted();
+          const len = Math.min(DOWNLOAD_CHUNK_BYTES, first.totalSize - offset);
+          const next = await readRangeChunk(offset, len);
+          if (next.revisionId !== first.revisionId || next.totalSize !== first.totalSize) {
+            fail(409, "File changed while downloading.");
+          }
+          if (next.bytes.length !== len) fail(502, "Short read from storage host.");
+          yield next.bytes;
+          offset += next.bytes.length;
+        }
+      }
       return {
-        name: opened.name,
-        mime: opened.mime,
-        length: opened.length ?? opened.size,
-        revisionId: opened.revisionId,
-        stream: Readable.fromWeb(opened.stream),
+        name: first.name,
+        mime: first.mime,
+        length: first.totalSize,
+        revisionId: first.revisionId,
+        stream: Readable.from(pullChunks()),
       };
     }
     const read = await homeOp({ space, op: "read", path, asBase64: true, ctx, signal });
@@ -335,7 +388,7 @@ export function createAgentFilesBackend({
 
   async function readDocument({ space, name, ctx, signal }) {
     const info = await stat({ space, path: name, ctx, signal });
-    if (info.kind === "dir") fail(400, "Target path is a directory. Use list_documents instead.");
+    if (info.kind === "directory" || info.kind === "dir") fail(400, "Target path is a directory. Use list_documents instead.");
     if (typeof info.size === "number" && info.size > MAX_MCP_FILE_BYTES) {
       fail(413, "File exceeds MCP size limit (4 MiB). Use `nostreka-ai files get` instead.");
     }

@@ -18,7 +18,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const hosts = new Map();
   const views = new Map();
   const revokedStorage = new Map();
-  const bindings = new Map();
   const controller = new AbortController();
   const { signal } = controller;
   let client, names, trusted, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
@@ -36,7 +35,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     waitForHome = opening = null;
     const previous = [...hosts.values()];
     hosts.clear();
-    bindings.clear();
     revokedStorage.clear();
     views.clear();
     resetView();
@@ -227,11 +225,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           if (h.storageHostId !== id) throw storageOffline(null, id);
           return h;
         }));
-      } catch (error) {
+      } catch {
         signal?.throwIfAborted();
-        if (error.errors.some(e => e.status === 401) || [...revokedStorage.values()].some(m => m?.hostId === id)) {
-          throw storageEnded();
-        }
+        // A grant revoked before hello has no known storage identity.
+        if ([...revokedStorage.values()].some(m => m?.hostId === id)) throw storageEnded();
       }
     }
     if (!host?.request) throw storageOffline(host, id);
@@ -252,11 +249,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       unavailable(row, false);
     }
     for (const meta of revokedStorage.values()) if (meta) unavailable(meta, true);
-    for (const row of snapshot.spaces ?? []) {
-      const cached = bindings.get(row.spaceId)?.space;
-      if (cached?.storageHostId !== row.storageHostId || cached?.storageRootId !== row.storageRootId ||
-          cached?.folderName !== row.folderName) bindings.delete(row.spaceId);
-    }
     await Promise.all(grants("storage").map(async host => {
       if (host.invalid) return;
       try {
@@ -292,20 +284,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!view) throw ended();
     const [home, other] = grants("tet");
     if (other || !home?.request || !home.nav?.homeId) throw offline();
-    const spaceId = view.host === home ? view.spaceId : guidanceSpace(navigation(), { ...view, mode: "thread" })?.id;
+    const currentSpace = () => view.host === home ? view.spaceId : guidanceSpace(navigation(), { ...view, mode: "thread" })?.id;
+    const spaceId = currentSpace();
     if (!spaceId) throw ended();
-    let binding = bindings.get(spaceId);
-    if (!binding) {
-      binding = { pending: readBinding(home, view, spaceId, signal) };
-      bindings.set(spaceId, binding);
-      binding.pending.catch(() => { if (bindings.get(spaceId) === binding) bindings.delete(spaceId); });
-    }
-    const space = await binding.pending;
-    binding.space = space;
+    // Another session can rebind a Space before its next navigation update reaches this tab.
+    const space = await readBinding(home, view, spaceId, signal);
     function check() {
       signal?.throwIfAborted();
-      if (views.get(id) !== view || bindings.get(spaceId) !== binding || !home.nav?.homeId ||
-          view.host === home && view.spaceId !== spaceId) throw ended();
+      if (views.get(id) !== view || !home.request || !home.nav?.homeId || currentSpace() !== spaceId) throw ended();
     }
     check();
     if (!space.storageHostId || space.storageHostId === home.nav.homeId) {
@@ -411,7 +397,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (link && views.get(data.id) !== view) throw ended();
     if (host.request !== request) throw ended();
-    if (action === "call" && body.method === "setSpaceStorage") bindings.clear();
     if (action === "call" && body.method === "spaceStorageStatus") {
       value = await storageStatus(value, signal);
       if (views.get(data.id) !== view) throw ended();
@@ -428,7 +413,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
       if (fields?.threadId) current.threadId = fields.threadId;
       if (fields?.environmentId) current.environmentId = fields.environmentId;
-      if (host.route.service === "tet" && (value.navigation || value.delta?.set?.spaces)) bindings.clear();
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
       if (value.navigation) host.nav = { ...value.navigation, revision: value.revision };
       if (action === "open" || value.navigation) value.navigation = navigation();
@@ -510,7 +494,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (host.route.service === "storage") {
       revokedStorage.set(host.route.id, host.storageMeta);
     }
-    if (host.route.service === "tet") bindings.clear();
     forget(host.route.grant);
     if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
@@ -544,7 +527,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (request !== host.request || signal.aborted) return;
       const nav = await request("navigation", {}, AbortSignal.timeout(20000));
       if (request !== host.request) return;
-      if (host.route.service === "tet") bindings.clear();
       host.nav = nav;
       host.delay = 500;
       refresh();

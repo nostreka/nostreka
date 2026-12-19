@@ -10,21 +10,22 @@ import { runInNewContext } from "node:vm";
 import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
 import { serveStorage } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
+import { createHome } from "../build/seszat/tet/service.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
 
 const token = () => randomBytes(32).toString("base64url");
 const space = { id: "shots", name: "Shots", folderName: "Shots", storageHostId: "demeter", storageRootId: "bulk" };
 
-function storage(t) {
+function storage(t, ref = space) {
   const dir = mkdtempSync(join(tmpdir(), "portal-storage-"));
   const path = join(dir, "bulk");
   mkdirSync(path);
   const store = createStorageStore({ home: join(dir, "home"), hostId: "demeter", name: "Demeter",
     storageRoots: [{ id: "bulk", path }] });
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
-  store.spaceFiles.ensureSpaceFolder(space);
-  store.registerSpace(space);
+  store.spaceFiles.ensureSpaceFolder(ref);
+  store.registerSpace(ref);
   return channel => serveStorage(channel, store, { hostId: store.hostId, name: store.name });
 }
 
@@ -62,7 +63,7 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
     async function dial() {
       const ready = Promise.withResolvers();
       const link = relay(t, serve, { onopen: ready.resolve });
-      const exchange = exchanges.storageExchange(await ready.promise, { writeTimeoutMs: 300 });
+      const exchange = exchanges.storageExchange(await ready.promise, { writeTimeoutMs: 700 });
       assert.equal(exchange.transport().mode, "relay");
       return { link, exchange };
     }
@@ -100,12 +101,24 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
     assert.equal(range.status, 206);
     assert.deepEqual(await new Response(range.stream).bytes(), bytes.subarray(start, start + length));
 
-    const paused = await exchange.readStream(space, path);
+    // A blocked write already holding lane 1 must yield when a second download starts.
+    const firstFrame = Promise.withResolvers();
+    const write = link.channel.onbinary;
+    link.channel.onbinary = (id, bytes) => {
+      firstFrame.resolve();
+      return write(id, bytes);
+    };
+    const paused = await exchange.readStream(space, path, { length: 128 * 1024 });
     const reader = paused.stream.getReader();
-    let stalled = false;
-    const closed = assert.rejects(reader.closed, { status: 503, message: "Storage reader stalled." }).then(() => { stalled = true; });
+    const closed = assert.rejects(reader.closed, { status: 503, message: "Storage reader stalled." });
+    await firstFrame.promise;
     assert.equal((await exchange.hello()).hostId, space.storageHostId);
-    assert.equal(stalled, false);
+    const began = performance.now();
+    const concurrent = await exchange.readStream(space, path, { offset: 71, length: 4096 });
+    assert.deepEqual(await new Response(concurrent.stream).bytes(), bytes.subarray(71, 71 + 4096));
+    const elapsed = performance.now() - began;
+    t.diagnostic(`Concurrent download took ${elapsed.toFixed(1)} ms`);
+    assert.ok(elapsed < 100);
     await closed;
     const revoked = await exchange.readStream(space, path);
     const active = revoked.stream.getReader();
@@ -116,24 +129,25 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
   });
 
 // Catches accidental file RPCs to Tet, stale bindings and storage failures that tear down the home view.
-test("portal resolves the view binding on Tet and uses only the granted storage channel for files",
+test("portal serves local files on Tet and follows another session’s rebind without forwarding remote files",
   { timeout: 15_000 }, async t => {
-    const serve = storage(t);
+    const dir = mkdtempSync(join(tmpdir(), "portal-home-"));
+    const home = createHome(join(dir, "tet.sqlite"), { owner: "owner", homeEnvironmentId: "athena", storageDir: dir,
+      hosts: [{ environmentId: "athena", name: "Athena", url: "http://127.0.0.1:1", auth: { type: "bearer", token: token() } }] });
+    t.after(async () => { await home.close(); rmSync(dir, { recursive: true, force: true }); });
+    const shots = await home.call("createSpace", "personal", { name: "Shots" }, t.signal, true);
+    const other = await home.call("createSpace", "personal", { name: "Offline" }, t.signal, true);
+    home.db.prepare("UPDATE lib_spaces SET storageHostId=?, storageRootId=? WHERE id=?").run("other", "bulk", other.id);
+    let serve;
+    Object.assign(home.workHosts.storage, {
+      has: id => id === "demeter",
+      hasRoot: (id, root) => id === "demeter" && root === "bulk",
+      ensureSpace(hostId, ref) { serve = storage(t, { ...ref, storageHostId: hostId }); },
+    });
     const methods = [];
-    let binding = space;
-    const tet = { homeEnvironmentId: "athena", async request({ method, spaceId }) {
+    const tet = { owner: "owner", homeEnvironmentId: "athena", async request({ method, spaceId, params }, signal) {
       if (method === "changes") return new Promise(() => {});
-      const ok = value => ({ status: 200, data: { value } });
-      if (method === "catalog") return ok({ homeEnvironmentId: "athena", available: true, assignments: [],
-        spaces: [{ id: "personal" }, space] });
-      if (method === "panel") return ok({ notifications: [] });
-      if (method === "spaceStorageBindings") {
-        assert.equal(spaceId, space.id);
-        return ok({ space: binding });
-      }
-      if (method === "spaceStorageStatus") return ok({ remoteHosts: [{ hostId: "demeter", online: false }],
-        spaces: [{ ...binding, spaceId: binding.id }] });
-      throw new Error(method);
+      return { status: 200, data: { value: await home.call(method, spaceId, params, signal, true) } };
     } };
     const routes = ["tet", "storage"].map(service =>
       ({ id: service, host: service, service, web: true, expires: Date.now() + 60_000, mode: "control" }));
@@ -161,6 +175,12 @@ test("portal resolves the view binding on Tet and uses only the granted storage 
           };
         };
       }, options, "tet").channel;
+      if (route.id === "unknown") {
+        const link = relay(t, channel => {
+          channel.onmessage = msg => { if (msg.action === "hello") link.stop(4003); };
+        }, options);
+        return link.channel;
+      }
       if (route.id === "duplicate") {
         duplicateDials++;
         return relay(t, serve, options).channel;
@@ -182,10 +202,23 @@ test("portal resolves the view binding on Tet and uses only the granted storage 
     await ready.promise;
     assert.deepEqual(subscriptions, ["tet"]);
     assert.equal(storageLink, undefined);
-    const route = { mode: "spaces", spaceId: space.id };
+    const route = { mode: "spaces", spaceId: shots.id };
     portal.target(route);
     const { value: { id } } = await portal.post("open", route);
     const call = async (method, params) => (await portal.post("call", { id, method, params })).value;
+    const local = { ...route, spaceId: "personal" };
+    const { value: personal } = await portal.post("open", local);
+    const onAthena = async (method, params) => (await portal.post("call", { id: personal.id, method, params })).value;
+    await onAthena("spaceFilesWrite", { path: "local.txt", text: "Athena" });
+    assert.ok((await onAthena("spaceFilesList")).entries.some(e => e.path === "local.txt"));
+    assert.equal((await call("spaceFilesList")).storageHostId, "athena");
+    assert.equal(storageLink, undefined);
+    methods.length = 0;
+    // Another session changes the binding without a poll, navigation or status refresh in this tab.
+    await home.call("setSpaceStorage", shots.id, { storageHostId: "demeter", storageRootId: "bulk" }, t.signal, true);
+    await call("spaceFilesWrite", { path: "remote.txt", text: "Demeter" });
+    assert.equal((await call("spaceFilesRead", { path: "remote.txt" })).text, "Demeter");
+    assert.deepEqual(methods, ["spaceStorageBindings", "spaceStorageBindings"]);
     const path = "note.txt", bytes = new TextEncoder().encode("one hop");
     const { uploadId } = await call("spaceFilesUploadStart", { path, size: bytes.length });
     await portal.uploadSpaceFileChunk(id, { uploadId, offset: 0, bytes });
@@ -194,16 +227,12 @@ test("portal resolves the view binding on Tet and uses only the granted storage 
     assert.equal((await call("spaceFilesRead", { path })).text, "one hop");
     const { stream } = await portal.readSpaceFileStream(id, { path });
     assert.deepEqual(await new Response(stream).bytes(), bytes);
-    assert.deepEqual(methods, ["spaceStorageBindings"]);
+    assert.equal(methods.some(method => method.startsWith("spaceFiles")), false);
     routes.push({ ...routes[1], id: "duplicate", host: "other" });
     await sync();
     const status = await call("spaceStorageStatus", {});
     assert.equal(status.remoteHosts[0].online, true);
     assert.equal(status.remoteHosts[0].transport.mode, "relay");
-    binding = { ...space, storageHostId: "another" };
-    await call("spaceStorageStatus", {});
-    await assert.rejects(call("spaceFilesList"), { status: 503, message: "another is offline" });
-    binding = space;
     await call("spaceStorageStatus", {});
     assert.equal(duplicateDials, 1);
     routes[1].mode = "offline";
@@ -218,4 +247,11 @@ test("portal resolves the view binding on Tet and uses only the granted storage 
     assert.equal((await call("spaceStorageStatus", {})).remoteHosts[0].revoked, true);
     assert.ok(portal.navigation().home);
     assert.equal(methods.some(method => method.startsWith("spaceFiles")), false);
+    // Revocation before hello identifies the operator only, never an unrelated offline Space.
+    routes.push({ ...routes[1], id: "unknown", host: "unknown" });
+    await sync();
+    const { value: offline } = await portal.post("open", { ...route, spaceId: other.id });
+    await assert.rejects(portal.post("call", { id: offline.id, method: "spaceFilesList" }),
+      { status: 503, message: "other is offline" });
+    assert.equal((await onAthena("spaceFilesRead", { path: "local.txt" })).text, "Athena");
   });

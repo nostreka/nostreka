@@ -702,13 +702,19 @@ window.addEventListener("DOMContentLoaded", () => {
       (device.operator && r.host === device.id && ["tools", "storage"].includes(r.service)));
     for (const route of routes) {
       const peer = deviceName(route.device === device.id ? route.host : route.device);
-      const name = `${serviceNames[route.service]} · ${peer}`;
+      const storage = route.service === "storage";
+      const name = storage
+        ? route.host === device.id ? t(`Space files for ${peer}`, `Pliki Spaces dla ${peer}`)
+          : t(`Space files from ${peer}`, `Pliki Spaces z ${peer}`)
+        : `${serviceNames[route.service]} · ${peer}`;
       if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
       else row(name, t("Revoke", "Cofnij"), () => {
-        if (window.confirm(t(`Revoke ${name} for ${target}? Independent pairings stay connected.`,
-          `Cofnąć dostęp do usługi ${name} dla ${target}? Pozostałe połączenia pozostaną aktywne.`))) {
-          run(() => sync.revoke(route.id));
-        }
+        const question = storage
+          ? t(`Revoke access for ${deviceName(route.device)} to Space files on ${deviceName(route.host)}?`,
+            `Cofnąć urządzeniu ${deviceName(route.device)} dostęp do plików Spaces na ${deviceName(route.host)}?`)
+          : t(`Revoke ${name} for ${target}? Independent pairings stay connected.`,
+            `Cofnąć dostęp do usługi ${name} dla ${target}? Pozostałe połączenia pozostaną aktywne.`);
+        if (window.confirm(question)) run(() => sync.revoke(route.id));
       });
     }
     if (device.operator && !device.blocked && fleetHost(device.id)?.services.includes("tools")) {
@@ -732,7 +738,7 @@ window.addEventListener("DOMContentLoaded", () => {
             routes.some(r => r.service === "storage" && r.device === peer.id) ||
             !sync.devices.some(d => d.id === peer.id && d.operator && !d.blocked && !d.pending)) continue;
         const name = deviceName(peer.id);
-        row(`${serviceNames.storage} · ${name}`, t("Grant", "Nadaj dostęp"), () => {
+        row(t(`Space files for ${name}`, `Pliki Spaces dla ${name}`), t("Grant", "Nadaj dostęp"), () => {
           if (window.confirm(t(`Allow ${name} to read and write files in approved Space roots on ${target}?`,
             `Zezwolić komputerowi ${name} na odczyt i zapis plików w zatwierdzonych katalogach głównych Spaces na ${target}?`))) {
             run(() => sync.grant(peer.id, { service: "storage", host: device.id, device: peer.id }));

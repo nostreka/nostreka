@@ -2,9 +2,9 @@
   <img src="overlay/nostreka/nostreka.svg" width="64" alt="Nostreka">
 </p>
 <h1 align="center">Nostreka</h1>
-<p align="center">An open-source desktop browser for working with AI agents.</p>
+<p align="center">AI, domesticated. Your post-chatbot desk.</p>
 <p align="center">
-  <a href="https://nostreka.com/">Website &amp; demo</a> ·
+  <a href="https://nostreka.com/">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="HOST.md">Host guide</a> ·
@@ -14,18 +14,18 @@
 
 <p align="center">
   <a href="https://nostreka.com/">
-    <img src="docs/assets/cover.jpg" width="100%" alt="Nostreka with a Codex conversation next to the schedule page it is testing, showing a diff, passing tests and a Take over control.">
+    <img src="docs/assets/cover.jpg" width="100%" alt="Nostreka — AI, domesticated. Your post-chatbot desk.">
   </a>
 </p>
 
-[Nostreka](https://nostreka.com/) puts web pages, coding-agent conversations, code diffs and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and Firefox, runs agents through your existing provider subscriptions on a local or remote computer, and sends no product telemetry. Ordinary browsing requires no AI account.
+[Nostreka](https://nostreka.com/) brings together your own machines, the AI subscriptions you already pay for, a personal assistant, and your real browser. Built on [Zen Browser](https://github.com/zen-browser/desktop) and Firefox, it runs your agent harnesses locally or across paired machines with shared rules and skills, isolated browser tabs, and zero product telemetry. Ordinary browsing needs no host and no AI account.
 
 ## What it does
 
 - **Conversations live in your sidebar.** Keep agent threads beside localhost, pull requests and docs in Split View. Closing an idle tab leaves running work on its host; reopening it brings back unread replies and pending approvals.
 - **Share browser tabs safely.** Watch an agent test a page, click **Take over** to step in, use **Private sign-in** to hide credentials from the agent and other viewers, or **Point out a change** directly on an element or image.
 - **Chat and Pro views on the same thread.** Switch between a quiet chat view and full work logs, Git changes, subagent tabs and device previews without changing the model or losing your draft.
-- **Bring your own subscriptions.** Drives your local [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](HOST.md#use-a-local-claude-code-installation) installation. Projects, files and conversation history stay on the computer running the host.
+- **Any harness, one setup.** Run the agent harnesses you already use (including [Codex CLI](https://developers.openai.com/codex/cli/), [Claude Code](HOST.md#use-a-local-claude-code-installation), Antigravity, OpenCode, and ACP agents) with shared rules, skills, and routing. Projects, files and conversation history stay on the computer running the host.
 - **Work across computers without opening ports.** Pair another machine directly over HTTPS or link hosts through an optional end-to-end encrypted [Connect](https://github.com/nostreka/connect) relay with WebRTC and encrypted sidebar sync.
 - **Optional personal assistant.** Enable [Tet](HOST.md#tet-as-a-personal-assistant) for semantic history search, shared rules and skills, scheduled reminders and embedded [Tasks](https://github.com/nostreka/tasks).
 

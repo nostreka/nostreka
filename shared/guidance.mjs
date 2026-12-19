@@ -33,7 +33,7 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
   if (access === "import" && (!environmentId || typeof sourceId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(sourceId))) {
     return async () => denied;
   }
-  if (access === "use" && (!environmentId || !instanceId || !["codex", "claudeAgent"].includes(driver) ||
+  if (access === "use" && (!environmentId || !instanceId || !["codex", "claudeAgent", "antigravity"].includes(driver) ||
       !selected.size || selected.size > 80 || selected.size !== entryIds.length ||
       entryIds.some(id => typeof id !== "string" || !id))) return async () => denied;
 

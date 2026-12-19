@@ -18,7 +18,7 @@ import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
 const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
 const direct = v => v.mode === "thread" && !v.originRef;
-const supportedProvider = p => (p.driver === "codex" || p.driver === "claudeAgent") &&
+const supportedProvider = p => (p.driver === "codex" || p.driver === "claudeAgent" || p.driver === "antigravity") &&
   p.enabled && p.installed && p.availability !== "unavailable" && !p.applicationOnly;
 const isDocument = page => page?.recordKind === "page" || page?.recordKind === "library";
 const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);

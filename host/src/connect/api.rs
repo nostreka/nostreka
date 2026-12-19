@@ -188,7 +188,7 @@ fn guidance_scope(value: Option<&Value>, access: Option<&Value>) -> Result<Value
         access == Some("use")
             && valid(text("environmentId"))
             && valid(text("instanceId"))
-            && matches!(text("driver"), Some("codex" | "claudeAgent"))
+            && matches!(text("driver"), Some("codex" | "claudeAgent" | "antigravity"))
             && entries.is_some_and(|ids| {
                 (1..=80).contains(&ids.len())
                     && ids.iter().all(|id| {
@@ -700,5 +700,17 @@ mod tests {
             })),
             Some(&json!("import")),
         ).is_err());
+
+        // Antigravity ACP is accepted for `use` grants alongside Codex and Claude Code.
+        let use_agy = guidance_scope(
+            Some(&json!({
+                "access": "use", "homeEnvironmentId": "home-1", "spaceId": "personal",
+                "environmentId": "worker-1", "instanceId": "antigravity", "driver": "antigravity",
+                "entryIds": ["0123456789abcdef0123456789abcdef"],
+            })),
+            Some(&json!("use")),
+        )
+        .unwrap();
+        assert_eq!(use_agy["driver"], "antigravity");
     }
 }

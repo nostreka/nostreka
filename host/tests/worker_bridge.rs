@@ -161,15 +161,24 @@ fn host_route(grant: &Value, service: &str, side: &str, guidance: Option<Value>)
 #[tokio::test]
 async fn worker_serves_a_rust_channel_with_the_javascript_service_code() {
     // A stand-in for the conversation services: echo with the session it was given.
-    let root = stage(&[(
-        "connect/listener.mjs",
-        r#"export async function serveHost({ channel, route, host }) {
+    let root = stage(&[
+        (
+            "connect/listener.mjs",
+            r#"export async function serveHost({ channel, route, host }) {
   channel.expires = Date.now() + 60_000;
   channel.onmessage = value => void channel.send({ request: value.request, echo: value, host: host.name, route: route.id });
   channel.onbinary = async (id, bytes) => { await channel.sendBinary(id, bytes); };
 }
 "#,
-    )]);
+        ),
+        (
+            "shared/guidance.mjs",
+            r#"export function guidanceReceiver() {
+  return { setGuidance() {} };
+}
+"#,
+        ),
+    ]);
     let grant = json!({ "id": random(), "host": random(), "device": random(), "service": "host", "secret": random() });
     let mut device = Peer::connect(&grant, true).await;
     let opened = device.opened().await;

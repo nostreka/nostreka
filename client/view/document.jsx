@@ -70,6 +70,7 @@ function ProjectDocument({ state }) {
   const { name, revisionId } = position;
   const space = currentSpace(state);
   const hold = useRef(false);
+  const loadId = useRef(0);
   const [file, setFile] = useState();
   const [attempt, retry] = useState(0);
   const [source, setSource] = useState(false);
@@ -78,20 +79,25 @@ function ProjectDocument({ state }) {
   const openDocument = document => request("openSpace", { spaceId, document });
   useEffect(() => {
     if (!available) return;
-    let active = true;
     const load = () => {
       if (document.hidden || hold.current) return;
+      const id = ++loadId.current;
       loadDocument(name, revisionId).then(
-        data => { if (active && !hold.current) setFile(data); },
-        () => { if (active && !hold.current) setFile(null); });
+        data => { if (id === loadId.current && !hold.current) setFile(data); },
+        () => { if (id === loadId.current && !hold.current) setFile(null); });
     };
     load();
     document.addEventListener("visibilitychange", load);
-    return () => { active = false; document.removeEventListener("visibilitychange", load); };
+    return () => { loadId.current++; document.removeEventListener("visibilitychange", load); };
   }, [available, name, revisionId, attempt]);
   const writable = available && file && !revisionId && !state.readOnly && !space.readOnly && !space.archived;
   const canEdit = writable && editable(file);
-  const reload = () => { setFile(undefined); retry(attempt + 1); };
+  function onUpdated(next) {
+    // A read started before the write must not replace the acknowledged revision.
+    loadId.current++;
+    setFile(next);
+  }
+  const reload = () => retry(attempt + 1);
   const heading = (controls, busy) =>
     <header className="top row document-heading">
       <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder }))}>
@@ -111,8 +117,9 @@ function ProjectDocument({ state }) {
       {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={reload} />}
     </header>;
   const preview = (text, current = file) => <Preview file={current} text={text} source={source} position={position} openDocument={openDocument} />;
-  if (canEdit) return <SpaceEditor key={file.revisionId + attempt} initial={file} heading={heading} preview={preview}
-    hold={hold} reload={reload} draftKey={JSON.stringify([state.draftScope, state.environmentId, spaceId, name])}
+  if (canEdit) return <SpaceEditor key={JSON.stringify([spaceId, name])} doc={file} heading={heading} preview={preview}
+    hold={hold} onUpdated={onUpdated} draftKey={JSON.stringify([state.draftScope, state.environmentId, spaceId, name])}
+    onRestored={async () => onUpdated(await loadDocument(name))}
     grant={state.fileDraftGrant} />;
   return <>
     {heading()}

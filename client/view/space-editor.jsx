@@ -78,8 +78,8 @@ function Versions({ file, dirty, close, restore, saving }) {
   </section>;
 }
 
-export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey, grant }) {
-  const [file, setFile] = useState(initial);
+export function SpaceEditor({ doc, heading, preview, hold, onUpdated, onRestored, draftKey, grant }) {
+  const [file, setFile] = useState(doc);
   const [draft, setDraft] = useState();
   // Keep the mounted editor and its selection when switching back to Preview.
   const [editing, edit] = useState(null);
@@ -101,6 +101,16 @@ export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey,
     hold.current = busy;
     return () => { hold.current = false; };
   }, [busy]);
+  useEffect(() => {
+    if (busy || doc.revisionId === file.revisionId) return;
+    setFile(doc);
+    setReset(value => value + 1);
+  }, [busy, doc, file.revisionId]);
+
+  function updateFile(next) {
+    setFile(next);
+    onUpdated(next);
+  }
 
   function persist(value) {
     current.current = value;
@@ -145,14 +155,16 @@ export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey,
       const baseRevisionId = file.revisionId;
       if (version) {
         await request("spaceFilesUndoRestore", { path, revisionId: version.revisionId, baseRevisionId });
-        return reload();
+        await onRestored();
+        showVersions(false);
+        return;
       }
       const { text } = draft;
       if (text.includes("\0")) return report(new Error(t("Remove null characters before saving.", "Usuń znaki NUL przed zapisem.")));
       if (new TextEncoder().encode(text).length > limit)
         return report(new Error(t("Text files can be up to 10 MiB.", "Plik tekstowy może mieć do 10 MiB.")));
       const result = await request("spaceFilesWrite", { path, text, baseRevisionId });
-      setFile({ ...result, text });
+      updateFile({ ...result, text });
       setRestored(false);
       // Typing can continue while the storage host acknowledges the previous edit.
       const next = current.current;
@@ -161,7 +173,7 @@ export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey,
       if (error.status !== 409) return report(error);
       const latest = await request("spaceFilesRead", { path });
       if (!editable(latest)) return report(error);
-      setFile(latest);
+      updateFile(latest);
       if (version) { setRestoreConflict(true); setReset(reset + 1); }
       else edit(true);
     } finally { setSaving(false); }

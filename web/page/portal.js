@@ -816,7 +816,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   async function hostLoad(routeId, signal) {
     const host = hosts.get(routeId);
-    if (!client?.unlocked || host?.route.service !== "host" || !host.request || document.hidden) return null;
+    if (!client?.unlocked || !["host", "tet"].includes(host?.route.service) || !host.request || document.hidden) return null;
     const value = await host.request("hostLoad", {}, signal).catch(() => null);
     return client.unlocked && hosts.get(routeId) === host && host.request && !document.hidden ? value : null;
   }

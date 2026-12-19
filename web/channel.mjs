@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout as delay } from "node:timers/promises";
+import { readHostLoad } from "../client/inspection.mjs";
 import { connect } from "./host.mjs";
 import { serveGuidance } from "../connect/guidance.mjs";
 import { channelTransport, homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
@@ -13,7 +14,7 @@ export async function serveContact(channel, route, home, tet, active) {
   if (!current()) return channel.close();
   if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
   if (route.service !== "tet") return channel.close();
-  serveDevice(channel, route.device, { tet, web: route.web }, current);
+  serveDevice(channel, route.device, { tet, client: home.client, current, web: route.web }, current);
 }
 
 // Both clients prove possession of the same kind of device grant. Only an
@@ -25,7 +26,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
     if (!service.web && message?.hello === true && Number.isSafeInteger(message.id)) {
       serveRemote(channel, service);
     } else if (Number.isSafeInteger(message?.request) && typeof message.action === "string") {
-      servePage(channel, device, service.host, service.tet, current);
+      servePage(channel, device, service.host, service.tet, current, service.client);
     } else return channel.close();
     const close = channel.onclose, receive = channel.onmessage;
     channel.onclose = () => { try { close(); } finally { finish?.(); } };
@@ -36,7 +37,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
 }
 
 // Each grant owns a separate workspace, even when both services run on one computer.
-function servePage(channel, device, host, tet, current) {
+function servePage(channel, device, host, tet, current, hostClient) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const client = { id: device };
   const lifetime = new AbortController();
@@ -60,10 +61,13 @@ function servePage(channel, device, host, tet, current) {
       return reply.value;
     }
     if (action === "hostLoad") {
-      if (!host || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
+      if ((!host && !(tet && hostClient)) || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
         fail(403, "Host access unavailable.");
       }
-      return app.hostLoad(client, signal);
+      if (host) return app.hostLoad(client, signal);
+      const sample = await readHostLoad(hostClient, signal);
+      if (!authorized(client)) fail(403, "Host access ended.");
+      return sample;
     }
     if (action === "stopListedThread" && host) return app.stopListedThread({ environmentId: host.environmentId, threadId: data.threadId });
     if (action === "navigation") return app.navigation();

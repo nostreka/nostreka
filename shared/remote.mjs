@@ -443,9 +443,9 @@ export function serveRemote(channel, { host, tet, client, current }) {
         else reply({ error: true });
       });
     } else if (message.hostLoad !== undefined) {
-      // Only the operator's authenticated host session can supply the sample.
+      // Only the operator's authenticated host/tet session can supply the sample.
       if (message.hostLoad !== true || Object.keys(message).length !== 2 ||
-          !host || !client || !channel.active || !current?.()) return reply({ error: true });
+          (!host && !tet) || !client || !channel.active || !current?.()) return reply({ error: true });
       void request(id, reply, async signal => {
         const sample = await readHostLoad(client, signal);
         if (channel.active && current()) reply({ sample });
@@ -593,6 +593,12 @@ export async function remote(channel) {
     });
   }
 
+  async function hostLoad(signal) {
+    if (!channel.active) return null;
+    const { sample } = await exchange({ hostLoad: true }, signal);
+    return channel.active && !signal.aborted ? loadSample(sample) : null;
+  }
+
   const { host, tet } = await exchange({ hello: true, gzip: true });
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
@@ -606,7 +612,7 @@ export async function remote(channel) {
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
     }
-    return { tet: { owner, homeEnvironmentId, remote: true, request, transport: () => channelTransport(channel) } };
+    return { tet: { owner, homeEnvironmentId, remote: true, request, hostLoad, transport: () => channelTransport(channel) } };
   }
 
   async function fetch(input, init) {
@@ -754,11 +760,6 @@ export async function remote(channel) {
   }
 
   const { environmentId, name, person } = host;
-  async function hostLoad(signal) {
-    if (!channel.active) return null;
-    const { sample } = await exchange({ hostLoad: true }, signal);
-    return channel.active && !signal.aborted ? loadSample(sample) : null;
-  }
   async function readThreadResource(input, signal) {
     const { value } = await exchange({ readThreadResource: input }, signal).catch(() => {
       signal.throwIfAborted();

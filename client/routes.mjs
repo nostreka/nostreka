@@ -262,6 +262,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       entry.roots = Array.isArray(info.roots) ? info.roots : [];
       entry.limits = info.limits ?? null;
       entry.storageClient = client;
+      entry.hostLoad = signal => entry.storageClient ? entry.storageClient.hostLoad(signal) : Promise.resolve(null);
       entry.handle ??= storageHandle(entry);
       services.set(route.id, entry);
       app.setStorageHost?.(info.hostId, entry.handle);
@@ -291,6 +292,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       home = route.id;
       entry.environmentId = tet.homeEnvironmentId;
       entry.tet = tet;
+      entry.hostLoad = tet.hostLoad;
       if (entry.lazy) {
         entry.contact ??= contact(entry);
         app.setHome(entry.contact);
@@ -384,8 +386,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     // Route refreshes can remove that access without reopening the channel.
     fleet.clear();
     for (const route of targets) {
-      if (route.fleetUnlocked === true && route.service === "host" && route.mode === "control" &&
-          route.device === directory?.device) fleet.add(route.id);
+      if (route.fleetUnlocked === true && ["host", "tet", "storage"].includes(route.service) &&
+          route.mode === "control" && route.device === directory?.device) fleet.add(route.id);
     }
     for (const host of pool.hosts.values()) {
       host.tabs?.refresh();
@@ -455,8 +457,14 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;
     if (!service?.hostLoad || !allowed()) return null;
     return use(service, async () => {
+      if (!allowed()) return null;
+      if (service.storage || service.tet) {
+        const signal = AbortSignal.timeout(12000);
+        const sample = await service.hostLoad(signal);
+        return allowed() && !signal.aborted ? sample : null;
+      }
       const host = pool.hosts.get(service.environmentId);
-      if (!allowed() || !host?.ready || host.routeId !== routeId || !granted(host)) return null;
+      if (!host?.ready || host.routeId !== routeId || !granted(host)) return null;
       const signal = AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)]);
       const sample = await service.hostLoad(signal);
       return allowed() && !signal.aborted && granted(host) ? sample : null;

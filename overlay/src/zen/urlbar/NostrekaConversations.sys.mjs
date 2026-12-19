@@ -53,6 +53,7 @@ export function sortSidebarRows(rows) {
 
 function threadRows(strip, parentOf, disclosure) {
   const families = new Map();
+  const pinnedRows = new Set();
   const waiting = new Set();
   const children = [];
   for (const tab of strip.querySelectorAll(".tabbrowser-tab:not([hidden],[closing])")) {
@@ -64,6 +65,7 @@ function threadRows(strip, parentOf, disclosure) {
     }
     if (tab.hasAttribute("nostreka-thread")) {
       families.set(row, { parent: tab, rows: [], ended: [] });
+      if (tab.hasAttribute("nostreka-pinned")) pinnedRows.add(row);
       if (tab.getAttribute("nostreka-status") === "waiting") waiting.add(row);
     } else children.push(tab);
   }
@@ -79,7 +81,7 @@ function threadRows(strip, parentOf, disclosure) {
   const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
     disclosure(parent, rows.length + ended.length);
-    (parent.hasAttribute("nostreka-pinned") ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
+    (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
   }
   return new Set([...pinned, ...first, ...rest]);
 }

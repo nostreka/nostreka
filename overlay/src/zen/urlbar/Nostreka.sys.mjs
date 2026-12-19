@@ -2199,7 +2199,7 @@ export function keepVisible(tab) {
   return Boolean((view?.sending || view?.threadId) && !view.threadTab && !allowClose.has(tab));
 }
 
-function closeSettled(owner, thread, includeInspectors = false) {
+function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
   if (!owner.ready || busy(thread)) return;
   endBrowserAccess(thread.id, true, owner);
   for (const win of windows) {
@@ -2213,10 +2213,8 @@ function closeSettled(owner, thread, includeInspectors = false) {
       ) {
         allowClose.add(other);
         const request = closing.get(view);
-        win.gBrowser.removeTab(
-          other,
-          other === request?.tab ? request.options : { animate: false }
-        );
+        const options = other === request?.tab ? request.options : { animate: false };
+        win.gBrowser.removeTab(other, skipSessionStore ? { ...options, skipSessionStore } : options);
       }
     }
   }
@@ -2227,17 +2225,10 @@ export function holdClose(tab, options) {
   const view = viewFor(tab);
   const owner = ownerOf(view);
   const thread = threadFor(view);
-  if (!view.sending && (thread?.readOnly || owner?.threadMenu?.operate === false)) return false;
-  if ((view.inspecting && !busy(thread || {})) || (!owner?.ready && !view.sending)) return false;
-  if (
-    !owner?.ready ||
-    !thread ||
-    view.sending ||
-    view.resuming ||
-    busy(thread) ||
-    closing.has(view)
-  )
-    return true;
+  if (view.sending) return true;
+  if (!owner?.ready || !thread || thread.readOnly || thread.recipient || owner.threadMenu?.operate === false) return false;
+  if (view.inspecting && !busy(thread)) return false;
+  if (view.resuming || busy(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options });
@@ -2733,9 +2724,14 @@ function installThreadMenu(win, locale) {
     const section = doc.createDocumentFragment();
     const current = () => tab.isConnected && !tab.closing && viewFor(tab) === view && ownerOf(view) === owner &&
       owner.ready && view.threadId === threadId && owner.threads.has(threadId);
-    const writable = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
+    const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
       !view.sending && !view.resuming && !closing.has(view) && !view.originRef &&
       !catalog?.spaces.some(space => space.id === spaceOf(view) && space.archived);
+    const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
+    function organize(type, fields) {
+      if (!canOrganize()) throw new Error("Conversation changed");
+      return dispatch(owner, { type, threadId, ...fields });
+    }
     function send(type, fields) {
       if (!writable()) throw new Error("Conversation changed");
       return dispatch(owner, { type, threadId, ...fields });
@@ -2762,17 +2758,20 @@ function installThreadMenu(win, locale) {
     const separator = () => section.append(doc.createXULElement("menuseparator"));
     const idle = !busy(thread) && !thread.runningSubagentCount;
     const edit = writable();
-    if (edit && !archivedAt) {
-      if (thread.pinned) action(section, pl ? "Odepnij wątek" : "Unpin thread", () => send("thread.unpin"));
-      else action(section, pl ? "Przypnij wątek" : "Pin thread", () => send("thread.pin"));
-      if (settledAt) action(section, pl ? "Cofnij dokończenie wątku" : "Un-settle thread",
-        () => send("thread.unsettle", { reason: "user" }));
-      else action(section, pl ? "Dokończ wątek" : "Settle thread", () => send("thread.settle"), !idle);
+    const markUnread = thread.canMarkUnread && idle;
+    if (canOrganize() && !archivedAt) {
+      if (thread.pinned) action(section, pl ? "Odepnij wątek" : "Unpin thread", () => organize("thread.unpin"));
+      else action(section, pl ? "Przypnij wątek" : "Pin thread", () => organize("thread.pin"));
+      if (edit) {
+        if (settledAt) action(section, pl ? "Cofnij dokończenie wątku" : "Un-settle thread",
+          () => send("thread.unsettle", { reason: "user" }));
+        else action(section, pl ? "Dokończ wątek" : "Settle thread", () => send("thread.settle"), !idle);
+      }
       if (Date.parse(thread.snoozedUntil) > Date.now()) {
-        action(section, pl ? "Wybudź wątek" : "Wake thread", () => send("thread.unsnooze", { reason: "user" }));
+        action(section, pl ? "Wybudź wątek" : "Wake thread", () => organize("thread.unsnooze", { reason: "user" }));
       } else {
         const snooze = action(section, pl ? "Uśpij" : "Snooze", null, !thread.canSnooze);
-        const until = snoozedUntil => send("thread.snooze", { snoozedUntil });
+        const until = snoozedUntil => organize("thread.snooze", { snoozedUntil });
         for (const { label, minutes, wake } of snoozeChoices(owner.threadMenu.presets, locale, pl)) {
           action(snooze, label, () => until((minutes ? new Date(Date.now() + minutes * 60000) : wake).toISOString()));
         }
@@ -2786,29 +2785,31 @@ function installThreadMenu(win, locale) {
           return until(wake.toISOString());
         });
       }
-      separator();
-      const rename = pl ? "Zmień nazwę wątku" : "Rename thread";
-      action(section, rename, () => {
-        const input = { value: title };
-        if (!prompt.prompt(win, rename, pl ? "Tytuł wątku" : "Thread title", input, null, {})) return;
-        const next = input.value.trim();
-        if (next && next !== title) return send("thread.metadata.update", { title: next });
-      });
-      action(section, thread.regenerating ? (pl ? "Ponowne generowanie…" : "Regenerating…")
-        : (pl ? "Wygeneruj ponownie tytuł" : "Regenerate title"),
-      () => send("thread.metadata.update", { regenerateTitle: true }), thread.regenerating);
-      if (thread.canMarkUnread && idle) action(section, pl ? "Oznacz jako nieprzeczytane" : "Mark unread", async () => {
+      if (edit || markUnread) separator();
+      if (edit) {
+        const rename = pl ? "Zmień nazwę wątku" : "Rename thread";
+        action(section, rename, () => {
+          const input = { value: title };
+          if (!prompt.prompt(win, rename, pl ? "Tytuł wątku" : "Thread title", input, null, {})) return;
+          const next = input.value.trim();
+          if (next && next !== title) return send("thread.metadata.update", { title: next });
+        });
+        action(section, thread.regenerating ? (pl ? "Ponowne generowanie…" : "Regenerating…")
+          : (pl ? "Wygeneruj ponownie tytuł" : "Regenerate title"),
+        () => send("thread.metadata.update", { regenerateTitle: true }), thread.regenerating);
+      }
+      if (markUnread) action(section, pl ? "Oznacz jako nieprzeczytane" : "Mark unread", async () => {
         if (tab.selected) view.unreadRunId = thread.latestRunId;
         try {
-          await send("thread.mark-unread");
+          await organize("thread.mark-unread");
         } catch (error) {
           delete view.unreadRunId;
           throw error;
         }
       });
-      if (owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
+      if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
         () => chooseProject(owner, null, tab, view), !idle || !!settledAt);
-      if (owner.threadMenu.handoff && !thread.fenced) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
+      if (edit && owner.threadMenu.handoff && !thread.fenced) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
         const { options } = await send("threadHandoff.options");
         if (!writable()) return;
         const target = chooseHandoff(win, title, options, pl);
@@ -2828,14 +2829,14 @@ function installThreadMenu(win, locale) {
       if (archivedAt) action(section, pl ? "Przywróć wątek z archiwum" : "Unarchive thread", () => send("thread.unarchive"));
       else action(section, pl ? "Zarchiwizuj wątek" : "Archive thread", async () => {
         await send("thread.archive");
-        if (settledAt) closeSettled(owner, thread, true);
+        if (settledAt) closeSettled(owner, thread, { includeInspectors: true });
       }, !idle);
       action(section, pl ? "Usuń" : "Delete", async () => {
         if (!prompt.confirm(win, pl ? "Usuń wątek" : "Delete thread", pl
           ? `Usunąć wątek „${title}”?\nHistoria rozmowy zostanie trwale usunięta.`
           : `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;
         await send("thread.delete");
-        closeSettled(owner, thread, true);
+        closeSettled(owner, thread, { includeInspectors: true, skipSessionStore: true });
       }, !idle);
     }
     separator();

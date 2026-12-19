@@ -16,6 +16,11 @@ import { connectHost, fail, online } from "../shared/seszat.mjs";
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
 
+export function personalState(host, thread) {
+  const person = viewer(host);
+  return person ? thread.personalStates?.[person] : thread;
+}
+
 function summary(thread, host) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
@@ -26,15 +31,15 @@ function summary(thread, host) {
   const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
-  const person = viewer(host);
-  const personal = person ? thread.personalStates?.[person] : thread;
+  const personal = personalState(host, thread);
   const approval = pendingRuntimeRequest && pendingRuntimeRequest.kind !== "user_input";
   const woke = approval || thread.pendingGuestMessageCount ||
     time(pendingRuntimeRequest?.createdAt) > time(personal?.snoozedAt) ||
     (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
     workspaceRoot: thread.workspaceRoot, branch: thread.branch,
-    readOnly: !threadDrivenBy(thread, person) || (projectId != null && thread.workspaceRoot == null) ||
+    recipient: !threadDrivenBy(thread, viewer(host)),
+    readOnly: (projectId != null && thread.workspaceRoot == null) ||
       !!(thread.handoff && thread.handoff.state !== "failed"),
     fenced: !!thread.linkOrigin && linkOriginIsFenced(thread.linkOrigin),
     pinned: !!personal?.pinnedAt, snoozedUntil: woke ? null : personal?.snoozedUntil,

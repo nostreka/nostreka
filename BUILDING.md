@@ -7,7 +7,7 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
-To build this browser, check out `v0.1.0-alpha.10`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12) uses `ai-v0.1.0-alpha.12` (build 276) and pins Seszat 1.2.16.
+To build this browser, check out `v0.1.0-alpha.11`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.13) uses `ai-v0.1.0-alpha.13` (build 300) and pins Seszat 1.2.18.
 
 ## Browser
 
@@ -19,7 +19,7 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.16 release](https://github.com/nostreka/seszat/releases/tag/v1.2.16) for the browser client and the optional host.
+Use Bash and curl to download the pinned [Seszat v1.2.18 release](https://github.com/nostreka/seszat/releases/tag/v1.2.18) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream

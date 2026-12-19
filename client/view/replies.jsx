@@ -5,7 +5,7 @@ import { QuoteIcon, Reply } from "lucide-react";
 import { isSelectionRectVisible, observeSelectionActions, resolveSelectionToolbarPosition } from "../t3/MessageSelection";
 import { run, t } from "./ui.js";
 
-export function ReplySelection({ scroll, composer, comment }) {
+export function ReplySelection({ scroll, reply, comment }) {
   const [selection, setSelection] = useState(null);
   const toolbarRef = useRef(null);
   const file = !!comment;
@@ -78,7 +78,7 @@ export function ReplySelection({ scroll, composer, comment }) {
       document.getSelection()?.removeAllRanges();
       setSelection(null);
       if (comment) comment(selection.reply.text, selection.line);
-      else composer.current?.reply(selection.reply);
+      else reply(selection.reply);
     }}><QuoteIcon aria-hidden="true" />{file ? t("Comment", "Skomentuj") : t("Reply with quote", "Odpowiedz z cytatem")}</button>;
 }
 

@@ -12,7 +12,7 @@ function searchable(state, space) {
 }
 
 function edit(space, afterCreate) {
-  const name = field("Space name", false, space?.name);
+  const name = field(t("Space name", "Nazwa Space"), false, space?.name);
   name.readOnly = !!space?.kataProject;
   const fields = [name];
   function toggle(label, detail, checked) {
@@ -26,9 +26,9 @@ function edit(space, afterCreate) {
   const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
     t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
     space?.visibleToOthers ?? true);
-  confirm(space ? "Edit Space" : "Create a Space", fields, space ? "Save changes" : "Create", async () => {
+  confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
     const params = { name: name.value.trim(), seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
-    if (!params.name) throw new Error("Enter a Space name.");
+    if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     if (space) await request("editSpace", { id: space.id, ...params });
     else {
       const created = await request("createSpace", params);
@@ -53,12 +53,12 @@ export function chooseSpace(state, item, onMoved) {
     const chooser = document.querySelector("dialog[open]");
     const { readers, unavailable } = await request("previewMove", { spaceId: space.id, id: item?.id });
     if (!chooser?.isConnected || !chooser.open) return;
-    const warnings = [el("p", "", item ? "Move “" + item.title + "” and all its versions?" :
-      "The whole conversation moves with its attachments. Saved files stay in their Spaces.")];
+    const warnings = [el("p", "", item ? t(`Move “${item.title}” and all its versions?`, `Przenieść „${item.title}” i wszystkie wersje?`) :
+      t("The whole conversation moves with its attachments. Saved files stay in their Spaces.", "Przeniesiesz całą rozmowę z załącznikami. Zapisane pliki zostaną w swoich Spaces."))];
     if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + (item ?
-      " will be able to find all versions." : " will be able to find the full history, including quotes.")));
-    if (unavailable.length) warnings.push(el("p", "warning", "No longer available here: " + unavailable.join(", ")));
-    confirm("Move to " + space.name + "?", warnings, "Move", async () => {
+      t(" will be able to find all versions.", " — dostęp do wszystkich wersji.") : t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."))));
+    if (unavailable.length) warnings.push(el("p", "warning", t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", ")));
+    confirm(t("Move to ", "Przenieść do ") + space.name + "?", warnings, t("Move", "Przenieś"), async () => {
       if (item) {
         await request("moveSaved", { id: item.id, spaceId: space.id });
         onMoved();
@@ -82,42 +82,42 @@ export function chooseSpace(state, item, onMoved) {
 }
 
 function settings(state) {
-  const list = el("section", "", el("div", "row", el("h2", "grow", "Manage Spaces"),
-    button("Create a Space", () => edit(), "primary", "add")));
+  const list = el("section", "", el("div", "row", el("h2", "grow", t("Manage Spaces", "Zarządzaj Spaces")),
+    button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
   for (const space of state.spaces) {
     const sources = searchable(state, space);
     const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
     const actions = el("div", "row wrap",
       button(t("Open Space", "Otwórz Space"), () => request("openSpace", { spaceId: space.id }), "accent", "open"),
-      button("Edit", () => edit(space)));
+      button(t("Edit", "Edytuj"), () => edit(space)));
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
-        actions.append(button("Restore", () => request("editSpace", { id, archived: false })));
-        if (!space.kataProject) actions.append(button("Delete", () => confirm("Delete " + space.name + "?",
-            [el("p", "", "Only empty Spaces can be deleted.")], "Delete", () => request("deleteSpace", { id }), true), "danger"));
+        actions.append(button(t("Restore", "Przywróć"), () => request("editSpace", { id, archived: false })));
+        if (!space.kataProject) actions.append(button(t("Delete", "Usuń"), () => confirm(t("Delete ", "Usunąć ") + space.name + "?",
+            [el("p", "", t("Only empty Spaces can be deleted.", "Można usunąć tylko pusty Space."))], t("Delete", "Usuń"), () => request("deleteSpace", { id }), true), "danger"));
       } else {
-        actions.append(button("Archive", () => confirm("Archive " + space.name + "?",
-          [el("p", "", "This hides the Space from everyday choices. Its contents and access settings stay in place.")],
-          "Archive", () => request("editSpace", { id, archived: true }))));
+        actions.append(button(t("Archive", "Archiwizuj"), () => confirm(t("Archive ", "Zarchiwizować ") + space.name + "?",
+          [el("p", "", t("This hides the Space from everyday choices. Its contents and access settings stay in place.", "Space zniknie z listy wyboru. Zawartość i ustawienia dostępu pozostaną bez zmian."))],
+          t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }))));
       }
     }
     list.append(el("section", "item",
-      el("h3", "", space.name, space.archived ? " · Archived" : ""),
-      el("p", "", sources ? "Also searches " + sources : "Searches only this Space"),
-      readers && el("p", "", "Also searchable from " + readers), actions));
+      el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
+      el("p", "", sources ? t("Also searches ", "Przeszukuje też ") + sources : t("Searches only this Space", "Przeszukuje tylko ten Space")),
+      readers && el("p", "", t("Also searchable from ", "Można też przeszukiwać z ") + readers), actions));
   }
   return list;
 }
 
 export function notifications(state) {
   return (state.notifications || []).filter(n => !n.readAt).map(n => el("section", "notification",
-    el("div", "row", icon("watch"), el("strong", "grow", "Release " + n.release.version),
-      tool("Mark as read", "close", () => request("readNotification", { id: n.id }))),
+    el("div", "row", icon("watch"), el("strong", "grow", t("Release ", "Wydanie ") + n.release.version),
+      tool(t("Mark as read", "Oznacz jako przeczytane"), "close", () => request("readNotification", { id: n.id }))),
     el("p", "", n.agreement),
-    el("div", "row wrap", button("Original message", () => request("openRef", { ref: n.ref }), "accent"),
+    el("div", "row wrap", button(t("Original message", "Oryginalna wiadomość"), () => request("openRef", { ref: n.ref }), "accent"),
       /^https?:\/\//i.test(n.release.url) && URL.canParse(n.release.url) &&
-        button("Release notes", () => request("openLink", { url: n.release.url }), "", "open"))));
+        button(t("Release notes", "Informacje o wydaniu"), () => request("openLink", { url: n.release.url }), "", "open"))));
 }
 
 const weekdays = t(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"]);
@@ -212,67 +212,86 @@ export async function showReminders() {
   dialog(t("Watches", "Obserwowane"), ...reminderRows(await request("reminders")));
 }
 
+const watchStatus = {
+  active: t("Active", "Aktywne"),
+  paused: t("Paused", "Wstrzymane"),
+  delivered: t("Delivered", "Dostarczone"),
+  cancelled: t("Cancelled", "Anulowane"),
+};
+
 function watches(state) {
   const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
     ...reminderRows(state.reminders ?? []));
-  if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", "To watch a release, choose the bell below a message."));
+  if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", t("To watch a release, choose the bell below a message.", "Aby obserwować wydanie, wybierz dzwonek pod wiadomością.")));
   for (const watch of state.watches) {
     const id = watch.id;
-    const actions = el("div", "row wrap", button("Original message", () => request("openRef", { ref: watch.ref }), "accent"));
+    const actions = el("div", "row wrap", button(t("Original message", "Oryginalna wiadomość"), () => request("openRef", { ref: watch.ref }), "accent"));
     if (watch.status === "active" || watch.status === "paused") {
       const pause = watch.status === "active";
-      actions.append(button(pause ? "Pause" : "Resume", () => request(pause ? "pause" : "resume", { id })),
-        button("Cancel watch", () => confirm("Cancel watch?", [el("p", "", watch.agreement)],
-          "Cancel watch", () => request("cancel", { id }), true), "danger"));
+      actions.append(button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => request(pause ? "pause" : "resume", { id })),
+        button(t("Cancel watch", "Przestań obserwować"), () => confirm(t("Cancel watch?", "Przestać obserwować?"), [el("p", "", watch.agreement)],
+          t("Cancel watch", "Przestań obserwować"), () => request("cancel", { id }), true), "danger"));
     }
     const feed = state.feeds.find(f => f.id === watch.feedId);
-    list.append(el("section", "item", el("h3", "", feed?.name || watch.feedId, " · ", watch.status),
+    list.append(el("section", "item", el("h3", "", feed?.name || watch.feedId, " · ", watchStatus[watch.status] ?? watch.status),
       el("p", "", watch.agreement), el("small", "", watch.timing),
-      watch.lastCheckedAt && el("small", "", "Last checked " + date(watch.lastCheckedAt)),
+      watch.lastCheckedAt && el("small", "", t("Last checked ", "Ostatnio sprawdzono ") + date(watch.lastCheckedAt)),
       watch.risk && el("p", "warning", watch.risk), actions));
   }
   if (state.helpers?.length) {
     const enabled = state.helpers.some(h => h.enabled);
-    list.append(el("h3", "", "Release checks"),
+    list.append(el("h3", "", t("Release checks", "Sprawdzanie wydań")),
       el("small", "", state.helpers.map(h => h.enabled && h.version
-        ? "Using saved comparison " + h.version.slice(0, 8) + "." : "Using the built-in comparison.").join(" ")),
-      button(enabled ? "Disable helpers" : "Enable helpers", () => request("helper", { enabled: !enabled }), "secondary"));
+        ? t("Using saved comparison ", "Zapisane porównanie ") + h.version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")).join(" ")),
+      button(enabled ? t("Disable helpers", "Wyłącz narzędzia pomocnicze") : t("Enable helpers", "Włącz narzędzia pomocnicze"), () => request("helper", { enabled: !enabled }), "secondary"));
   }
   return list;
 }
 
-function history(state) {
-  const title = el("h2", "", "Search history");
-  const query = field("Find a passage or file", false, state.query);
+function history(initialQuery) {
+  const title = el("h2", "", t("Search history", "Przeszukaj historię"));
+  const query = field(t("Find a passage or file", "Znajdź fragment lub plik"), false, initialQuery);
   query.type = "search";
   const results = el("section", "");
-  const search = button("Search", async () => {
+  const search = el("button", "primary", t("Search", "Szukaj"));
+  let latest = 0;
+  search.onclick = async () => {
     const text = query.value.trim();
     if (!text) return query.focus();
-    results.replaceChildren(el("p", "muted", "Searching…"));
+    const id = ++latest;
+    results.replaceChildren(el("p", "muted", t("Searching…", "Wyszukiwanie…")));
     try {
       const { hits, gaps } = await request("search", { query: text });
+      if (id !== latest) return;
       results.replaceChildren(...gaps.map(gap => el("p", "warning", gap)),
-        el("p", "muted", hits.length ? "Results for “" + text + "”" : "No matches found for “" + text + "”."),
+        el("p", "muted", hits.length ? t("Results for “", "Wyniki dla „") + text + "”" : t("No matches found for “", "Brak wyników dla „") + text + "”."),
         ...hits.map(result));
     } catch (error) {
+      if (id !== latest) return;
       results.replaceChildren();
-      throw error;
+      report(error);
     }
-  }, "primary");
+  };
   query.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) search.click();
   });
-  const space = currentSpace(state);
-  const sources = searchable(state, space);
-  const section = el("section", "", title, el("div", "row search", query, search),
-    el("small", "", "Search " + space.name + (sources ? " and " + sources : "") + " on connected hosts."), results);
-  queueMicrotask(() => query.focus());
-  return section;
+  if (query.value.trim()) search.click();
+  return el("section", "", title, el("div", "row search", query, search), el("small"), results);
 }
 
-function library(state) {
-  const filter = field("Filter saved notes and files");
+function visibleSpaces(state) {
+  return JSON.stringify(state.spaces.filter(s => s.visibleToOthers).map(s => s.id).sort());
+}
+
+function searchScope(state) {
+  const space = currentSpace(state);
+  const sources = searchable(state, space);
+  return t("Search ", "Przeszukaj ") + space.name + (sources ? t(" and ", " i ") + sources : "") +
+    t(" on connected hosts.", " na połączonych komputerach.");
+}
+
+function library(state, value) {
+  const filter = field(t("Filter saved notes and files", "Filtruj zapisane notatki i pliki"), false, value);
   filter.type = "search";
   const list = el("div", "");
   function inspect(item) {
@@ -283,16 +302,17 @@ function library(state) {
       body.push(button(v.name + " · " + date(v.createdAt),
         () => request("openSaved", { id: item.id, versionId: v.id }), "choice", "open"));
     }
-    body.push(el("div", "row wrap", button("Move to…", () => chooseSpace(state, item, load)),
-      button("Undo save", () => confirm("Undo save?", [el("p", "", "Undo the latest save of “" + item.title + "”? The conversation stays in place.")],
-        "Undo save", async () => {
+    body.push(el("div", "row wrap", button(t("Move to…", "Przenieś do…"), () => chooseSpace(state, item, load)),
+      button(t("Undo save", "Cofnij zapis"), () => confirm(t("Undo save?", "Cofnąć zapis?"), [el("p", "", t(`Undo the latest save of “${item.title}”? The conversation stays in place.`,
+        `Cofnąć ostatni zapis „${item.title}”? Rozmowa pozostanie bez zmian.`))],
+        t("Undo save", "Cofnij zapis"), async () => {
           await request("undoSave", { id: item.id, revisionId: item.revisionId });
           load();
         }, true), "danger")));
     dialog(item.title, ...body);
   }
   async function load() {
-    list.replaceChildren(el("p", "muted", "Loading files…"));
+    list.replaceChildren(el("p", "muted", t("Loading files…", "Wczytywanie plików…")));
     try {
       const items = await request("library");
       const entries = items.map(item => ({ item,
@@ -305,21 +325,21 @@ function library(state) {
           const open = button(item.title, () => item.kind === "note" ? inspect(item) : request("openSaved", { id: item.id }),
             "file grow", item.kind === "note" ? "bookmark" : "file");
           list.append(el("section", "item", el("div", "row", open,
-            button(item.kind === "note" ? "Details" : "Versions", () => inspect(item))),
+            button(item.kind === "note" ? t("Details", "Szczegóły") : t("Versions", "Wersje"), () => inspect(item))),
             item.text && el("p", "snippet", item.text), el("small", "", date(item.createdAt))));
         }
-        if (!list.childElementCount) list.append(el("p", "muted", q ? "No matching items." : "No saved items in this Space yet."));
+        if (!list.childElementCount) list.append(el("p", "muted", q ? t("No matching items.", "Brak pasujących elementów.") : t("No saved items in this Space yet.", "W tym Space nie ma jeszcze zapisanych elementów.")));
       };
       filter.oninput = show;
       show();
     } catch (error) {
-      list.replaceChildren(button("Retry", load, "secondary"));
+      list.replaceChildren(button(t("Retry", "Ponów"), load, "secondary"));
       report(error);
     }
   }
   load();
-  return el("section", "stack", el("div", "row", el("h2", "grow", "Files"),
-    button("New note", () => note(), "secondary", "add"), tool("Refresh files", "refresh", load)), filter, list);
+  return el("section", "stack", el("div", "row", el("h2", "grow", t("Files", "Pliki")),
+    button(t("New note", "Nowa notatka"), () => note(), "secondary", "add"), tool(t("Refresh files", "Odśwież pliki"), "refresh", load)), filter, list);
 }
 
 export function spacesView(main, initial) {
@@ -332,9 +352,15 @@ export function spacesView(main, initial) {
   });
   main.replaceChildren(header, el("div", "scroll", el("div", "column", storage.bar, nav, content)));
   let section = initial.section || "history";
-  let state;
+  let state, historyPanel, filesPanel;
+  let fileFilter;
+  let initialQuery = section === "history" ? initial.query : undefined;
   function show(next) {
-    const sections = { history: ["History", history], files: ["Files", library], spaces: ["Spaces", settings] };
+    const sections = {
+      history: [t("History", "Historia"), () => historyPanel ??= history(initialQuery)],
+      files: [t("Files", "Pliki"), () => filesPanel ??= library(state, fileFilter)],
+      spaces: ["Spaces", settings],
+    };
     sections.storage = [storageTitle, storage.showSettings];
     sections.watches = [t("Watches", "Obserwowane"), watches];
     section = Object.hasOwn(sections, next) ? next : "history";
@@ -345,6 +371,11 @@ export function spacesView(main, initial) {
       nav.append(b);
     }
     content.replaceChildren(sections[section][1](state));
+    if (section === "history") {
+      initialQuery = undefined;
+      historyPanel.querySelector("small").textContent = searchScope(state);
+      historyPanel.querySelector("input").focus();
+    }
   }
   return { dispose: storage.dispose, update(next) {
     const previous = state;
@@ -352,37 +383,45 @@ export function spacesView(main, initial) {
     const space = currentSpace(state);
     const available = state.libraryAvailable && !state.offline && space;
     const sourceChange = previous && (previous.accessRevision !== state.accessRevision ||
-      JSON.stringify(currentSpace(previous)) !== JSON.stringify(space) ||
-      previous.spaces.some(old => old.visibleToOthers && !state.spaces.some(s => s.id === old.id && s.visibleToOthers)));
-    if (previous && (!available || sourceChange)) reset();
+      previous.spaceId !== state.spaceId || currentSpace(previous)?.seesOthers !== space?.seesOthers ||
+      currentSpace(previous)?.archived !== space?.archived || visibleSpaces(previous) !== visibleSpaces(state));
+    if (previous && (!available || sourceChange)) {
+      reset();
+      historyPanel = filesPanel = undefined;
+      fileFilter = undefined;
+      if (previous.spaceId !== state.spaceId) initialQuery = undefined;
+    }
+    if (previous && previous.query !== state.query) {
+      initialQuery = state.query;
+      historyPanel = undefined;
+    }
+    if (filesPanel && (previous.libraryRevision !== state.libraryRevision ||
+        JSON.stringify(previous.spaces) !== JSON.stringify(state.spaces))) {
+      fileFilter = filesPanel.querySelector("input").value;
+      filesPanel = undefined;
+    }
     storage.update(state);
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {
       nav.replaceChildren();
-      content.replaceChildren(el("p", "warning", state.error || (state.homeOffline ? "Tet is offline. Spaces will reconnect automatically." : "Spaces is unavailable on " + state.host + ".")));
+      content.replaceChildren(el("p", "warning", state.error || (state.homeOffline ?
+        t("Tet is offline. Spaces will reconnect automatically.", "Tet jest offline. Spaces połączy się ponownie automatycznie.") :
+        t(`Spaces is unavailable on ${state.host}.`, `Spaces jest niedostępne na ${state.host}.`))));
       return;
     }
     header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
     const spaceId = state.spaceId;
     header.append(button("Tet", () => request("openTet", { spaceId })),
-      button("New thread", () => request("newThread", { spaceId }), "accent", "add"));
+      button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
     if (section === "storage" && storage.panel.isConnected) return;
-    const current = content.querySelector("input[type=search]");
-    if (current && !sourceChange && previous?.section === state.section && !!previous?.feeds?.length === !!state.feeds?.length &&
-        JSON.stringify(previous.spaces) === JSON.stringify(state.spaces)) {
-      if (section === "history" && previous.query === state.query) return;
-      if (section === "files" && previous.libraryRevision === state.libraryRevision) return;
+    if (section === "history" && historyPanel?.isConnected) {
+      historyPanel.querySelector("small").textContent = searchScope(state);
+      return;
     }
-    const focused = document.activeElement === current;
+    if (section === "files" && filesPanel?.isConnected) return;
+    const focused = content.querySelector("input[type=search]") === document.activeElement;
     show(section);
-    if (current && previous?.query === state.query && previous?.section === state.section) {
-      const input = content.querySelector("input[type=search]");
-      if (input) {
-        input.value = current.value;
-        input.dispatchEvent(new Event("input"));
-        if (focused) input.focus();
-      }
-    }
+    if (focused && section === "files") filesPanel.querySelector("input").focus();
   } };
 }

@@ -11,16 +11,21 @@ import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
 import { ReplyQuote } from "./replies.jsx";
 
+export function submitOnEnter(event) {
+  return event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
+    event.keyCode !== 229 && (event.ctrlKey || event.metaKey || !!event.code || !matchMedia("(pointer: coarse)").matches);
+}
+
 export function fileError(files, web) {
   const mb = 1024 * 1024;
-  if (files.length > 100) return "Attach up to 100 files at a time.";
+  if (files.length > 100) return t("Attach up to 100 files at a time.", "Jednorazowo możesz załączyć do 100 plików.");
   const images = files.filter(f => /^image\/(?:gif|webp|jpeg|png)$/i.test(f.mime || f.type));
   const size = list => list.reduce((sum, f) => sum + (f.size || 0), 0);
-  if (images.some(f => f.size > 10 * mb)) return "Choose images up to 10 MiB each.";
-  if (size(images) > 80 * mb) return "Choose up to 80 MiB of images.";
-  if (files.some(f => f.size > 50 * mb)) return "Choose files up to 50 MiB each.";
-  if (web && size(files) > 56 * mb) return "Choose up to 56 MiB of files for one web message.";
-  if (files.some(f => f.missing)) return "Remove unavailable attachments and choose them again.";
+  if (images.some(f => f.size > 10 * mb)) return t("Choose images up to 10 MiB each.", "Wybierz obrazy do 10 MiB każdy.");
+  if (size(images) > 80 * mb) return t("Choose up to 80 MiB of images.", "Łączny rozmiar obrazów nie może przekraczać 80 MiB.");
+  if (files.some(f => f.size > 50 * mb)) return t("Choose files up to 50 MiB each.", "Wybierz pliki do 50 MiB każdy.");
+  if (web && size(files) > 56 * mb) return t("Choose up to 56 MiB of files for one web message.", "W wersji przeglądarkowej możesz załączyć do 56 MiB plików w jednej wiadomości.");
+  if (files.some(f => f.missing)) return t("Remove unavailable attachments and choose them again.", "Usuń niedostępne załączniki i wybierz je ponownie.");
 }
 
 function DraftPreview({ images, index, select, remove }) {
@@ -100,7 +105,7 @@ export function Queue({ messages, state, composer }) {
         onChange={e => change({ ...edit, text: e.target.value })} onKeyDown={e => {
           if (e.nativeEvent.isComposing || saving) return;
           if (e.key === "Escape") { e.preventDefault(); change(null); }
-          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (queued) save(); }
+          if (submitOnEnter(e)) { e.preventDefault(); if (queued && !e.repeat) save(); }
         }} />
       {!queued && <small className="warning">{t("No longer queued. Copy your edits before closing.",
         "Wiadomość opuściła kolejkę. Skopiuj zmiany przed zamknięciem.")}</small>}

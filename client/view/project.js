@@ -60,17 +60,17 @@ async function details(ref, message, current, reload) {
   box.classList.add("task-details");
 }
 
-function row(group, { title, ref, owner, message, links }, reload) {
+function row(group, { title, ref, owner, message, links }, open) {
   const entry = button(el("span", "grow", el("span", "task-name", title, el("small", "", "#" + ref)),
     group === "inProgress" && el("small", "accent", owner),
-    message && el("small", "", message)), () => details(ref, message, () => entry.isConnected, reload), "task-row " + group);
+    message && el("small", "", message)), () => open(ref, message, entry), "task-row " + group);
   entry.prepend(icon(group));
   return links?.length ? el("div", "linked-task", entry, ...links) : entry;
 }
 
-function section(group, tasks, reload) {
+function section(group, tasks, open) {
   return el("section", "", el("h2", "row", groups[group], el("small", "", tasks.length)),
-    ...tasks.map(task => row(group, task, reload)));
+    ...tasks.map(task => row(group, task, open)));
 }
 
 export function projectView(main) {
@@ -87,6 +87,14 @@ export function projectView(main) {
   main.append(el("div", "scroll", page));
   let revision, files, tasksAvailable;
 
+  let selection = 0;
+  async function open(ref, message, entry) {
+    const id = ++selection;
+    const current = () => id === selection && entry.isConnected;
+    try { await details(ref, message, current, load); }
+    catch (error) { if (current()) throw error; }
+  }
+
   async function load() {
     if (!files || refresh.disabled) return;
     refresh.disabled = true;
@@ -98,7 +106,7 @@ export function projectView(main) {
       if (before !== revision) return;
       await threadLinks(Object.keys(groups).flatMap(key => tasks[key]));
       if (before !== revision) return;
-      const sections = Object.keys(groups).filter(key => tasks[key].length).map(key => section(key, tasks[key], load));
+      const sections = Object.keys(groups).filter(key => tasks[key].length).map(key => section(key, tasks[key], open));
       content.replaceChildren(...sections);
       if (!sections.length) content.append(el("p", "muted", t("No tasks to show.", "Brak zadań do wyświetlenia.")));
       if (tasks.truncated) content.append(el("p", "muted", t("Kata returned a partial list.", "Kata zwróciła niepełną listę.")));
@@ -121,6 +129,7 @@ export function projectView(main) {
       const next = JSON.stringify([state.accessRevision, space, available, state.folder,
         state.spaces.map(s => [s.id, s.visibleToOthers])]);
       if (revision === next) return storage.update(state);
+      selection++;
       revision = next;
       tasksAvailable = available && !!space.kataProject && !space.archived;
       content.hidden = available && !tasksAvailable;
@@ -135,7 +144,7 @@ export function projectView(main) {
         t("Space unavailable.", "Space jest niedostępny.")));
       if (available) {
         void load();
-        if (tasksAvailable && state.issue) void details(state.issue, null, () => page.isConnected && revision === next, load).catch(report);
+        if (tasksAvailable && state.issue) void open(state.issue, null, page).catch(report);
       }
     },
   };

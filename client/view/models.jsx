@@ -33,11 +33,11 @@ function limit(row) {
     (row.resetsAt ? t(" · Resets ", " · Odnowienie ") + date(row.resetsAt) : "");
 }
 
-function ModelRow({ row, selected, pick, favorite, star, provider, highlight, highlighted, id }) {
+function ModelRow({ loading, row, selected, pick, favorite, star, provider, highlight, highlighted, id }) {
   const hint = limit(row) || (provider && row.provider);
   const label = (favorite ? t("Remove from favorites", "Usuń z ulubionych") : t("Add to favorites", "Dodaj do ulubionych")) + " · " + row.model;
   return <div className="model-item row" data-highlighted={highlighted || undefined} onPointerMove={highlight}>
-    <button className="model-row" id={id} role="option" aria-selected={selected} disabled={!row.available}
+    <button className="model-row" id={id} role="option" aria-selected={selected} disabled={loading || !row.available}
       tabIndex={-1} onPointerDown={event => event.preventDefault()}
       title={[row.label, limit(row)].filter(Boolean).join(" · ")} onClick={() => pick(row)}>
       <Brand row={row} />
@@ -45,7 +45,8 @@ function ModelRow({ row, selected, pick, favorite, star, provider, highlight, hi
       {row.badge === "new" && <span className="new-model">{t("New", "Nowy")}</span>}
       {selected && <Check />}
     </button>
-    {star && <button className="star" aria-label={label} title={label} aria-pressed={favorite}
+    {star && <button className="star" tabIndex={highlighted || (!row.available && favorite) ? 0 : -1}
+      aria-label={label} title={label} aria-pressed={favorite}
       onClick={() => star(row.id, !favorite)}><Star /></button>}
   </div>;
 }
@@ -155,7 +156,7 @@ function ModeSettings({ state, choose }) {
   </div>;
 }
 
-function Settings({ current, choose }) {
+function Settings({ current, choose, loading }) {
   const controls = current?.controls?.filter(c => !c.speed && (c.type === "boolean" || c.options?.length)) || [];
   const reasoning = controls.find(c => c.reasoning);
   const set = (id, value) => choose(current.id, { id, value });
@@ -168,7 +169,7 @@ function Settings({ current, choose }) {
     {reasoning && <div className="model-effort" role="radiogroup" aria-label={reasoning.label || "Reasoning"}>
       {reasoning.options.map((o, index) => <button key={o.id} role="radio" aria-checked={reasoning.value === o.id}
         tabIndex={(reasoning.value === o.id || (!reasoning.value && index === 0)) ? 0 : -1}
-        data-effort-row="" data-effort-level={o.label} disabled={!current.available} onClick={() => set(reasoning.id, o.id)}>
+        data-effort-row="" data-effort-level={o.label} disabled={loading || !current.available} onClick={() => set(reasoning.id, o.id)}>
         <span className="truncate">{o.label}</span>
         {reasoning.value === o.id ? <Check /> : o.isDefault && <small>{t("Default", "Domyślny")}</small>}
       </button>)}
@@ -177,13 +178,13 @@ function Settings({ current, choose }) {
       <label className="more-option row" key={id}>
         {type === "boolean" ? <>
           <span className="grow">{label}</span>
-          <input type="checkbox" data-effort-row="" checked={!!value} disabled={!current.available}
+          <input type="checkbox" data-effort-row="" checked={!!value} disabled={loading || !current.available}
             onChange={event => set(id, event.target.checked)} />
         </> : <>
           <span className="grow"><small className="truncate">{label}</small>
             <span className="truncate">{options.find(o => o.id === value)?.label || t("Default", "Domyślny")}</span></span>
           <ChevronRight />
-          <select data-effort-row="" aria-label={label} value={value ?? ""} disabled={!current.available}
+          <select data-effort-row="" aria-label={label} value={value ?? ""} disabled={loading || !current.available}
             onChange={event => set(id, event.target.value)}>
             {!value && <option value="" disabled>{t("Default", "Domyślny")}</option>}
             {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
@@ -193,20 +194,20 @@ function Settings({ current, choose }) {
   </div>;
 }
 
-function Speed({ current, choose }) {
+function Speed({ current, choose, loading }) {
   const control = current?.controls?.find(c => c.speed);
   if (!control) return null;
   const options = control.type === "boolean" ? [{ id: false, label: "Standard" }, { id: true, label: "Fast" }] : control.options;
   if (options.length < 2) return null;
   return <div className="speed row" role="group" aria-label={control.label}>
-    {options.map(o => <button key={o.id} disabled={!current.available} aria-pressed={control.value === o.id}
+    {options.map(o => <button key={o.id} disabled={loading || !current.available} aria-pressed={control.value === o.id}
       onClick={() => choose(current.id, { id: control.id, value: o.id })}>
       {(o.id === true || o.id === "priority" || o.id === "fast") && <Zap />}{o.label}
     </button>)}
   </div>;
 }
 
-function ModelPickerContent({ state, choose, box }) {
+function ModelPickerContent({ state, choose, box, loading }) {
   const { currentModel: current, modelOptions } = state;
   const rows = useMemo(() => modelOptions.map(row => ({ ...row, search: prepareModelSearch({
     name: row.model, shortName: short(row), driverKind: row.driver || "", providerDisplayName: row.provider,
@@ -282,7 +283,7 @@ function ModelPickerContent({ state, choose, box }) {
       });
       return;
     }
-    if (!row.available || !await choose(row.id)) return;
+    if (loading || !row.available || !await choose(row.id)) return;
     if (searching) {
       if (row.isLegacy || row.subProvider) setExpanded(prev =>
         new Set([...prev, row.subProvider ? row.providerId + "/" + row.subProvider : row.providerId]));
@@ -349,14 +350,14 @@ function ModelPickerContent({ state, choose, box }) {
             onPointerMove={() => setHighlighted(row.id)} data-highlighted={selected === row || undefined}
             onPointerDown={event => event.preventDefault()} onClick={() => pick(row)}>
             {row.group && <ChevronRight />}{row.label}</button> :
-          <ModelRow key={row.id} row={row} selected={current?.id === row.id} id={optionId(row)}
+          <ModelRow loading={loading} key={row.id} row={row} selected={current?.id === row.id} id={optionId(row)}
             highlight={() => setHighlighted(row.id)} highlighted={selected === row}
             provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}
         {!items.length && <small role="status">{searching ? t("No matching models", "Brak pasujących modeli") :
           all ? t("Star a model to add it here.", "Oznacz model gwiazdką, żeby go tu dodać.") : t("No models available", "Brak dostępnych modeli")}</small>}
       </div>
     </div>
-    <Settings current={current} choose={choose} />
+    <Settings loading={loading} current={current} choose={choose} />
   </div>;
 }
 
@@ -450,23 +451,23 @@ function Picker({ state, start, show, choose, dismiss }) {
     {!details && tier ? <AutoModels state={state} tier={tier} selectTier={selectTier} choose={choose}
       more={() => show("model")} dismiss={dismiss} /> :
       !details ? <ChatModes state={state} choose={choose} more={() => show("model")} /> : settings ? <ModeSettings state={state} choose={choose} /> :
-      <ModelPickerContent state={offered} choose={pick} box={box} />}
+      <ModelPickerContent loading={loading} state={offered} choose={pick} box={box} />}
     {details && <div className="model-bar row">
-      {!autoRouting && state.chatModes?.length > 0 && <button onClick={() => setSettings(!settings)}>
+      {!autoRouting && state.chatModes?.length > 0 && <button disabled={loading} onClick={() => setSettings(!settings)}>
         {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Customize modes", "Dostosuj tryby")}</>}</button>}
       {!settings && <>
-        <Speed current={offered.currentModel} choose={pick} />
-        {state.modelId && <button className="reset-model" onClick={() => pick("")}>
+        <Speed loading={loading} current={offered.currentModel} choose={pick} />
+        {state.modelId && <button className="reset-model" disabled={loading} onClick={() => pick("")}>
           {state.threadId ? t("Use thread model", "Użyj modelu wątku") : autoRouting ? t("Use Auto", "Użyj Auto") : t("Reset selection", "Cofnij wybór")}</button>}
         {mode && <span className="runtime row"><Lock />{mode}</span>}
       </>}
     </div>}
     {details && !settings && <div className="model-commit row">
-      {(tier || state.chatModes?.length > 0) && <button onClick={() => { show("modes"); setPreview(null); }}>
+      {(tier || state.chatModes?.length > 0) && <button disabled={loading} onClick={() => { show("modes"); setPreview(null); }}>
         <ChevronLeft />{tier ? "Auto · " + tierLabels[tier.id] : t("Modes", "Tryby") + (state.chatMode ? " · " + labels[state.chatMode] : "")}</button>}
       <button onClick={() => dismiss(true)}>{t("Cancel", "Anuluj")}</button>
       <button className="primary" disabled={loading || !preview || !offered.currentModel?.available}
-        onClick={() => choose(preview.choice || { id: "" })}>{t("Apply", "Zastosuj")}</button>
+        onClick={() => choose(preview.choice || { id: "" })}>{loading ? t("Loading…", "Wczytywanie…") : t("Apply", "Zastosuj")}</button>
     </div>}
   </section>;
 }

@@ -204,6 +204,7 @@ function Conversation({ ref, state }) {
   const messages = withGuidance(state.messages, snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
+  const requestList = useRef(null);
   const focusComposer = () => composer.current?.focus();
   const previous = useRef();
   const position = useRef();
@@ -340,7 +341,10 @@ function Conversation({ ref, state }) {
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
     guidanceState: () => current.current.state,
-    reply: !readOnly && (reply => composer.current?.reply(reply)),
+    reply: !readOnly && (reply => {
+      requestList.current?.hide();
+      composer.current?.reply(reply);
+    }),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
     jump: messageId => request("focusMessage", { messageId }),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
@@ -532,8 +536,8 @@ function Conversation({ ref, state }) {
               </div>
             </div>
             {!isDocument && <TimelineMinimap scroll={scroll} rows={rows} />}
-            {!readOnly && <ReplySelection scroll={scroll} composer={composer} />}
-            {!latest && !isDocument && !requests.length && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
+            {!readOnly && <ReplySelection scroll={scroll} reply={links.reply} />}
+            {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
             marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
@@ -545,7 +549,7 @@ function Conversation({ ref, state }) {
         <footer className="column">
           <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />
           <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
-          <Requests key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
+          <Requests ref={requestList} key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
             visible={visible} showThread={() => {
               if (preview) hidePreview();
               if (overlay) closePanel(false);

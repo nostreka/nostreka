@@ -241,7 +241,14 @@ fn person_session(session: &Value, tag: &str) -> bool {
         && !super::truthy(client.get("ipAddress"))
         && !super::truthy(client.get("userAgent"))
         && session.get("method").and_then(Value::as_str) == Some("bearer-access-token")
-        && (subject == "cli-issued-session" || namespaced)
+        && (subject == "cli-issued-session" || subject == "local-owner" || namespaced)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachMode {
+    Tools,
+    Host,
+    OwnerLibrary,
 }
 
 fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -259,6 +266,7 @@ pub struct Existing {
     db: Arc<Mutex<Connection>>,
     saved: Value,
     home: PathBuf,
+    binding_home: PathBuf,
     cli: Cli,
     sessions: Mutex<HashMap<String, Held>>,
     retiring: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
@@ -267,7 +275,7 @@ pub struct Existing {
 }
 
 impl Existing {
-    pub fn new(db: Arc<Mutex<Connection>>, saved: Value, root: &Path) -> Result<Arc<Self>, SessionError> {
+    pub fn new(db: Arc<Mutex<Connection>>, saved: Value, root: &Path, binding_home: PathBuf) -> Result<Arc<Self>, SessionError> {
         db.lock()
             .unwrap()
             .execute_batch("CREATE TABLE IF NOT EXISTS sessions (tag TEXT PRIMARY KEY, route TEXT UNIQUE)")
@@ -277,6 +285,7 @@ impl Existing {
             db,
             saved,
             home,
+            binding_home,
             cli: Cli { node: root.join("node"), script: root.join("node_modules/@seszat/server/dist/bin.mjs") },
             sessions: Mutex::new(HashMap::new()),
             retiring: Mutex::new(HashMap::new()),
@@ -294,6 +303,16 @@ impl Existing {
         let now = now_ms();
         if id == ":navigation" {
             return active.values().any(|r| r.service == "host" && r.expires.is_none_or(|e| e > now));
+        }
+        if id == ":owner-library" {
+            let env = self.saved.get("environmentId").and_then(Value::as_str);
+            return active.values().any(|r| {
+                r.side == "device"
+                    && r.service == "guidance"
+                    && r.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync")
+                    && r.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == env
+                    && r.expires.is_none_or(|e| e > now)
+            }) || super::listener::has_owner_library_local_state(&self.binding_home);
         }
         active.get(id).is_some_and(|grant| {
             Some(grant.service.as_str()) == service && Some(grant.device.as_str()) == device && grant.expires.is_none_or(|e| e > now)
@@ -385,7 +404,7 @@ impl Existing {
                 sessions.get(&route).is_some_and(|held| held.expires.is_none_or(|e| e > now_ms()))
             };
             let granted = self.active.lock().unwrap().contains_key(&route)
-                || (route == ":navigation" && self.allowed(&route, None, None));
+                || ((route == ":navigation" || route == ":owner-library") && self.allowed(&route, None, None));
             if granted && live {
                 continue;
             }
@@ -430,9 +449,16 @@ impl Existing {
                 }
             }
         };
+        let mode = if id == ":owner-library" {
+            AttachMode::OwnerLibrary
+        } else if service == Some("host") {
+            AttachMode::Host
+        } else {
+            AttachMode::Tools
+        };
         let host = match issuing {
             Some((tag, mut slot)) => {
-                let host = self.attach(&tag, service == Some("host")).await;
+                let host = self.attach(&tag, mode).await;
                 *slot = Some(host.clone());
                 host
             }
@@ -525,7 +551,7 @@ impl Existing {
     }
 
     /// `attachSeszat(saved, tag)`.
-    async fn attach(&self, tag: &str, browser: bool) -> Result<Value, SessionError> {
+    async fn attach(&self, tag: &str, mode: AttachMode) -> Result<Value, SessionError> {
         let installation = installation(&self.home, tag, false).await?;
         if installation.environment_id != str_of(&self.saved, "environmentId") {
             return fail("Seszat installation changed.");
@@ -533,7 +559,7 @@ impl Existing {
         let name = self.saved.pointer("/credentials/name").and_then(Value::as_str).unwrap_or("").to_owned();
         if let Some(person) = self.saved.get("person").filter(|p| super::truthy(Some(p))) {
             let session = self
-                .issue_person(&installation, tag, person, browser)
+                .issue_person(&installation, tag, person, mode)
                 .await?;
             return Ok(json!({
                 "name": name, "environmentId": installation.environment_id, "url": installation.local, "local": true,
@@ -542,10 +568,16 @@ impl Existing {
             }));
         }
         // A namespaced subject denotes a person even on a single-user server.
-        let scopes: &[&str] = if browser { &VIEW_SCOPES } else { &SCOPES };
-        let session = self.issue(tag, None, scopes).await?;
+        // An owner-library attachment uses `local-owner` so Seszat authorizes owner-scoped registration.
+        let (subject, scopes): (Option<&str>, &[&str]) = match mode {
+            AttachMode::Host => (None, &VIEW_SCOPES),
+            AttachMode::Tools => (None, &SCOPES),
+            AttachMode::OwnerLibrary => (Some("local-owner"), &SCOPES),
+        };
+        let expected_subject = subject.unwrap_or("cli-issued-session");
+        let session = self.issue(tag, subject, scopes).await?;
         let expires = parse_time(str_of(&session, "expiresAt"));
-        if str_of(&session, "subject") != "cli-issued-session"
+        if str_of(&session, "subject") != expected_subject
             || !person_session(&session, tag)
             || !scopes_match(session.get("scopes"), scopes)
             || !expires.is_some_and(|e| e > now_ms())
@@ -567,7 +599,7 @@ impl Existing {
         installation: &Installation,
         tag: &str,
         person: &Value,
-        browser: bool,
+        mode: AttachMode,
     ) -> Result<Value, SessionError> {
         let verified = str_of(&self.saved, "accountId");
         let (account, subject, prefix) = (str_of(person, "accountId"), str_of(person, "subject"), str_of(person, "prefix"));
@@ -590,13 +622,23 @@ impl Existing {
         if self.saved.pointer("/credentials/name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
             return fail("Missing host name.");
         }
-        let scopes: &[&str] = if browser && self.is_owner(installation, subject).await? {
+        let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary)
+            && self.is_owner(installation, subject).await?;
+        let scopes: &[&str] = if mode == AttachMode::Host && is_env_owner {
             &VIEW_SCOPES
         } else {
             &SCOPES
         };
         let start = now_ms();
-        let full = format!("{prefix}{subject}");
+        // Seszat maps the environment owner's OIDC subject to `person = null` and requires
+        // `subject = "local-owner"` (or full standard scopes) to authorize guidance/owner-library
+        // on a 2- or 3-scope bearer token. `Tools` grants never get `local-owner` so delegated
+        // Tet briefs cannot count as direct owner turns for `edit_guidance`.
+        let full = if is_env_owner {
+            "local-owner".to_owned()
+        } else {
+            format!("{prefix}{subject}")
+        };
         let grant = self.issue(tag, Some(&full), scopes).await?;
         let checked = self
             .check_person(installation, tag, &grant, &full, subject, start, scopes)
@@ -658,8 +700,9 @@ impl Existing {
         let people = seszat.rpc("people.get", json!({})).await;
         seszat.close().await;
         let people = people.map_err(|_| ())?;
+        let requires_env_owner = scopes != SCOPES || full == "local-owner";
         let admitted = super::truthy(people.get("environmentOwnerSubject"))
-            && (scopes == SCOPES || str_of(&people, "environmentOwnerSubject") == subject)
+            && (!requires_env_owner || str_of(&people, "environmentOwnerSubject") == subject)
             && str_of(&people, "selfSubject") == subject
             && people.get("people").and_then(Value::as_array).is_some_and(|l| l.iter().any(|p| str_of(p, "subject") == subject));
         let owner = installation_owner(&self.home, tag).await;
@@ -710,11 +753,61 @@ pub fn parse_time(value: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Catches session expiries read differently from `Date.parse`, which decides renewal.
     #[test]
     fn parses_iso_times_like_javascript() {
         assert_eq!(super::parse_time("2026-12-17T10:00:00.000Z"), Some(1_797_501_600_000));
         assert_eq!(super::parse_time("1970-01-01T00:00:01.5Z"), Some(1_500));
         assert_eq!(super::parse_time("2026-12-17"), None);
+    }
+
+    /// Catches `--seszat` `:owner-library` sessions being issued without a matching sync grant or local state,
+    /// or rejecting the single-user `local-owner` subject.
+    #[test]
+    fn owner_library_requires_sync_grant_or_local_state_and_accepts_local_owner() {
+        let db = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+        let missing = PathBuf::from("/nonexistent-nostreka-binding-home");
+        let saved = json!({
+            "environmentId": "env-a",
+            "home": "/nonexistent-seszat-home",
+            "accountId": "acct-1",
+            "person": { "accountId": "acct-1", "subject": "sub-1", "prefix": "nostreka:" },
+        });
+        let existing = Existing::new(db, saved, Path::new("/nonexistent-root"), missing).unwrap();
+        assert!(!existing.allowed(":owner-library", None, None));
+
+        let wrong_env: Route = serde_json::from_value(json!({
+            "id": "r-wrong", "host": "h1", "device": "d1", "service": "guidance", "side": "device",
+            "mode": "control", "origin": "https://connect.invalid", "secret": "s", "token": "t",
+            "guidance": { "access": "sync", "homeEnvironmentId": "home-1", "spaceId": "personal", "environmentId": "env-b" },
+        }))
+        .unwrap();
+        existing.active.lock().unwrap().insert(wrong_env.id.clone(), wrong_env);
+        assert!(!existing.allowed(":owner-library", None, None));
+
+        let matching: Route = serde_json::from_value(json!({
+            "id": "r-ok", "host": "h1", "device": "d1", "service": "guidance", "side": "device",
+            "mode": "control", "origin": "https://connect.invalid", "secret": "s", "token": "t",
+            "guidance": { "access": "sync", "homeEnvironmentId": "home-1", "spaceId": "personal", "environmentId": "env-a" },
+        }))
+        .unwrap();
+        existing.active.lock().unwrap().insert(matching.id.clone(), matching);
+        assert!(existing.allowed(":owner-library", None, None));
+
+        let tag = "0123456789abcdef0123456789abcdef";
+        let local_owner_session = json!({
+            "method": "bearer-access-token",
+            "subject": "local-owner",
+            "client": { "label": format!("Connect person {tag}"), "deviceType": "bot" },
+        });
+        assert!(person_session(&local_owner_session, tag));
+        let bogus_session = json!({
+            "method": "bearer-access-token",
+            "subject": "untrusted-subject",
+            "client": { "label": format!("Connect person {tag}"), "deviceType": "bot" },
+        });
+        assert!(!person_session(&bogus_session, tag));
     }
 }

@@ -99,7 +99,7 @@ export function serveWork(channel, path, grant, host) {
       const config = await client.getConfig();
       if (signal.aborted || typeof config.environment.capabilities.scopedGuidance !== "boolean") return [];
       return config.providers.filter(p => p.enabled && p.installed && !p.applicationOnly && p.availability !== "unavailable" &&
-        (p.driver === "claudeAgent" || p.driver === "codex")).map(({ instanceId, driver, displayName }) =>
+        (p.driver === "claudeAgent" || p.driver === "codex" || p.driver === "antigravity")).map(({ instanceId, driver, displayName }) =>
         ({ instanceId, driver, displayName }));
     }
     if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {

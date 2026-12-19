@@ -62,8 +62,8 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   } else if (route.service === "tools") {
     serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, {
       ...host, client: probe, ready: true,
-      ...(!external && !saved.person && receiver && { guidance: receiver, peer: route.device }),
-      ...(!external && !saved.person && gitSources && { gitSources }),
+      ...(receiver && { guidance: receiver, peer: route.device }),
+      ...(gitSources && { gitSources }),
     });
   } else {
     if (webSocketConstructor) {

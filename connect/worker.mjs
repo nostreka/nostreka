@@ -33,7 +33,7 @@ function enqueueOwnerLibrary(task) {
 }
 
 async function ensureOwnerLibrary({ createIfMissing = false } = {}) {
-  if (ownerLibrary || !init || init.external || init.saved?.person) return ownerLibrary;
+  if (ownerLibrary || !init) return ownerLibrary;
   const [
     { existsSync, mkdirSync },
     { join },
@@ -101,15 +101,32 @@ async function syncOwnerLibraryAttachment() {
     return;
   }
   if (ownerLibraryClient) return;
-  const { createSeszatClient } = await import("@seszat/sdk");
+  const host = pendingLocalHost;
+  if (init.saved?.person && (!host.person || host.person.subject !== init.saved.person.subject)) {
+    return;
+  }
+  const [{ createSeszatClient }, { requirePerson, requirePersonal }] = await Promise.all([
+    import("@seszat/sdk"),
+    import("../shared/seszat.mjs"),
+  ]);
   const client = createSeszatClient({
-    url: pendingLocalHost.url,
-    auth: pendingLocalHost.auth,
+    url: host.url,
+    auth: host.auth,
     expectedEnvironmentId: init.saved.environmentId,
     reconnect: { enabled: false },
   });
-  await client.connect();
-  if (!pendingLocalHost || !controller.shouldRegister()) {
+  try {
+    await client.connect();
+    if (init.saved?.person || host.person) {
+      await requirePerson({ client, ...host }, globalThis.fetch, AbortSignal.timeout(12_000));
+    } else {
+      await requirePersonal(client);
+    }
+  } catch {
+    await client.close().catch(() => {});
+    return;
+  }
+  if (pendingLocalHost !== host || !controller.shouldRegister()) {
     await client.close().catch(() => {});
     return;
   }
@@ -187,19 +204,17 @@ async function open({ ch, route, host, tet }) {
   const channel = shim(ch);
   const current = () => channel.active;
   try {
-    const gitSourcesProxy = !init.external && !init.saved?.person
-      ? async (params, signal) => {
-          await ensureOwnerLibrary({ createIfMissing: true });
-          if (!ownerGitSources) throw Object.assign(new Error("Git sources are unavailable on this host."), { status: 503 });
-          const op = params?.op;
-          if (op === "list") return ownerGitSources.list();
-          if (op === "attach") return ownerGitSources.attach({ ...params, signal });
-          if (op === "refresh") return ownerGitSources.refresh(params.sourceId, { force: true, signal });
-          if (op === "setScope") return ownerGitSources.setScope(params.sourceId, params.scope, { signal });
-          if (op === "detach") return ownerGitSources.detach(params.sourceId, { signal });
-          throw Object.assign(new Error("Unsupported gitSources operation."), { status: 400 });
-        }
-      : null;
+    const gitSourcesProxy = async (params, signal) => {
+      await ensureOwnerLibrary({ createIfMissing: true });
+      if (!ownerGitSources) throw Object.assign(new Error("Git sources are unavailable on this host."), { status: 503 });
+      const op = params?.op;
+      if (op === "list") return ownerGitSources.list();
+      if (op === "attach") return ownerGitSources.attach({ ...params, signal });
+      if (op === "refresh") return ownerGitSources.refresh(params.sourceId, { force: true, signal });
+      if (op === "setScope") return ownerGitSources.setScope(params.sourceId, params.scope, { signal });
+      if (op === "detach") return ownerGitSources.detach(params.sourceId, { signal });
+      throw Object.assign(new Error("Unsupported gitSources operation."), { status: 400 });
+    };
     await serveHost({ home: init.home, saved: init.saved, route, channel, current, host, tet,
       external: init.external, receiver, gitSources: gitSourcesProxy });
     post({ t: "opened", ch, ok: current() });
@@ -243,9 +258,7 @@ async function handle(message) {
   switch (message.t) {
     case "init":
       init = message;
-      if (!init.external && !init.saved.person) {
-        receiver = (await import("../shared/guidance.mjs")).guidanceReceiver(init.saved.environmentId);
-      }
+      receiver = (await import("../shared/guidance.mjs")).guidanceReceiver(init.saved.environmentId);
       break;
     case "open": void open(message); break;
     case "message": {

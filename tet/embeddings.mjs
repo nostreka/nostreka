@@ -72,7 +72,7 @@ function encoder(directory, provider, key) {
 }
 
 // SQLite owns the vectors. A flat matrix keeps the synchronous scan off the database.
-function vectorIndex(sql, width) {
+function vectorIndex(sql, width, hasSpaceFiles) {
   const threads = new Map();
   const free = [];
   let used = 0;
@@ -117,8 +117,19 @@ function vectorIndex(sql, width) {
       if (ref.source === "seszat") {
         if (!readable(ref)) continue;
       } else if (ref.source === "library") {
-        revision = sql.get`SELECT revisionId FROM lib_revisions WHERE id=${ref.threadId}
-          AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space}) ORDER BY seq DESC LIMIT 1`?.revisionId;
+        if (hasSpaceFiles()) {
+          const sf = sql.get`SELECT revisionId FROM lib_space_files WHERE itemId=${ref.threadId}
+            AND deleted=0 AND dataless=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space}) LIMIT 1`;
+          if (sf) {
+            revision = sf.revisionId;
+          } else if (sql.get`SELECT 1 FROM lib_file_migrations WHERE itemId=${ref.threadId} AND status='done'`) {
+            continue;
+          }
+        }
+        if (!revision) {
+          revision = sql.get`SELECT revisionId FROM lib_revisions WHERE id=${ref.threadId}
+            AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space}) ORDER BY seq DESC LIMIT 1`?.revisionId;
+        }
         if (!revision) continue;
       } else if (!sql.get`SELECT 1 FROM lib_threads WHERE key=${thread}
         AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space})`) continue;
@@ -173,6 +184,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   const key = provider === "openai" ? secret ?? saved?.apiKey : null;
   if (!["local", "openai"].includes(provider)) fail(400, "Choose local or OpenAI embeddings.");
   if (provider === "openai" && !validKey(key)) fail(400, "Configure an OpenAI API key for Tet embeddings.");
+  const hasSpaceFiles = () => Boolean(lib?.spaceFiles?.enabled &&
+    sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_space_files'`);
   let current = encoder(directory, provider, key);
   let timer, resident, switching, ready = false, failed = false;
   const stamps = new Map();
@@ -197,7 +210,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     sql.run`DELETE FROM tet_evicted`;
     purgeRevoked();
     current = engine;
-    resident = vectorIndex(sql, dimensions[provider]);
+    resident = vectorIndex(sql, dimensions[provider], hasSpaceFiles);
   }
 
   function settings({ provider, apiKey } = {}, signal) {
@@ -260,22 +273,54 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   }
 
   async function library(engine) {
+    if (lib?.reconcileSpaceFiles?.()) resident?.evict();
     const rows = sql.all`SELECT seq message,thread,id,body->>'text' text FROM lib_messages
       WHERE seq NOT IN (SELECT message FROM tet_vectors WHERE message IS NOT NULL)
         AND body->>'role' IN ('user','assistant') AND trim(body->>'text')!=''`;
+    const spaceFilesActive = hasSpaceFiles();
+    const migrated = spaceFilesActive
+      ? new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId))
+      : null;
     for (const row of sql.all`SELECT seq revision,id,revisionId,data,
-        CASE WHEN data->>'searchable'='text' THEN CAST(bytes AS TEXT) END content
+        CASE WHEN data->>'searchable'='text' AND bytes IS NOT NULL THEN CAST(bytes AS TEXT) END content
         FROM lib_revisions WHERE seq IN (SELECT max(seq) FROM lib_revisions GROUP BY id)
         AND seq NOT IN (SELECT revision FROM tet_vectors WHERE revision IS NOT NULL)`) {
+      if (migrated?.has(row.id)) continue;
       const item = JSON.parse(row.data);
       const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.id });
-      rows.push({ thread, id: row.revisionId, revision: row.revision,
-        text: [item.name, item.text, item.statement?.text, row.content].filter(Boolean).join("\n") });
+      const text = [item.name, item.text, item.statement?.text, row.content].filter(Boolean).join("\n");
+      if (!text.trim()) continue;
+      rows.push({ thread, id: row.revisionId, revision: row.revision, text });
     }
-    await index(engine, rows, row => row.message != null
-      ? sql.get`SELECT 1 FROM lib_messages WHERE seq=${row.message} AND thread=${row.thread} AND id=${row.id}
-          AND body->>'text'=${row.text}`
-      : sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`);
+    if (spaceFilesActive) {
+      for (const row of sql.all`SELECT * FROM lib_space_files WHERE deleted=0 AND dataless=0`) {
+        const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.itemId });
+        const existing = sql.get`SELECT messageId, digest FROM tet_vectors WHERE thread=${thread} AND messageId=${row.revisionId}`;
+        if (existing) continue;
+        sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId!=${row.revisionId}`;
+        let body = "";
+        if (row.searchable === "text") {
+          const sp = lib.space(row.spaceId);
+          const local = lib.spaceFiles.readTextIfLocal(sp, row.relPath);
+          if (!local || local.mtimeNs !== row.diskMtimeNs || local.size !== row.diskSize) continue;
+          body = local.text;
+        }
+        const text = [row.relPath, body].filter(Boolean).join("\n");
+        if (!text.trim()) continue;
+        rows.push({ thread, id: row.revisionId, spaceFile: true, itemId: row.itemId, digest: row.sha256 ?? row.revisionId, text });
+      }
+      resident?.evict();
+    }
+    await index(engine, rows, row => {
+      if (row.message != null) {
+        return sql.get`SELECT 1 FROM lib_messages WHERE seq=${row.message} AND thread=${row.thread} AND id=${row.id}
+          AND body->>'text'=${row.text}`;
+      }
+      if (row.spaceFile) {
+        return sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${row.itemId} AND revisionId=${row.id} AND deleted=0 AND dataless=0`;
+      }
+      return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`;
+    });
   }
 
   async function live(engine, host) {
@@ -383,6 +428,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
 
   async function search(space, question, readable, canReadPost, signal) {
     if (!ready) return;
+    lib?.reconcileSpaceFiles?.(space);
     resident.evict();
     if (!sql.get`SELECT 1 FROM tet_vectors LIMIT 1`) return;
     const engine = current;

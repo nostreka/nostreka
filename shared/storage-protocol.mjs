@@ -1,0 +1,810 @@
+// SPDX-License-Identifier: MPL-2.0
+// 1-hop E2EE binary chunked storage protocol over an authenticated Connect channel
+// (route.service === "storage"). File bytes flow directly between storage host and
+// caller (browser, ai.nos.re, mobile, Tet home, or paired coding host) — never proxied.
+import { createHash } from "node:crypto";
+import { sendBytes } from "./remote.mjs";
+import { fail } from "./seszat.mjs";
+
+const BINARY_PIECE = 48 * 1024;
+const DEFAULT_ACTIVITY_TIMEOUT_MS = 30_000;
+// Release lane-1 binary credit well before the channel's 10s direct drop / 15s stall timeout.
+const STREAM_WRITE_TIMEOUT_MS = 8_000;
+const MAX_CONCURRENT_REQUESTS = 16;
+const MAX_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+const MAX_CHANGES_TEXT_BYTES = 10 * 1024 * 1024;
+const SAFE_STATUSES = new Set([400, 401, 403, 404, 409, 413, 416, 429, 502, 503]);
+
+function safeError(err) {
+  const status = SAFE_STATUSES.has(err?.status) ? err.status : 502;
+  const message = SAFE_STATUSES.has(err?.status) && typeof err?.message === "string" && err.message
+    ? err.message
+    : "Storage host could not complete this request.";
+  const payload = { status, error: message };
+  if (err?.code && typeof err.code === "string") payload.code = err.code;
+  if (Number.isSafeInteger(err?.offset)) payload.offset = err.offset;
+  if (typeof err?.revisionId === "string") payload.revisionId = err.revisionId;
+  return payload;
+}
+
+function toError(reply, fallback = "Storage request failed.") {
+  const err = new Error(reply?.error || fallback);
+  err.status = SAFE_STATUSES.has(reply?.status) ? reply.status : 502;
+  if (reply?.code) err.code = reply.code;
+  if (Number.isSafeInteger(reply?.offset)) err.offset = reply.offset;
+  if (typeof reply?.revisionId === "string") err.revisionId = reply.revisionId;
+  return err;
+}
+
+function validSpaceRef(raw, hostId) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail(400, "Invalid Space reference.");
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const folderName = typeof raw.folderName === "string" ? raw.folderName : "";
+  const storageRootId = typeof raw.storageRootId === "string" ? raw.storageRootId.trim() : "";
+  if (!id || id.length > 200 || id.includes("\0")) fail(400, "Invalid Space ID.");
+  if (!folderName || folderName.length > 255 || folderName.includes("\0")) fail(400, "Invalid Space folder name.");
+  if (!storageRootId || storageRootId.length > 128 || storageRootId.includes("\0")) fail(400, "Invalid storage root ID.");
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 200) : folderName;
+  return { id, name, folderName, storageHostId: hostId, storageRootId };
+}
+
+// Per-write stall bounded stream (matching fileStream in shared/remote.mjs):
+// if a consumer pauses longer than writeTimeoutMs (<10s), only this stream errors
+// and releases lane-1 binary credit without stalling the shared Connect channel.
+function createBoundedStream(signal, { writeTimeoutMs = STREAM_WRITE_TIMEOUT_MS, onStall } = {}) {
+  let sink;
+  let closed = false;
+  const { readable, writable } = new TransformStream({
+    start(controller) { sink = controller; },
+  }, { highWaterMark: 4 });
+  const writer = writable.getWriter();
+  function abort(reason) {
+    if (closed) return;
+    closed = true;
+    try { sink.error(reason ?? Object.assign(new Error("Storage transfer aborted."), { status: 503 })); } catch { /* ignore */ }
+  }
+  const onAbort = () => abort(signal.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  return {
+    readable,
+    get closed() { return closed; },
+    async write(bytes) {
+      if (closed) return false;
+      let stalled = false;
+      const timer = setTimeout(() => {
+        stalled = true;
+        const err = Object.assign(new Error("Storage reader stalled."), { status: 503 });
+        abort(err);
+        onStall?.(err);
+      }, writeTimeoutMs);
+      try {
+        await writer.write(bytes);
+        return !stalled && !closed;
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener("abort", onAbort);
+      try { await writer.close(); } catch { /* ignore */ }
+    },
+    abort(reason) {
+      signal?.removeEventListener("abort", onAbort);
+      abort(reason);
+    },
+  };
+}
+
+// Serve Space files directly over a Connect channel for route.service === "storage".
+export function serveStorage(channel, store, {
+  hostId,
+  name = hostId,
+  current = () => channel.active,
+  activityTimeoutMs = DEFAULT_ACTIVITY_TIMEOUT_MS,
+  writeTimeoutMs = STREAM_WRITE_TIMEOUT_MS,
+} = {}) {
+  const spaceFiles = store?.spaceFiles ?? store;
+  if (!spaceFiles?.enabled) {
+    channel.close();
+    return;
+  }
+  const active = new Map(); // id -> { controller, stream?, received?, expected? }
+  const channelAbort = new AbortController();
+
+  const previousClose = channel.onclose;
+  channel.onclose = code => {
+    channelAbort.abort(Object.assign(new Error("Storage channel closed."), { status: code === 4003 ? 401 : 503 }));
+    for (const entry of active.values()) {
+      entry.controller.abort(channelAbort.signal.reason);
+      entry.stream?.abort(channelAbort.signal.reason);
+    }
+    active.clear();
+    previousClose?.(code);
+  };
+
+  function sendJson(msg) {
+    if (!channel.active || !current()) return Promise.resolve();
+    return channel.send(msg).catch(() => {});
+  }
+
+  function resolveRef(raw) {
+    return validSpaceRef(raw, hostId);
+  }
+
+  channel.onbinary = async (id, bytes) => {
+    const entry = active.get(id);
+    if (!entry?.stream || entry.stream.closed) return;
+    if (!bytes?.length || bytes.length > BINARY_PIECE) {
+      const err = fail(400, "Invalid binary frame size.");
+      entry.controller.abort(err);
+      entry.stream.abort(err);
+      return;
+    }
+    entry.received += bytes.length;
+    if (entry.received > entry.expected) {
+      const err = fail(413, "Upload chunk exceeded declared size.");
+      entry.controller.abort(err);
+      entry.stream.abort(err);
+      return;
+    }
+    entry.touch?.();
+    await entry.stream.write(Buffer.from(bytes));
+  };
+
+  async function handleRequest(msg) {
+    const { id, action } = msg;
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    if (msg.abort === true) {
+      const entry = active.get(id);
+      if (entry) {
+        const err = Object.assign(new Error("Request aborted."), { status: 499 });
+        entry.controller.abort(err);
+        entry.stream?.abort(err);
+      }
+      return;
+    }
+    if (msg.end === true) {
+      const entry = active.get(id);
+      if (entry?.stream) {
+        if (entry.received !== entry.expected) {
+          const err = fail(400, "Upload chunk ended before declared size.");
+          entry.controller.abort(err);
+          entry.stream.abort(err);
+        } else {
+          void entry.stream.close().catch(() => {});
+        }
+      }
+      return;
+    }
+    if (typeof action !== "string") return;
+    if (!current() || !channel.active) return;
+    // Never allow a duplicate active request ID to overwrite or fail an in-flight entry.
+    if (active.has(id)) return;
+    if (active.size >= MAX_CONCURRENT_REQUESTS) {
+      await sendJson({ id, ...safeError(fail(429, "Too many concurrent storage requests.")) });
+      return;
+    }
+
+    const controller = new AbortController();
+    const signal = AbortSignal.any([channelAbort.signal, controller.signal]);
+    const entry = { controller };
+    active.set(id, entry);
+
+    try {
+      if (action === "hello") {
+        const snap = spaceFiles.storageStatusSnapshot([]);
+        await sendJson({
+          id,
+          ok: true,
+          value: { storage: 1, hostId, name, roots: snap.roots, limits: snap.limits },
+        });
+        return;
+      }
+      if (action === "status") {
+        const spaces = Array.isArray(msg.spaces) ? msg.spaces.map(resolveRef) : [];
+        const value = spaceFiles.storageStatusSnapshot(spaces);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "ensureSpace") {
+        const sp = resolveRef(msg.space);
+        const exclusive = msg.exclusive !== false;
+        if (exclusive) {
+          let exists = false;
+          try {
+            spaceFiles.resolveSpaceDir(sp, { requireWritable: false });
+            exists = true;
+          } catch (err) {
+            if (err?.status !== 404) throw err;
+          }
+          if (exists) fail(409, "A folder with this name already exists in the target root.");
+        }
+        const dir = spaceFiles.ensureSpaceFolder(sp);
+        if (!dir) fail(404, "Storage root not found.");
+        if (store?.registerSpace ? store.registerSpace(sp) : true) {
+          spaceFiles.watchSpace(sp);
+        }
+        await sendJson({ id, ok: true, value: { ensured: true, spaceId: sp.id, folderName: sp.folderName } });
+        return;
+      }
+      if (action === "list") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.list(sp, msg.path ?? "");
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "stat") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.stat(sp, msg.path);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "read") {
+        const sp = resolveRef(msg.space);
+        const wantsStream = msg.stream === true || msg.offset !== undefined || msg.length !== undefined;
+        if (!wantsStream) {
+          const value = spaceFiles.read(sp, msg.path, { allowHydrate: msg.allowHydrate !== false });
+          await sendJson({ id, ok: true, value });
+          return;
+        }
+        let rangeHeader = null;
+        if (msg.offset !== undefined || msg.length !== undefined) {
+          const offset = msg.offset ?? 0;
+          if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid read offset.");
+          if (msg.length !== undefined) {
+            if (!Number.isSafeInteger(msg.length) || msg.length < 0) fail(400, "Invalid read length.");
+            if (msg.length === 0) {
+              const info = spaceFiles.stat(sp, msg.path);
+              if (info.kind !== "file") fail(404, "File not found.");
+              await sendJson({
+                id,
+                start: {
+                  status: 200, path: info.path, name: info.name, mime: info.mime,
+                  revisionId: info.revisionId, start: offset, end: offset, length: 0, totalSize: info.size,
+                },
+              });
+              await sendJson({ id, end: true, bytesSent: 0 });
+              return;
+            }
+            rangeHeader = `bytes=${offset}-${offset + msg.length - 1}`;
+          } else {
+            rangeHeader = `bytes=${offset}-`;
+          }
+        }
+        const opened = spaceFiles.openRange(sp, msg.path, {
+          rangeHeader,
+          allowHydrate: msg.allowHydrate !== false,
+        });
+        try {
+          await sendJson({
+            id,
+            start: {
+              status: opened.status,
+              path: opened.path,
+              name: opened.name,
+              mime: opened.mime,
+              revisionId: opened.revisionId,
+              start: opened.start,
+              end: opened.end,
+              length: opened.length,
+              totalSize: opened.totalSize,
+              contentRange: opened.contentRange,
+            },
+          });
+          let bytesSent = 0;
+          for await (const chunk of opened.stream) {
+            signal.throwIfAborted();
+            if (!current() || !channel.active) throw Object.assign(new Error("Storage channel closed."), { status: 503 });
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (buf.length) {
+              await sendBytes(channel, id, buf, signal);
+              bytesSent += buf.length;
+            }
+          }
+          await sendJson({ id, end: true, bytesSent });
+        } finally {
+          opened.stream?.destroy?.();
+        }
+        return;
+      }
+      if (action === "write") {
+        const sp = resolveRef(msg.space);
+        const value = await spaceFiles.write(sp, msg.path, {
+          text: msg.text,
+          base64: msg.base64,
+          baseRevisionId: msg.baseRevisionId ?? null,
+        });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "uploadStart") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.startUpload(sp, {
+          path: msg.path,
+          baseRevisionId: msg.baseRevisionId ?? null,
+          size: msg.size ?? null,
+          sha256: msg.sha256 ?? null,
+        });
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "uploadStatus") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.uploadStatus(sp, msg.uploadId);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "uploadChunk") {
+        const sp = resolveRef(msg.space);
+        const { uploadId, offset, size } = msg;
+        if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid upload offset.");
+        if (!Number.isSafeInteger(size) || size < 0 || size > MAX_UPLOAD_CHUNK_BYTES) {
+          fail(413, "Upload chunk size out of bounds.");
+        }
+        const st = spaceFiles.uploadStatus(sp, uploadId);
+        if (st.status !== "open") fail(409, "Upload is no longer open.");
+        if (st.offset !== offset) {
+          throw Object.assign(new Error("Upload offset mismatch."), { status: 409, offset: st.offset });
+        }
+        if (size === 0) {
+          await sendJson({ id, ok: true, value: { uploadId, offset: st.offset, expectedSize: st.expectedSize } });
+          return;
+        }
+        let idleTimer;
+        const touch = () => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            const err = Object.assign(new Error("Upload chunk timed out waiting for data."), { status: 503 });
+            controller.abort(err);
+            stream.abort(err);
+          }, activityTimeoutMs);
+        };
+        const stream = createBoundedStream(signal, {
+          writeTimeoutMs,
+          onStall: err => controller.abort(err),
+        });
+        entry.stream = stream;
+        entry.received = 0;
+        entry.expected = size;
+        entry.touch = touch;
+        touch();
+        try {
+          const appendPromise = spaceFiles.appendUploadChunk(sp, uploadId, offset, stream.readable, {
+            signal,
+            maxChunkBytes: MAX_UPLOAD_CHUNK_BYTES,
+          });
+          appendPromise.catch(() => {});
+          await sendJson({ id, ready: true });
+          const value = await appendPromise;
+          await sendJson({ id, ok: true, value });
+        } finally {
+          clearTimeout(idleTimer);
+        }
+        return;
+      }
+      if (action === "uploadCommit") {
+        const sp = resolveRef(msg.space);
+        const value = await spaceFiles.commitUpload(sp, msg.uploadId, { sha256: msg.sha256 ?? null });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "uploadAbort") {
+        const sp = resolveRef(msg.space);
+        const value = await spaceFiles.abortUpload(sp, msg.uploadId);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "mkdir") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.mkdir(sp, msg.path);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "move") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.move(sp, msg.from, msg.to, { baseRevisionId: msg.baseRevisionId });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "remove") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.remove(sp, msg.path, {
+          baseRevisionId: msg.baseRevisionId,
+          recursive: msg.recursive === true,
+        });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "undoList") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.listUndo(sp, msg.path);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "undoRead") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.readUndo(sp, msg.path, msg.revisionId);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "undoRestore") {
+        const sp = resolveRef(msg.space);
+        const value = await spaceFiles.restoreUndo(sp, msg.path, msg.revisionId, {
+          baseRevisionId: msg.baseRevisionId ?? null,
+        });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "changes") {
+        const list = Array.isArray(msg.spaces) ? msg.spaces.map(resolveRef) : [];
+        const since = msg.since ?? 0;
+        const limit = msg.limit ?? 200;
+        let maxTextBytes = MAX_CHANGES_TEXT_BYTES;
+        if (msg.maxTextBytes !== undefined) {
+          if (!Number.isSafeInteger(msg.maxTextBytes) || msg.maxTextBytes < 1 || msg.maxTextBytes > MAX_CHANGES_TEXT_BYTES) {
+            fail(400, "Invalid maxTextBytes.");
+          }
+          maxTextBytes = msg.maxTextBytes;
+        }
+        const byId = new Map();
+        for (const sp of list) {
+          byId.set(sp.id, sp);
+          const alreadyWatched = store?.isWatched?.(sp.id) === true;
+          // Full reconcile only on initial sync, explicit reconcile request, or unwatched Spaces
+          // (subsequent pages rely on live fs.watch updates rather than re-walking every page).
+          if (msg.reconcile === true || since === 0 || !alreadyWatched) {
+            try {
+              spaceFiles.reconcileSpace(sp);
+              if (store?.registerSpace ? store.registerSpace(sp) : true) {
+                spaceFiles.watchSpace(sp);
+              }
+            } catch {
+              // Missing or unmounted Space folder stays out of sync without breaking other Spaces.
+            }
+          }
+        }
+        const value = spaceFiles.changesFeed(byId, {
+          since,
+          limit,
+          includeText: msg.includeText !== false,
+          maxTextBytes,
+        });
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      fail(400, "Unsupported storage action.");
+    } catch (err) {
+      const replyErr = controller.signal.aborted && controller.signal.reason ? controller.signal.reason : err;
+      if (!channelAbort.signal.aborted && replyErr?.status !== 499 && current() && channel.active) {
+        await sendJson({ id, ...safeError(replyErr) });
+      }
+    } finally {
+      if (active.get(id) === entry) active.delete(id);
+    }
+  }
+
+  channel.onmessage = msg => {
+    if (!msg || typeof msg !== "object") return;
+    void handleRequest(msg);
+  };
+}
+
+// Client for a 1-hop E2EE Connect channel to a "storage" host.
+export function storageClient(channel, {
+  activityTimeoutMs = DEFAULT_ACTIVITY_TIMEOUT_MS,
+  writeTimeoutMs = STREAM_WRITE_TIMEOUT_MS,
+} = {}) {
+  const waiting = new Map(); // id -> { fail, onMessage }
+  const streams = new Map(); // id -> { fail, onBinary }
+  let nextId = 0;
+  let closeCode = null;
+
+  function disconnectedError() {
+    const revoked = closeCode === 4003;
+    return Object.assign(
+      new Error(revoked ? "Storage access ended." : "Storage host is offline."),
+      { status: revoked ? 401 : 503, revoked },
+    );
+  }
+
+  const prevClose = channel.onclose;
+  channel.onclose = code => {
+    closeCode = code;
+    const err = disconnectedError();
+    for (const [id, entry] of waiting) {
+      waiting.delete(id);
+      entry.fail(err);
+    }
+    for (const [id, entry] of streams) {
+      streams.delete(id);
+      entry.fail(err);
+    }
+    prevClose?.(code);
+  };
+
+  channel.onmessage = msg => {
+    if (!msg || typeof msg !== "object") return;
+    const handler = waiting.get(msg.id);
+    if (handler) handler.onMessage(msg);
+  };
+
+  channel.onbinary = async (id, bytes) => {
+    const entry = streams.get(id);
+    if (!entry) return;
+    await entry.onBinary(bytes);
+  };
+
+  function call(action, params = {}, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (!channel.active) return reject(disconnectedError());
+      const id = ++nextId;
+      let timer;
+      const resetTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(null, Object.assign(new Error("Storage host timed out."), { status: 503 })), activityTimeoutMs);
+      };
+      function cleanup() {
+        clearTimeout(timer);
+        waiting.delete(id);
+        signal?.removeEventListener("abort", onAbort);
+      }
+      function finish(value, err) {
+        if (!waiting.has(id)) return;
+        cleanup();
+        if (err) reject(err);
+        else resolve(value);
+      }
+      function onAbort() {
+        finish(null, signal.reason ?? Object.assign(new Error("Aborted."), { status: 499 }));
+        void channel.send({ id, abort: true }).catch(() => {});
+      }
+      waiting.set(id, {
+        fail: err => finish(null, err),
+        onMessage(msg) {
+          if (msg.ok) finish(msg.value, null);
+          else finish(null, toError(msg));
+        },
+      });
+      resetTimer();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      channel.send({ id, action, ...params }).catch(() => finish(null, disconnectedError()));
+    });
+  }
+
+  // Stream a binary file or byte range directly 1-hop without buffering or base64.
+  // Slow/paused consumers fail only this stream at writeTimeoutMs (<10s) so the
+  // shared Connect channel stays healthy for concurrent requests.
+  function readStream(space, path, { offset, length, allowHydrate = true, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (!channel.active) return reject(disconnectedError());
+      const id = ++nextId;
+      let started = false;
+      let timer;
+      let stream;
+      const resetTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const err = Object.assign(new Error("Storage download timed out waiting for chunks."), { status: 503 });
+          failRequest(err);
+          void channel.send({ id, abort: true }).catch(() => {});
+        }, activityTimeoutMs);
+      };
+      function cleanup() {
+        clearTimeout(timer);
+        waiting.delete(id);
+        streams.delete(id);
+        signal?.removeEventListener("abort", onAbort);
+      }
+      function failRequest(err) {
+        cleanup();
+        if (!started) reject(err);
+        else stream?.abort(err);
+      }
+      function onAbort() {
+        const err = signal.reason ?? Object.assign(new Error("Download aborted."), { status: 499 });
+        failRequest(err);
+        void channel.send({ id, abort: true }).catch(() => {});
+      }
+      waiting.set(id, {
+        fail: failRequest,
+        onMessage(msg) {
+          resetTimer();
+          if (msg.start) {
+            started = true;
+            stream = createBoundedStream(signal, {
+              writeTimeoutMs,
+              onStall: err => {
+                cleanup();
+                void channel.send({ id, abort: true }).catch(() => {});
+              },
+            });
+            streams.set(id, {
+              fail: failRequest,
+              async onBinary(bytes) {
+                resetTimer();
+                const ok = await stream.write(Buffer.from(bytes));
+                if (!ok) {
+                  cleanup();
+                  void channel.send({ id, abort: true }).catch(() => {});
+                }
+              },
+            });
+            resolve({ ...msg.start, stream: stream.readable });
+            return;
+          }
+          if (msg.end) {
+            cleanup();
+            void stream?.close().catch(() => {});
+            return;
+          }
+          failRequest(toError(msg, "Storage download failed."));
+        },
+      });
+      resetTimer();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      channel.send({ id, action: "read", space, path, offset, length, stream: true, allowHydrate })
+        .catch(() => failRequest(disconnectedError()));
+    });
+  }
+
+  // Upload one chunk over lane-1 binary frames with per-chunk activity timeout and flow control.
+  async function uploadChunk(space, uploadId, offset, data, { signal } = {}) {
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (signal?.aborted) throw signal.reason;
+    if (!channel.active) throw disconnectedError();
+    if (buf.length === 0) {
+      return call("uploadChunk", { space, uploadId, offset, size: 0 }, signal);
+    }
+    const id = ++nextId;
+    const ready = Promise.withResolvers();
+    const done = Promise.withResolvers();
+    // Attach handlers immediately so an early server error or mid-chunk close can never trigger unhandledRejection.
+    ready.promise.catch(() => {});
+    done.promise.catch(() => {});
+    let settled = false;
+    let settledError = null;
+    let timer;
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const err = Object.assign(new Error("Storage upload timed out waiting for progress."), { status: 503 });
+        abortAll(err);
+        void channel.send({ id, abort: true }).catch(() => {});
+      }, activityTimeoutMs);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      waiting.delete(id);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    function abortAll(err) {
+      if (settled) return;
+      settled = true;
+      settledError = err;
+      cleanup();
+      ready.reject(err);
+      done.reject(err);
+    }
+    function onAbort() {
+      const err = signal.reason ?? Object.assign(new Error("Upload aborted."), { status: 499 });
+      abortAll(err);
+      void channel.send({ id, abort: true }).catch(() => {});
+    }
+    waiting.set(id, {
+      fail: abortAll,
+      onMessage(msg) {
+        resetTimer();
+        if (msg.ready) {
+          ready.resolve();
+          return;
+        }
+        cleanup();
+        if (msg.ok) {
+          settled = true;
+          done.resolve(msg.value);
+        } else {
+          abortAll(toError(msg, "Upload chunk failed."));
+        }
+      },
+    });
+    resetTimer();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await channel.send({ id, action: "uploadChunk", space, uploadId, offset, size: buf.length })
+        .catch(() => { throw disconnectedError(); });
+      await ready.promise;
+      for (let i = 0; i < buf.length; i += BINARY_PIECE) {
+        if (settled) {
+          if (settledError) throw settledError;
+          break;
+        }
+        signal?.throwIfAborted();
+        if (!channel.active) throw disconnectedError();
+        resetTimer();
+        await channel.sendBinary(id, buf.subarray(i, i + BINARY_PIECE))
+          .catch(() => { throw settledError ?? disconnectedError(); });
+        resetTimer();
+      }
+      if (settled) {
+        if (settledError) throw settledError;
+        return await done.promise;
+      }
+      await channel.send({ id, end: true }).catch(() => { throw settledError ?? disconnectedError(); });
+      return await done.promise;
+    } catch (err) {
+      abortAll(err);
+      throw err;
+    }
+  }
+
+  // High-level resumable chunked upload helper (supports resuming an existing uploadId after reconnect).
+  async function uploadBuffer(space, { path, bytes, baseRevisionId = null, uploadId = null, chunkSize = 2 * 1024 * 1024, signal, onProgress } = {}) {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    const sha256 = createHash("sha256").update(buf).digest("hex");
+    let id = uploadId;
+    let offset = 0;
+    if (id) {
+      const st = await call("uploadStatus", { space, uploadId: id }, signal);
+      offset = st.offset ?? 0;
+    } else {
+      const started = await call("uploadStart", { space, path, baseRevisionId, size: buf.length, sha256 }, signal);
+      id = started.uploadId;
+      offset = started.offset ?? 0;
+    }
+    while (offset < buf.length) {
+      signal?.throwIfAborted();
+      const slice = buf.subarray(offset, Math.min(buf.length, offset + chunkSize));
+      const res = await uploadChunk(space, id, offset, slice, { signal });
+      offset = res.offset;
+      onProgress?.({ uploadId: id, offset, total: buf.length });
+    }
+    return call("uploadCommit", { space, uploadId: id, sha256 }, signal);
+  }
+
+  function transport() {
+    const now = Date.now();
+    const limited = (channel.limitedUntil ?? 0) > now;
+    const mode = !channel.active ? "offline"
+      : channel.path === "direct" ? "direct"
+      : channel.path === "relay" ? "relay"
+      : "connecting";
+    return { mode, relayLimited: limited, retryAt: limited ? channel.limitedUntil : null };
+  }
+
+  return {
+    call,
+    readStream,
+    uploadChunk,
+    uploadBuffer,
+    transport,
+    hello: signal => call("hello", {}, signal),
+    status: (spaces, signal) => call("status", { spaces }, signal),
+    ensureSpace: (space, opts = {}, signal) => call("ensureSpace", { space, ...opts }, signal),
+    list: (space, opts = {}, signal) => call("list", { space, ...opts }, signal),
+    stat: (space, path, signal) => call("stat", { space, path }, signal),
+    read: (space, path, opts = {}, signal) => call("read", { space, path, ...opts }, signal),
+    write: (space, path, input = {}, signal) => call("write", { space, path, ...input }, signal),
+    uploadStart: (space, input = {}, signal) => call("uploadStart", { space, ...input }, signal),
+    uploadStatus: (space, uploadId, signal) => call("uploadStatus", { space, uploadId }, signal),
+    uploadCommit: (space, uploadId, sha256 = null, signal) => call("uploadCommit", { space, uploadId, sha256 }, signal),
+    uploadAbort: (space, uploadId, signal) => call("uploadAbort", { space, uploadId }, signal),
+    mkdir: (space, path, signal) => call("mkdir", { space, path }, signal),
+    move: (space, from, to, opts = {}, signal) => call("move", { space, from, to, ...opts }, signal),
+    remove: (space, path, opts = {}, signal) => call("remove", { space, path, ...opts }, signal),
+    undoList: (space, path, signal) => call("undoList", { space, path }, signal),
+    undoRead: (space, path, revisionId, signal) => call("undoRead", { space, path, revisionId }, signal),
+    undoRestore: (space, path, revisionId, opts = {}, signal) => call("undoRestore", { space, path, revisionId, ...opts }, signal),
+    changes: (params = {}, signal) => call("changes", params, signal),
+  };
+}

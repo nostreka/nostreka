@@ -133,7 +133,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }
 
-export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnected) {
+export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authorized, disconnected) {
   const homeOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
   if (!Array.isArray(hosts) || (!homeOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
       (tet && !homeOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
@@ -159,6 +159,11 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource });
     }
     if (tet) app.setHome(tet);
+    if (storageHosts) {
+      for (const [hostId, handle] of storageHosts instanceof Map ? storageHosts : Object.entries(storageHosts)) {
+        app.setStorageHost(hostId, handle);
+      }
+    }
   } catch {
     closeAll();
     throw new Error("Check the web host assignments and Tet connection.");
@@ -352,7 +357,7 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus", "recreateSpaceFolder"].includes(method)) fail(403, "Unavailable in project view.");
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method)) fail(403, "Unavailable in project view.");
       const result = await call(method, params);
       check(v);
       return result;
@@ -434,7 +439,13 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal":
-      case "searchSettings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder": case "contactMemory": case "reminders": case "changeReminder":
+      case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
+      case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
+      case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
+      case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
+      case "spaceFilesUploadStart": case "spaceFilesUploadStatus":
+      case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
+      case "spaceFilesUndoList": case "spaceFilesUndoRead": case "spaceFilesUndoRestore":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
@@ -459,6 +470,23 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
   }
   return {
     open, request, hostLoad, resolve: app.resolve, stopListedThread: app.stopListedThread,
+    setStorageHost: app.setStorageHost,
+    suspendStorageHost: app.suspendStorageHost,
+    readSpaceFileStream(client, id, params = {}, signal) {
+      const v = views.get(id);
+      if (!v || v.client.id !== client.id) fail(409, "Reopen this view.");
+      check(v);
+      return app.call(id, "spaceFilesReadStream", params, signal);
+    },
+    uploadSpaceFileChunk(client, id, params = {}, signal) {
+      const v = views.get(id);
+      if (!v || v.client.id !== client.id) fail(409, "Reopen this view.");
+      check(v);
+      if (!Buffer.isBuffer(params.bytes) && !(params.bytes instanceof Uint8Array)) {
+        fail(400, "Binary chunk buffer is required.");
+      }
+      return app.call(id, "spaceFilesUploadChunk", params, signal);
+    },
     firstShell: firstShell.promise,
     async ensureHome() {
       if (!catalog) {

@@ -72,6 +72,145 @@ export function binaryExchange(channel) {
   });
 }
 
+// Storage has its own request IDs and lane-1 frames, independent of conversation RPCs.
+export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTimeoutMs = 8_000 } = {}) {
+  const pending = new Map();
+  let next = 0, closed;
+  const disconnected = () => closed ?? failure(503, "Storage host is offline.");
+  const previous = channel.onclose;
+  channel.onclose = code => {
+    closed = code === 4003 ? failure(401, "Storage access ended.") : disconnected();
+    for (const request of pending.values()) request.fail(closed);
+    previous?.(code);
+  };
+  channel.onmessage = msg => pending.get(msg?.id)?.receive(msg);
+  channel.onbinary = (id, bytes) => pending.get(id)?.write(bytes);
+
+  async function call(action, params = {}, signal, upload) {
+    signal?.throwIfAborted();
+    if (closed || !channel.active) throw disconnected();
+    const id = ++next;
+    const ready = upload?.length ? Promise.withResolvers() : null;
+    const done = Promise.withResolvers();
+    // A rejection can arrive before send() returns or while awaiting binary credit.
+    ready?.promise.catch(() => {});
+    done.promise.catch(() => {});
+    let timer, sink, writer, expected, received = 0, settled = false;
+    function touch() {
+      clearTimeout(timer);
+      timer = setTimeout(() => abort(failure(503, "Storage host timed out.")), activityTimeoutMs);
+    }
+    function finish() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pending.delete(id);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    function fail(error) {
+      if (settled) return;
+      finish();
+      ready?.reject(error);
+      done.reject(error);
+      sink?.error(error);
+    }
+    function abort(error) {
+      if (settled) return;
+      fail(error);
+      void channel.send({ id, abort: true }).catch(() => {});
+    }
+    function onAbort() { abort(signal.reason); }
+    function receive(msg) {
+      touch();
+      if (msg.ready && ready) return ready.resolve();
+      if (msg.start && params.stream && !writer) {
+        expected = msg.start.length;
+        const { readable, writable } = new TransformStream({ start(controller) { sink = controller; } },
+          { highWaterMark: 4 });
+        writer = writable.getWriter();
+        writer.closed.catch(abort);
+        done.resolve({ ...msg.start, stream: readable });
+        return;
+      }
+      if (msg.end && writer) {
+        if (received !== expected || msg.bytesSent !== received) return abort(failure(502, "Incomplete download."));
+        void writer.close().then(finish, abort);
+        return;
+      }
+      if (msg.ok && !writer) {
+        finish();
+        ready?.resolve();
+        done.resolve(msg.value);
+        return;
+      }
+      const error = failure(msg.status || 502, msg.error || "Storage request failed.");
+      for (const key of ["code", "offset", "revisionId"]) if (msg[key] !== undefined) error[key] = msg[key];
+      fail(error);
+    }
+    async function write(bytes) {
+      if (!writer || !bytes.length || bytes.length > piece || (received += bytes.length) > expected) {
+        return abort(failure(502, "Invalid download frame."));
+      }
+      touch();
+      // Hold lane-1 credit until the reader accepts this frame or its own stall timer expires.
+      const stall = setTimeout(() => abort(failure(503, "Storage reader stalled.")), writeTimeoutMs);
+      try { await writer.write(bytes); }
+      catch (error) { abort(error); }
+      finally { clearTimeout(stall); }
+    }
+    async function send() {
+      await channel.send({ ...params, id, action });
+      if (!ready) return;
+      await ready.promise;
+      for (let i = 0; i < upload.length && !settled; i += piece) {
+        touch();
+        await channel.sendBinary(id, upload.subarray(i, i + piece));
+      }
+      if (!settled) await channel.send({ id, end: true });
+    }
+    pending.set(id, { receive, write, fail });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    touch();
+    void send().catch(() => fail(disconnected()));
+    return done.promise;
+  }
+
+  return {
+    call,
+    transport() {
+      const limited = channel.limitedUntil > Date.now();
+      return { mode: !channel.active ? "offline" : channel.path || "connecting",
+        relayLimited: limited, retryAt: limited ? channel.limitedUntil : null };
+    },
+    hello: signal => call("hello", {}, signal),
+    status: (spaces, signal) => call("status", { spaces }, signal),
+    list: (space, { path } = {}, signal) => call("list", { space, path }, signal),
+    stat: (space, path, signal) => call("stat", { space, path }, signal),
+    read: (space, path, { allowHydrate = true } = {}, signal) => call("read", { space, path, allowHydrate }, signal),
+    readStream: (space, path, { offset, length, allowHydrate = true, signal } = {}) =>
+      call("read", { space, path, offset, length, allowHydrate, stream: true }, signal),
+    write: (space, path, { text, base64, baseRevisionId } = {}, signal) =>
+      call("write", { space, path, text, base64, baseRevisionId }, signal),
+    mkdir: (space, path, signal) => call("mkdir", { space, path }, signal),
+    move: (space, from, to, { baseRevisionId } = {}, signal) => call("move", { space, from, to, baseRevisionId }, signal),
+    remove: (space, path, { baseRevisionId, recursive } = {}, signal) =>
+      call("remove", { space, path, baseRevisionId, recursive }, signal),
+    uploadStart: (space, { path, baseRevisionId, size, sha256 } = {}, signal) =>
+      call("uploadStart", { space, path, baseRevisionId, size, sha256 }, signal),
+    uploadStatus: (space, uploadId, signal) => call("uploadStatus", { space, uploadId }, signal),
+    async uploadChunk(space, uploadId, offset, bytes, { signal } = {}) {
+      if (!(bytes instanceof Uint8Array)) throw failure(400, "Binary chunk required.");
+      return call("uploadChunk", { space, uploadId, offset, size: bytes.length }, signal, bytes);
+    },
+    uploadCommit: (space, uploadId, sha256 = null, signal) => call("uploadCommit", { space, uploadId, sha256 }, signal),
+    uploadAbort: (space, uploadId, signal) => call("uploadAbort", { space, uploadId }, signal),
+    undoList: (space, path, signal) => call("undoList", { space, path }, signal),
+    undoRead: (space, path, revisionId, signal) => call("undoRead", { space, path, revisionId }, signal),
+    undoRestore: (space, path, revisionId, { baseRevisionId } = {}, signal) =>
+      call("undoRestore", { space, path, revisionId, baseRevisionId }, signal),
+  };
+}
+
 // A host's Personal default is only for navigation. Guidance requires an explicit home assignment.
 export function guidanceSpace(nav, state) {
   const id = state.mode === "thread" ? nav.assignments?.find(({ ref }) =>

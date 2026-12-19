@@ -229,14 +229,14 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
-  cp shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs "$stage/shared/"
+  cp shared/{seszat,answer,remote,media,routes,transport,control,channel,storage-protocol}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
     echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
   }
-  rm -rf "$stage"/{client,connect,defaults,overlay,shared,tet,web}
-  mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,tet,web/page}
+  rm -rf "$stage"/{client,connect,defaults,overlay,shared,storage,tet,web}
+  mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,storage,tet,web/page}
   cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
   cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
   node ai-release.mjs stage "$stage"
@@ -249,6 +249,7 @@ else
   fi
   cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
   cp shared/*.mjs "$stage/shared/"
+  cp storage/*.mjs "$stage/storage/"
   cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
   cat > "$stage/NOTICE" <<EOF
 Nostreka AI revision: $revision

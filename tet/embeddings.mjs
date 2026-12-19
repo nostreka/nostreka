@@ -301,9 +301,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         let body = "";
         if (row.searchable === "text") {
           const sp = lib.space(row.spaceId);
-          const local = lib.spaceFiles.readTextIfLocal(sp, row.relPath);
-          if (!local || local.mtimeNs !== row.diskMtimeNs || local.size !== row.diskSize) continue;
-          body = local.text;
+          const content = lib.spaceFiles.readTextForEmbedding(sp, row);
+          if (content === null) continue;
+          body = content;
         }
         const text = [row.relPath, body].filter(Boolean).join("\n");
         if (!text.trim()) continue;

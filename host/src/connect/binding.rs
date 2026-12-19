@@ -55,9 +55,11 @@ pub fn require_binding(saved: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `offeredServices(owner, hostOnly)`.
+/// `offeredServices(owner, hostOnly, storageOnly)`.
 fn offered_services(saved: &Value) -> &'static [&'static str] {
-    if truthy(saved.get("owner")) {
+    if truthy(saved.get("storageOnly")) {
+        &["storage"]
+    } else if truthy(saved.get("owner")) {
         &["tet"]
     } else if truthy(saved.get("hostOnly")) {
         &["host", "tools"]
@@ -98,4 +100,19 @@ pub fn check_operator(saved: &Value, client_id: &str, status: &Value) -> Result<
         return Err(error(Some(403), "Operator authorization changed."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Catches regressions where storage-only operator bindings advertise coding execution services (`host`/`tools`).
+    #[test]
+    fn storage_only_offers_only_storage_service() {
+        assert_eq!(offered_services(&json!({ "storageOnly": true })), &["storage"]);
+        assert_eq!(offered_services(&json!({ "hostOnly": true })), &["host", "tools"]);
+        assert_eq!(offered_services(&json!({ "owner": "u" })), &["tet"]);
+        assert_eq!(offered_services(&json!({})), &["host", "tet"]);
+    }
 }

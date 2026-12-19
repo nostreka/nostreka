@@ -8,14 +8,19 @@ import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { workClient } from "../connect/work.mjs";
 import { routes } from "../shared/routes.mjs";
+import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet, people, onImportGrants) {
+export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent) {
   const targets = new Map();
+  // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
+  const storageTargets = new Map();
+  const storageByHostId = new Map();
+  const storageRevoked = new Set();
   // A personal installation has one credential for the host, contact and
   // outbound work. The local Tet supervisor already lives as long as that host.
   const local = file && !tet ? resolve(dirname(file), "../..") : null;
@@ -49,10 +54,66 @@ export function workHosts(file, home, changed, tet, people, onImportGrants) {
       return result;
     } finally { target.users--; idle(target); }
   }
+  function idleStorage(target) {
+    clearTimeout(target.idle);
+    if (!target.lazy || target.users) return;
+    target.idle = setTimeout(() => {
+      if (!target.users && storageTargets.get(target.id) === target && update.park(target.id)) target.client = null;
+    }, 15_000);
+  }
+  async function invokeStorage(target, fn) {
+    target.users++;
+    clearTimeout(target.idle);
+    try {
+      if (!target.client) await update.acquire(target.id);
+      if (!target.client || storageTargets.get(target.id) !== target) {
+        fail(503, `${target.name || target.hostId} is offline`);
+      }
+      return await fn(target.client);
+    } finally {
+      target.users--;
+      idleStorage(target);
+    }
+  }
   const update = routes(async (route, channel, current) => {
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current);
       return serveContact(channel, route, home, tet, current);
+    }
+    if (route.service === "storage") {
+      const client = storageClient(channel);
+      const info = await client.hello();
+      if (!current()) return;
+      const { storage, hostId, name, roots, limits } = info ?? {};
+      if (storage !== 1 || typeof hostId !== "string" || !hostId || hostId === home.environmentId ||
+          [...storageTargets.values()].some(t => t.id !== route.id && t.hostId === hostId)) {
+        update.park(route.id);
+        return channel.close();
+      }
+      const target = storageTargets.get(route.id) ?? { id: route.id, hostId, device: route.host, users: 0 };
+      if (target.hostId !== hostId) {
+        update.park(route.id);
+        return channel.close();
+      }
+      const wasReady = target.ready === true;
+      storageRevoked.delete(hostId);
+      Object.assign(target, {
+        name: name || hostId,
+        roots: Array.isArray(roots) ? roots : [],
+        limits: limits ?? null,
+        client,
+        ready: true,
+        lazy: route.mode === "control",
+        retryAt: 0,
+      });
+      storageTargets.set(route.id, target);
+      storageByHostId.set(hostId, target);
+      if (!wasReady) {
+        changed();
+        onStorageEvent?.({ type: "connected", hostId, name: target.name, routeId: route.id });
+      }
+      idleStorage(target);
+      return;
     }
     const request = workClient(channel);
     const { environmentId, name, result, prepare, guidanceSync, gitSources } = await request("hello");
@@ -68,7 +129,23 @@ export function workHosts(file, home, changed, tet, people, onImportGrants) {
     targets.set(route.id, target);
     if (refresh) changed();
     idle(target);
-  }, (route, removed) => {
+  }, (route, removed, error) => {
+    if (route.service === "storage") {
+      const item = storageTargets.get(route.id);
+      if (!item) return;
+      clearTimeout(item.idle);
+      item.ready = false;
+      item.client = null;
+      if (error?.reason === "relay_limited" && error.retryAt) item.retryAt = error.retryAt;
+      if (removed) {
+        storageTargets.delete(route.id);
+        if (storageByHostId.get(item.hostId) === item) storageByHostId.delete(item.hostId);
+        storageRevoked.add(item.hostId);
+      }
+      changed();
+      onStorageEvent?.({ type: removed ? "revoked" : "offline", hostId: item.hostId, name: item.name, routeId: route.id });
+      return;
+    }
     const item = targets.get(route.id);
     if (!item) return;
     clearTimeout(item.idle);
@@ -129,7 +206,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants) {
               after = data.revision;
             }
           },
-          select: r => r.side === "device" ? r.service === "tools" : ["tet", "guidance"].includes(r.service) || (local && r.service === "host"),
+          select: r => r.side === "device" ? (r.service === "tools" || r.service === "storage")
+            : ["tet", "guidance"].includes(r.service) || (local && r.service === "host"),
+          onHint(routeId) {
+            const target = storageTargets.get(routeId);
+            if (target) onStorageEvent?.({ type: "hint", hostId: target.hostId, name: target.name, routeId });
+          },
         });
       }
       await directory?.tick();
@@ -203,6 +285,40 @@ export function workHosts(file, home, changed, tet, people, onImportGrants) {
         fail(502, "Unexpected work host.");
       }
       return result;
+    },
+    storage: {
+      has: hostId => storageByHostId.has(hostId),
+      name: hostId => storageByHostId.get(hostId)?.name ?? hostId,
+      hasRoot: (hostId, rootId) => Boolean(storageByHostId.get(hostId)?.roots?.some(r => r.id === rootId)),
+      list: () => [...storageByHostId.values()].map(t => ({
+        hostId: t.hostId,
+        name: t.name,
+        device: t.device,
+        ready: t.ready,
+        roots: t.roots,
+        limits: t.limits,
+        transport: t.client?.transport?.() ?? {
+          mode: "offline",
+          relayLimited: (t.retryAt ?? 0) > Date.now(),
+          retryAt: (t.retryAt ?? 0) > Date.now() ? t.retryAt : null,
+        },
+      })),
+      async call(hostId, fn) {
+        const target = storageByHostId.get(hostId);
+        if (!target) {
+          if (storageRevoked.has(hostId)) fail(401, "Storage access ended.");
+          fail(503, `${hostId} is offline`);
+        }
+        return invokeStorage(target, fn);
+      },
+      ensureSpace(hostId, space, opts = {}) {
+        const target = storageByHostId.get(hostId);
+        if (!target) {
+          if (storageRevoked.has(hostId)) fail(401, "Storage access ended.");
+          fail(503, `${hostId} is offline`);
+        }
+        return invokeStorage(target, client => client.ensureSpace(space, opts));
+      },
     },
   };
 }

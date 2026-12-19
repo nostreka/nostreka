@@ -61,6 +61,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   const views = new Map();
   const warmed = new Map();
   const editors = new Map();
+  const storageHosts = new Map();
+  const storageMeta = new Map();
   const placement = new Map();
   let listed = {};
   let home;
@@ -743,6 +745,108 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     home = null;
     offline();
   }
+  function setStorageHost(hostId, handle, { revoked = false, name } = {}) {
+    if (!hostId) return;
+    if (handle) {
+      storageHosts.set(hostId, handle);
+      storageMeta.set(hostId, { name: handle.name || name || hostId, revoked: false, retryAt: 0 });
+    } else {
+      storageHosts.delete(hostId);
+      const prev = storageMeta.get(hostId);
+      storageMeta.set(hostId, { name: name || prev?.name || hostId, revoked: Boolean(revoked), retryAt: 0 });
+    }
+    libraryRevision++;
+    for (const v of views.values()) if (v.mode === "spaces" || v.mode === "space" || v.mode === "tet") push(v);
+  }
+  function suspendStorageHost(hostId, { name, retryAt = 0 } = {}) {
+    if (!hostId) return;
+    storageHosts.delete(hostId);
+    const prev = storageMeta.get(hostId);
+    storageMeta.set(hostId, { name: name || prev?.name || hostId, revoked: false, retryAt });
+    libraryRevision++;
+    for (const v of views.values()) if (v.mode === "spaces" || v.mode === "space" || v.mode === "tet") push(v);
+  }
+  async function resolveSpaceBinding(spaceId, signal) {
+    const info = await library("spaceStorageBindings", spaceId, {}, signal);
+    const binding = info?.space;
+    if (!binding) fail(404, "Space not found.");
+    const homeEnv = homeConfig?.homeEnvironmentId ?? catalog?.homeEnvironmentId ?? null;
+    const isRemote = Boolean(binding.storageHostId && homeEnv && binding.storageHostId !== homeEnv);
+    return { binding, isRemote };
+  }
+  function requireRemoteStorage(hostId) {
+    const handle = storageHosts.get(hostId);
+    if (handle) return handle;
+    const meta = storageMeta.get(hostId);
+    if (meta?.revoked) fail(401, "Storage access ended.");
+    fail(503, `${meta?.name || hostId} is offline`);
+  }
+  async function callSpaceFiles(v, method, params, signal) {
+    const spaceId = currentSpace(v);
+    const { binding, isRemote } = await resolveSpaceBinding(spaceId, signal);
+    if (!isRemote) {
+      return library(method, spaceId, params, signal);
+    }
+    const handle = requireRemoteStorage(binding.storageHostId);
+    const sp = { id: spaceId, name: binding.name, folderName: binding.folderName, storageRootId: binding.storageRootId };
+    switch (method) {
+      case "spaceFilesList": return handle.list(sp, { path: params.path, recursive: params.recursive, includeConflicts: params.includeConflicts }, signal);
+      case "spaceFilesStat": return handle.stat(sp, params.path, signal);
+      case "spaceFilesRead": return handle.read(sp, params.path, { allowHydrate: params.allowHydrate !== false }, signal);
+      case "spaceFilesReadStream": return handle.readStream(sp, params.path, { offset: params.offset, length: params.length, allowHydrate: params.allowHydrate !== false, signal });
+      case "spaceFilesWrite": return handle.write(sp, params.path, { text: params.text, base64: params.base64, baseRevisionId: params.baseRevisionId ?? null }, signal);
+      case "spaceFilesMkdir": return handle.mkdir(sp, params.path, signal);
+      case "spaceFilesMove": return handle.move(sp, params.from, params.to, { baseRevisionId: params.baseRevisionId }, signal);
+      case "spaceFilesRemove": return handle.remove(sp, params.path, { baseRevisionId: params.baseRevisionId, recursive: params.recursive === true }, signal);
+      case "spaceFilesUploadStart": return handle.uploadStart(sp, params, signal);
+      case "spaceFilesUploadStatus": return handle.uploadStatus(sp, params.uploadId, signal);
+      case "spaceFilesUploadChunk": {
+        if (!Buffer.isBuffer(params?.bytes) && !(params?.bytes instanceof Uint8Array)) {
+          fail(400, "Binary chunk buffer is required.");
+        }
+        return handle.uploadChunk(sp, params.uploadId, params.offset, params.bytes, { signal });
+      }
+      case "spaceFilesUploadBuffer": {
+        if (!Buffer.isBuffer(params?.bytes) && !(params?.bytes instanceof Uint8Array)) {
+          fail(400, "Binary chunk buffer is required.");
+        }
+        return handle.uploadBuffer(sp, { ...params, signal });
+      }
+      case "spaceFilesUploadCommit": return handle.uploadCommit(sp, params.uploadId, params.sha256 ?? null, signal);
+      case "spaceFilesUploadAbort": return handle.uploadAbort(sp, params.uploadId, signal);
+      case "spaceFilesUndoList": return handle.undoList(sp, params.path, signal);
+      case "spaceFilesUndoRead": return handle.undoRead(sp, params.path, params.revisionId, signal);
+      case "spaceFilesUndoRestore": return handle.undoRestore(sp, params.path, params.revisionId, { baseRevisionId: params.baseRevisionId ?? null }, signal);
+      default: fail(400, "Unknown Space file operation.");
+    }
+  }
+  function mergeClientStorageStatus(snapshot) {
+    const base = { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
+    if (!storageHosts.size && !storageMeta.size) return base;
+    const remoteList = Array.isArray(base.remoteHosts) ? [...base.remoteHosts] : [];
+    const byId = new Map(remoteList.map(h => [h.hostId, h]));
+    for (const [hostId, handle] of storageHosts) {
+      const t = handle.transport();
+      const prev = byId.get(hostId);
+      byId.set(hostId, {
+        ...(prev ?? { hostId, name: handle.name, roots: handle.roots, online: t.mode !== "offline" }),
+        transport: t,
+      });
+    }
+    for (const [hostId, meta] of storageMeta) {
+      if (storageHosts.has(hostId) || byId.has(hostId)) continue;
+      byId.set(hostId, {
+        hostId,
+        name: meta.name,
+        online: false,
+        revoked: meta.revoked,
+        error: meta.revoked ? "Storage access ended." : `${meta.name} is offline`,
+        roots: [],
+        transport: { mode: "offline", relayLimited: (meta.retryAt ?? 0) > Date.now(), retryAt: (meta.retryAt ?? 0) > Date.now() ? meta.retryAt : null },
+      });
+    }
+    return { ...base, remoteHosts: [...byId.values()] };
+  }
   function setHome(spec) {
     if (spec && home && homeConfig === spec) return;
     const previous = homeConfig;
@@ -1325,19 +1429,29 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function storageCall(v, method, params) {
     if (method !== "spaceStorageStatus" && !canManageStorage(v)) fail(403, "Manage storage on your own Tet home.");
     const result = await library(method, currentSpace(v), params, v.cancel.signal);
-    const transport = home?.transport();
-    if (!transport) return result;
-    return result.status ? { ...result, status: { ...result.status, transport } } : { ...result, transport };
+    if (method === "spaceStorageStatus") return mergeClientStorageStatus(result);
+    if (result?.status) return { ...result, status: mergeClientStorageStatus(result.status) };
+    const transport = home?.transport?.();
+    return transport ? { ...result, transport } : result;
   }
 
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus", "recreateSpaceFolder"].includes(method) || homeOffline ||
+      const spaceFileReadMethods = ["spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesReadStream", "spaceFilesUndoList", "spaceFilesUndoRead"];
+      const spaceFileWriteMethods = ["spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove", "spaceFilesRemove",
+        "spaceFilesUploadStart", "spaceFilesUploadStatus", "spaceFilesUploadChunk", "spaceFilesUploadBuffer",
+        "spaceFilesUploadCommit", "spaceFilesUploadAbort", "spaceFilesUndoRestore"];
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", ...spaceFileReadMethods, ...spaceFileWriteMethods].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
+      if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
+      if (spaceFileReadMethods.includes(method) || spaceFileWriteMethods.includes(method)) {
+        if (spaceFileWriteMethods.includes(method) && readOnly(v)) fail(403, "Read-only Space.");
+        return callSpaceFiles(v, method, params, v.cancel.signal);
+      }
       if (method === "resolveTaskProposal")
         return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;
@@ -1462,10 +1576,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
+      case "spaceStorageBindings": return action(method, {});
       case "spaceStorageStatus": return storageCall(v, method, {});
       case "recreateSpaceFolder":
         if (v.mode !== "spaces") fail(403, "Open Spaces to recreate the folder.");
         return storageCall(v, method, { spaceId: params.spaceId });
+      case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead": case "spaceFilesReadStream":
+      case "spaceFilesUndoList": case "spaceFilesUndoRead":
+        return callSpaceFiles(v, method, params, signal);
+      case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
+      case "spaceFilesUploadStart": case "spaceFilesUploadStatus": case "spaceFilesUploadChunk":
+      case "spaceFilesUploadBuffer": case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
+      case "spaceFilesUndoRestore":
+        if (readOnly(v)) fail(403, "Read-only Space.");
+        return callSpaceFiles(v, method, params, signal);
       case "setSpaceStorage":
         if (v.mode !== "spaces" && memoryRevision(v) === undefined) fail(403, "Manage storage on your own Tet home.");
         return storageCall(v, method, {
@@ -1868,5 +1992,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
+  return { setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
 }

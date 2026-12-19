@@ -61,7 +61,7 @@ function history(file, operator) {
   };
 }
 
-export function operator(saved, client, update, { file, services, select, reconcile, observe, signal, people }) {
+export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, signal, people }) {
   requireBinding(saved);
   const local = history(file, client.id);
   const expected = JSON.stringify(saved);
@@ -69,7 +69,7 @@ export function operator(saved, client, update, { file, services, select, reconc
   const stopped = AbortSignal.any([lifetime.signal, signal]);
   let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500;
   const watchers = new Map();
-  let generation = 0, requested = [], allowed = [], checked = 0, mono = 0;
+  let generation = 0, requested = [], allowed = [], checked = 0, mono = 0, lastSubscribed = "";
   let attemptController = new AbortController();
   // Bound directory freshness by the same 15s as a control lease. Check on
   // every frame, since JavaScript timers can run after queued I/O on wake.
@@ -132,6 +132,7 @@ export function operator(saved, client, update, { file, services, select, reconc
     const old = control;
     control = null;
     requested = [];
+    lastSubscribed = "";
     invalidate();
     old?.close();
   }
@@ -231,6 +232,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
           services, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
+          onhint: id => onHint?.(id),
           onlost(_code, source) { if (control === source) reset(); },
           onwatch(list, source) {
             if (source !== control) return;
@@ -260,6 +262,12 @@ export function operator(saved, client, update, { file, services, select, reconc
       if (!authorized()) throw new Error("Stale directory.");
       allowed = wanted;
       retryAt = 0;
+      const storageSubs = wanted.filter(r => r.side === "device" && r.service === "storage").map(r => r.id).sort();
+      const subKey = storageSubs.join(",");
+      if (subKey !== lastSubscribed) {
+        lastSubscribed = subKey;
+        control.subscribe(storageSubs);
+      }
       update(wanted, control, { authorized, revoked });
       if (people) {
         const active = pairs.filter(p => local.allow({ id: "person/" + p.id, host: client.id, device: p.peer.id }));

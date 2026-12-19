@@ -8,15 +8,16 @@ use nostreka_host::{connect, install, service, session, sys};
 
 const HELP: &str = "\
 Usage: nostreka-ai install
-       nostreka-ai setup [--role agent|tet|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
+       nostreka-ai setup [--role agent|tet|storage|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
        nostreka-ai pair --origin HTTPS_URL
        nostreka-ai update [TAG]
        nostreka-ai serve [--host-only | --tet-only] PROJECT
+       nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
        nostreka-ai connect manage --origin ORIGIN [--person]
-       nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG]
+       nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG | --storage]
        nostreka-ai connect unpair [--seszat | --tet CONFIG]
        nostreka-ai connect listen --seszat
        nostreka-ai connect DIR reconcile
@@ -132,6 +133,33 @@ fn main() -> ExitCode {
             );
         }
         "serve" => {
+            if rest.first().map(String::as_str) == Some("--storage-only") {
+                let mut storage_args: Vec<String> = Vec::new();
+                let mut slice = &rest[1..];
+                let mut has_home = false;
+                while let Some(first) = slice.first() {
+                    if first == "--config" && slice.len() >= 2 {
+                        storage_args.push("--config".to_string());
+                        storage_args.push(slice[1].clone());
+                        slice = &slice[2..];
+                    } else if !has_home && !first.starts_with('-') {
+                        storage_args.insert(0, first.clone());
+                        has_home = true;
+                        slice = &slice[1..];
+                    } else {
+                        break;
+                    }
+                }
+                if !has_home {
+                    storage_args.insert(0, home.to_string_lossy().into_owned());
+                }
+                if slice.is_empty() {
+                    return finish(
+                        exec_node(&root, "storage/main.mjs", &storage_args),
+                        "Nostreka storage host unavailable",
+                    );
+                }
+            }
             if rest.len() == 2 && rest[0] == "--config" {
                 return finish(
                     exec_node(&root, "tet/main.mjs", &rest[1..2]),

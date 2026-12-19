@@ -7,20 +7,25 @@ import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 // Tet must be woken once per run by each deterministic trigger, even for a run that ended before the home read it or
-// while a write's acknowledgement was late, never for a question on the way to a requested result, and never through a post.
+// while a write's acknowledgement was late, never for a question on the way to a requested result, never for a run its
+// answer continued, never while a stop is pending, and never through a post.
 test("a matter wakes Tet for a stale revision, an earlier failed run or a requested result, once each, and never posts", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const space = "personal", wakes = [], report = revision => ({ summary: "Pismo gotowe.", verified: [], notVerified: [], files: [], revision });
-  let now = 0, result = { runId: "one", status: "working" }, posts = 0, hold;
-  const runs = {}, sent = [];
+  let now = 0, result = { runId: "one", status: "working" }, posts = 0, hold, closing;
+  const runs = {}, sent = [], stored = [];
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
-    allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles() {},
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles(_, eventId) { stored.push(eventId); },
+    respondJob: () => closing,
     deliver() { posts++; },
     wake(s, id, text) { wakes.push({ id, text }); },
     jobResult: (_, __, ___, at) => at?.runId ? runs[at.runId] : result,
-    control: (_, action, params) => action === "write" ? (sent.push(params.commandId), hold ?? { runId: "run-" + sent.length }) : null,
+    control(_, action, params) {
+      if (action === "stop") throw Object.assign(new Error("The run already ended."), { status: 409 });
+      return action === "write" ? (sent.push(params.commandId), hold ?? { runId: "run-" + sent.length }) : null;
+    },
   });
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
   const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Wypowiedzenie" }, signal,
@@ -65,6 +70,33 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(wakes.length, 3);
   assert.match(wakes[2].text, /asked to be told/);
   assert.equal(new Set(wakes.map(wake => wake.id)).size, 3);
+  // A run that asked and published a draft is continued by its answer: only the answer run delivers, and nothing wakes Tet.
+  const question = { kind: "question", dismissible: true, questions: [{ id: "q", question: "Data?" }] };
+  const pdf = name => [{ fileId: name, name: name + ".pdf", mime: "application/pdf", size: 1 }];
+  await matters.write(space, { id, text: "Przygotuj szkic", commandId: crypto.randomUUID() }, undefined, signal);
+  result = { runId: "run-5", status: "waiting", userMessageId: sent[4], request: question };
+  await check();
+  await tet("22 grudnia", { answers: { q: "22 grudnia" } });
+  runs["run-5"] = { runId: "run-5", status: "completed", userMessageId: sent[4], files: pdf("draft") };
+  result = { runId: "run-6", status: "completed", userMessageId: sent[5], report: report(7), files: pdf("final"), runs: ["run-6"] };
+  await check();
+  assert.equal(wakes.length, 3);
+  assert.deepEqual(stored.map(eventId => eventId.split("/").at(-1)), ["run-6"]);
+  // A Stop whose question closes while the home polls: the run looks finished without a report, yet nothing wakes Tet.
+  await tet("Jeszcze jedno");
+  result = { runId: "run-7", status: "waiting", userMessageId: sent[6], request: question };
+  await check();
+  let closed;
+  closing = new Promise(resolve => closed = resolve);
+  const stop = matters.onCard({ id, spaceId: space, stop: true, commandId: crypto.randomUUID() }, () => true, signal);
+  result = { runId: "run-7", status: "completed", userMessageId: sent[6] };
+  await check();
+  assert.equal(wakes.length, 3);
+  closed();
+  assert.deepEqual(await stop, { accepted: true });
+  await check();
+  assert.equal(matters.contactWork(() => true).matters[0].state, "cancelled");
+  assert.equal(wakes.length, 3);
   assert.equal(posts, 0);
 });
 

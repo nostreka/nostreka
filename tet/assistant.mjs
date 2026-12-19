@@ -297,7 +297,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
           Buffer.byteLength(file.base64, "base64") !== size) fail(409, "Job file changed.");
       const contact = conversation.contact();
       if (!contact) fail(503, "Conversation unavailable.");
-      conversation.storeFile(contact.threadId, eventId, file);
+      conversation.storeFile(contact.threadId, eventId, file, job.ref);
     }
   }
 

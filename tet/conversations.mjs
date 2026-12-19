@@ -82,9 +82,17 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
   // Application notifications carry text only. Keep the actual bytes at home
   // so a contact can reopen the result after the worker goes offline.
-  function storeFile(threadId, eventId, { id, name, mime, base64 }) {
-    sql.run`INSERT OR IGNORE INTO tet_job_files VALUES
-      (${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")})`;
+  // A copy is kept only while its sources exist: the Tet conversation and, for a matter, its thread.
+  // The check and the insert are one statement, so a removal during the fetch always wins.
+  function storeFile(threadId, eventId, { id, name, mime, base64 }, source) {
+    const keys = JSON.stringify([liveRef(home.environmentId, threadId), ...(source ? [liveRef(source.environmentId, source.threadId)] : [])]
+      .map(ref => JSON.stringify(ref)));
+    const stored = sql.run`INSERT OR IGNORE INTO tet_job_files
+      SELECT ${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")}
+      WHERE NOT EXISTS (SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys})))`;
+    if (!stored.changes && sql.get`SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys}))`) {
+      fail(410, "The conversation was removed.");
+    }
   }
   function jobFiles(threadId, eventIds) {
     return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}

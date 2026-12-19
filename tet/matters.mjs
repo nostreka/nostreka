@@ -48,6 +48,8 @@ const settled = status => ["completed", "failed", "cancelled"].includes(status);
 const running = data => !settled(data.runs?.find(run => run.runId === data.runId)?.status);
 const unsettled = change => !change.acknowledged && !change.returned;
 const openWrites = data => (data.changes ?? []).some(change => !change.stop && unsettled(change));
+// Nothing is judged while a write or a stop may still change the outcome.
+const openChanges = data => (data.changes ?? []).some(unsettled);
 // A confirmed stop of the current run. Until its cancellation is read, nothing more is written.
 const stoppedRun = (data, runId) => (data.changes ?? []).some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === runId);
 const stopped = data => stoppedRun(data, data.runId);
@@ -410,6 +412,7 @@ export function createMatters(db, {
       changes.push({ commandId, origin, stop: true, runId: data.runId, acknowledged: false });
       row = saveJob(row, data, "Stop unconfirmed.");
       changed();
+      sending.add(commandId);
       try {
         await control(s, "stop", { ref: data.work.ref, runId: data.runId, commandId }, signal);
       } catch (error) {
@@ -431,7 +434,7 @@ export function createMatters(db, {
         }
         settle(row.id, commandId, { returned: true });
         throw error;
-      }
+      } finally { sending.delete(commandId); }
       settle(row.id, commandId, { acknowledged: true });
       soon(row.id);
       return { accepted: true };
@@ -789,12 +792,20 @@ export function createMatters(db, {
       const waitingId = key ? hash([row.id, key]) : null;
       let updated = await reconcile(s, data, signal, waitingId);
       updated = record(data, result, result) || updated;
+      // A stop whose acknowledgement was lost is settled by its run: a cancelled run means it landed,
+      // any other end means it came too late. A stop still in flight keeps waiting.
+      for (const change of data.changes ?? []) {
+        const target = change.stop && unsettled(change) && !sending.has(change.commandId) && data.runs.find(run => run.runId === change.runId);
+        if (!target || !settled(target.status)) continue;
+        Object.assign(change, target.status === "cancelled" ? { acknowledged: true } : { returned: true });
+        updated = true;
+      }
       // A run that ended before the current one reaches the person when it ended with its own report
       // or files, and wakes Tet like the current one would. A run that a newer one continued, such as a
       // question answered in a new turn, is judged through that run. A run that cannot be read is retried,
-      // never skipped, and nothing is judged while a write it may concern is unsettled.
+      // never skipped, and nothing is judged while a write or a stop it may concern is unsettled.
       let subject = result;
-      if (!openWrites(data)) {
+      if (!openChanges(data)) {
         const earlier = [];
         for (const past of data.runs.slice(0, data.runs.findIndex(run => run.runId === result.runId)).filter(run => !run.delivered)) {
           const ended = await jobResult(s, data.work, signal, { runId: past.runId });
@@ -803,9 +814,10 @@ export function createMatters(db, {
           earlier.push([past, ended]);
         }
         for (const [past, ended] of earlier) {
+          // A run another one continues is judged and delivered only through that one.
           const continued = data.runs.some(run => run.continues === past.runId);
-          if (settled(ended.status) && (ended.report || ended.files?.length ||
-              (!continued && wakeReasons(data, past, ended.status, stoppedRun(data, past.runId), false).length))) {
+          if (!continued && settled(ended.status) && (ended.report || ended.files?.length ||
+              wakeReasons(data, past, ended.status, stoppedRun(data, past.runId), false).length)) {
             subject = ended;
             break;
           }
@@ -831,9 +843,9 @@ export function createMatters(db, {
         const delay = idle(data);
         return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
       }
-      // A result is judged against every write it concerns, so it waits until they settle.
-      if (subject.status === "working" || subject.status === "waiting" || openWrites(data)) {
-        if (row.risk && !openWrites(data)) return advance(row, "active", jobInterval, pending);
+      // A result is judged against every write and stop it concerns, so it waits until they settle.
+      if (subject.status === "working" || subject.status === "waiting" || openChanges(data)) {
+        if (row.risk && !openChanges(data)) return advance(row, "active", jobInterval, pending);
         // Polling must not invalidate an in-flight answer.
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
         return;
@@ -846,6 +858,8 @@ export function createMatters(db, {
       // The matter's final result: its current run failed or completed without asking anything.
       const final = subject.runId === data.runId && (subject.status === "failed" || (subject.status === "completed" && !run.report?.question));
       const reasons = wakeReasons(data, run, subject.status, stopping, final);
+      // A write or stop that arrived while the files were fetched is judged on the next check.
+      if (!current(row)) return false;
       if (reasons.length) await wake(s, hash(["wake", row.id, subject.runId]), wakeText(row.id, data.title, reasons), signal, row.id);
       if (!current(row)) return false;
       if (final && reasons.length) data.tell = false;

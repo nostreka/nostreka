@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -139,6 +139,23 @@ test("paired-host Tasks Connect bridge proxies ntsk over sync grant and fails cl
   assert.equal((await fetch(`${desc.url}/api/v1/events/stream`, {
     headers: { authorization: `Bearer ${desc.token}` },
   })).status, 403);
+  const rawStatus = (method, path) => new Promise((resolve, reject) => {
+    const target = new URL(desc.url);
+    const req = httpRequest({
+      hostname: target.hostname,
+      port: target.port,
+      method,
+      path: `/tasks${path}`,
+      headers: { authorization: `Bearer ${desc.token}` },
+    }, res => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(await rawStatus("DELETE", "/api/v1/projects/%2e%2e/issues/%2e%2e/links/x"), 403);
+  assert.equal(await rawStatus("GET", "/api/v1/projects/.%2E/issues/purge"), 403);
 
   // Allowed request redacts internal daemon token and forwards X-Seszat-Thread-Id.
   const pingRes = await fetch(`${desc.url}/api/v1/ping`, {

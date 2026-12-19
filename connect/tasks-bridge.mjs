@@ -15,6 +15,8 @@ import {
 } from "../tet/tasks.mjs";
 
 const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
+// Leave headroom on the shared 16-slot guidance channel for Rules & Skills sync calls.
+const MAX_IN_FLIGHT = 12;
 
 function digestAuth(secret, header) {
   return createHash("sha256").update(secret).update("\0").update(header).digest();
@@ -60,12 +62,19 @@ export function createTasksBridge({ home, author = "seszat" }) {
   let token = null;
   let expectedAuth = null;
   let url = null;
-  let activeRoute = null; // { routeId, guidance, request }
-  let activeRouteId = null;
+  const routes = new Map(); // routeId -> { routeId, guidance, request }
+  const knownRoutes = new Set();
+  let inFlight = 0;
   let confirmedRoutes = null; // Set<string> | null
   let revoked = false;
   let closed = false;
   let queue = Promise.resolve();
+
+  function pickRoute() {
+    let selected = null;
+    for (const route of routes.values()) selected = route;
+    return selected;
+  }
 
   function enqueue(task) {
     queue = queue.then(task).catch(() => {});
@@ -113,9 +122,12 @@ export function createTasksBridge({ home, author = "seszat" }) {
       if (revoked || closed) {
         return sendJson(response, 401, { error: "Tasks access ended." });
       }
-      const route = activeRoute;
+      const route = pickRoute();
       if (!route) {
         return sendJson(response, 503, { error: "Tet home is offline." });
+      }
+      if (inFlight >= MAX_IN_FLIGHT) {
+        return sendJson(response, 429, { error: "Too many concurrent Tasks requests." });
       }
       let body = Buffer.alloc(0);
       if (method !== "GET" && method !== "HEAD") {
@@ -129,6 +141,7 @@ export function createTasksBridge({ home, author = "seszat" }) {
         }
       }
       let reply;
+      inFlight++;
       try {
         reply = await route.request(
           {
@@ -149,6 +162,8 @@ export function createTasksBridge({ home, author = "seszat" }) {
         return sendJson(response, revoked ? 401 : 503, {
           error: revoked ? "Tasks access ended." : "Tet home is offline.",
         });
+      } finally {
+        inFlight--;
       }
       if (signal.aborted) return;
       if (!reply || typeof reply.status !== "number") {
@@ -163,7 +178,7 @@ export function createTasksBridge({ home, author = "seszat" }) {
         return sendJson(response, 401, { error: "Tasks access ended." });
       }
       if (reply.status !== 200) {
-        const safe = [400, 404, 409, 413, 502, 503, 504].includes(reply.status) ? reply.status : 502;
+        const safe = [400, 404, 409, 413, 429, 502, 503, 504].includes(reply.status) ? reply.status : 502;
         return sendJson(response, safe, { error: reply.data?.error || "Tasks request failed." });
       }
       const value = reply.data?.value;
@@ -228,19 +243,20 @@ export function createTasksBridge({ home, author = "seszat" }) {
       return enqueue(async () => {
         if (closed) return;
         if (!grant) {
-          if (activeRoute?.routeId === routeId) {
-            activeRoute = null;
-            if (confirmedRoutes !== null && !confirmedRoutes.has(routeId)) {
-              revoked = true;
-              activeRouteId = null;
-              await stopServer();
-            }
+          routes.delete(routeId);
+          if (confirmedRoutes !== null && !confirmedRoutes.has(routeId)) {
+            knownRoutes.delete(routeId);
+          }
+          if (!routes.size && !knownRoutes.size) {
+            revoked = true;
+            await stopServer();
           }
           return;
         }
         revoked = false;
-        activeRouteId = routeId;
-        activeRoute = { routeId, ...grant };
+        routes.delete(routeId);
+        routes.set(routeId, { routeId, ...grant });
+        knownRoutes.add(routeId);
         if (confirmedRoutes) confirmedRoutes.add(routeId);
         await ensureServer();
       });
@@ -250,31 +266,29 @@ export function createTasksBridge({ home, author = "seszat" }) {
         if (closed) return;
         const set = new Set(Array.isArray(activeRouteIds) ? activeRouteIds : []);
         confirmedRoutes = set;
-        if (activeRoute && !set.has(activeRoute.routeId)) {
-          activeRoute = null;
+        for (const id of [...routes.keys()]) {
+          if (!set.has(id)) routes.delete(id);
         }
-        if (activeRouteId && !set.has(activeRouteId)) {
+        for (const id of [...knownRoutes]) {
+          if (!set.has(id)) knownRoutes.delete(id);
+        }
+        if (!set.size || (!routes.size && !knownRoutes.size)) {
           revoked = true;
-          activeRouteId = null;
-          await stopServer();
-        } else if (!set.size) {
-          revoked = true;
-          activeRouteId = null;
           await stopServer();
         }
       });
     },
     close() {
       closed = true;
-      activeRoute = null;
-      activeRouteId = null;
+      routes.clear();
+      knownRoutes.clear();
       removeDescriptor();
       return enqueue(() => stopServer());
     },
     status() {
       return {
         listening: !!server,
-        online: !!activeRoute && !revoked && !closed,
+        online: routes.size > 0 && !revoked && !closed,
         revoked,
         url,
         descriptorPath,

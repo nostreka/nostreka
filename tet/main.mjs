@@ -3,7 +3,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -92,14 +92,13 @@ async function main(path) {
   const owner = new DatabaseSync(database + ".lock", { timeout: 0 });
   owner.exec("BEGIN EXCLUSIVE");
 
-  let home, tasksDaemon, localTasksFile, tasksBridgeFile;
+  let home, tasksDaemon, localTasksFile;
   const servers = [];
   let closing;
   async function close() {
     if (closing) return closing;
     closing = (async () => {
       if (localTasksFile) rmSync(localTasksFile, { force: true });
-      if (tasksBridgeFile) rmSync(tasksBridgeFile, { force: true });
       for (const server of servers) {
         server.close();
         server.closeAllConnections();
@@ -122,7 +121,7 @@ async function main(path) {
           const value = await call(method, spaceId, params, signal, ownerRequest);
           return { status: 200, data: { value, revision } };
         } catch (error) {
-          const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+          const safe = [400, 403, 404, 409, 413, 401, 429, 502, 503, 504].includes(error.status);
           return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
         }
       }
@@ -314,18 +313,13 @@ async function main(path) {
 
     if (localTasksServer) {
       const addr = localTasksServer.address();
-      const descriptor = {
+      localTasksFile = join(tetDir, "tasks-local.json");
+      writePrivateJsonAtomic(localTasksFile, {
         url: `http://127.0.0.1:${addr.port}/tasks`,
         token: localTasksToken,
         author: "seszat",
         pid: process.pid,
-      };
-      localTasksFile = join(tetDir, "tasks-local.json");
-      writePrivateJsonAtomic(localTasksFile, descriptor);
-      if (basename(tetDir) === "tet") {
-        tasksBridgeFile = join(dirname(tetDir), "tasks-bridge.json");
-        writePrivateJsonAtomic(tasksBridgeFile, descriptor);
-      }
+      });
     }
 
     home.start();

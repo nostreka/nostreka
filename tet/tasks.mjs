@@ -109,7 +109,12 @@ function redactJson(value, secret) {
 export function isAllowedTasksRoute(method, rawPath) {
   if (typeof method !== "string" || !ALLOWED_METHODS.has(method)) return false;
   if (typeof rawPath !== "string" || !rawPath.startsWith("/api/v1/")) return false;
-  if (/[\x00-\x1f\x7f\\?#]/.test(rawPath) || rawPath.includes("//") || /%(?:2f|5c|00)/i.test(rawPath)) {
+  if (/[\x00-\x1f\x7f\\?#]/.test(rawPath) || rawPath.includes("//") || /%(?:2e|2f|5c|00)/i.test(rawPath)) {
+    return false;
+  }
+  try {
+    if (new URL(rawPath, "http://127.0.0.1").pathname !== rawPath) return false;
+  } catch {
     return false;
   }
   const segments = rawPath.split("/").slice(1);

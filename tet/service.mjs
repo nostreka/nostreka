@@ -433,10 +433,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
       case "resolveTask": {
         available(assistant.kata);
-        const resolved = await assistant.kata.resolveIssue(p.uid, signal).catch(error => {
-          if (error.status === 401) fail(502, "Tasks ledger is unavailable.");
-          throw error;
-        });
+        const resolved = await assistant.kata.resolveIssue(p.uid, signal);
         signal.throwIfAborted();
         if (!granted(home)) fail(403, "Access to your home ended.");
         const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);

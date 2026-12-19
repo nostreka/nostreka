@@ -11,7 +11,9 @@ import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 import { createOwnerLibraryController } from "../build/seszat/shared/owner-library.mjs";
 import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
-import { checkedGuidanceContext } from "../build/seszat/tet/service.mjs";
+import { checkedGuidanceContext, createHome } from "../build/seszat/tet/service.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+import { excludesPersonalGuidance } from "../build/seszat/web/page/exchange.js";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 import { contactSnapshot, activeEntries } from "../client/view/guidance-data.js";
@@ -626,4 +628,188 @@ test("workHosts calls changed when personal guidance syncGrants change", async t
   await waitChange();
   assert.ok(changes > afterGrant);
   assert.deepEqual(wh.syncOptions()?.syncGrants, []);
+});
+
+// Sends to paired work hosts and seesOthers Spaces must not stamp excludePersonalGuidance, while seesOthers=false, assigned isolated Spaces, unknown non-personal Spaces, and split-portal callers must keep withholding it.
+test("workspace sends preserve synced Rules & Skills on paired hosts and visible project Spaces", async t => {
+  const environmentId = "paired-work";
+  const sent = [];
+  const modelSelection = { instanceId: "codex", model: "gpt-5" };
+  const threadOf = id => ({ id, modelSelection, runtimeMode: "full-access", lineage: {} });
+  const threads = new Map(["t-personal", "t-project", "t-isolated", "t-assigned-isolated", "t-missing", "t-split-isolated"].map(id => [id, threadOf(id)]));
+  const host = {
+    environmentId,
+    name: "Paired-Work",
+    ready: true,
+    generation: 1,
+    routeId: "route-1",
+    controller: new AbortController(),
+    projects: [],
+    threads,
+    config: {
+      environment: { capabilities: {} },
+      settings: {
+        defaultRuntimeMode: "full-access",
+        providerInstances: { codex: { driver: "codex", enabled: true } },
+      },
+      providers: [{
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        supportsRepositoryFree: true,
+        models: [{ slug: "gpt-5", name: "GPT-5", isDefault: true, capabilities: {} }],
+      }],
+    },
+    client: {
+      threads: {
+        get: async id => ({ thread: threadOf(id), runs: [] }),
+        send: async (id, payload) => { sent.push({ id, payload }); },
+      },
+    },
+  };
+  const app = workspace({
+    hosts: new Map([[environmentId, host]]),
+    emit() {},
+    followThread: (_, threadId, _focus, handle) => {
+      handle?.({ modelSelection, messages: [], requests: [], running: false });
+      return {
+        threadId,
+        stop() {},
+        promptSuggestion() {},
+        projection: () => ({ thread: threadOf(threadId), messages: [], runs: [], turnItems: [], runtimeRequests: [] }),
+      };
+    },
+  });
+  t.after(() => app.dispose());
+  app.setHome({
+    remote: true,
+    async request({ method }) {
+      const ok = value => ({ status: 200, data: { value } });
+      if (method === "catalog") {
+        return ok({
+          available: true,
+          homeEnvironmentId: "athena",
+          spaces: [
+            { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false },
+            { id: "project", name: "Nostreka", seesOthers: true, visibleToOthers: true, archived: false },
+            { id: "isolated", name: "Client", seesOthers: false, visibleToOthers: false, archived: false },
+          ],
+          assignments: [
+            { ref: { source: "seszat", environmentId, threadId: "t-assigned-isolated" }, spaceId: "isolated" },
+          ],
+        });
+      }
+      if (method === "panel") return ok({ notifications: [] });
+      if (method === "changes") return new Promise(() => {});
+      throw new Error(`Unexpected home request: ${method}`);
+    },
+  });
+  await app.open({ id: "spaces", environmentId, mode: "spaces", spaceId: "personal" });
+
+  for (const [viewId, threadId, spaceId, extra] of [
+    ["v-personal", "t-personal", "personal", {}],
+    ["v-project", "t-project", "project", {}],
+    ["v-isolated", "t-isolated", "isolated", {}],
+    ["v-assigned-isolated", "t-assigned-isolated", "personal", {}],
+    ["v-missing", "t-missing", "missing", {}],
+    ["v-split-isolated", "t-split-isolated", "personal", { excludePersonalGuidance: true }],
+  ]) {
+    await app.open({ id: viewId, environmentId, threadId, spaceId });
+    await app.call(viewId, "send", { text: `hello ${threadId}`, ...extra });
+  }
+
+  const byId = new Map(sent.map(row => [row.id, row.payload]));
+  assert.equal(byId.get("t-personal")?.context?.excludePersonalGuidance, undefined);
+  assert.equal(byId.get("t-project")?.context?.excludePersonalGuidance, undefined);
+  assert.equal(byId.get("t-isolated")?.context?.excludePersonalGuidance, true);
+  assert.equal(byId.get("t-assigned-isolated")?.context?.excludePersonalGuidance, true);
+  assert.equal(byId.get("t-missing")?.context?.excludePersonalGuidance, true);
+  assert.equal(byId.get("t-split-isolated")?.context?.excludePersonalGuidance, true);
+
+  // Split web portal navigation helper enforces the same Space isolation for host-channel sends.
+  const nav = {
+    home: true,
+    spaces: [
+      { id: "personal", seesOthers: true, archived: false },
+      { id: "project", seesOthers: true, archived: false },
+      { id: "isolated", seesOthers: false, archived: false },
+      { id: "archived", seesOthers: true, archived: true },
+    ],
+    assignments: [
+      { ref: { environmentId, threadId: "t-project" }, spaceId: "project" },
+      { ref: { environmentId, threadId: "t-isolated" }, spaceId: "isolated" },
+      { ref: { environmentId, threadId: "t-archived" }, spaceId: "archived" },
+    ],
+  };
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-unplaced", spaceId: "personal" }), false);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-project", spaceId: "personal" }), false);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-isolated", spaceId: "personal" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-archived", spaceId: "personal" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "isolated" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "missing" }), true);
+  assert.equal(excludesPersonalGuidance({ home: false, spaces: [], assignments: [] }, { environmentId, threadId: "t-isolated", spaceId: "personal" }), false);
+});
+
+// Existing local Tet home databases must upgrade seszat_personal_threads to include seesOthers project Spaces while excluding isolated, removed, and archived Spaces.
+test("createHome upgrades seszat_personal_threads view for seesOthers project Spaces", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-personal-view-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, "tet.sqlite");
+  const envId = "local-home";
+
+  // Seed legacy personal-only view before createHome opens the database.
+  const seed = new DatabaseSync(dbPath);
+  seed.exec(`
+    CREATE TABLE tet_owner(id INTEGER PRIMARY KEY CHECK (id=1), owner TEXT NOT NULL, home TEXT NOT NULL);
+    INSERT INTO tet_owner VALUES (1, 'local:${envId}', '${envId}');
+    CREATE TABLE lib_spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0, seesOthers INTEGER NOT NULL DEFAULT 1, visibleToOthers INTEGER NOT NULL DEFAULT 1);
+    INSERT INTO lib_spaces(id, name, archived, seesOthers, visibleToOthers) VALUES
+      ('personal', 'Personal', 0, 1, 1),
+      ('project', 'Nostreka', 0, 1, 1),
+      ('isolated', 'Client', 0, 0, 0),
+      ('archived', 'Old', 1, 1, 1);
+    CREATE TABLE lib_threads(key TEXT PRIMARY KEY, spaceId TEXT REFERENCES lib_spaces, info TEXT, continuation TEXT);
+    CREATE TABLE lib_removed(key TEXT PRIMARY KEY);
+    CREATE VIEW seszat_personal_threads AS
+      SELECT home AS environment_id, key->>'threadId' AS thread_id
+      FROM tet_owner, lib_threads JOIN lib_spaces ON lib_spaces.id=lib_threads.spaceId
+      WHERE owner='local:' || home AND key->>'source'='seszat' AND key->>'environmentId'=home
+        AND spaceId='personal' AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key);
+  `);
+  for (const [spaceId, threadId] of [
+    ["personal", "t-personal"],
+    ["project", "t-project"],
+    ["project", "t-removed"],
+    ["isolated", "t-isolated"],
+    ["archived", "t-archived"],
+  ]) {
+    seed.prepare("INSERT INTO lib_threads(key, spaceId, info) VALUES (?, ?, '{}')").run(
+      JSON.stringify({ source: "seszat", environmentId: envId, threadId }),
+      spaceId,
+    );
+  }
+  seed.prepare("INSERT INTO lib_removed(key) VALUES (?)").run(
+    JSON.stringify({ source: "seszat", environmentId: envId, threadId: "t-removed" }),
+  );
+  seed.close();
+
+  const home = createHome(dbPath, {
+    owner: `local:${envId}`,
+    homeEnvironmentId: envId,
+    hosts: [{ environmentId: envId, name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "tok" } }],
+  });
+  t.after(() => home.close());
+
+  const check = new DatabaseSync(dbPath);
+  t.after(() => check.close());
+  const list = () => check.prepare("SELECT thread_id FROM seszat_personal_threads WHERE environment_id = ? ORDER BY thread_id").all(envId).map(r => r.thread_id);
+  assert.deepEqual(list(), ["t-personal", "t-project"]);
+
+  // Turning seesOthers off on a project Space revokes its eligibility immediately.
+  check.prepare("UPDATE lib_spaces SET seesOthers = 0 WHERE id = 'project'").run();
+  assert.deepEqual(list(), ["t-personal"]);
 });

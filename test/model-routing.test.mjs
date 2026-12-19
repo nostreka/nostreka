@@ -403,6 +403,7 @@ test("Tet keeps offline targets and boosts, validates edits and checks resets ag
   } }, () => true);
   assert.equal((await work.routingHosts(signal))[0].unsupported, true);
   const models = routingCatalog({ providers: [claudeProvider] });
+  models[0].controls.push({ id: "fastMode", type: "boolean" });
   const pushes = [];
   await connect(route, { send({ id, action, document }) {
     if (action === "syncRouting") pushes.push(document.revision);
@@ -414,7 +415,8 @@ test("Tet keeps offline targets and boosts, validates edits and checks resets ag
   const policy = { schemaVersion: 2, boostedFamilies: ["anthropic"], classes: {
     routine: { enabled: false, targets: [] },
     standard: { enabled: true, targets: [{ harness: "codex", model: "astra-6.3", options: [] }] },
-    complex: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "max" }] }] },
+    complex: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5",
+      options: [{ id: "effort", value: "max" }, { id: "fastMode", value: true }] }] },
     all_in: { enabled: false, targets: [] },
   } };
   await agent.updateModelRouting({ expectedRevision: null, policy }, signal);
@@ -422,9 +424,12 @@ test("Tet keeps offline targets and boosts, validates edits and checks resets ag
   assert.deepEqual(pushes, ["first"]);
   disconnect(route, false);
   policy.classes.standard.enabled = false;
+  policy.classes.complex.targets[0].options.reverse();
   const saved = await agent.updateModelRouting({ expectedRevision: "first", policy }, signal);
   assert.deepEqual(saved.policy, policy);
-  for (const edit of [{ model: "made-up" }, { options: [{ id: "effort", value: "low" }] }]) {
+  // Changing a boolean to a string must not reuse the offline target, even with the same candidate ID.
+  for (const edit of [{ model: "made-up" }, { options: [{ id: "effort", value: "low" }] },
+    { options: [{ id: "effort", value: "max" }, { id: "fastMode", value: "true" }] }]) {
     const changed = structuredClone(policy);
     Object.assign(changed.classes.complex.targets[0], edit);
     await assert.rejects(agent.updateModelRouting({ expectedRevision: "second", policy: changed }, signal), { status: 400 });

@@ -1802,8 +1802,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const families = new Set(Array.from(models.values(), m => m.modelFamily));
     // The selected conversation host can have a local override. Only seed Fleet from Tet.
     const seedTiers = access.homeEnvironmentId ? settings?.tiers ?? [] : tiers;
+    const missingPreview = settings && !settings.currentPolicy && !seedTiers.length;
     editor = { ...settings, access, scope, tiers, seedTiers, hosts, models, aliases, families };
-    if (settings) {
+    if (settings && !missingPreview) {
       draft = pendingDraft?.scope === scope ? pendingDraft : startDraft();
       pendingDraft = null;
     }
@@ -1813,13 +1814,15 @@ window.addEventListener("DOMContentLoaded", () => {
       (override ? t(" · Local override", " · Ustawienia lokalne") : "") : "");
     message("modelStatus", !settings ? t("Editing unavailable. Check your connection and access to Tet.",
       "Edycja niedostępna. Sprawdź połączenie i dostęp do Teta.") :
+      missingPreview ? t("Couldn’t load the initial Auto settings. Select Refresh to try again before editing.",
+        "Nie udało się wczytać początkowych ustawień Auto. Przed edycją wybierz Odśwież, żeby spróbować ponownie.") :
       !models.size ? t("Connect a provider to add models.", "Połącz się z dostawcą, żeby dodać modele.") :
       !tiers.length ? t("Preview unavailable.", "Podgląd niedostępny.") : "");
-    message("tierHint", (settings ? (pairFleet && access.homeEnvironmentId ?
+    message("tierHint", (draft ? (pairFleet && access.homeEnvironmentId ?
       t("Expand a tier to edit the Fleet policy.", "Rozwiń poziom, żeby zmienić ustawienia Floty.") :
       t("Expand a tier to edit models on this computer.", "Rozwiń poziom, żeby zmienić modele na tym komputerze.")) + " " : "") +
       t("Percentages show headroom by family.", "Procenty pokazują zapas dla każdej rodziny."));
-    if (!settings && !tiers.length) return;
+    if (!draft && !tiers.length) return;
     drawModels(expandedScope === scope ? openTiers : new Set());
     modelEditor.hidden = false;
   }

@@ -43,11 +43,15 @@ export async function routingDocument(client, signal) {
 
 const validPolicy = is(ModelRoutingPolicy);
 
+// Seszat candidate IDs stringify option values. An offline exemption must also match their types.
+const savedTargetKey = ({ harness, model, options }) => JSON.stringify([harness, model,
+  options.map(({ id, value }) => [id, value]).sort()]);
+
 export function validateRouting(policy, hosts, currentPolicy) {
   if (!validPolicy(policy)) fail(400, "Provide a complete ModelRoutingPolicy.");
   const catalog = hosts.flatMap(host => host.ready ? host.models : []);
   // A sleeping host cannot vouch for new choices, but its saved targets remain portable.
-  const saved = new Set(Object.values(currentPolicy?.classes ?? {}).flatMap(t => t.targets.map(modelRoutingCandidateId)));
+  const saved = new Set(Object.values(currentPolicy?.classes ?? {}).flatMap(t => t.targets.map(savedTargetKey)));
   const classes = {};
   for (const tier of routingTiers) {
     const { enabled, targets } = policy.classes[tier];
@@ -55,7 +59,7 @@ export function validateRouting(policy, hosts, currentPolicy) {
     const seen = new Set();
     classes[tier] = { enabled, targets: targets.map(({ harness, model, options }) => {
       const target = { harness, model, options: options.map(({ id, value }) => ({ id, value })) };
-      if (!saved.has(modelRoutingCandidateId(target))) {
+      if (!saved.has(savedTargetKey(target))) {
         const entries = catalog.filter(m => m.harness === harness && (m.slug === model || m.aliases.includes(model)));
         if (!entries.length) fail(400, `Tier ${tier}: model "${model}" is not in the live catalog for harness "${harness}".`);
         const entry = entries.find(m => validOptions(m, { options }));

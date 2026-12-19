@@ -76,7 +76,6 @@ export function binaryExchange(channel) {
 export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTimeoutMs = 8_000 } = {}) {
   const pending = new Map();
   let next = 0, closed;
-  let downloads = 0, releaseLane;
   const disconnected = () => closed ?? failure(503, "Storage host is offline.");
   const previous = channel.onclose;
   channel.onclose = code => {
@@ -104,7 +103,6 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     function finish() {
       if (settled) return;
       settled = true;
-      if (writer) downloads--;
       clearTimeout(timer);
       pending.delete(id);
       signal?.removeEventListener("abort", onAbort);
@@ -127,19 +125,15 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
       if (msg.ready && ready) return ready.resolve();
       if (msg.start && params.stream && !writer) {
         expected = msg.start.length;
-        // The writable FIFO holds at most 32 frames (1.5 MiB) per competing download.
         const { readable, writable } = new TransformStream({ start(controller) { sink = controller; } },
-          { highWaterMark: 32 });
+          { highWaterMark: 4 });
         writer = writable.getWriter();
         writer.closed.catch(abort);
-        downloads++;
-        releaseLane?.();
         done.resolve({ ...msg.start, stream: readable });
         return;
       }
       if (msg.end && writer) {
         if (received !== expected || msg.bytesSent !== received) return abort(failure(502, "Incomplete download."));
-        // Connect may have acknowledged frames still queued for this reader.
         void writer.close().then(finish, abort);
         return;
       }
@@ -158,18 +152,11 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
         return abort(failure(502, "Invalid download frame."));
       }
       touch();
-      const stalled = () => abort(failure(503, "Storage reader stalled."));
-      if (writer.desiredSize <= 0) return stalled();
-      const timer = setTimeout(stalled, writeTimeoutMs);
-      const written = writer.write(bytes).catch(abort).finally(() => clearTimeout(timer));
-      // Lane 1 awaits one frame at a time. Apply backpressure to a lone download,
-      // but release even an already blocked frame as soon as another stream starts.
-      if (downloads === 1) {
-        const competing = Promise.withResolvers();
-        releaseLane = competing.resolve;
-        try { await Promise.race([written, competing.promise]); }
-        finally { releaseLane = null; }
-      }
+      // Hold lane-1 credit until the reader accepts this frame or its own stall timer expires.
+      const stall = setTimeout(() => abort(failure(503, "Storage reader stalled.")), writeTimeoutMs);
+      try { await writer.write(bytes); }
+      catch (error) { abort(error); }
+      finally { clearTimeout(stall); }
     }
     async function send() {
       await channel.send({ ...params, id, action });

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
 import { serveStorage } from "../build/seszat/shared/storage-protocol.mjs";
@@ -101,7 +101,7 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
     assert.equal(range.status, 206);
     assert.deepEqual(await new Response(range.stream).bytes(), bytes.subarray(start, start + length));
 
-    // A blocked write already holding lane 1 must yield when a second download starts.
+    // A stalled reader must leave lane 0 responsive and never abort a slow but healthy download.
     const firstFrame = Promise.withResolvers();
     const write = link.channel.onbinary;
     link.channel.onbinary = (id, bytes) => {
@@ -112,14 +112,25 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
     const reader = paused.stream.getReader();
     const closed = assert.rejects(reader.closed, { status: 503, message: "Storage reader stalled." });
     await firstFrame.promise;
-    assert.equal((await exchange.hello()).hostId, space.storageHostId);
+    link.channel.onbinary = write;
     const began = performance.now();
-    const concurrent = await exchange.readStream(space, path, { offset: 71, length: 4096 });
-    assert.deepEqual(await new Response(concurrent.stream).bytes(), bytes.subarray(71, 71 + 4096));
+    assert.equal((await exchange.hello()).hostId, space.storageHostId);
     const elapsed = performance.now() - began;
-    t.diagnostic(`Concurrent download took ${elapsed.toFixed(1)} ms`);
-    assert.ok(elapsed < 100);
-    await closed;
+    t.diagnostic(`hello() during a stalled download took ${elapsed.toFixed(1)} ms`);
+    assert.ok(elapsed < 50);
+    const slowSize = 2 * 1024 * 1024;
+    const slow = await exchange.readStream(space, path, { offset: 71, length: slowSize });
+    const digest = createHash("sha256");
+    let received = 0;
+    await Promise.all([closed, slow.stream.pipeTo(new WritableStream({
+      async write(frame) {
+        await delay(5);
+        digest.update(frame);
+        received += frame.length;
+      },
+    }))]);
+    assert.equal(received, slowSize);
+    assert.equal(digest.digest("hex"), createHash("sha256").update(bytes.subarray(71, 71 + slowSize)).digest("hex"));
     const revoked = await exchange.readStream(space, path);
     const active = revoked.stream.getReader();
     assert.ok((await active.read()).value.length);

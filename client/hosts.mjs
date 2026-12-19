@@ -266,6 +266,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     });
     host.threads = resuming ? existing.threads : new Map();
     host.routeId = routeId;
+    host.loopback = spec.loopback;
     host.onReady = spec.onReady;
     host.onSnapshot = spec.onSnapshot;
     host.projects = resuming ? existing.projects : [];
@@ -274,7 +275,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
     const account = spec.draftAccount ?? draftAccount(host);
-    emit("registered", { environmentId, url, name, account, routeId });
+    emit("registered", { environmentId, url, name, account, routeId, loopback: spec.loopback });
   }
 
   // Keep the summary and draft namespace while the remote SDK is idle.

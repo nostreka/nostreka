@@ -7,10 +7,12 @@ import { attachControl } from "../shared/control.mjs";
 import { connectRoute } from "../shared/transport.mjs";
 import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { remoteProviders } from "../shared/providers.mjs";
-import { remote } from "../shared/remote.mjs";
+import { remote, remoteOrigin } from "../shared/remote.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { draftAccount } from "./hosts.mjs";
 import { connectHome } from "./home.mjs";
+import { localRoute } from "./local-route.mjs";
+import { readHostLoad } from "./inspection.mjs";
 
 function identity({ host, tet }) {
   const fields = host ? ["host", host.environmentId, host.person?.subject ?? null] : ["tet", tet.homeEnvironmentId, tet.owner];
@@ -363,7 +365,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const id = owners.get(route.id);
     if (removed) owners.delete(route.id);
     if (id && pool.hosts.get(id)?.routeId === route.id) {
-      if (removed) pool.detach(id);
+      if (removed && route.id !== local?.id) pool.detach(id);
       else pool.suspend(id);
     }
     if (home === route.id) {
@@ -374,7 +376,100 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (removed) home = null;
     }
   });
-  async function apply(list, pins, tetRouteId, directory) {
+  let local, denied, retry, targets = [];
+  function networkTargets() {
+    const skip = denied ?? (local?.preferred && local.id);
+    return skip ? targets.filter(route => route.id !== skip) : targets;
+  }
+  function updateNetwork() {
+    const list = networkTargets();
+    update(list, control);
+    control?.subscribe(list.filter(r => r.service !== "guidance" && r.service !== "storage").map(r => r.id));
+  }
+  function detachLocal(revoked = false) {
+    const previous = local;
+    local = undefined;
+    if (!previous) return;
+    previous.stop.abort();
+    if (previous.host && pool.hosts.get(previous.environmentId) === previous.host) {
+      if (revoked) pool.detach(previous.environmentId);
+      else pool.suspend(previous.environmentId);
+    }
+    return previous.pending;
+  }
+  async function attachLocal(entry) {
+    const { id, environmentId, stop } = entry;
+    let grant;
+    try {
+      grant = await entry.open(stop.signal);
+      if (local !== entry) return;
+      const pin = verified?.hosts.find(h => h.environmentId === environmentId || h.routeId === id);
+      if (pin) match(pin.routeId === id && identity({ host: grant }) === pin.identity);
+      // A retry must leave a working remote subscription alone until the
+      // loopback session has proved its identity and is ready to take over.
+      const other = pool.hosts.get(environmentId);
+      if (other && !other.suspended) {
+        await verify({ host: { ...grant, fetch } }, AbortSignal.any([stop.signal, AbortSignal.timeout(12000)]));
+      }
+      const existing = pool.hosts.get(environmentId);
+      if (local !== entry || !entry.authorized() || !entry.online() || (existing && (existing.routeId !== id ||
+          existing.person?.subject !== grant.person?.subject))) return;
+      entry.preferred = true;
+      updateNetwork();
+      // The transport can change while a draft is open. Keep the same person
+      // and the same draft namespace as the encrypted remote channel.
+      pool.register({ ...grant, loopback: true, routeId: id, name: pin?.name ?? grant.name,
+        draftAccount: pin?.account ?? draftAccount({ ...grant, url: remoteOrigin }),
+        browserAllowed: () => local === entry });
+      entry.host = pool.hosts.get(environmentId);
+      entry.expires = Date.parse(grant.person?.expiresAt ?? grant.expiresAt);
+      await new Promise(resolve => stop.signal.addEventListener("abort", resolve, { once: true }));
+    } catch (error) {
+      if (local === entry && [401, 403].includes(error?.status)) denied = id;
+    } finally {
+      if (local === entry) {
+        detachLocal(!!denied);
+        updateNetwork();
+      }
+      await grant?.release();
+    }
+  }
+  async function preferLocal(root, profile, version) {
+    if (retry) clearTimeout(retry);
+    if (profile?.id !== denied) denied = undefined;
+    for (const host of pool.hosts.values()) {
+      if (host.loopback && profile?.id !== host.routeId) pool.detach(host.environmentId);
+    }
+    if (!root || !profile || denied) return detachLocal(true);
+    if (local) {
+      const authorized = profile.id === local.id && local.authorized();
+      if (local.host?.denied) denied = local.id;
+      if (local.host?.ready) local.offlineSince = null;
+      else if (local.host) local.offlineSince ??= Date.now();
+      if (!authorized || !local.online() || denied || local.expires <= Date.now() + 60000 ||
+          (local.offlineSince && Date.now() - local.offlineSince >= 10000)) {
+        detachLocal(authorized === false || !!denied);
+        updateNetwork();
+      } else if (local.preferred && !local.host && Date.now() - local.started >= 15000) {
+        local.preferred = false;
+        updateNetwork();
+      }
+    } else {
+      const candidate = await localRoute(root, profile).catch(() => null);
+      if (version !== generation) return;
+      const other = candidate && pool.hosts.get(candidate.environmentId);
+      if (candidate && (!other || other.routeId === candidate.id)) {
+        local = { ...candidate, preferred: !other, started: Date.now(), stop: new AbortController() };
+        local.pending = attachLocal(local).catch(() => {});
+      }
+    }
+    if (version !== generation) return;
+    retry = setTimeout(async () => {
+      await preferLocal(root, profile, version);
+    }, 5000);
+    retry.unref();
+  }
+  async function apply(list, pins, tetRouteId, directory, profile, root) {
     const current = ++generation;
     verified ??= pins;
     selected = verified?.tet?.routeId ?? tetRouteId;
@@ -392,7 +487,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const wanted = selected ?? (!assignedHome() && homes.length === 1 ? homes[0].id : null);
     const contact = homes.find(r => r.id === wanted && r.side === "device" && r.fleetUnlocked &&
       r.device === directory?.device);
-    const targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || (r.service === "tet" && r.id === wanted) ||
+    targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || (r.service === "tet" && r.id === wanted) ||
       (r.service === "guidance" && r.fleetUnlocked === true && contact &&
         r.host === contact.host && r.device === contact.device && r.guidance?.access === "edit")));
     // The privileged client marks verified routes while locally unlocked.
@@ -415,9 +510,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       control = null;
       update([]);
     }
+    const opening = preferLocal(root, profile, current);
+    update.prune(networkTargets());
+    await opening;
+    if (current !== generation) return false;
     if (directory && !control?.active) {
       // Apply revocations even when the new control connection fails.
-      update.prune(targets);
       const endpoint = directory.info && await attachControl(directory.origin, directory.info, {
         onchange(source) { if (control === source) notify(false); },
         onlost(code, source) {
@@ -437,11 +535,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (current !== generation) { endpoint?.close(); return false; }
       control = endpoint ?? null;
     }
-    update(targets, control);
-    if (control) {
-      control.subscribe(targets.filter(r => r.service !== "guidance" && r.service !== "storage").map(r => r.id));
-      if (directory.version !== control.version) notify(false);
-    }
+    updateNetwork();
+    if (control && directory.version !== control.version) notify(false);
     return !!control?.active;
   }
 
@@ -492,6 +587,10 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   };
 
   apply.hostLoad = async routeId => {
+    if (local?.id === routeId && local.host?.ready && fleet.has(routeId)) {
+      const host = local.host;
+      return readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
+    }
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;
     if (!service?.hostLoad || !allowed()) return null;

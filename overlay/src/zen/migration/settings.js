@@ -215,8 +215,8 @@ window.addEventListener("DOMContentLoaded", () => {
     get("setup").hidden = !!joining || sync.connected;
     get("joining").hidden = !joining;
     get("pending").hidden = step !== "pending" || !!sync.fleet;
-    get("linked").hidden = !sync.fleet && !sync.canSetupFleet && !(sync.connected && sync.canDisconnect);
-    get("lock").hidden = !sync.fleet;
+    get("linked").hidden = !sync.fleet && !sync.localUnlocked && !sync.canSetupFleet && !(sync.connected && sync.canDisconnect);
+    get("lock").hidden = !sync.fleet && !sync.localUnlocked;
     get("disconnect").hidden = !sync.connected;
     if (get("linked").hidden) get("account").open = false;
     get("next").disabled = sync.status === "locked";
@@ -403,7 +403,7 @@ window.addEventListener("DOMContentLoaded", () => {
     get("shareWarning").hidden = get("includeSidebar").hidden;
     get("accessChoices").hidden = !fleet || (!scopes.length && get("includeSidebar").hidden);
     if (get("includeSidebar").hidden) get("shareSidebar").checked = false;
-    get("unlock").disabled = !id || !!pollError || (setup && !pins.length);
+    get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
     const selected = scopes.filter(s => s.check.checked).map(s => s.grant);
     const sidebar = !get("includeSidebar").hidden && get("shareSidebar").checked;
     get("homeConflict").hidden = !selected.length || sync.canGrantServices(selected);
@@ -1616,6 +1616,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderProviders();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
+    const loopback = Hosts.allHosts().some(owner => owner.loopback && owner.ready);
     const pair = sync.canSetupFleet && sync.localPair;
     get("install").hidden = Hosts.localAvailable;
     message("install", Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost
@@ -1624,7 +1625,7 @@ window.addEventListener("DOMContentLoaded", () => {
     message("localUpdate", Hosts.localAvailable && Hosts.localUpdateState
       ? t("Nostreka AI update verified. It will take effect on the next restart.",
         "Aktualizacja Nostreka AI została zweryfikowana. Zacznie działać po ponownym uruchomieniu.") : "");
-    get("enableLocal").hidden = !Hosts.localAvailable || enabled;
+    get("enableLocal").hidden = !Hosts.localAvailable || enabled || loopback;
     get("disableLocal").hidden = !enabled;
     get("addLocal").hidden = !enabled || !ready || sync.canSetupFleet;
     get("linkHost").hidden = !enabled || !ready || !signedIn() || !sync.canSetupFleet || !!pair;
@@ -1638,6 +1639,7 @@ window.addEventListener("DOMContentLoaded", () => {
     message("localHint", Hosts.localUpgradeRequired
       ? t("Update the local Nostreka AI host once from the terminal. Open the instructions to continue.", "Zaktualizuj lokalny host Nostreka AI z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
       : !Hosts.localAvailable ? ""
+      : loopback ? t("Connected directly on this computer.", "Połączono bezpośrednio na tym komputerze.")
       : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
       : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
       : t("Running on this computer.", "Działa na tym komputerze."));
@@ -2330,7 +2332,9 @@ window.addEventListener("DOMContentLoaded", () => {
     renderLibrary();
     const warning = error || pollError || (sync.pairingError || sync.routeError
       ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
-    if (!busy) message("status", warning || messages[sync.status] || "", !!warning);
+    const local = sync.localUnlocked && t("Only local host access is unlocked. Fleet management needs Connect.",
+      "Odblokowano tylko dostęp lokalny. Zarządzanie Flotą wymaga Connect.");
+    if (!busy) message("status", warning || local || messages[sync.status] || "", !!warning);
   }
   function refreshHosts() {
     renderServers();

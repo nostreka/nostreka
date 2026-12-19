@@ -2810,8 +2810,9 @@ export function activeBrowserRun(owner, threadId, runId) {
   const thread = owner?.threads.get(threadId);
   return !!runId && owner?.ready && owner.routeId && hostFor(owner.environmentId) === owner &&
     thread?.activeRunId === runId && !thread.archivedAt && !thread.settledAt &&
-    sync.fleet && sync.services.some(route => route.id === owner.routeId && route.service === "host" &&
-      !route.pending && route.device === sync.fleet.recipient);
+    (owner.loopback ? sync.hasLocalHost(owner.routeId) :
+      sync.fleet && sync.services.some(route => route.id === owner.routeId && route.service === "host" &&
+        !route.pending && route.device === sync.fleet.recipient));
 }
 
 export async function startBrowserAccess(owner, threadId, runId, access, watchUrl, onPrepared, personalTab = false) {

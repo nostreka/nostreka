@@ -229,6 +229,49 @@ test("Connect retries transient attachment failures without discarding the appro
   await assert.rejects(apply(list), { status: 403 });
 });
 
+// Switching transports must never signal removal (which deletes drafts), even when a local probe fails.
+test("a local host takes over from Connect only when ready and hands back on failure", async () => {
+  const route = { side: "device", service: "host", id: "route", mode: "offline" };
+  const host = { environmentId: "env", person: { subject: "person" } };
+  const events = [];
+  const pool = {
+    hosts: new Map(),
+    register(spec) { this.hosts.set("env", { ...spec, ready: true }); events.push(spec.loopback ? "local" : "remote"); },
+    suspend(id) { this.hosts.get(id).suspended = true; events.push("suspend"); },
+    detach(id) { this.hosts.delete(id); events.push("remove"); },
+  };
+  let dial, available = false, verified = false;
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    AbortController, AbortSignal, setTimeout, clearTimeout, fetch, remoteOrigin: "https://remote.invalid",
+    draftAccount: ({ url }) => url, identity: () => "person", remote: async () => ({ host }),
+    routes(open, down) {
+      dial = () => open(route, {}, () => true);
+      return routes(open, down);
+    },
+    localRoute: async () => available && ({ ...host, id: route.id, authorized: () => true,
+      online: () => available, open: async () => ({ ...host, release() {} }) }),
+    verify: async () => { if (!verified) throw new Error("Offline"); },
+  })(pool, {}, () => false, () => {});
+  const refresh = async () => {
+    await connect([route], null, null, null, route, "/local");
+    await setImmediate();
+  };
+  await refresh();
+  await dial();
+  available = true;
+  await refresh();
+  assert.deepEqual(events, ["remote"]);
+  verified = true;
+  await refresh();
+  assert.equal(pool.hosts.get("env").draftAccount, "https://remote.invalid");
+  available = false;
+  await refresh();
+  await dial();
+  assert.deepEqual(events, ["remote", "suspend", "local", "suspend", "remote"]);
+  await connect([]);
+  assert.equal(events.at(-1), "remove");
+});
+
 // A suspended route retains public labels and drafts, but a removed or denied grant must stay masked after catalog refresh.
 test("disconnect and revocation have distinct sidebar lifetimes", () => {
   for (const revoke of ["removed", "disconnected"]) {

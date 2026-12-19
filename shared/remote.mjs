@@ -15,6 +15,7 @@ import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
 import { endpoint, fail } from "./seszat.mjs";
 
 const origin = "https://remote.invalid";
+export { origin as remoteOrigin };
 const limit = 190_000;
 // File bytes cross in pieces, so RPC frames and pings are never queued behind a whole file.
 const piece = 192 * 1024;

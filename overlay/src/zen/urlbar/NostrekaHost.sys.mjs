@@ -345,7 +345,8 @@ async function loadRemotes() {
   // Pin the original identities before any independent host can register,
   // even when the directory is offline on this first start.
   if (usingConnect && !verified) throw new Error("Missing verified host assignments.");
-  if (verified || selectedHome) await broker("routes", initial);
+  if (verified || selectedHome) await broker("routes", { ...initial, local: undefined });
+  if (initial.local) void connectRoutes(initial).catch(() => {});
   if (!(await IOUtils.exists(registry))) return;
   const saved = await IOUtils.readJSON(registry);
   // Drop legacy Connect invitations before any network access. Keep
@@ -392,6 +393,11 @@ export function broker(method, args = {}) {
   });
 }
 
+export async function localOperator() {
+  if (managed || !localAvailable || !(await ensureClient())) return;
+  return broker("localOperator", { root, personalHome: host.enabled ? home : undefined });
+}
+
 // An assigned host, including one still connecting, owns its environment.
 // Wait for the encrypted registry before offering a network route to it.
 export async function connectRoutes(args) {
@@ -399,7 +405,8 @@ export async function connectRoutes(args) {
   if (usingConnect && !args.verified && args.routes.length) throw new Error("Verify the host assignments.");
   await loaded;
   selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-  if (args.directory || hostRoutes) {
+  // An offline unlock knows nothing about the other computers' grants.
+  if (args.directory || (hostRoutes && !args.local)) {
     const routes = new Set(args.routes.filter(r => r.service === "host" && r.side === "device" &&
       r.fleetUnlocked && r.expires === undefined).map(r => r.id));
     if (!hostRoutes || routes.size !== hostRoutes.size || [...routes].some(id => !hostRoutes.has(id))) {
@@ -414,7 +421,7 @@ export async function connectRoutes(args) {
       catalogChanged();
     }
   }
-  return broker("routes", args);
+  return broker("routes", args.local && localAvailable ? { ...args, root } : args);
 }
 
 async function native(frame) {
@@ -504,6 +511,7 @@ function receive(frame) {
           ...documents(), ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
+      if (owner) owner.loopback = !!frame.loopback;
       notify();
       break;
     case "threadMenu":

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createGuidance } from "./guidance-session.js";
+import { refreshMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
 import { clearAnswers } from "./requests.jsx";
@@ -85,6 +86,11 @@ function render(state) {
       state = { ...state, guidance, unlockGuidance(settings, intent) { resumeGuidance = settings === undefined ? null : { settings, intent }; } };
       guidance.observe(state, previous?.guidance === guidance ? previous : null);
     }
+  }
+  if (refreshMemory && document.querySelector("dialog.memory-pages[open]")) {
+    if (state.offline || state.readOnly || state.memoryRevision === undefined ||
+        previous?.accessRevision !== state.accessRevision || JSON.stringify(previous?.spaces) !== JSON.stringify(state.spaces)) reset();
+    else if (previous?.pageRevision !== state.pageRevision) refreshMemory();
   }
   view.update(state);
   if (changed && !state.focusId) view.focus?.();

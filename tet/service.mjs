@@ -538,6 +538,20 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     }
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
+      case "memoryPages": {
+        if (!ownerRequest || space.archived) fail(403, "Use your own Tet home.");
+        await assistant.pages.prune();
+        signal.throwIfAborted();
+        if (!granted(home) || lib.space(s).archived) fail(403, "Access changed.");
+        const { claims, revision } = assistant.pages.view(s);
+        const canCorrect = assistant.pages.canCorrect(s);
+        if (p.id !== undefined) {
+          if (!canCorrect) fail(403, "Memory updates unavailable.");
+          if (!claims.some(c => c.id === p.id)) fail(409, "Memory changed.");
+          return conversation.submit(s, "tet", { text: p.text, commandId: p.commandId, visibleThreads: [] }, signal, assistant, true);
+        }
+        return { claims, revision, canCorrect, previous: assistant.pages.visit(s, claims) };
+      }
       case "searchSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return embeddings.settings(p, signal);
@@ -782,6 +796,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          pageRevision: ownerRequest ? assistant.pages.revision : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();

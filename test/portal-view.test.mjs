@@ -12,6 +12,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { createPages } from "../build/seszat/tet/pages.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
@@ -493,6 +494,33 @@ function guidanceHome(t) {
   } };
   return { home, tet };
 }
+
+// A return visit must mark removals without replaying text or sources from a now-hidden Space.
+test("the owner sees only current memory and a per-Space record of visited IDs", async t => {
+  const { home, tet } = guidanceHome(t);
+  const lib = createLibrary(home.db);
+  const space = lib.createSpace({ name: "Warsztat" });
+  const text = "Odnawiam meble.";
+  lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "shop", title: "Meble",
+    messages: [{ role: "user", author: "You", id: "original", text, createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
+  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now,
+    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+      client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, evidence: [1] }] } }) } } });
+  await pages.sync();
+  await pages.close();
+  await assert.rejects(home.call("memoryPages", "personal", {}, t.signal), { status: 403 });
+  const request = webContact(t, tet);
+  const { id } = await request("open", { mode: "tet" });
+  const visit = () => request("call", { id, method: "memoryPages", params: {} });
+  const { claims: [claim] } = await visit();
+  assert.equal(claim.sources[0].ref.messageId, "original");
+  lib.updateSpace(space.id, { visibleToOthers: false });
+  const next = await visit();
+  assert.deepEqual(next.claims, []);
+  assert.deepEqual(next.previous, [{ id: claim.id, page: "about" }]);
+  assert.deepEqual((await visit()).previous, []);
+  assert.deepEqual((await home.call("memoryPages", space.id, {}, t.signal, true)).claims, []);
+});
 
 // A sync route must not save or propose from an unassigned thread, including a namesake on another machine.
 test("only a thread reserved in its Space can propose edits over Connect", async t => {

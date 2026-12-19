@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +14,9 @@ import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
+import { serveDocuments } from "../build/seszat/tet/documents.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
+import { createTasksClient } from "../build/seszat/tet/tasks.mjs";
 import { connect } from "../build/seszat/web/host.mjs";
 
 const randomToken = () => randomBytes(32).toString("base64url");
@@ -546,4 +550,205 @@ test("storage protocol isolates stalled downloads, avoids unhandled uploadChunk 
     sfRemote.moveSpaceToBinding(home.getSpace(binaryLocal.id), { storageHostId: "demeter", storageRootId: "bulk" }),
     { status: 409 },
   );
+});
+
+// Catches regressions where switching default storage from local (hostId NULL) to a remote storage host orphans existing materialized local Spaces onto the remote host, or fails to mark newly created remote Spaces as materialized.
+test("changing default storage from local to remote pins existing local Spaces and preserves new remote Spaces", async t => {
+  const rootTmp = makeTempDir(t, "nostreka-default-remote-");
+  const tetDir = join(rootTmp, "athena-tet");
+  const storageHome = join(rootTmp, "demeter-home");
+  const onedriveRoot = join(rootTmp, "demeter-onedrive");
+  const onedriveStaging = join(rootTmp, "demeter-staging");
+  for (const dir of [tetDir, storageHome, onedriveRoot, onedriveStaging]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  const store = createStorageStore({
+    home: storageHome,
+    hostId: "demeter",
+    name: "Demeter",
+    storageRoots: [{ id: "onedrive", label: "OneDrive", path: onedriveRoot, stagingDir: onedriveStaging }],
+  });
+  t.after(() => store.close());
+  const ch = await pairStorageChannel(t, store);
+
+  const home = createHome(join(tetDir, "tet.sqlite"), {
+    owner: "owner",
+    homeEnvironmentId: "athena",
+    storageDir: tetDir,
+    hosts: [{ environmentId: "athena", name: "Athena", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } }],
+  });
+  t.after(() => home.close());
+
+  Object.assign(home.workHosts.storage, {
+    has: id => id === "demeter",
+    name: id => (id === "demeter" ? "Demeter" : id),
+    hasRoot: (hostId, rootId) => hostId === "demeter" && rootId === "onedrive",
+    list: () => [{ hostId: "demeter", name: "Demeter", ready: true, roots: [{ id: "onedrive", label: "OneDrive" }] }],
+    call: (hostId, fn) => {
+      assert.equal(hostId, "demeter");
+      return fn(ch.client);
+    },
+    ensureSpace: (hostId, spaceRef, opts) => {
+      assert.equal(hostId, "demeter");
+      return ch.client.ensureSpace(spaceRef, opts);
+    },
+  });
+
+  const localSpace = await home.call("createSpace", "personal", { name: "ExistingLocal" }, t.signal, true);
+  await home.call("spaceFilesWrite", localSpace.id, { path: "keep.md", text: "Local file", baseRevisionId: null }, t.signal, true);
+
+  // Switch global default from local (hostId=NULL) to Demeter.
+  const afterRemoteDefault = await home.call("setSpaceStorage", "personal", {
+    scope: "default", storageHostId: "demeter", storageRootId: "onedrive",
+  }, t.signal, true);
+  assert.deepEqual(afterRemoteDefault.defaults, { storageHostId: "demeter", storageRootId: "onedrive" });
+  const localBinding = await home.call("spaceStorageBindings", localSpace.id, {}, t.signal, true);
+  assert.equal(localBinding.space.storageHostId, "athena");
+  assert.equal(localBinding.space.storageRootId, "spaces");
+  assert.equal((await home.call("spaceFilesRead", localSpace.id, { path: "keep.md" }, t.signal, true)).text, "Local file");
+
+  // New Space inherits Demeter and is marked materialized (folderCreated=1).
+  const remoteSpace = await home.call("createSpace", "personal", { name: "FreshRemote" }, t.signal, true);
+  assert.ok(fs.existsSync(join(onedriveRoot, remoteSpace.folderName)));
+  assert.equal(home.db.prepare("SELECT folderCreated FROM lib_spaces WHERE id=?").get(remoteSpace.id).folderCreated, 1);
+
+  // Switching default back to Athena must keep FreshRemote pinned on Demeter.
+  await home.call("setSpaceStorage", "personal", {
+    scope: "default", storageHostId: "athena", storageRootId: "spaces",
+  }, t.signal, true);
+  const remoteBinding = await home.call("spaceStorageBindings", remoteSpace.id, {}, t.signal, true);
+  assert.equal(remoteBinding.space.storageHostId, "demeter");
+  assert.equal(remoteBinding.space.storageRootId, "onedrive");
+});
+
+// Catches regressions where /mcp (nostreka-documents), projectDocuments RPC, or full-text search fail for a project Space stored on a remote storage host.
+test("remote project Space serves /mcp documents, projectDocuments RPC and search over Connect", async t => {
+  const rootTmp = makeTempDir(t, "nostreka-remote-mcp-");
+  const tetDir = join(rootTmp, "athena-tet");
+  const storageHome = join(rootTmp, "demeter-home");
+  const onedriveRoot = join(rootTmp, "demeter-onedrive");
+  const onedriveStaging = join(rootTmp, "demeter-staging");
+  for (const dir of [tetDir, storageHome, onedriveRoot, onedriveStaging]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  const store = createStorageStore({
+    home: storageHome,
+    hostId: "demeter",
+    name: "Demeter",
+    storageRoots: [{ id: "onedrive", label: "OneDrive", path: onedriveRoot, stagingDir: onedriveStaging }],
+  });
+  t.after(() => store.close());
+  const ch = await pairStorageChannel(t, store);
+
+  const project = { id: 1, uid: "01H00000000000000000000099", name: "studio" };
+  const tasksServer = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    res.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify(url.pathname === "/api/v1/projects" ? { projects: [project] } : { issues: [] }),
+    );
+  });
+  tasksServer.listen(0, "127.0.0.1");
+  await once(tasksServer, "listening");
+  t.after(() => tasksServer.close());
+
+  const tasks = createTasksClient(() => ({ baseUrl: `http://127.0.0.1:${tasksServer.address().port}`, token: "" }));
+  const discovered = Promise.withResolvers();
+  const home = createHome(join(tetDir, "tet.sqlite"), {
+    owner: "owner",
+    homeEnvironmentId: "athena",
+    storageDir: tetDir,
+    hosts: [{ environmentId: "athena", name: "Athena", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomUUID() } }],
+  }, () => {
+    if (home?.getSpace("kata-" + project.uid.toLowerCase())) discovered.resolve();
+  }, tasks);
+  t.after(() => home.close());
+
+  Object.assign(home.workHosts.storage, {
+    has: id => id === "demeter",
+    name: id => (id === "demeter" ? "Demeter" : id),
+    hasRoot: (hostId, rootId) => hostId === "demeter" && rootId === "onedrive",
+    list: () => [{ hostId: "demeter", name: "Demeter", ready: true, roots: [{ id: "onedrive", label: "OneDrive" }] }],
+    call: (hostId, fn) => {
+      assert.equal(hostId, "demeter");
+      return fn(ch.client);
+    },
+    ensureSpace: (hostId, spaceRef, opts) => {
+      assert.equal(hostId, "demeter");
+      return ch.client.ensureSpace(spaceRef, opts);
+    },
+  });
+
+  // Set default storage to Demeter BEFORE project discovery so the newly discovered project Space
+  // must materialize its folder on Demeter automatically without a manual recreate/rebind.
+  await home.call("setSpaceStorage", "personal", {
+    scope: "default", storageHostId: "demeter", storageRootId: "onedrive",
+  }, t.signal, true);
+
+  home.start();
+  await discovered.promise;
+  const spaceId = "kata-" + project.uid.toLowerCase();
+  await t.waitFor(() => {
+    assert.equal(home.db.prepare("SELECT folderCreated FROM lib_spaces WHERE id=?").get(spaceId).folderCreated, 1);
+  });
+
+  // Exercise /mcp (serveDocuments) over HTTP against the remote project Space.
+  const mcpServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    await serveDocuments(req, res, JSON.parse(Buffer.concat(chunks).toString("utf8")), home, t.signal);
+  });
+  mcpServer.listen(0, "127.0.0.1");
+  await once(mcpServer, "listening");
+  t.after(() => mcpServer.close());
+  const mcpUrl = `http://127.0.0.1:${mcpServer.address().port}/mcp`;
+
+  async function mcpCall(name, args) {
+    const res = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const text = body.result.content[0].text;
+    return { isError: Boolean(body.result.isError), data: body.result.isError ? text : JSON.parse(text) };
+  }
+
+  const created = await mcpCall("write_document", {
+    space: "studio", name: "decisions.md", text: "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.", baseRevisionId: null,
+  });
+  assert.equal(created.isError, false);
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+  const img = await mcpCall("write_document", {
+    space: "studio", name: "plan.png", base64: pngBytes, baseRevisionId: null,
+  });
+  assert.equal(img.isError, false);
+  const stale = await mcpCall("write_document", {
+    space: "studio", name: "decisions.md", text: "Stale", baseRevisionId: null,
+  });
+  assert.equal(stale.isError, true);
+
+  const listed = await mcpCall("list_documents", { space: "studio" });
+  assert.deepEqual(listed.data.map(d => d.name), ["decisions.md", "plan.png"]);
+  const readDoc = await mcpCall("read_document", { space: "studio", name: "decisions.md" });
+  assert.equal(readDoc.data.text, "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
+  const readImg = await mcpCall("read_document", { space: "studio", name: "plan.png" });
+  assert.equal(readImg.data.mime, "image/png");
+  assert.equal(readImg.data.base64, pngBytes);
+
+  // Confirm the file lives on Demeter (not Athena's local spaces dir) and projectDocuments RPC works too.
+  const sp = home.getSpace(spaceId);
+  assert.ok(fs.existsSync(join(onedriveRoot, sp.folderName, "decisions.md")));
+  assert.deepEqual((await home.call("projectDocuments", spaceId, {}, t.signal)).map(d => d.name), ["decisions.md", "plan.png"]);
+  assert.equal((await home.call("projectDocuments", spaceId, { name: "decisions.md" }, t.signal)).text,
+    "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
+
+  // Confirm synced remote text is searchable via Tet search (searchSpaceFileRow) preserving Polish UTF-8 text.
+  home.syncStorageHost("demeter", { reconcile: true });
+  await t.waitFor(async () => {
+    const res = await home.call("search", "personal", { query: "piaskowiec", visibleThreads: [] }, t.signal);
+    assert.ok(res.hits.some(hit => hit.title.startsWith("decisions.md:") && hit.text.includes("Zażółć")));
+  });
 });

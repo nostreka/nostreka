@@ -9,7 +9,7 @@ import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
-import { createLibrary, projectDocument } from "./library.mjs";
+import { createLibrary, documentType, projectDocument } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
@@ -133,6 +133,24 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     });
     syncStorageQueue.set(hostId, task);
   }
+  async function ensurePendingRemoteFolders(targetHostId = null) {
+    if (!lib?.spaceFiles?.enabled) return;
+    const syncedHosts = new Set();
+    for (const sp of lib.uncreatedSpaces()) {
+      const binding = lib.spaceFiles.effectiveBinding(sp);
+      if (lib.spaceFiles.isLocalHost(binding.storageHostId)) continue;
+      if (targetHostId && binding.storageHostId !== targetHostId) continue;
+      if (!work.storage.has(binding.storageHostId)) continue;
+      try {
+        await work.storage.ensureSpace(binding.storageHostId, {
+          id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
+        }, { exclusive: false });
+        lib.markSpaceFolderCreated(sp.id);
+        syncedHosts.add(binding.storageHostId);
+      } catch { /* host may be offline or root unmounted; next reconnect/discovery retries */ }
+    }
+    for (const hostId of syncedHosts) scheduleStorageSync(hostId);
+  }
   const work = workHosts(
     config.connectFile,
     home,
@@ -142,7 +160,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     importGrants => assistant?.reconcileRemoteImportSources(importGrants.map(g => g.sourceId)),
     event => {
       if (event.type === "connected") {
-        scheduleStorageSync(event.hostId, { reconcile: true });
+        void ensurePendingRemoteFolders(event.hostId).finally(() => scheduleStorageSync(event.hostId, { reconcile: true }));
         if (event.hostId === config.backup?.storageHostId) void backup?.start();
       } else if (event.type === "hint") {
         scheduleStorageSync(event.hostId, { reconcile: false });
@@ -216,6 +234,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       links = result.links;
       decisions = result.decisions;
       if (lib.linkProjects(result.rows) || updated) changed();
+      await ensurePendingRemoteFolders();
+      if (signal.aborted) return;
       await assistant.taskReviews.refresh(signal).catch(() => {});
       if (signal.aborted) return;
       projectTimer = setTimeout(discoverProjects, 60_000).unref();
@@ -236,6 +256,70 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   function requireSpaceFiles() {
     if (!lib.spaceFiles?.enabled) fail(503, "Space folder storage is not configured.");
     return lib.spaceFiles;
+  }
+
+  async function projectDocumentOp(sp, op, args = {}, signal) {
+    if (!sp?.kataProject || sp.archived) fail(404, "Library entry unavailable");
+    if (lib.spaceFiles?.enabled) {
+      const binding = lib.spaceFiles.effectiveBinding(sp);
+      if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+        const spaceRef = {
+          id: sp.id,
+          name: sp.name,
+          folderName: sp.folderName,
+          storageRootId: binding.storageRootId,
+        };
+        if (op === "list") {
+          const { entries = [] } = await work.storage.call(
+            binding.storageHostId,
+            client => client.list(spaceRef, { path: "" }, signal),
+          );
+          return entries
+            .filter(entry => entry.kind === "file" && !entry.conflict && documentType(entry.name))
+            .map(({ name, revisionId }) => ({ name, revisionId }))
+            .sort((a, b) => Number(b.name === "decisions.md") - Number(a.name === "decisions.md")
+              || a.name.localeCompare(b.name));
+        }
+        const name = args.name;
+        const mime = typeof name === "string" && name.trim() && !name.includes("\0") ? documentType(name) : null;
+        if (!mime) fail(400, "Invalid library input");
+        const binary = !mime.startsWith("text/");
+        if (op === "read") {
+          const result = await work.storage.call(
+            binding.storageHostId,
+            client => client.read(spaceRef, name, {
+              revisionId: args.revisionId ?? null,
+              allowHydrate: false,
+              asBase64: binary,
+            }, signal),
+          );
+          if (binary) return { name, revisionId: result.revisionId, mime, base64: result.base64 };
+          const text = result.text ?? (typeof result.base64 === "string" ? Buffer.from(result.base64, "base64").toString("utf8") : "");
+          return { name, revisionId: result.revisionId, text };
+        }
+        if (op === "write") {
+          const { text, base64, baseRevisionId } = args;
+          if (binary ? typeof base64 !== "string" || text !== undefined : typeof text !== "string" || base64 !== undefined) {
+            fail(400, binary ? "Provide base64 only for this file." : "Provide text only for this document.");
+          }
+          if (baseRevisionId !== null && (typeof baseRevisionId !== "string" || !baseRevisionId.trim() || baseRevisionId.includes("\0"))) {
+            fail(400, "Invalid library input");
+          }
+          const written = await work.storage.call(
+            binding.storageHostId,
+            client => client.write(spaceRef, name, { text, base64, baseRevisionId }, signal),
+          );
+          scheduleStorageSync(binding.storageHostId);
+          return modified({ name, revisionId: written.revisionId });
+        }
+        fail(400, "Unknown document tool.");
+      }
+    }
+    const documents = lib.documents(sp.id);
+    if (op === "list") return documents.list();
+    if (op === "read") return documents.read(args.name, args.revisionId);
+    if (op === "write") return modified(documents.write(args));
+    fail(400, "Unknown document tool.");
   }
   // Stop a matter's current run, or write to it by command ID (lookup only reads).
   async function control(s, action, p, signal) {
@@ -459,13 +543,27 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return embeddings.settings(p, signal);
       case "identity": return { owner, homeEnvironmentId };
       case "projectDocuments": {
-        const documents = lib.documents(s);
-        return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
+        return projectDocumentOp(space, p.name === undefined ? "list" : "read", p, signal);
       }
       case "spaceStorageBindings": return lib.storageBindings(s);
-      case "recreateSpaceFolder":
+      case "recreateSpaceFolder": {
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
-        return modified(lib.recreateSpaceFolder(p.spaceId ?? s));
+        const targetId = p.spaceId ?? s;
+        if (lib.spaceFiles?.enabled) {
+          const sp = lib.space(targetId);
+          if (sp.archived) fail(409, "Restore this Space to make changes.");
+          const binding = lib.spaceFiles.effectiveBinding(sp);
+          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+            await work.storage.ensureSpace(binding.storageHostId, {
+              id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
+            }, { exclusive: true });
+            lib.markSpaceFolderCreated(sp.id);
+            scheduleStorageSync(binding.storageHostId);
+            return modified(lib.storageStatus(sp.id, { all: true }));
+          }
+        }
+        return modified(lib.recreateSpaceFolder(targetId));
+      }
       case "spaceStorageStatus": {
         const snapshot = lib.storageStatus(s, { all: ownerRequest });
         if (ownerRequest && backup) snapshot.backup = backup.status();
@@ -523,11 +621,18 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
             storageRootId: p.storageRootId,
           }));
         }
-        return modified(await lib.setSpaceStorage(p.spaceId ?? s, {
+        const moved = await lib.setSpaceStorage(p.spaceId ?? s, {
           storageHostId: p.storageHostId ?? null,
           storageRootId: p.storageRootId ?? null,
           expectedHostId: p.expectedHostId, expectedRootId: p.expectedRootId,
-        }));
+        });
+        if (lib.spaceFiles?.enabled) {
+          const binding = lib.spaceFiles.effectiveBinding(moved.space);
+          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+            scheduleStorageSync(binding.storageHostId);
+          }
+        }
+        return modified(moved);
       }
       case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
       case "localSpaceFile":
@@ -718,6 +823,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
               await work.storage.ensureSpace(binding.storageHostId, {
                 id: created.id, name: created.name, folderName: created.folderName, storageRootId: binding.storageRootId,
               }, { exclusive: true });
+              lib.markSpaceFolderCreated(created.id);
             } catch (err) {
               // Roll back the Space row if the remote storage host failed so no half-created Space remains.
               try { lib.deleteSpace(created.id); } catch { /* ignore */ }
@@ -879,13 +985,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     getSpace(id) {
       return lib.spaces().find(row => row.id === id) ?? null;
     },
-    documentTool(tool, args) {
-      const { space, name } = args;
-      const project = available(lib.spaces().find(row => row.kataProject === space));
-      const documents = lib.documents(project.id);
-      if (tool === "list_documents") return documents.list();
-      if (tool === "read_document") return documents.read(name);
-      if (tool === "write_document") return modified(documents.write(args));
+    async documentTool(tool, args, signal) {
+      const { space } = args;
+      const project = available(lib.spaces().find(row => row.kataProject === space && !row.archived));
+      if (tool === "list_documents") return projectDocumentOp(project, "list", args, signal);
+      if (tool === "read_document") return projectDocumentOp(project, "read", args, signal);
+      if (tool === "write_document") return projectDocumentOp(project, "write", args, signal);
       fail(400, "Unknown document tool.");
     },
     refreshProjects() {

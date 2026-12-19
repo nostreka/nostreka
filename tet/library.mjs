@@ -37,7 +37,7 @@ const documentTypes = new Map([
   ['jpeg', 'image/jpeg'], ['svg', 'image/svg+xml'], ['pdf', 'application/pdf'],
 ]);
 
-function documentType(name) {
+export function documentType(name) {
   const match = /^[^/\\:\p{Cc}]+\.([a-z]+)$/iu.exec(name);
   return match && documentTypes.get(match[1].toLowerCase());
 }
@@ -606,7 +606,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           const sp = requireProjectSpace();
           const { entries } = spaceFiles.list(sp, '');
           return entries
-            .filter(entry => entry.kind === 'file' && documentType(entry.name))
+            .filter(entry => entry.kind === 'file' && !entry.conflict && documentType(entry.name))
             .map(({ name, revisionId }) => ({ name, revisionId }))
             .sort((a, b) => Number(b.name === 'decisions.md') - Number(a.name === 'decisions.md')
               || a.name.localeCompare(b.name));
@@ -969,9 +969,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const sp = space(row.spaceId);
     const item = spaceFileToItem(row);
     if (row.searchable === 'text') {
-      const local = spaceFiles.readTextIfLocal(sp, row.relPath);
-      if (!local || local.mtimeNs !== row.diskMtimeNs || local.size !== row.diskSize) return null;
-      item.text = local.text;
+      const text = spaceFiles.readTextForEmbedding(sp, row);
+      if (text === null) return null;
+      item.text = text;
     }
     const project = projects.get(row.spaceId);
     if (project && row.searchable === 'text') return { item, project };
@@ -1101,12 +1101,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return storageStatus('personal', { all: true });
   }
 
+  function uncreatedSpaces() {
+    return sql.all`SELECT * FROM lib_spaces WHERE folderCreated=0 AND archived=0 ORDER BY rowid`.map(spaceInfo);
+  }
+
+  function markSpaceFolderCreated(id) {
+    sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${id}`;
+  }
+
   function recreateSpaceFolder(id) {
     check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
     const sp = space(id);
     check(!sp.archived, 409, 'Restore this Space to make changes.');
     check(spaceFiles.ensureSpaceFolder(sp, { exclusive: true }), 503, 'Storage root unavailable on this host.');
-    sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${id}`;
+    markSpaceFolderCreated(id);
     return storageStatus(id, { all: true });
   }
 
@@ -1121,5 +1129,5 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
-    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder };
+    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

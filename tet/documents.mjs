@@ -22,15 +22,15 @@ const tools = {
 };
 
 // Stateless MCP on the home listener. This grant exposes only the three document tools.
-export async function serveDocuments(request, response, body, home) {
+export async function serveDocuments(request, response, body, home, signal) {
   const server = new McpServer({ name: "nostreka-documents", version: "1" });
   for (const [tool, spec] of Object.entries(tools)) {
-    server.registerTool(tool, { ...spec, annotations: { readOnlyHint: tool !== "write_document" } }, args => {
+    server.registerTool(tool, { ...spec, annotations: { readOnlyHint: tool !== "write_document" } }, async args => {
       try {
-        const result = home.documentTool(tool, args);
+        const result = await home.documentTool(tool, args, signal);
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (error) {
-        const text = [400, 404, 409].includes(error.status) ? error.message : "Document unavailable.";
+        const text = [400, 401, 403, 404, 409, 413, 503].includes(error.status) ? error.message : "Document unavailable.";
         return { isError: true, content: [{ type: "text", text }] };
       }
     });

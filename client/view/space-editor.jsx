@@ -95,7 +95,8 @@ export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey,
   const rendered = file.mime === "text/markdown" || file.mime === "text/html";
   const conflict = draft && draft.baseRevisionId !== file.revisionId;
   const dirty = !!draft;
-  const busy = editing || dirty || versions || saving;
+  // Clean editors can reload. Conflicts keep a draft and restores keep Versions open.
+  const busy = dirty || versions || saving;
   useLayoutEffect(() => {
     hold.current = busy;
     return () => { hold.current = false; };

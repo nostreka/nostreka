@@ -241,7 +241,8 @@ export function createWatches(db, hooks) {
       get(id)?.revision === revision && !quiet();
     let confirmed;
     try {
-      confirmed = await hooks.deliver({ spaceId, destination, event }, current);
+      const target = destination ?? (await prepare(scope(row))).destination;
+      confirmed = await hooks.deliver({ spaceId, destination: target, event }, current);
     } catch {
       // The server might already have the event. Keep the wake and the exact message.
     }

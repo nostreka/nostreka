@@ -23,6 +23,14 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
   for (const table of tables) if (exists.get(table)) copy.exec(`DELETE FROM ${table}`);
   if (name === "tet.sqlite") {
     copy.exec("UPDATE lib_threads SET continuation=NULL");
+    // A restored home can verify the original request in the imported history.
+    // The old engine and the release notification destination no longer exist.
+    if (exists.get("tet_matters")) copy.exec(`
+      UPDATE tet_matters SET origin=json_set(origin,'$.source','backup')
+      WHERE origin->>'source'='seszat' AND origin->>'messageId' IS NOT NULL`);
+    if (exists.get("tet_watches")) copy.exec(`
+      UPDATE tet_watches SET ref=json_set(ref,'$.source','backup') WHERE ref->>'source'='seszat';
+      UPDATE tet_watches SET delivery=json_remove(delivery,'$.destination') WHERE status IN ('active','paused')`);
   } else if (exists.get("external_root_bindings")) {
     copy.exec("UPDATE external_root_bindings SET claim_token='', claim_started_at=NULL");
   }

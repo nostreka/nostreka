@@ -49,6 +49,10 @@ test("a paired home exports only visible history and restores searchable archive
   t.after(() => lib.spaceFiles.close());
   const space = lib.createSpace({ name: "Garden", visibleToOthers: false });
   lib.assign({ source: "seszat", environmentId: "work", threadId: "old" }, space.id);
+  const origin = JSON.stringify({ source: "seszat", environmentId: "home", threadId: "tet", messageId: "question" });
+  db.exec("CREATE TABLE tet_matters(origin); CREATE TABLE tet_watches(ref, delivery, status)");
+  db.prepare("INSERT INTO tet_matters VALUES (?)").run(origin);
+  db.prepare("INSERT INTO tet_watches VALUES (?, ?, 'active')").run(origin, JSON.stringify({ destination: "old", feedKey: "feed" }));
   const createdAt = new Date().toISOString();
   const fileId = "old-" + randomUUID();
   function source(environmentId, id) {
@@ -116,6 +120,11 @@ test("a paired home exports only visible history and restores searchable archive
   using restored = new DatabaseSync(join(fresh, "tet.sqlite"));
   const history = createLibrary(restored);
   assert.equal(history.threads("personal").length, 1);
+  const reminder = JSON.parse(restored.prepare("SELECT origin FROM tet_matters").get().origin);
+  assert.equal(history.open("personal", reminder).messages[0].text, "Magnolia");
+  const watch = restored.prepare("SELECT ref, delivery FROM tet_watches").get();
+  assert.deepEqual(JSON.parse(watch.ref), reminder);
+  assert.deepEqual(JSON.parse(watch.delivery), { feedKey: "feed" });
   const [{ ref }] = history.search(space.id, "Magnolia").filter(hit => hit.ref.threadId === "old");
   const page = history.page(space.id, ref);
   assert.equal(page.archived, true);

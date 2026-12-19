@@ -100,7 +100,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const card = () => contact().matters[0];
   assert.equal(card().title, "Report");
   assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
-  assert.match(sent.text, /preview_open with open=true.*Stop before submitting/);
+  assert.match(sent.text, /form submissions with outside effects.*preview_open with open=true/);
   assert.deepEqual(inputs, files.map(f => f.mime));
   assert.deepEqual(sent.attachments.map(f => f.name), files.map(f => f.name));
   assert.ok(sent.text.includes(messageId) && sent.text.includes(text));
@@ -171,7 +171,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await assert.rejects(call("file", { ...target, fileId, runId: next.id, space: "other" }), { status: 403 });
 });
 
-// A matter must follow every turn on its thread, even two between checks, bind each report to its run and never send a write or an answer twice.
+// A matter must follow every turn on its thread, even two between checks, bind each report to its run, never send a write or an answer twice, and a stop must not leave a question waiting.
 test("a matter takes a correction, a follow-up and a turn written in its thread, each with its report", async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
@@ -220,6 +220,8 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
         return { thread: projection.thread, target: { ...target, messageId } };
       },
       getSnapshot: () => ({ projection }),
+      interruptRun(threadId, runId) { stops.push(runId); },
+      async dismissUserInput(threadId, requestId) { stops.push(requestId); },
       respondToRequest(threadId, response) {
         answered.push(response);
         projection.runtimeRequests = [];
@@ -227,7 +229,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
       },
     },
   };
-  const answered = [], wakes = [];
+  const answered = [], wakes = [], stops = [];
   serveWork(server, ":memory:", "grant", { client, ready: true, environmentId, url: "https://synthetic.invalid",
     person: { subject: "member", expiresAt: new Date(Date.now() + 60000).toISOString() } });
   t.after(() => server.onclose());
@@ -319,6 +321,15 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   }
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
+
+  // Stopping a run whose question waits in message mode also dismisses that question.
+  const asked = projection.runs.at(-1);
+  projection.runtimeRequests = [{ id: "date", kind: "user_input", status: "pending", responseCapability: { type: "message" } }];
+  projection.turnItems.push({ threadId: asked.threadId, runId: asked.id, requestId: "date", type: "user_input_request",
+    questions: [{ id: "date", question: "Data?" }] });
+  await check();
+  assert.deepEqual(await matters.stop(space, { id }, origin, signal), { accepted: true });
+  assert.deepEqual(stops, [asked.id, "date"]);
 });
 
 // An ended question must start a reported write, and a missing acknowledgement must never replay it or grant approval.

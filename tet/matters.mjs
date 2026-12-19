@@ -93,7 +93,7 @@ function wakeReasons(data, run, status, stopping) {
 function wakeText(id, title, reasons) {
   return "[Matter check from the home, not a message from the person] " + JSON.stringify(title) + " (matter " + id + "): " +
     reasons.join(" ") + " Check it with read_matter and fix what you can with write_to_matter. " +
-    "Tell the person only what needs them, in one or two sentences, and point to its card.";
+    "Tell the person only what needs them, in at most two sentences that never repeat the card, and point to its card.";
 }
 
 export function createMatters(db, {

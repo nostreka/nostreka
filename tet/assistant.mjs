@@ -786,7 +786,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       case "start_matter": {
         const { environmentId, title, brief, language, tell } = args;
         // The home records the brief, the asking message, its Space and Tet's run before dispatch.
-        const text = "Tet delegated this matter. This brief is revision 1 and the full scope. Ask before any external action." +
+        const text = "Tet delegated this matter. This brief is revision 1 and the full scope." +
           (language ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
         const started = await matters.launch(s, ref, { commandId, environmentId, title, brief, language, tell, tetRunId: turns.get(ref.messageId)?.runId },
           signal, () => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, requireResult: true }, signal));

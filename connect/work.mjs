@@ -9,7 +9,7 @@ import { fail, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
 import {
-  answerWork, jobRows, jobSummary, reportSchema, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  answerWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
@@ -274,7 +274,7 @@ export function serveWork(channel, path, grant, host) {
           (runId != null && result.runId !== runId)) {
         fail(409, "This job is no longer running.");
       }
-      await client.threads.interruptRun(record.threadId, result.runId, commandId != null ? { commandId } : undefined);
+      await stopWork(host, record.threadId, result, commandId);
       return;
     }
     // An older home still steers. Writes replaced it, and the home is updated first.

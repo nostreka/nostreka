@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { eventPrefix, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, reportSchema, settledJob, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
+import { jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -422,9 +422,11 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       changed();
       return result;
     }
-    const current = await job(s, ref);
-    available(current?.running && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
-    await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
+    const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
+      WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work'`);
+    const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);
+    available(["working", "waiting"].includes(current.status) && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
+    await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
   return { contact, storeFile, jobFiles, jobFile, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };

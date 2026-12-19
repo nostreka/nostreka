@@ -610,7 +610,10 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         const { targetThreadId, eventIds } = p;
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
-        return { ...assistant.background.contactWork(visibleMatter), files: conversation.jobFiles(targetThreadId, eventIds) };
+        const work = assistant.background.contactWork(visibleMatter);
+        // A card's result files are kept at home under its result ID.
+        const results = work.matters.flatMap(matter => matter.result ?? []);
+        return { ...work, files: conversation.jobFiles(targetThreadId, [...eventIds, ...results]) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {

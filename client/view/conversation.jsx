@@ -284,7 +284,8 @@ function Conversation({ ref, state }) {
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
     threadId: state.threadId, canFork: state.canFork };
   const signature = JSON.stringify(flags);
-  const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || []), [messages]);
+  const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || [])
+    .concat(state.matters?.flatMap(m => m.files ?? []) ?? []), [messages, state.matters]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
   const original = tab?.original && visuals.find(f => fileKey(f.ref) === tab.original);
@@ -523,7 +524,7 @@ function Conversation({ ref, state }) {
               <div className="column">
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
-                <MessagesTimeline rows={rows} matterProps={{ state, openTab, artifacts }} open={open} toggle={toggle} flags={flags} links={links}
+                <MessagesTimeline rows={rows} matterProps={{ state, openTab }} open={open} toggle={toggle} flags={flags} links={links}
                   team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} />
                 {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :

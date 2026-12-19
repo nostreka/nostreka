@@ -44,7 +44,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       }
       const request = target.request;
       const result = await request(action, fields, signal);
-      if (target.request !== request || targets.get(target.id) !== target) fail(403, "Work access changed.");
+      // The host may already have acted, so a change after the call leaves the outcome uncertain.
+      if (target.request !== request || targets.get(target.id) !== target) fail(503, "Work access changed.");
       // A guided job can request a private skill long after the ordinary idle timeout.
       if ((action === "start" || action === "write") && result?.guided) {
         (target.guided ??= new Set()).add(action === "start" ? result.ref.threadId : fields.threadId);

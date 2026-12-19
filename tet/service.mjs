@@ -230,9 +230,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       return conversation.control(s, action, p, signal);
     }
     if (p.ref?.source !== "seszat" || lib.spaceOf(p.ref) !== s) fail(403, "Work unavailable in this Space.");
-    const { text, files, runId, commandId, lookup } = p;
+    const { text, files, runId, commandId, lookup, report } = p;
     return modified(await work.call(p.ref.environmentId, action,
-      { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup }, signal));
+      { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
   }
 
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {

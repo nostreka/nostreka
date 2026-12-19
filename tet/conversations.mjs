@@ -406,7 +406,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
 
   // The same protocol as a work host: stop the current run, or write by command ID.
-  async function control(s, action, { ref, text, files = [], commandId, runId, lookup }, signal) {
+  async function control(s, action, { ref, text, files = [], commandId, runId, lookup, report }, signal) {
     if (commandId != null && (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId))) fail(400, "Invalid command ID.");
     const host = catalog.requireAccess(s, ref);
     available(sql.get`SELECT 1 FROM tet_work WHERE environmentId=${ref.environmentId} AND threadId=${ref.threadId}`);
@@ -416,7 +416,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (written || lookup) return written;
       const attachments = await outgoing(files, host, signal);
       available(lib.spaceOf(ref) === s);
-      const result = await writeWork(host, ref.threadId, { text, attachments, commandId, signal });
+      const result = await writeWork(host, ref.threadId, { text, attachments, commandId, report: report === true, signal });
       changed();
       return result;
     }

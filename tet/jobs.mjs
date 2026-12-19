@@ -160,24 +160,23 @@ export async function writtenMessage(host, threadId, commandId, signal) {
   }
 }
 
-// Steer the running run. Otherwise start a new run that owes the matter's report:
-// a steer cannot carry a schema, so it relies on the schema of the run it joins.
-export async function writeWork(host, threadId, { text, attachments, commandId, signal }) {
+// Steer the running run. Otherwise start a new run, which owes the report when the
+// thread is a matter: a steer cannot carry a schema, so it relies on the run it joins.
+// Seszat binds a steer to the run active at dispatch, or starts a new run when the steer
+// comes too late, so only the message read back afterwards says where the write went.
+export async function writeWork(host, threadId, { text, attachments, commandId, report, signal }) {
   const { runs } = await interruptible(host.client.threads.get(threadId), signal);
-  const own = runs.filter(run => run.threadId === threadId).sort((a, b) => a.ordinal - b.ordinal);
-  const schema = own.find(run => run.outputSchema)?.outputSchema;
   const ref = liveRef(host.environmentId, threadId);
-  const deliver = running => send(host, ref, { text, attachments, ...(!running && schema && { outputSchema: schema }) },
+  const deliver = running => send(host, ref, { text, attachments, ...(!running && report && { outputSchema: reportSchema }) },
     { delivery: running ? "steer" : "auto", targetRunId: running?.id, commandId, messageId: commandId, signal });
-  let running = own.findLast(run => run.status === "running");
+  const running = runs.findLast(run => run.threadId === threadId && run.status === "running");
   try { await deliver(running); }
   catch (error) {
     // The run ended before the steer was dispatched. Nothing was sent yet.
     if (!running || error.status !== 409) throw error;
-    running = undefined;
     await deliver();
   }
-  return { messageId: commandId, runId: running?.id ?? null };
+  return await writtenMessage(host, threadId, commandId, signal) ?? { messageId: commandId, runId: null };
 }
 
 export async function workFile(host, target, signal) {
@@ -327,16 +326,23 @@ export async function workResult(host, target = {}, signal) {
     // Every turn counts, including those the person writes in the thread itself.
     const runs = projection.runs.filter(run => run?.threadId === threadId && validId(run.id) && run.status !== "rolled_back" &&
       !(run.status === "cancelled" && !run.startedAt && !run.workStartedAt)).sort((a, b) => a.ordinal - b.ordinal);
-    const run = target.runId ? runs.find(run => run.id === target.runId)
+    // A named run is found even when it was cancelled before it started or rolled back.
+    const run = target.runId ? projection.runs.find(run => run?.threadId === threadId && run.id === target.runId)
       : runs.findLast(run => run.status === "waiting" || (ACTIVE_STATUSES.has(run.status) && run.status !== "queued")) ?? runs.at(-1);
     if (!run) return unknown();
-    // Only the newest run asked for a report can owe it. A report belongs to the turn that
-    // submitted it: its own run, or a later turn that paid what an earlier one owed.
+    // Only the newest run asked for a report can owe it, and the report belongs to exactly one
+    // run: the one executing when it was submitted, which is the asked run or a later turn
+    // that paid what it owed. Runs of a thread execute one after another in ordinal order.
+    const time = value => new Date(value).getTime();
     const asked = runs.findLast(candidate => candidate.outputSchema && candidate.ordinal <= run.ordinal);
-    const owned = asked?.output && (asked.id === run.id ||
-      new Date(asked.output.submittedAt).getTime() >= new Date(run.requestedAt).getTime());
-    const report = owned && workReport(asked.output.value);
-    const identity = { runId: run.id, ...(report && { report }) };
+    const submitted = asked?.output && time(asked.output.submittedAt);
+    const owner = submitted && runs.filter(candidate => candidate.ordinal >= asked.ordinal &&
+      (candidate.startedAt ?? candidate.workStartedAt) && time(candidate.startedAt ?? candidate.workStartedAt) <= submitted).at(-1);
+    const report = owner?.id === run.id && workReport(asked.output.value);
+    // The home learns every run after the last one it knows, so none is skipped between checks.
+    const known = runs.findIndex(candidate => candidate.id === target.after);
+    const identity = { runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+      ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||

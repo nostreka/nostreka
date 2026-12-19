@@ -31,6 +31,17 @@ function normalizeResult(value, threadId) {
     if (!report) return { runId, status: "unknown" };
     result.report = report;
   }
+  if (value.userMessageId !== undefined) {
+    if (!validId(value.userMessageId, 1024) || typeof value.asked !== "boolean") return { runId, status: "unknown" };
+    result.userMessageId = value.userMessageId;
+    result.asked = value.asked;
+  }
+  if (value.runs !== undefined) {
+    if (!Array.isArray(value.runs) || value.runs.length > 1000 || !value.runs.every(id => validId(id))) {
+      return { runId, status: "unknown" };
+    }
+    result.runs = value.runs;
+  }
   if (value.status === "completed") {
     if (Array.isArray(value.files)) {
       result.files = [];
@@ -112,7 +123,7 @@ export function serveWork(channel, path, grant, host) {
     if (registered) await registered;
     return contexts.has(threadId);
   }
-  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response, lookup, ...rest }) {
+  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, after, requireResult, files, fileId, response, lookup, report, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
     // Result 3: matters with a write action and reports through the run output schema.
     if (action === "hello") return { name, environmentId, result: 3, prepare: true, guidanceSync: true, gitSources: typeof host.gitSources === "function" };
@@ -152,16 +163,19 @@ export function serveWork(channel, path, grant, host) {
       return { ref, messageId: initialMessageId };
     }
     if (["result", "file", "answer"].includes(action)) {
-      if (!validId(threadId) || !validId(messageId) || (runId != null && !validId(runId))) fail(400, "Invalid work.");
+      if (!validId(threadId) || !validId(messageId) || (runId != null && !validId(runId)) || (after != null && !validId(after))) {
+        fail(400, "Invalid work.");
+      }
       const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
         .get(grant, space, threadId, messageId);
       if (!record) fail(403, "Work unavailable.");
       const target = { environmentId, threadId, messageId };
       if (action === "answer") return answerWork(host, target, response, signal);
       if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
-      return workResult(host, { ...target, ...(runId != null && { runId }) }, signal);
+      return workResult(host, { ...target, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
     }
     // A lost acknowledgement is resolved by looking the command up, never by sending it again.
+    // A refusal (4xx) always comes before anything is sent; after that only 503 is possible.
     if (action === "write") {
       if (!validId(threadId) || !validCommandId(commandId) || (!lookup && (typeof text !== "string" || !text.trim()))) {
         fail(400, "Invalid work.");
@@ -169,7 +183,7 @@ export function serveWork(channel, path, grant, host) {
       if (!db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId)) {
         fail(403, "Work unavailable.");
       }
-      if (writing.has(commandId)) return lookup ? { pending: true } : fail(409, "This write is still in progress.");
+      if (writing.has(commandId)) return lookup ? { pending: true } : fail(503, "This write is still in progress.");
       writing.add(commandId);
       try {
         // Accept the file stream before the first await so no bytes arrive unclaimed.
@@ -178,7 +192,7 @@ export function serveWork(channel, path, grant, host) {
         if (written || lookup) return written;
         const guided = await guide(space, threadId);
         const attachments = await outgoing(files, host, signal);
-        const result = await writeWork(host, threadId, { text, attachments, commandId, signal });
+        const result = await writeWork(host, threadId, { text, attachments, commandId, report: report === true, signal });
         return guided ? { ...result, guided: true } : result;
       } finally { writing.delete(commandId); }
     }
@@ -225,6 +239,8 @@ export function serveWork(channel, path, grant, host) {
       await client.threads.interruptRun(record.threadId, result.runId, commandId != null ? { commandId } : undefined);
       return;
     }
+    // An older home still steers. Writes replaced it, and the home is updated first.
+    if (action === "steer") fail(426, "Update Tet's home to write to this work.");
     fail(400, "Unknown work request.");
   }
   channel.onbinary = (id, bytes) => uploads.get(id)?.transfer.write(bytes);

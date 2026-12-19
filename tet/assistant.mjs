@@ -366,6 +366,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       const role = row.applicationEvent?.eventId?.startsWith("reminder/") ? "reminder" : row.role === "user" ? "user" : "assistant";
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
+      // The message ID tells apart two attachments with the same name.
       messages.push({ id: row.id, role, text: text.slice(-2000), ...(files?.length && { files }) });
     }
     const running = projection.runs.some(run =>
@@ -416,22 +417,47 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     return found;
   }
 
-  // Stage the named attachments of the Tet conversation, newest first, or by
-  // default those of the message that asked.
-  async function stage(s, ref, attachments, names, signal) {
-    const found = names ? [] : attachments.map(file => ({ messageId: ref.messageId, file }));
-    if (names) {
-      const { projection } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
-      const messages = projection.messages.filter(row => row.threadId === ref.threadId && !row.streaming).toReversed();
-      for (const name of names) {
-        const message = messages.find(row => row.attachments?.some(file => file.name === name));
-        if (!message) fail(404, "No attachment named " + name + " in this conversation.");
-        found.push({ messageId: message.id, file: message.attachments.findLast(file => file.name === name) });
+  // Stage the requested attachments of the Tet conversation, or by default those of the
+  // message that asked. Only messages the person posted in a Space this one may read count,
+  // across the whole conversation. A name found in several messages needs its message ID.
+  async function stage(s, ref, attachments, wanted, signal) {
+    const files = [];
+    if (!wanted) {
+      for (const file of attachments) {
+        files.push(await readAttachment(home, { ...ref, fileId: file.id }, { signal }));
+        check(s, ref, signal);
+      }
+      return files;
+    }
+    const readable = new Set(sql.all`SELECT p.messageId FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
+      WHERE a.reader=${s} AND p.kind='tet' AND p.threadId=${ref.threadId}`.map(row => row.messageId));
+    const matches = wanted.map(() => []);
+    const take = message => {
+      if (message.role !== "user" || !readable.has(message.messageId)) return;
+      for (const file of message.attachments ?? []) wanted.forEach(({ name, messageId }, index) => {
+        if (file.name === name && (!messageId || messageId === message.messageId)) matches[index].push({ message, file });
+      });
+    };
+    const context = messageId => home.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 100, after: 0 });
+    if (wanted.every(file => file.messageId)) {
+      for (const messageId of new Set(wanted.map(file => file.messageId))) take((await context(messageId).catch(() => ({}))).target ?? {});
+    } else {
+      const seen = new Set();
+      for (let anchor = ref.messageId, page = 0; anchor && !seen.has(anchor) && page < 50; page++) {
+        seen.add(anchor);
+        const { target, before } = await context(anchor);
+        signal.throwIfAborted();
+        for (const message of page ? before : [...before, target]) take(message);
+        anchor = before[0]?.messageId;
       }
     }
-    const files = [];
-    for (const { messageId, file } of found) {
-      files.push(await readAttachment(home, { ...ref, messageId, fileId: file.id }, { signal }));
+    for (const [index, found] of matches.entries()) {
+      const { name } = wanted[index];
+      if (!found.length) fail(404, "No attachment named " + name + " in a message readable here.");
+      if (found.length > 1) fail(409, "Several attachments are named " + name + ". Pass the messageId of one: " + found.map(({ message }) =>
+        message.messageId + " (" + new Date(message.createdAt).toISOString().slice(0, 16) + " " + JSON.stringify(message.text.slice(0, 60)) + ")").join(", ") + ".");
+      const [{ message, file }] = found;
+      files.push(await readAttachment(home, { ...ref, messageId: message.messageId, fileId: file.id }, { signal }));
       check(s, ref, signal);
     }
     return files;
@@ -452,11 +478,11 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     return words;
   }
 
-  // The matter's current run, or the named run.
-  async function jobResult(s, { ref, messageId }, signal, runId) {
+  // The matter's current run with every run after the one named by after, or the run named by runId.
+  async function jobResult(s, { ref, messageId }, signal, { runId, after } = {}) {
     if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
     if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
-    const target = { threadId: ref.threadId, messageId, ...(runId && { runId }) };
+    const target = { threadId: ref.threadId, messageId, ...(runId && { runId }), ...(after && { after }) };
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, target, signal)
       : await work.call(ref.environmentId, "result", { space: s, ...target }, signal);
@@ -489,6 +515,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
     recoverJob, control, ownerWords,
+    // A work host known to predate matters cannot take a write. One not seen yet may still be current.
+    supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
     jobInSpace: (s, ref) => lib.spaceOf(ref) === s && lib.spaces().some(space => space.id === s && !space.archived),
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
@@ -795,8 +823,6 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     } else if (name === "change_matter") {
       subject = matters.list(s).find(row => row.id === args.id) ??
         (await watches.list(s)).find(row => row.id === args.id && visible(s, ref, row.ref));
-    } else if (name === "write_to_matter" || name === "stop_matter") {
-      subject = matters.read(s, args.id);
     } else if (name === "start_matter") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
       if (!subject) fail(503, "This work host is not ready. Check home for a ready host or tell the person the work has to wait.");
@@ -913,7 +939,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
             role: item.role === "reminder" ? "reminder" : notif ? "notification" : item.role,
             ...(notif?.eventId && { eventId: notif.eventId }),
             text: item.text,
-            ...(item.files && { files: item.files }),
+            ...(item.files && { files: item.files, messageId: item.id }),
           };
           const entryBytes = utf8Bytes(JSON.stringify(entry));
           if (replay.length > 0 && usedBytes + entryBytes > REPLAY_MAX_BYTES) break;

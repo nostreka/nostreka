@@ -113,7 +113,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, ownerWords: () => "Compare and edit", recent: () => ({}),
-    jobResult: () => call("result", target),
+    jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
     respondJob: (_, __, response) => call("answer", { ...target, response }),
     async deliver(_, id, text, signal, current, delivery) { assert.ok(await current()); events.push(delivery); },
   });
@@ -131,7 +131,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const question = { threadId, runId: run.id, requestId: request.id, type: "user_input_request",
     questions: [{ id: "background", question: "Color?" }] };
   const projection = { thread: { id: threadId, ownerSubject: "member", lineage: {}, modelSelection: { model: "test" } },
-    runs: [run], runtimeRequests: [request], turnItems: [question], visibleTurnItems: [], messages: [] };
+    runs: [run], runtimeRequests: [request], turnItems: [question], visibleTurnItems: [],
+    messages: [{ id: messageId, threadId, role: "user", runId: run.id, text, createdAt: new Date().toISOString() }] };
   const check = () => { now += 3000; return matters.check(signal, true); };
   const answer = (card, params) => matters.respond({ requestId: card.id, ...params }, signal);
   await check();
@@ -159,8 +160,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   next.status = "completed";
   projection.runtimeRequests = [];
   const createdAt = new Date().toISOString();
-  projection.messages = [{ id: next.userMessageId, threadId, role: "user", text: "Blue", createdAt },
-    { id: "summary", threadId, role: "assistant", runId: next.id, text: "Reviewed the sources.", createdAt }];
+  projection.messages.push({ id: next.userMessageId, threadId, role: "user", text: "Blue", createdAt },
+    { id: "summary", threadId, role: "assistant", runId: next.id, text: "Reviewed the sources.", createdAt });
   for (const [name, mimeType] of [["edit.png", "image/png"], ["letter.pdf", "application/pdf"],
     ["letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
     const id = threadId + "-" + crypto.randomUUID() + (name === "edit.png" ? "" : "-" + name.split(".")[1]);
@@ -184,7 +185,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await assert.rejects(call("file", { ...target, fileId, runId: next.id, space: "other" }), { status: 403 });
 });
 
-// A matter must follow every turn on its thread, bind each report to its run and never resend a write whose acknowledgement was lost.
+// A matter must follow every turn on its thread, even two between checks, bind each report to its run and never send a write or an answer twice.
 test("a matter takes a correction, a follow-up and a turn written in its thread, each with its report", async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
@@ -197,7 +198,8 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   let now = 0, lose = false;
   const begin = (messageId, outputSchema) => {
     const run = { threadId: projection.thread.id, id: "run-" + (projection.runs.length + 1), ordinal: projection.runs.length + 1,
-      userMessageId: messageId, status: "running", requestedAt: new Date(now).toISOString(), ...(outputSchema && { outputSchema }) };
+      userMessageId: messageId, status: "running", requestedAt: new Date(now).toISOString(), startedAt: new Date(now).toISOString(),
+      ...(outputSchema && { outputSchema }) };
     projection.runs.push(run);
     projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", runId: run.id, text: "" });
   };
@@ -230,8 +232,14 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
         return { thread: projection.thread, target: { ...target, messageId } };
       },
       getSnapshot: () => ({ projection }),
+      respondToRequest(threadId, response) {
+        answered.push(response);
+        projection.runtimeRequests = [];
+        projection.runs.at(-1).status = "running";
+      },
     },
   };
+  const answered = [];
   serveWork(server, ":memory:", "grant", { client, ready: true, environmentId, url: "https://synthetic.invalid",
     person: { subject: "member", expiresAt: new Date(Date.now() + 60000).toISOString() } });
   t.after(() => server.onclose());
@@ -242,9 +250,11 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, ownerWords: () => "Napisz pismo", recent: () => ({}), deliver() {},
-    jobResult: (_, __, ___, runId) => call("result", { ...target, ...(runId && { runId }) }),
+    jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
+    respondJob: (_, __, response) => call("answer", { ...target, response }),
     async control(s, action, p) {
-      const value = await call(action, { space: s, threadId: p.ref.threadId, text: p.text, commandId: p.commandId, lookup: p.lookup });
+      const value = await call(action, { space: s, threadId: p.ref.threadId, text: p.text, commandId: p.commandId, lookup: p.lookup,
+        report: p.report });
       if (lose && action === "write" && !p.lookup) {
         lose = false;
         throw new Error("Lost acknowledgement.");
@@ -285,15 +295,36 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   await check();
   assert.equal(matters.read(space, id).runs[1].report.revision, 3);
 
-  // A turn the person writes in the matter thread itself updates the matter, without a report.
+  // A turn the person writes in the matter thread updates the matter. Two that start and finish
+  // between checks both reach its history, without a report Tet required.
   await check();
-  begin("person", undefined);
+  begin("person-1");
   await check(60_000);
   assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs[2]);
+  begin("person-2");
+  finish(projection.runs[3]);
+  begin("person-3");
+  finish(projection.runs[4]);
   await check();
-  const { state, runs } = matters.read(space, id);
-  assert.equal(state, "done");
-  assert.deepEqual(runs.map(run => [run.runId, run.status, run.report?.revision]),
-    [["run-1", "completed", 2], ["run-2", "completed", 3], ["run-3", "completed", undefined]]);
+  assert.deepEqual(matters.read(space, id).runs.map(run => [run.runId, run.status, run.report?.revision, run.reportRequired]),
+    [["run-1", "completed", 2, true], ["run-2", "completed", 3, true], ["run-3", "completed", undefined, false],
+      ["run-4", "completed", undefined, false], ["run-5", "completed", undefined, false]]);
+
+  // An answer to a live question is recorded with its command, so a retry never sends it again.
+  await check();
+  await matters.write(space, { id, text: "Jeszcze jedno" }, origin, signal);
+  const asking = projection.runs.at(-1);
+  asking.status = "waiting";
+  projection.runtimeRequests = [{ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "live" } }];
+  projection.turnItems.push({ threadId: asking.threadId, runId: asking.id, requestId: "tone", type: "user_input_request",
+    questions: [{ id: "tone", header: "Ton", question: "Formalnie?" }] });
+  await check();
+  assert.equal(matters.read(space, id).state, "question");
+  const reply = crypto.randomUUID(), before = sent.length;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply }, origin, signal), { accepted: true, answered: true });
+  }
+  assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
+  assert.equal(sent.length, before);
 });

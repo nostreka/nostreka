@@ -52,7 +52,14 @@ const runStatuses = ["working", "waiting", "completed", "failed", "cancelled"];
 const settled = status => ["completed", "failed", "cancelled"].includes(status);
 // Whether the matter's current run still runs. Rows saved before matters had no runs.
 const running = data => !settled(data.runs?.find(run => run.runId === data.runId)?.status);
-const openWrites = data => (data.changes ?? []).some(change => !change.stop && !change.acknowledged && !change.returned);
+const unsettled = change => !change.acknowledged && !change.returned;
+const openWrites = data => (data.changes ?? []).some(change => !change.stop && unsettled(change));
+// A confirmed stop of the current run. Until its cancellation is read, nothing more is written.
+const stopped = data => (data.changes ?? []).some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === data.runId);
+// Only messages to the helper carry a revision. The brief is 1.
+const nextRevision = changes => 1 + Math.max(1, ...changes.map(change => change.revision ?? 0));
+// A work host refuses (4xx) only before it sends anything. Anything else may have been sent.
+const refused = error => [400, 403, 404, 409, 413, 426].includes(error.status);
 
 // The matter's state comes from its current run, its pending request and its report.
 // A helper asks for a takeover through a pending question with the header Takeover.
@@ -89,6 +96,7 @@ function statusMessage(data, result, stopping) {
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
   recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
+  supports = () => true,
 }) {
   const sql = db.createTagStore();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
@@ -144,11 +152,12 @@ export function createMatters(db, {
     return get(row.id);
   }
 
+  // A matter is found by its thread whatever its status, so a stopped one is never written to as a plain job.
   function jobRow(s, ref) {
     if (ref?.source !== "seszat" || !jobInSpace(s, ref)) return;
-    return sql.get`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status IN ('active','delivered')
+    return sql.get`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s}
       AND json_extract(data,'$.work.ref.environmentId')=${ref.environmentId}
-      AND json_extract(data,'$.work.ref.threadId')=${ref.threadId}`;
+      AND json_extract(data,'$.work.ref.threadId')=${ref.threadId} ORDER BY rowid DESC`;
   }
 
   function matterRow(s, id) {
@@ -168,8 +177,7 @@ export function createMatters(db, {
     return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`
       .filter(row => {
         const data = JSON.parse(row.data);
-        return data.work && running(data) && jobInSpace(row.spaceId, data.work.ref) &&
-          !data.changes?.some(change => change.stop && (change.runId ?? data.runId) === data.runId);
+        return data.work && running(data) && !stopped(data) && jobInSpace(row.spaceId, data.work.ref);
       });
   }
   function contactWork() {
@@ -210,7 +218,7 @@ export function createMatters(db, {
     const request = await ownerWords(s, JSON.parse(row.origin));
     const changes = [];
     for (const change of data.changes ?? []) {
-      if (change.returned) continue;
+      if (change.returned || change.stop) continue;
       const words = change.origin ? await ownerWords(s, change.origin) : change.text;
       changes.push({ revision: change.revision, words, acknowledged: !!change.acknowledged });
     }
@@ -223,14 +231,14 @@ export function createMatters(db, {
     const { title, brief, work, runs = [], changes = [] } = JSON.parse(row.data);
     return { id, title, brief, state: view(row).state, thread: work.ref, risk: row.risk,
       request: JSON.parse(row.checkpoint)?.card ?? null, runs,
-      writes: changes.map(({ revision, text, stop, acknowledged, returned, runId }) =>
-        ({ revision, ...(stop ? { stop: true } : { text }), status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed",
-          ...(runId && { runId }) })) };
+      writes: changes.map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
+        ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
+          status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed", ...(runId && { runId }) })) };
   }
 
   function settle(id, commandId, outcome) {
     const latest = get(id);
-    if (latest?.status !== "active") return;
+    if (!["active", "delivered"].includes(latest?.status)) return;
     const data = JSON.parse(latest.data);
     Object.assign(data.changes.find(change => change.commandId === commandId), outcome);
     // A concurrent check may have saved first. The next check reconciles this write by its command ID.
@@ -239,15 +247,23 @@ export function createMatters(db, {
     changed();
   }
 
-  function receipt(change) {
-    return { accepted: !!change.acknowledged, ...(change.returned && { returned: true }), revision: change.revision,
-      ...(change.runId && { runId: change.runId }) };
+  function cancel(id) {
+    const latest = get(id);
+    const data = JSON.parse(latest.data);
+    data.state = "cancelled";
+    sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},status='cancelled',checkpoint='null',risk=NULL,revision=revision+1
+      WHERE id=${id}`;
+    changed();
   }
 
-  // Persist the write before dispatch. A lost acknowledgement is reconciled by its
-  // command ID on the next check and never sent again. A pending question takes the
-  // text as its answer instead; an approval never does.
-  const writing = new Set();
+  function receipt(change) {
+    return { accepted: !!change.acknowledged, ...(change.returned && { returned: true }), ...(change.revision && { revision: change.revision }),
+      ...(change.answer && { answered: true }), ...(change.runId && { runId: change.runId }) };
+  }
+
+  // Record each write, answer and stop with its command ID before the first side effect, so a
+  // retry returns the receipt and a lost acknowledgement is reconciled, never sent again.
+  const sending = new Set();
   async function write(s, params, origin, signal) {
     const { text, files = [], answers, commandId = randomUUID() } = params;
     if (typeof text !== "string" || !text.trim() || text.length > 64000) fail(400, "Write a message.");
@@ -258,38 +274,53 @@ export function createMatters(db, {
     const changes = data.changes ??= [];
     const previous = changes.find(change => change.commandId === commandId);
     if (previous) return receipt(previous);
-    if (data.state === "cancelled") fail(409, "This matter was stopped. Start a new matter.");
+    if (row.status === "cancelled" || data.state === "cancelled" || (running(data) && stopped(data))) {
+      fail(409, "This matter was stopped. Start a new matter.");
+    }
+    if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
     const card = JSON.parse(row.checkpoint)?.card;
-    if (answers && card?.kind !== "question") fail(409, "The helper is not waiting for an answer.");
-    if (card?.kind === "question" && !card.dismissible) {
-      const ids = card.questions.map(question => question.id);
+    const question = card?.kind === "question" && card;
+    if (answers && !question) fail(409, "The helper is not waiting for an answer.");
+    if (question && !question.dismissible) {
+      // A live question is answered in its own turn, with text only.
+      const ids = question.questions.map(item => item.id);
       if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
-      await respond({ requestId: card.id, answers: answers ?? { [ids[0]]: text } }, signal);
-      return { answered: true };
+      if (files.length) fail(400, "A waiting question takes a text answer. Send the files in your next write.");
+      changes.push({ commandId, origin, text, answer: question.id, acknowledged: false });
+      row = saveJob(row, data, row.risk);
+      changed();
+      sending.add(commandId);
+      try { await respond({ requestId: question.id, answers: answers ?? { [ids[0]]: text } }, signal); }
+      catch (error) {
+        if (!refused(error)) return { accepted: false, pending: true, answered: true };
+        settle(row.id, commandId, { returned: true });
+        throw error;
+      } finally { sending.delete(commandId); }
+      settle(row.id, commandId, { acknowledged: true });
+      return { accepted: true, answered: true };
     }
-    if (card?.kind === "question") {
-      // The asking turn has ended. Seszat would answer it in a turn that owes no report,
-      // so the answer becomes an ordinary write that starts a run with the report schema.
-      await respond({ requestId: card.id, dismiss: true }, signal);
-      row = get(row.id);
-    }
-    const revision = changes.length + 2;
-    changes.push({ revision, commandId, origin, text, acknowledged: false });
+    // The turn that asked has ended, and Seszat would answer it in a run that owes no report.
+    // The answer, with every answered question, goes out as a write that starts a reported run.
+    const words = question ? [...question.questions.filter(item => answers?.[item.id] !== undefined)
+      .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")), text].join("\n") : text;
+    const revision = nextRevision(changes);
+    changes.push({ revision, commandId, origin, text: words, ...(question && { answer: question.id }), acknowledged: false });
     row = saveJob(row, data, "Write unconfirmed.");
     changed();
-    const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + text;
-    writing.add(commandId);
+    const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
+    sending.add(commandId);
     let sent;
     try {
-      sent = await control(s, "write", { ref: data.work.ref, text: message, files, commandId }, signal);
+      if (question) await respond({ requestId: question.id, dismiss: true }, signal);
+      sent = await control(s, "write", { ref: data.work.ref, text: message, files, commandId, report: true }, signal);
     } catch (error) {
-      if (![400, 403, 404, 409, 413].includes(error.status)) {
+      if (!refused(error)) {
         soon(row.id);
         return { accepted: false, pending: true, revision };
       }
       settle(row.id, commandId, { returned: true });
       throw error;
-    } finally { writing.delete(commandId); }
+    } finally { sending.delete(commandId); }
     settle(row.id, commandId, { acknowledged: true, runId: sent?.runId ?? null });
     soon(row.id);
     return { accepted: true, revision, runId: sent?.runId ?? null };
@@ -305,17 +336,32 @@ export function createMatters(db, {
     const previous = changes.find(change => change.commandId === commandId);
     if (previous) return receipt(previous);
     if (!running(data) || row.status !== "active") fail(409, "Nothing is running in this matter.");
-    if (changes.some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === data.runId)) {
-      fail(409, "Stop already requested.");
-    }
-    changes.push({ revision: changes.length + 2, commandId, origin, stop: true, runId: data.runId, acknowledged: false });
+    if (stopped(data)) fail(409, "Stop already requested.");
+    const card = JSON.parse(row.checkpoint)?.card;
+    changes.push({ commandId, origin, stop: true, runId: data.runId, acknowledged: false });
     row = saveJob(row, data, "Stop unconfirmed.");
     changed();
     try {
       await control(s, "stop", { ref: data.work.ref, runId: data.runId, commandId }, signal);
     } catch (error) {
-      if (!origin) throw error;
-      return { accepted: false, pending: true };
+      if (!refused(error)) {
+        if (!origin) throw error;
+        return { accepted: false, pending: true };
+      }
+      // A question can outlive the turn that asked it. With nothing left to interrupt,
+      // stopping the matter cancels that question. Any other refusal keeps it answerable.
+      if (error.status === 409 && card?.kind === "question" && card.dismissible) {
+        try { await respond({ requestId: card.id, dismiss: true }, signal); }
+        catch (dismissal) {
+          settle(row.id, commandId, { returned: true });
+          throw dismissal;
+        }
+        settle(row.id, commandId, { acknowledged: true });
+        cancel(row.id);
+        return { accepted: true };
+      }
+      settle(row.id, commandId, { returned: true });
+      throw error;
     }
     settle(row.id, commandId, { acknowledged: true });
     soon(row.id);
@@ -323,35 +369,50 @@ export function createMatters(db, {
   }
 
   // Look up each write whose acknowledgement was lost. A write the host never
-  // received is returned instead of being sent again.
-  async function reconcile(s, data, signal) {
+  // received is returned instead of being sent again. An answer whose question
+  // still waits did not land; one whose question is gone did.
+  // Writes are looked up before the run is read; answers once its waiting request is known.
+  async function reconcile(s, data, signal, waiting) {
     let updated = false;
     for (const change of data.changes ?? []) {
-      if (change.stop || change.acknowledged || change.returned || writing.has(change.commandId)) continue;
-      const found = await control(s, "write", { ref: data.work.ref, commandId: change.commandId, lookup: true }, signal);
-      if (found?.pending) continue;
-      Object.assign(change, found ? { acknowledged: true, runId: found.runId ?? null } : { returned: true });
+      if (change.stop || !unsettled(change) || sending.has(change.commandId) || !change.revision !== (waiting !== undefined)) continue;
+      if (!change.revision) {
+        Object.assign(change, waiting === change.answer ? { returned: true } : { acknowledged: true });
+      } else {
+        const found = await control(s, "write", { ref: data.work.ref, commandId: change.commandId, lookup: true }, signal);
+        if (found?.pending) continue;
+        Object.assign(change, found ? { acknowledged: true, runId: found.runId ?? null } : { returned: true });
+      }
       updated = true;
     }
     return updated;
   }
 
-  // Track every run on the matter thread, its report and the matter's state.
+  // Track every run on the matter thread in order, its report and the matter's state.
+  // A run the home started owes a report even when Seszat did not ask it for one,
+  // such as a steer that came too late and started its own run.
   function record(data, result, subject) {
-    const before = JSON.stringify([data.runId, data.state, data.runs, data.endedAt]);
+    let updated = false;
     const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
-    const entry = runId => runs.find(run => run.runId === runId) ?? runs[runs.push({ runId }) - 1];
+    const entry = runId => runs.find(run => run.runId === runId) ?? (updated = true, runs[runs.push({ runId }) - 1]);
+    for (const runId of result.runs ?? []) entry(runId);
+    const sent = new Set([data.work.messageId, ...(data.changes ?? []).map(change => change.commandId)]);
     for (const item of [subject, result]) {
       const run = entry(item.runId);
-      run.status = item.status;
-      if (item.files) run.files = item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size }));
-      if (item.report) run.report = item.report;
+      const next = { ...run, status: item.status, reportRequired: !!item.asked || sent.has(item.userMessageId),
+        ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
+        ...(item.report && { report: item.report }) };
+      if (JSON.stringify(next) !== JSON.stringify(run)) {
+        Object.assign(run, next);
+        updated = true;
+      }
     }
-    data.runId = result.runId;
-    data.state = stateOf(result);
-    if (!settled(result.status)) delete data.endedAt;
-    else if (data.endedAt?.runId !== result.runId) data.endedAt = { runId: result.runId, at: now() };
-    return JSON.stringify([data.runId, data.state, data.runs, data.endedAt]) !== before;
+    const state = stateOf(result);
+    const endedAt = !settled(result.status) ? undefined
+      : data.endedAt?.runId === result.runId ? data.endedAt : { runId: result.runId, at: now() };
+    if (data.runId !== result.runId || data.state !== state || data.endedAt !== endedAt) updated = true;
+    Object.assign(data, { runId: result.runId, state, endedAt });
+    return updated;
   }
 
   // A settled matter is checked less often the longer it rests, so a turn written in
@@ -637,29 +698,35 @@ export function createMatters(db, {
       }
       if (!active()) return advance(row, "paused", 0, previous, unknown);
       if (await reconcile(s, data, signal)) Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
-      const result = await jobResult(s, data.work, signal);
+      // The host names every run after the last one the ledger knows, so none is skipped between checks.
+      const result = await jobResult(s, data.work, signal, { after: data.runs?.at(-1)?.runId ?? data.runId });
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
-      // A run that ended between two checks still reaches the ledger. It reaches the person only
-      // when it ended with its own report or files; a run that a newer one continued, such as a
-      // question answered in a new turn, does not.
-      let subject = result, updated = false;
-      for (const past of data.runs?.filter(run => run.runId !== result.runId && !run.delivered) ?? []) {
-        const ended = await jobResult(s, data.work, signal, past.runId);
-        if (ended.runId === past.runId && settled(ended.status) && (ended.report || ended.files?.length)) {
+      const waitingId = result.status === "waiting" && result.request ? hash([row.id, requestKey(result)]) : null;
+      let updated = await reconcile(s, data, signal, waitingId);
+      updated = record(data, result, result) || updated;
+      // A run that ended before the current one reaches the person only when it ended with its own
+      // report or files; a run that a newer one continued, such as a question answered in a new
+      // turn, does not. A run that cannot be read is retried, never skipped.
+      let subject = result;
+      for (const past of data.runs.slice(0, data.runs.findIndex(run => run.runId === result.runId)).filter(run => !run.delivered)) {
+        const ended = await jobResult(s, data.work, signal, { runId: past.runId });
+        if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) throw new Error("Missing work result.");
+        record(data, result, ended);
+        if (settled(ended.status) && (ended.report || ended.files?.length)) {
           subject = ended;
           break;
         }
-        // An unreadable earlier run never blocks the current one.
-        if (ended.runId === past.runId && runStatuses.includes(ended.status)) record(data, result, ended);
         past.delivered = updated = true;
       }
-      if (record(data, result, subject) || updated) Object.assign(row, saveJob(row, data, row.risk));
+      if (updated || subject !== result) Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
       const run = data.runs.find(run => run.runId === subject.runId);
-      // A stop applies to the run it was sent to. Rows saved before matters had one run.
-      const stopping = data.changes?.some(change => change.stop && (change.runId ?? subject.runId) === subject.runId);
+      // A stop applies to the run it was sent to. Only a confirmed stop removes a waiting card;
+      // a stop that may have landed still makes a cancelled run final. Rows saved before matters had one run.
+      const stopFor = change => change.stop && !change.returned && (change.runId ?? subject.runId) === subject.runId;
+      const stopping = data.changes?.some(change => stopFor(change) && change.acknowledged);
       if (run.delivered) {
         // Settled and delivered: rest until the person or Tet writes again.
-        if (stopping && subject.status === "cancelled") return advance(row, "cancelled", 0, null);
+        if (subject.status === "cancelled" && data.changes?.some(stopFor)) return advance(row, "cancelled", 0, null);
         const delay = idle(data);
         return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
       }
@@ -677,14 +744,16 @@ export function createMatters(db, {
       const history = await recent(s);
       if (history.busy) return advance(row, "active", jobInterval, previous, row.risk);
       const assignment = await instructions(s, row, data);
-      const signature = hash([subject.runId, assignment, subject, stopping]);
+      // The run list comes only with the current run's read, so it is not part of the result.
+      const evidence = ({ runs, ...rest }) => rest;
+      const signature = hash([subject.runId, assignment, evidence(subject), stopping]);
       const verify = async () => {
         if (!await valid()) return false;
         const updated = await instructions(s, row, data);
-        const fresh = await jobResult(s, data.work, signal, subject.runId);
+        const fresh = await jobResult(s, data.work, signal, { runId: subject.runId });
         const latest = await recent(s);
         return !latest.busy && latest.version === history.version &&
-          hash([subject.runId, updated, fresh, stopping]) === signature;
+          hash([subject.runId, updated, evidence(fresh), stopping]) === signature;
       };
       if (waiting) {
         await post(requestId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
@@ -840,9 +909,11 @@ export function createMatters(db, {
           continue;
         }
         // Never consume an unverified change. Retry with the last good cursor.
+        // A matter that rested past its week with nothing left to settle sleeps even when its host is unreachable.
         const data = JSON.parse(row.data);
-        const delay = row.kind !== "job" ? 5 * minute : running(data) ? 15_000 : idle(data) ?? 60 * minute;
-        if (advance(row, "active", delay, JSON.parse(row.checkpoint), unknown)) mutated = true;
+        const delay = row.kind !== "job" ? 5 * minute : running(data) ? 15_000 : idle(data);
+        const rest = delay == null && !(data.changes ?? []).some(unsettled);
+        if (advance(row, rest ? "delivered" : "active", delay ?? 60 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
       } finally { checking.delete(row.id); }
     }
     return mutated;

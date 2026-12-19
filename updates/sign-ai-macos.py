@@ -90,6 +90,17 @@ def pack_tar_gz(stage: Path, output: Path) -> None:
     os.replace(tmp_out, output)
 
 
+def find_openssl() -> str:
+    for candidate in (
+        "/opt/homebrew/opt/openssl@3/bin/openssl",
+        "/opt/homebrew/bin/openssl",
+        "/usr/local/opt/openssl@3/bin/openssl",
+    ):
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return "openssl"
+
+
 def setup_temp_keychain(work: Path, p12: Path, p12_password: str) -> tuple[Path, list[str], str]:
     orig_raw = subprocess.check_output(["security", "list-keychains", "-d", "user"], text=True)
     original_keychains = [
@@ -123,7 +134,7 @@ def setup_temp_keychain(work: Path, p12: Path, p12_password: str) -> tuple[Path,
     g2_cer.write_bytes(g2_bytes)
     run("security", "import", str(g2_cer), "-k", str(keychain), "-t", "cert", "-f", "x509", stdout=subprocess.DEVNULL)
 
-    # Import Developer ID .p12 using OpenSSL extraction fallback for OpenSSL 3 / legacy PKCS#12 compatibility.
+    # Import Developer ID .p12 using OpenSSL extraction fallback for OpenSSL 3 PBES2 / legacy PKCS#12.
     p12_pass_file = work / ".p12-pass"
     p12_pass_file.write_text(p12_password, encoding="utf-8")
     p12_pass_file.chmod(0o600)
@@ -147,31 +158,46 @@ def setup_temp_keychain(work: Path, p12: Path, p12_password: str) -> tuple[Path,
             text=True,
         )
         if imported.returncode != 0:
+            openssl_bin = find_openssl()
             cert_pem = work / "certificate.pem"
             key_der = work / "private-key.der"
-            for extra in (["-legacy"], []):
+            last_err = ""
+            ok = False
+            for extra in ([], ["-legacy"]):
                 r1 = subprocess.run(
-                    ["openssl", "pkcs12", "-in", str(p12), "-passin", f"file:{p12_pass_file}", *extra, "-nokeys", "-clcerts", "-out", str(cert_pem)],
+                    [openssl_bin, "pkcs12", "-in", str(p12), "-passin", f"file:{p12_pass_file}", *extra, "-nokeys", "-clcerts", "-out", str(cert_pem)],
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
                 )
-                if r1.returncode == 0:
+                if r1.returncode != 0:
+                    last_err = r1.stderr.strip()
+                    continue
+                for rsa_flags in (["-traditional"], []):
                     p_key = subprocess.Popen(
-                        ["openssl", "pkcs12", "-in", str(p12), "-passin", f"file:{p12_pass_file}", *extra, "-nocerts", "-nodes"],
+                        [openssl_bin, "pkcs12", "-in", str(p12), "-passin", f"file:{p12_pass_file}", *extra, "-nocerts", "-nodes"],
                         stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
                     )
                     r2 = subprocess.run(
-                        ["openssl", "rsa", "-traditional", "-outform", "DER", "-out", str(key_der)],
+                        [openssl_bin, "rsa", *rsa_flags, "-outform", "DER", "-out", str(key_der)],
                         stdin=p_key.stdout,
                         stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
                     )
-                    p_key.wait()
-                    if r2.returncode == 0:
+                    _, p_err = p_key.communicate()
+                    if p_key.returncode == 0 and r2.returncode == 0 and key_der.is_file() and key_der.stat().st_size > 0:
+                        ok = True
                         break
-            if not (cert_pem.is_file() and key_der.is_file()):
-                raise SystemExit(f"Failed to import Developer ID PKCS#12 certificate: {imported.stderr.strip()}")
+                    last_err = (r2.stderr or p_err.decode("utf-8", "replace")).strip()
+                if ok:
+                    break
+            if not ok:
+                raise SystemExit(
+                    f"Failed to import Developer ID PKCS#12 certificate "
+                    f"(security: {imported.stderr.strip()}; {openssl_bin}: {last_err})"
+                )
             run("security", "import", str(key_der), "-k", str(keychain), "-t", "priv", "-f", "openssl", "-T", "/usr/bin/codesign", "-T", "/usr/bin/security", stdout=subprocess.DEVNULL)
             run("security", "import", str(cert_pem), "-k", str(keychain), "-f", "x509", stdout=subprocess.DEVNULL)
             key_der.unlink(missing_ok=True)

@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
+import { createAgentFilesBackend, handleAgentFilesHttp } from "../shared/agent-files.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
 import { serveDocuments } from "./documents.mjs";
 import { createHome } from "./service.mjs";
@@ -72,7 +73,8 @@ async function main(path) {
 
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "undoGuidance", "resolveGuidanceProposal",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
+      "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -296,15 +298,56 @@ async function main(path) {
       servers.push(server);
     }
 
-    // Single-computer local installs expose the same allowlisted /tasks/ proxy on
-    // an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
+    // Single-computer local installs expose the same allowlisted /tasks/, /files/ and
+    // widened /mcp proxy on an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
     let localTasksServer, localTasksToken;
     if (socket && config.tetOnly !== true) {
       localTasksToken = randomBytes(32).toString("base64url");
       const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);
+      const localFilesBackend = createAgentFilesBackend({
+        resolveSpace: ({ space, threadId, parentThreadId }) => {
+          const res = home.resolveAgentSpaces(home.homeEnvironmentId, threadId, space, { parentThreadId });
+          return { callerSpaceId: res.callerSpaceId, space: res.space };
+        },
+        listSpaces: ({ threadId, parentThreadId }) => home.resolveAgentSpaces(home.homeEnvironmentId, threadId, null, { parentThreadId }),
+        getRemoteStorage(hostId) {
+          const storage = home.workHosts?.storage;
+          if (!storage) return null;
+          return {
+            name: storage.name(hostId),
+            online: true,
+            revoked: false,
+            client: true,
+            invoke: fn => storage.call(hostId, fn),
+          };
+        },
+        localSpaceFiles: home.spaceFiles,
+        onLocalMutate: changed,
+      });
       localTasksServer = createServer(
-        { maxHeaderSize: 4096, requestTimeout: 60000 },
-        (req, res) => handleTasksProxy(req, res, localTasksGrant),
+        { maxHeaderSize: 4096, requestTimeout: 0 },
+        (req, res) => {
+          const rawUrl = req.url ?? "";
+          if (rawUrl.startsWith("/files/") || rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
+            const controller = new AbortController();
+            res.on("close", () => controller.abort());
+            const { authorization } = req.headers;
+            if (!authorization || req.headers.origin || req.headers["sec-fetch-site"] ||
+                !timingSafeEqual(grantDigest(config, authorization), localTasksGrant)) {
+              res.writeHead(401, {
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+              });
+              res.end(JSON.stringify({ error: "Access denied." }));
+              return;
+            }
+            void handleAgentFilesHttp(req, res, localFilesBackend, { signal: controller.signal });
+            return;
+          }
+          req.setTimeout(60_000, () => req.destroy());
+          void handleTasksProxy(req, res, localTasksGrant);
+        },
       ).listen({ host: "127.0.0.1", port: 0 });
       servers.push(localTasksServer);
     }

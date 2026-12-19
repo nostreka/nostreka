@@ -110,21 +110,39 @@ export function createStorageStore({
       storageRootId=excluded.storageRootId
   `);
   const watchedIds = new Set();
+  const trackedSpaces = new Map(); // id -> { folderName, storageRootId }
 
-  function registerSpace(sp) {
+  function registerSpace(sp, { throwOnError = false } = {}) {
+    const rootId = sp.storageRootId ?? null;
+    const cached = trackedSpaces.get(sp.id);
+    if (cached) {
+      if (cached.folderName !== sp.folderName) {
+        if (throwOnError) throw Object.assign(new Error("Space folder binding does not match this storage host."), { status: 409 });
+        return false;
+      }
+      if (cached.storageRootId === rootId) return true;
+    }
     const existing = selectSpace.get(sp.id);
     if (existing) {
       // Never silently remap an existing Space ID to a different folderName.
-      if (existing.folderName !== sp.folderName) return false;
-      if (existing.storageRootId !== (sp.storageRootId ?? null)) {
-        upsertSpace.run(sp.id, sp.name ?? sp.folderName, existing.folderName, effectiveHostId, sp.storageRootId ?? null);
+      if (existing.folderName !== sp.folderName) {
+        if (throwOnError) throw Object.assign(new Error("Space folder binding does not match this storage host."), { status: 409 });
+        return false;
+      }
+      if (existing.storageRootId !== rootId) {
+        upsertSpace.run(sp.id, sp.name ?? sp.folderName, existing.folderName, effectiveHostId, rootId);
       }
       watchedIds.add(sp.id);
+      trackedSpaces.set(sp.id, { folderName: existing.folderName, storageRootId: rootId });
       return true;
     }
-    if ((countSpaces.get()?.n ?? 0) >= MAX_TRACKED_SPACES) return false;
-    upsertSpace.run(sp.id, sp.name ?? sp.folderName, sp.folderName, effectiveHostId, sp.storageRootId ?? null);
+    if ((countSpaces.get()?.n ?? 0) >= MAX_TRACKED_SPACES) {
+      if (throwOnError) throw Object.assign(new Error("Storage host tracked Space limit reached."), { status: 409 });
+      return false;
+    }
+    upsertSpace.run(sp.id, sp.name ?? sp.folderName, sp.folderName, effectiveHostId, rootId);
     watchedIds.add(sp.id);
+    trackedSpaces.set(sp.id, { folderName: sp.folderName, storageRootId: rootId });
     return true;
   }
 
@@ -132,6 +150,7 @@ export function createStorageStore({
   const initialSpaces = db.prepare("SELECT * FROM lib_spaces WHERE archived=0").all();
   for (const row of initialSpaces) {
     watchedIds.add(row.id);
+    trackedSpaces.set(row.id, { folderName: row.folderName, storageRootId: row.storageRootId ?? null });
     try { spaceFiles.reconcileSpace(row); } catch { /* unmounted/missing root stays out of sync */ }
   }
   spaceFiles.startWatching(initialSpaces);

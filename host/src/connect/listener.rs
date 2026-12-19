@@ -212,6 +212,10 @@ impl Listener {
             && route.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == Some(self.environment_id())
     }
 
+    fn receives_storage(&self, route: &Route) -> bool {
+        route.side == "device" && route.service == "storage"
+    }
+
     fn owner_library_needs_attach(&self) -> bool {
         let slot = self.owner_library_link.lock().unwrap();
         match slot.as_ref() {
@@ -436,6 +440,13 @@ impl Service for ListenerService {
     fn open(&self, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> BoxFuture<'static, bool> {
         let listener = self.0.clone();
         Box::pin(async move {
+            if route.service == "storage" {
+                if !listener.receives_storage(&route) || !current.get() {
+                    channel.close();
+                    return false;
+                }
+                return listener.worker.open_storage(&route, channel, events).await;
+            }
             if route.service != "guidance" {
                 return listener.serve(route, channel, events, current).await;
             }
@@ -453,7 +464,9 @@ impl Service for ListenerService {
     }
 
     fn down(&self, route: &Route, removed: bool) {
-        if route.service == "guidance" {
+        if route.service == "storage" {
+            self.0.worker.storage_down(&route.id, removed);
+        } else if route.service == "guidance" {
             // Never treat transient disconnects or directory reset() as permanent sync revocation.
             // Confirmed connected listings retire sync routes through reconcile_sync_routes().
             self.0.worker.remove_guidance(&route.id, None);
@@ -604,7 +617,13 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let services = vec!["host".to_owned(), "tools".to_owned()];
     let select = {
         let (listener, services) = (listener.clone(), services.clone());
-        Arc::new(move |r: &Route| if r.side == "host" { services.contains(&r.service) } else { listener.receives_guidance(r) })
+        Arc::new(move |r: &Route| {
+            if r.side == "host" {
+                services.contains(&r.service)
+            } else {
+                listener.receives_guidance(r) || listener.receives_storage(r)
+            }
+        })
     };
     let reconcile: Option<Reconcile> = {
         let existing = existing.clone();

@@ -135,6 +135,15 @@ export function serveStorage(channel, store, {
     return validSpaceRef(raw, hostId);
   }
 
+  function ensureTracked(sp) {
+    if (!store?.registerSpace) return;
+    // Confirm the Space folder exists inside an approved root before registering its FK row in storage.sqlite.
+    spaceFiles.resolveSpaceDir(sp, { requireWritable: false });
+    const wasWatched = store.isWatched?.(sp.id) === true;
+    store.registerSpace(sp, { throwOnError: true });
+    if (!wasWatched) spaceFiles.watchSpace(sp);
+  }
+
   channel.onbinary = async (id, bytes) => {
     const entry = active.get(id);
     if (!entry?.stream || entry.stream.closed) return;
@@ -233,18 +242,21 @@ export function serveStorage(channel, store, {
       }
       if (action === "list") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.list(sp, msg.path ?? "");
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "stat") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.stat(sp, msg.path);
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "read") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const wantsStream = msg.stream === true || msg.offset !== undefined || msg.length !== undefined;
         if (!wantsStream) {
           const value = spaceFiles.read(sp, msg.path, { allowHydrate: msg.allowHydrate !== false,
@@ -314,6 +326,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "write") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = await spaceFiles.write(sp, msg.path, {
           text: msg.text,
           base64: msg.base64,
@@ -325,6 +338,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "uploadStart") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.startUpload(sp, {
           path: msg.path,
           baseRevisionId: msg.baseRevisionId ?? null,
@@ -403,12 +417,14 @@ export function serveStorage(channel, store, {
       }
       if (action === "mkdir") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.mkdir(sp, msg.path);
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "move") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.move(sp, msg.from, msg.to, { baseRevisionId: msg.baseRevisionId, expectedKind: msg.expectedKind });
         store?.notifyChange?.();
         await sendJson({ id, ok: true, value });
@@ -416,6 +432,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "remove") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.remove(sp, msg.path, {
           baseRevisionId: msg.baseRevisionId,
           expectedKind: msg.expectedKind,
@@ -439,6 +456,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "undoRestore") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = await spaceFiles.restoreUndo(sp, msg.path, msg.revisionId, {
           baseRevisionId: msg.baseRevisionId ?? null,
         });
@@ -592,8 +610,10 @@ export function storageClient(channel, {
       if (!channel.active) return reject(disconnectedError());
       const id = ++nextId;
       let started = false;
+      let queuedBytes = 0;
+      let writtenBytes = 0;
+      let expectedEndBytes = null;
       let timer;
-      let stream;
       const resetTimer = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
@@ -608,46 +628,78 @@ export function storageClient(channel, {
         streams.delete(id);
         signal?.removeEventListener("abort", onAbort);
       }
+      function finishStream() {
+        cleanup();
+        void stream.close().catch(() => {});
+      }
       function failRequest(err) {
         cleanup();
-        if (!started) reject(err);
-        else stream?.abort(err);
+        if (!started) {
+          stream.abort(err);
+          stream.readable.cancel().catch(() => {});
+          reject(err);
+        } else {
+          stream.abort(err);
+        }
       }
       function onAbort() {
         const err = signal.reason ?? Object.assign(new Error("Download aborted."), { status: 499 });
         failRequest(err);
         void channel.send({ id, abort: true }).catch(() => {});
       }
+      // Register the binary receiver before sending the request so lane-1 frames can never race
+      // ahead of lane-0 `start` (or trail behind lane-0 `end`) and drop bytes.
+      const stream = createBoundedStream(signal, {
+        writeTimeoutMs,
+        onStall: () => {
+          cleanup();
+          void channel.send({ id, abort: true }).catch(() => {});
+        },
+      });
+      streams.set(id, {
+        fail: failRequest,
+        async onBinary(bytes) {
+          resetTimer();
+          queuedBytes += bytes.length;
+          if (expectedEndBytes !== null && queuedBytes > expectedEndBytes) {
+            failRequest(Object.assign(new Error("Storage download exceeded declared size."), { status: 502 }));
+            void channel.send({ id, abort: true }).catch(() => {});
+            return;
+          }
+          const ok = await stream.write(Buffer.from(bytes));
+          if (!ok) {
+            cleanup();
+            void channel.send({ id, abort: true }).catch(() => {});
+            return;
+          }
+          writtenBytes += bytes.length;
+          if (expectedEndBytes !== null && writtenBytes === expectedEndBytes && started) {
+            finishStream();
+          }
+        },
+      });
       waiting.set(id, {
         fail: failRequest,
         onMessage(msg) {
           resetTimer();
           if (msg.start) {
             started = true;
-            stream = createBoundedStream(signal, {
-              writeTimeoutMs,
-              onStall: err => {
-                cleanup();
-                void channel.send({ id, abort: true }).catch(() => {});
-              },
-            });
-            streams.set(id, {
-              fail: failRequest,
-              async onBinary(bytes) {
-                resetTimer();
-                const ok = await stream.write(Buffer.from(bytes));
-                if (!ok) {
-                  cleanup();
-                  void channel.send({ id, abort: true }).catch(() => {});
-                }
-              },
-            });
             resolve({ ...msg.start, stream: stream.readable });
+            if (expectedEndBytes !== null && writtenBytes === expectedEndBytes) {
+              finishStream();
+            }
             return;
           }
           if (msg.end) {
-            cleanup();
-            void stream?.close().catch(() => {});
+            const total = Number.isSafeInteger(msg.bytesSent) && msg.bytesSent >= 0 ? msg.bytesSent : queuedBytes;
+            expectedEndBytes = total;
+            if (queuedBytes > total) {
+              failRequest(Object.assign(new Error("Storage download exceeded declared size."), { status: 502 }));
+              return;
+            }
+            if (writtenBytes === total && started) {
+              finishStream();
+            }
             return;
           }
           failRequest(toError(msg, "Storage download failed."));

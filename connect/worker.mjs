@@ -33,7 +33,7 @@ const importRouteSources = new Map(); // routeId -> sourceId
 async function ensureTasksBridge() {
   if (tasksBridge || !init) return tasksBridge;
   tasksBridgePromise ??= import("./tasks-bridge.mjs").then(({ createTasksBridge }) => {
-    tasksBridge = createTasksBridge({ home: init.home });
+    tasksBridge = createTasksBridge({ home: init.home, environmentId: init.saved?.environmentId ?? null });
     if (lastConfirmedSyncRoutes !== null) {
       void tasksBridge.reconcileActiveRoutes(lastConfirmedSyncRoutes);
     }
@@ -207,11 +207,11 @@ function shim(ch) {
       return wait(seq);
     },
   };
-  function finish() {
+  function finish(code) {
     if (!active) return false;
     active = false;
     channels.delete(ch);
-    try { channel.onclose?.(); } catch { /* The session is gone either way. */ }
+    try { channel.onclose?.(code); } catch { /* The session is gone either way. */ }
     return true;
   }
   channels.set(ch, { channel, finish });
@@ -239,6 +239,43 @@ async function open({ ch, route, host, tet }) {
   } catch {
     // Clean up here (abort the session's requests, close its Seszat socket),
     // then let the listener release the session and close the channel.
+    const entry = channels.get(ch);
+    if (entry?.channel === channel) {
+      entry.finish();
+      post({ t: "failed", ch });
+    }
+  }
+}
+
+async function openStorage({ ch, route }) {
+  const channel = shim(ch);
+  try {
+    const [{ storageClient }, bridge] = await Promise.all([
+      import("../shared/storage-protocol.mjs"),
+      ensureTasksBridge(),
+    ]);
+    if (!channel.active || !bridge) throw new Error("Storage bridge unavailable.");
+    const client = storageClient(channel);
+    const prevClose = channel.onclose;
+    channel.onclose = code => {
+      bridge.removeStorageChannel(route.id, { revoked: code === 4003 });
+      prevClose?.(code);
+    };
+    const info = await client.hello();
+    if (!channel.active || info?.storage !== 1 || typeof info?.hostId !== "string" || !info.hostId) {
+      throw new Error("Invalid storage host hello.");
+    }
+    const accepted = bridge.setStorageChannel(route.id, {
+      hostId: info.hostId,
+      name: info.name || info.hostId,
+      client,
+      channel,
+    });
+    if (!accepted) {
+      throw new Error("Rejected storage host identity.");
+    }
+    post({ t: "opened", ch, ok: channel.active });
+  } catch {
     const entry = channels.get(ch);
     if (entry?.channel === channel) {
       entry.finish();
@@ -279,12 +316,20 @@ async function handle(message) {
       receiver = (await import("../shared/guidance.mjs")).guidanceReceiver(init.saved.environmentId);
       break;
     case "open": void open(message); break;
+    case "storage-open": void openStorage(message); break;
+    case "storage-down":
+      if (tasksBridge || tasksBridgePromise) {
+        void Promise.resolve(tasksBridge ?? tasksBridgePromise)
+          .then(b => b?.removeStorageChannel(message.routeId, { revoked: message.removed === true }))
+          .catch(() => {});
+      }
+      break;
     case "message": {
       const { channel } = channels.get(message.ch) ?? {};
       if (channel?.active) channel.onmessage?.(message.value);
       break;
     }
-    case "closed": channels.get(message.ch)?.finish(); break;
+    case "closed": channels.get(message.ch)?.finish(message.code); break;
     case "sent": case "guidance-reply": {
       const result = pending.get(message.seq);
       pending.delete(message.seq);

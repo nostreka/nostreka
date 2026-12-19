@@ -174,6 +174,7 @@ pub(super) fn has_owner_library_local_state(home: &Path) -> bool {
 }
 
 const OWNER_LIBRARY_RENEW_MARGIN_MS: i64 = 60_000;
+const OWNER_LIBRARY_RETRY_BACKOFF_MS: i64 = 60_000;
 
 enum OwnerLibraryLink {
     Managed(Arc<Attached>),
@@ -188,6 +189,8 @@ struct Listener {
     worker: Worker,
     owner_library_link: Mutex<Option<OwnerLibraryLink>>,
     owner_library_lock: tokio::sync::Mutex<()>,
+    owner_library_retry_after: Mutex<i64>,
+    owner_need_tx: mpsc::UnboundedSender<bool>,
 }
 
 impl Listener {
@@ -216,9 +219,26 @@ impl Listener {
         }
     }
 
+    fn reset_owner_library_backoff(&self) {
+        *self.owner_library_retry_after.lock().unwrap() = 0;
+    }
+
+    fn request_owner_library_host(&self) {
+        if !self.owner_library_needs_attach() {
+            return;
+        }
+        if super::now_ms() < *self.owner_library_retry_after.lock().unwrap() {
+            return;
+        }
+        let _ = self.owner_need_tx.send(true);
+    }
+
     async fn ensure_owner_library_host(self: &Arc<Self>, timeout: Duration) {
         let _guard = self.owner_library_lock.lock().await;
         if !self.owner_library_needs_attach() {
+            return;
+        }
+        if super::now_ms() < *self.owner_library_retry_after.lock().unwrap() {
             return;
         }
         // If an existing-Seszat session is approaching expiry, release it before re-acquiring.
@@ -240,6 +260,8 @@ impl Listener {
             )
             .await
             else {
+                *self.owner_library_retry_after.lock().unwrap() =
+                    super::now_ms() + OWNER_LIBRARY_RETRY_BACKOFF_MS;
                 return;
             };
             let expires = host
@@ -247,6 +269,7 @@ impl Listener {
                 .or_else(|| host.get("expiresAt"))
                 .and_then(Value::as_str)
                 .and_then(parse_time);
+            *self.owner_library_retry_after.lock().unwrap() = 0;
             *self.owner_library_link.lock().unwrap() = Some(OwnerLibraryLink::Existing { expires });
             self.worker.set_local_host(Some(host));
             return;
@@ -258,6 +281,8 @@ impl Listener {
         })
         .await
         else {
+            *self.owner_library_retry_after.lock().unwrap() =
+                super::now_ms() + OWNER_LIBRARY_RETRY_BACKOFF_MS;
             return;
         };
         let host = json!({
@@ -267,6 +292,7 @@ impl Listener {
             "auth": { "type": "bearer", "token": link.frame["access"] },
             "personal": true,
         });
+        *self.owner_library_retry_after.lock().unwrap() = 0;
         let mut slot = self.owner_library_link.lock().unwrap();
         if slot.is_none() {
             *slot = Some(OwnerLibraryLink::Managed(link));
@@ -279,6 +305,7 @@ impl Listener {
 
     async fn detach_owner_library_host(&self) {
         let _guard = self.owner_library_lock.lock().await;
+        *self.owner_library_retry_after.lock().unwrap() = 0;
         let previous = self.owner_library_link.lock().unwrap().take();
         self.worker.set_local_host(None);
         match previous {
@@ -313,8 +340,8 @@ impl Listener {
         self.worker.sync_routes(active_sync.clone(), active_import_sources, has_cache_file);
         if active_sync.is_empty() && !has_local_repo_entries(&self.home) {
             self.detach_owner_library_host().await;
-        } else if self.owner_library_needs_attach() {
-            self.ensure_owner_library_host(Duration::from_secs(15)).await;
+        } else {
+            self.request_owner_library_host();
         }
     }
 
@@ -410,7 +437,8 @@ impl Service for ListenerService {
                 return false;
             }
             if route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync") {
-                listener.ensure_owner_library_host(Duration::from_secs(15)).await;
+                listener.reset_owner_library_backoff();
+                listener.request_owner_library_host();
             }
             listener.worker.add_guidance(&route, channel, events);
             true
@@ -541,9 +569,11 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         home: home.to_owned(),
         saved: saved.clone(),
         existing: existing.clone(),
-        worker: Worker::new(root, home, &saved, external, Some(owner_need_tx)),
+        worker: Worker::new(root, home, &saved, external, Some(owner_need_tx.clone())),
         owner_library_link: Mutex::new(None),
         owner_library_lock: tokio::sync::Mutex::new(()),
+        owner_library_retry_after: Mutex::new(0),
+        owner_need_tx,
     });
     {
         let listener = listener.clone();
@@ -556,9 +586,9 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         });
     }
     // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache or local Git repo
-    // exists on disk, attach local Seszat immediately so worker turns continue while offline.
+    // exists on disk, request local Seszat attachment immediately so worker turns continue while offline.
     if has_owner_library_local_state(home) {
-        listener.ensure_owner_library_host(Duration::from_secs(10)).await;
+        listener.request_owner_library_host();
     }
     let routes = Routes::new(Arc::new(ListenerService(listener.clone())));
     let services = vec!["host".to_owned(), "tools".to_owned()];
@@ -611,8 +641,8 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     directory.reset();
                 }
                 _ => {
-                    if has_owner_library_local_state(home) && listener.owner_library_needs_attach() {
-                        listener.ensure_owner_library_host(Duration::from_secs(10)).await;
+                    if has_owner_library_local_state(home) {
+                        listener.request_owner_library_host();
                     }
                     // A signal ends the loop at once; close() below cancels the refresh.
                     let tick = tokio::select! {

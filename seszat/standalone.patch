@@ -505,7 +505,9 @@ diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src
 index dfd058f..c52583a 100644
 --- a/apps/server/src/orchestration-v2/LocalGuidance.ts
 +++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
-@@ -1,3 +1,4 @@
+@@ -1,5 +1,6 @@
+ // @effect-diagnostics-next-line nodeBuiltinImport:off - A synchronous digest keys native histories.
+ import * as NodeCrypto from "node:crypto";
 +import * as NodeFs from "node:fs";
  import { DatabaseSync } from "node:sqlite";
  import {
@@ -916,16 +918,18 @@ index 47115d4..20f32c9 100644
          const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
          interface PendingTerminalEnvironment {
            readonly environment: NodeJS.ProcessEnv | undefined;
-@@ -2997,8 +3023,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -3007,10 +3033,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
          // Client terminals run with server privileges; apply turn policy and prior user approvals.
          const clientPolicyGrants = makeAcpClientPolicyGrants();
          let latestThreadId = input.threadId;
 -        let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
 -          input.runtimePolicy;
+         // The owner instructions the next runtime starts with; see `refuseOtherOwnerInstructions`.
+         let sessionOwnerInstructions = input.runtimePolicy.ownerInstructions || undefined;
          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
          const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
          // Foreground completion releases the turn while its prompt RPC can remain open.
-@@ -12195,6 +12219,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12258,8 +12283,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
              // load/resume can invoke client methods; install the incoming policy before activation.
              latestThreadId = turnInput.threadId;
              latestRuntimePolicy = turnInput.runtimePolicy;
@@ -935,8 +939,10 @@ index 47115d4..20f32c9 100644
 +              yield* Ref.set(runtimeRestartRequired, true);
 +            }
              const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
-             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
-               turnInput.threadId,
+             yield* refuseOtherOwnerInstructions(
+               turnInput.runtimePolicy.ownerInstructions,
+               Effect.succeed(acpIsProviderContinuationMessage(turnInput.message)),
+             );
 diff --git a/packages/provider-acp/src/server/clientTerminals.ts b/packages/provider-acp/src/server/clientTerminals.ts
 index 6ebe586..0c82700 100644
 --- a/packages/provider-acp/src/server/clientTerminals.ts

@@ -559,7 +559,7 @@ impl Existing {
         let name = self.saved.pointer("/credentials/name").and_then(Value::as_str).unwrap_or("").to_owned();
         if let Some(person) = self.saved.get("person").filter(|p| super::truthy(Some(p))) {
             let session = self
-                .issue_person(&installation, tag, person, mode == AttachMode::Host)
+                .issue_person(&installation, tag, person, mode)
                 .await?;
             return Ok(json!({
                 "name": name, "environmentId": installation.environment_id, "url": installation.local, "local": true,
@@ -599,7 +599,7 @@ impl Existing {
         installation: &Installation,
         tag: &str,
         person: &Value,
-        browser: bool,
+        mode: AttachMode,
     ) -> Result<Value, SessionError> {
         let verified = str_of(&self.saved, "accountId");
         let (account, subject, prefix) = (str_of(person, "accountId"), str_of(person, "subject"), str_of(person, "prefix"));
@@ -622,13 +622,23 @@ impl Existing {
         if self.saved.pointer("/credentials/name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
             return fail("Missing host name.");
         }
-        let scopes: &[&str] = if browser && self.is_owner(installation, subject).await? {
+        let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary)
+            && self.is_owner(installation, subject).await?;
+        let scopes: &[&str] = if mode == AttachMode::Host && is_env_owner {
             &VIEW_SCOPES
         } else {
             &SCOPES
         };
         let start = now_ms();
-        let full = format!("{prefix}{subject}");
+        // Seszat maps the environment owner's OIDC subject to `person = null` and requires
+        // `subject = "local-owner"` (or full standard scopes) to authorize guidance/owner-library
+        // on a 2- or 3-scope bearer token. `Tools` grants never get `local-owner` so delegated
+        // Tet briefs cannot count as direct owner turns for `edit_guidance`.
+        let full = if is_env_owner {
+            "local-owner".to_owned()
+        } else {
+            format!("{prefix}{subject}")
+        };
         let grant = self.issue(tag, Some(&full), scopes).await?;
         let checked = self
             .check_person(installation, tag, &grant, &full, subject, start, scopes)
@@ -690,8 +700,9 @@ impl Existing {
         let people = seszat.rpc("people.get", json!({})).await;
         seszat.close().await;
         let people = people.map_err(|_| ())?;
+        let requires_env_owner = scopes != SCOPES || full == "local-owner";
         let admitted = super::truthy(people.get("environmentOwnerSubject"))
-            && (scopes == SCOPES || str_of(&people, "environmentOwnerSubject") == subject)
+            && (!requires_env_owner || str_of(&people, "environmentOwnerSubject") == subject)
             && str_of(&people, "selfSubject") == subject
             && people.get("people").and_then(Value::as_array).is_some_and(|l| l.iter().any(|p| str_of(p, "subject") == subject));
         let owner = installation_owner(&self.home, tag).await;

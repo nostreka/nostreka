@@ -1471,6 +1471,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return storageCall(v, method, {
           scope: params.scope, spaceId: params.spaceId,
           storageHostId: params.storageHostId, storageRootId: params.storageRootId,
+          expectedHostId: params.expectedHostId, expectedRootId: params.expectedRootId,
         });
       case "contactMemory": {
         const targetThreadId = catalog?.contact?.threadId;

@@ -137,6 +137,13 @@ test("storage status reports statfs capacity, lstat-only Space sizes, dataless/c
   assert.equal(changed.defaults.storageRootId, "bulk");
   assert.deepEqual(changed.transport, viewStatus.transport);
 
+  // A stale Default confirmation must not move files to a different root or host.
+  for (const [expectedHostId, expectedRootId] of [["athena", "spaces"], ["other", "bulk"]]) {
+    await assert.rejects(call("setSpaceStorage", {
+      spaceId: "personal", storageHostId: null, storageRootId: null, expectedHostId, expectedRootId,
+    }), { status: 409, message: /default storage location changed/i });
+  }
+
   // Reads and non-owner calls must leave a missing folder alone, and recreation must be exclusive.
   const folder = join(rootTmp, "web-home", "spaces", "Personal");
   fs.renameSync(folder, folder + "-saved");
@@ -290,6 +297,8 @@ test("default and per-Space root changes reject unapproved roots, preserve files
       const extSpace = await home3.call("createSpace", "personal", { name: "OnExt", storageRootId: "ext" }, t.signal, true);
       await home3.call("spaceFilesWrite", extSpace.id, { path: "doc.md", text: "On unplugged drive", baseRevisionId: null }, t.signal, true);
       fs.renameSync(missingSrcDir, `${missingSrcDir}-unplugged`);
+      const offline = await home3.call("spaceStorageStatus", extSpace.id, {}, t.signal, true);
+      assert.equal(offline.spaces.find(s => s.spaceId === extSpace.id).error, "Storage root not found.");
       await assert.rejects(home3.call("recreateSpaceFolder", extSpace.id, {}, t.signal, true), { status: 404 });
       assert.equal(fs.existsSync(missingSrcDir), false);
       await assert.rejects(

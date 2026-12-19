@@ -233,12 +233,17 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .storage-bar button { flex: none; max-width: none; padding: 5px 3px; }
 .storage-bar button:focus-visible { outline-offset: -2px; }
 .storage-line { font-weight: 450; }
+.storage-bar:has(.storage-actions) { flex-wrap: wrap; }
+.storage-actions { flex: none; gap: 4px; }
+.storage-location { white-space: normal; }
 @media (width < 520px) {
   .storage-bar, .storage-bar button { font-size: 12px; }
   .storage-line svg { display: none; }
+  .storage-location { flex-basis: 100%; }
 }
 .storage-line:hover:enabled { color: var(--blue); }
-.storage-line span:not(.accent) { background: var(--fog); border-radius: 12px; padding: 2px 7px; font-size: 12px; }
+.storage-limit { font-size: inherit; }
+.storage-count { background: var(--fog); border-radius: 12px; padding: 2px 7px; font-size: 12px; }
 .storage-row {
   display: flex;
   align-items: center;

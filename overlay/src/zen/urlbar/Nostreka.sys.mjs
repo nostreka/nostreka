@@ -1316,6 +1316,10 @@ function openTet(win, spaceId = "personal", ref) {
   }
 }
 
+export function openStorageSettings(win) {
+  if (windows.has(win)) openSpaces(win, "personal", "storage");
+}
+
 export function openGuidanceSettings(win) {
   if (!windows.has(win)) return;
   if (!homeHost()) {

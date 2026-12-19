@@ -267,6 +267,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return modified(await lib.setSpaceStorage(p.spaceId ?? s, {
           storageHostId: p.storageHostId ?? null,
           storageRootId: p.storageRootId ?? null,
+          expectedHostId: p.expectedHostId, expectedRootId: p.expectedRootId,
         }));
       }
       case "spaceFilesList": return requireSpaceFiles().list(space, p.path);

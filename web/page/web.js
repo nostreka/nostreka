@@ -1271,6 +1271,7 @@ const profile = button("", () => dialog(account,
     browse(false);
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
+  nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),

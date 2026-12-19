@@ -5,32 +5,34 @@ export const storageTitle = t("Storage", "Dysk");
 const recreate = t("Recreate", "Utwórz ponownie");
 const sleepNote = t("Files are unavailable while the computer storing them is asleep.",
   "Pliki są niedostępne, gdy komputer, na którym je zapisano, jest uśpiony.");
-const missing = space => space.online === false && !space.remote && /folder not found/i.test(space.error);
+const missing = (root, space) => root?.online === true && space.online === false &&
+  !space.remote && space.error === "Folder not found";
 const host = id => id || t("Local", "Lokalnie");
 const location = space => host(space.storageHostId) + " · " + space.storageRootId + "/" + space.folderName;
 const online = item => item.online ? "online" : "offline";
-const status = space => space.moving ? t("Moving…", "Przenoszenie…") :
-  missing(space) ? t("Folder not found", "Nie znaleziono folderu") : online(space);
+const status = (root, space) => space.moving ? t("Moving…", "Przenoszenie…") :
+  missing(root, space) ? t("Folder not found", "Nie znaleziono folderu") : online(space);
 
 function size(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let unit = 0;
   while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
-  return bytes.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[unit];
+  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: 1 }) + " " + units[unit];
 }
 
 function free(root) {
-  const bytes = root?.availableBytes ?? root?.freeBytes;
+  if (!root?.online) return "";
+  const bytes = root.availableBytes ?? root.freeBytes;
   return bytes == null ? "" : size(bytes) + t(" free", " wolnego miejsca");
 }
 
 function relayNotice(transport) {
-  if (!transport?.relayLimited) return "";
+  if (!transport?.relayLimited || (transport.retryAt && transport.retryAt <= Date.now())) return "";
   if (!transport.retryAt) return "relay_limited";
   const retry = new Date(transport.retryAt);
   const today = retry.toDateString() === new Date().toDateString();
   return "relay_limited · " + t("Retry at ", "Ponów o ") +
-    retry.toLocaleString(undefined, { timeStyle: "short", dateStyle: today ? undefined : "short" });
+    retry.toLocaleString(t("en", "pl"), { timeStyle: "short", dateStyle: today ? undefined : "short" });
 }
 
 function rootFor(snapshot, binding) {
@@ -65,14 +67,18 @@ function selector(snapshot, space, save) {
     const root = select.value === "" ? null : roots[Number(select.value)];
     select.value = value;
     const target = root ? { storageHostId: root.storageHostId ?? snapshot.hostId, storageRootId: root.id } :
-      { storageHostId: null, storageRootId: null };
+      { storageHostId: null, storageRootId: null,
+        expectedHostId: snapshot.defaults.storageHostId, expectedRootId: snapshot.defaults.storageRootId };
     const destination = root ? target : snapshot.defaults;
     const move = space && (destination.storageHostId !== current.storageHostId ||
       destination.storageRootId !== current.storageRootId);
     const title = move ? t("Move files?", "Przenieść pliki?") : t("Change storage?", "Zmienić lokalizację?");
+    const recovery = move && missing(rootFor(snapshot, space), space) &&
+      el("small", "", t("If the original folder is still missing, only an empty Space can move.",
+        "Jeśli nadal brakuje folderu źródłowego, można przenieść tylko pusty Space."));
     const path = space ? location({ ...destination, folderName: space.folderName }) :
       host(destination.storageHostId) + " · " + destination.storageRootId;
-    confirm(title, [el("p", "", (space?.name ?? select.ariaLabel) + " → " + path), el("small", "", sleepNote)],
+    confirm(title, [el("p", "", (space?.name ?? select.ariaLabel) + " → " + path), recovery, el("small", "", sleepNote)],
       move ? t("Move", "Przenieś") : t("Save", "Zapisz"), () =>
         save("setSpaceStorage", { ...target, ...(space ? { spaceId: space.spaceId } : { scope: "default" }) }));
   };
@@ -102,11 +108,12 @@ function settings(snapshot, state, save, restore, refresh) {
   const spaces = [...snapshot.spaces].sort((a, b) => Number(b.spaceId === state.spaceId) - Number(a.spaceId === state.spaceId));
   for (const space of spaces) {
     const editable = owner && !archived.has(space.spaceId);
-    const details = [status(space), space.logicalBytes != null && size(space.logicalBytes),
-      !missing(space) && space.error, archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
+    const root = rootFor(snapshot, space);
+    const details = [status(root, space), space.logicalBytes != null && size(space.logicalBytes),
+      !missing(root, space) && (root?.error || space.error), archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
     const info = el("div", "", el("strong", "", space.name), el("small", "", location(space)),
       el("small", space.online ? "" : "warning", details.filter(Boolean).join(" · ")));
-    if (editable && missing(space)) info.append(restore(space));
+    if (editable && missing(root, space)) info.append(restore(space));
     const row = el("div", "storage-row", info, editable && selector(snapshot, space, save));
     if (space.spaceId === state.spaceId) row.classList.add("current-space");
     list.append(row);
@@ -117,7 +124,7 @@ function settings(snapshot, state, save, restore, refresh) {
 export function storageView(open) {
   const bar = el("div", "storage-bar row");
   const panel = el("div", "");
-  let state, snapshot, revision, errorMessage, generation = 0;
+  let state, snapshot, revision, errorMessage, relayExpiry, generation = 0;
   const choose = open ?? (() => request("openSpaces", { spaceId: state.spaceId, section: "storage" }));
   function restore(space) {
     const root = rootFor(snapshot, space);
@@ -133,19 +140,26 @@ export function storageView(open) {
     const space = snapshot?.spaces.find(s => s.spaceId === state.spaceId);
     const transport = snapshot?.transport ?? state.storageTransport;
     const mode = { direct: "Direct", relay: "Relay", connecting: t("Connecting…", "Łączenie…") }[transport?.mode];
+    clearTimeout(relayExpiry);
     const retry = relayNotice(transport);
+    const limit = el("span", "storage-limit warning", retry && retry + " · ");
+    // Expire only the notice. Rebuilding settings would close an active picker.
+    if (retry && transport.retryAt) relayExpiry = setTimeout(() => limit.remove(), transport.retryAt - Date.now() + 1);
     errorMessage = error;
-    const parts = space ? [location(space), status(space), space.logicalBytes != null && size(space.logicalBytes),
-      free(rootFor(snapshot, space)), mode] : [storageTitle, state.offline ? "offline" : error || "…"];
-    const line = button([retry, ...parts].filter(Boolean).join(" · "), choose, "storage-line", "folder");
+    const root = space && rootFor(snapshot, space);
+    const parts = space ? [location(space), status(root, space), space.logicalBytes != null && size(space.logicalBytes),
+      free(root), mode] : [storageTitle, state.offline ? "offline" : error || "…"];
+    const line = button(limit, choose, "storage-line", "folder");
+    line.append(parts.filter(Boolean).join(" · "));
     line.title = storageTitle;
-    if (retry || error || state.offline || space?.online === false) line.classList.add("warning");
-    if (space?.hasDataless) line.append(el("span", "", t("Cloud only", "W chmurze") + " " + space.datalessCount));
-    if (space?.hasConflicts) line.append(el("span", "", t("Conflicts", "Konflikty") + " " + space.conflictCount));
+    if (error || state.offline || space?.online === false) line.classList.add("warning");
+    if (space?.hasDataless) line.append(el("span", "storage-count", t("Cloud only", "W chmurze") + " " + space.datalessCount));
+    if (space?.hasConflicts) line.append(el("span", "storage-count", t("Conflicts", "Konflikty") + " " + space.conflictCount));
     bar.replaceChildren(line);
-    if (space && missing(space) && !space.moving && state.canManageStorage) {
-      line.replaceChildren(status(space) + " — ", el("span", "accent", t("Choose", "Wybierz")));
-      bar.append("/", restore(space), el("span", "truncate", [retry, location(space), mode].filter(Boolean).join(" · ")));
+    if (space && missing(root, space) && !space.moving && state.canManageStorage) {
+      line.replaceChildren(status(root, space) + " — ", el("span", "accent", t("Choose", "Wybierz")));
+      bar.replaceChildren(el("div", "row storage-actions", line, "/", restore(space)),
+        el("span", "storage-location", limit, [location(space), mode].filter(Boolean).join(" · ")));
     }
     if (panel.isConnected) showSettings();
   }
@@ -165,10 +179,21 @@ export function storageView(open) {
     } catch (error) {
       if (error.status === 409) {
         void refresh();
-        if (/upload/i.test(error.message)) throw new Error(t("Wait for uploads to finish, then try again.",
-          "Poczekaj na zakończenie przesyłania plików i spróbuj ponownie."));
-        if (/moving|moves to finish/i.test(error.message)) throw new Error(t("Wait for the move to finish, then try again.",
-          "Poczekaj na zakończenie przenoszenia i spróbuj ponownie."));
+        switch (error.message) {
+          case "Wait for active uploads to finish before moving this Space.":
+            throw new Error(t("Wait for uploads to finish, then try again.",
+              "Poczekaj na zakończenie przesyłania plików i spróbuj ponownie."));
+          case "This Space is already moving to another storage root.":
+          case "This Space is moving to another storage root.":
+          case "Wait for Space storage moves to finish before changing the default root.":
+            throw new Error(t("Wait for the move to finish, then try again.",
+              "Poczekaj na zakończenie przenoszenia i spróbuj ponownie."));
+          case "Source Space folder is missing; restore or reconnect it before moving storage.":
+            throw new Error(t("Restore the missing folder before moving its files, or cancel and recreate an empty folder.",
+              "Przywróć brakujący folder przed przeniesieniem plików albo anuluj i utwórz ponownie pusty folder."));
+          case "The default storage location changed. Cancel and choose the destination again.":
+            throw new Error(t(error.message, "Domyślna lokalizacja się zmieniła. Anuluj i ponownie wybierz cel."));
+        }
       }
       throw error;
     }
@@ -209,6 +234,7 @@ export function storageView(open) {
     dispose() {
       generation++;
       clearInterval(timer);
+      clearTimeout(relayExpiry);
       document.removeEventListener("visibilitychange", refresh);
     },
   };

@@ -1107,11 +1107,11 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return storageStatus(id, { all: true });
   }
 
-  async function setSpaceStorage(id, { storageHostId = null, storageRootId = null } = {}) {
+  async function setSpaceStorage(id, binding) {
     check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
     const sp = space(id);
     check(!sp.archived, 409, 'Restore this Space to make changes.');
-    await spaceFiles.moveSpaceToBinding(sp, { storageHostId, storageRootId });
+    await spaceFiles.moveSpaceToBinding(sp, binding);
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 

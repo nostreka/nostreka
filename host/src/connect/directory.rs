@@ -22,11 +22,11 @@ use super::routes::Routes;
 use super::{Route, Stop, now_ms, valid_id};
 
 fn error(status: u16, message: &str) -> ApiError {
-    ApiError { status: Some(status), message: message.into() }
+    ApiError { status: Some(status), message: message.into(), revoked: matches!(status, 401 | 403) }
 }
 
 fn internal(message: &str) -> ApiError {
-    ApiError { status: None, message: message.into() }
+    ApiError { status: None, message: message.into(), revoked: false }
 }
 
 /// The local record of retired grants and blocked devices: `history()`.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
@@ -7,7 +7,7 @@ import {
   buildPendingUserInputAnswers, setPendingUserInputCustomAnswer, togglePendingUserInputOptionSelection,
 } from "../t3/pendingUserInput";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
-import { fileError } from "./composer.jsx";
+import { fileError, submitOnEnter } from "./composer.jsx";
 import { Tool } from "./controls.jsx";
 import { report, request, t } from "./ui.js";
 
@@ -192,7 +192,7 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
           onPaste={e => {
             if (e.clipboardData.files.length) { e.preventDefault(); add([...e.clipboardData.files]); }
           }} onKeyDown={e => {
-            if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            if (submitOnEnter(e)) {
               e.preventDefault();
               if (!e.repeat) advance();
             }
@@ -215,13 +215,13 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
   </>;
 }
 
-export function Requests({ state, composer, preview = false, visible, showThread, links }) {
+export function Requests({ ref, state, composer, preview = false, visible, showThread, links }) {
   const { requests, threadId, spaceId, environmentId, answerDrafts: drafts = localDrafts } = state;
   const scope = JSON.stringify([state.draftScope, environmentId, spaceId, threadId]);
-  return <RequestList key={scope} {...{ requests, scope, drafts, state, composer, preview, visible, showThread, links }} />;
+  return <RequestList ref={ref} key={scope} {...{ requests, scope, drafts, state, composer, preview, visible, showThread, links }} />;
 }
 
-function RequestList({ requests, scope, drafts, state, composer, preview, visible, showThread, links }) {
+function RequestList({ ref, requests, scope, drafts, state, composer, preview, visible, showThread, links }) {
   // A reconnect can start with an empty loading snapshot. Only the next live
   // snapshot can tell us whether the same request is still waiting.
   const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
@@ -265,6 +265,7 @@ function RequestList({ requests, scope, drafts, state, composer, preview, visibl
     select(null);
     requestAnimationFrame(() => composer.current?.focus());
   }
+  useImperativeHandle(ref, () => ({ hide }));
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
     {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} links={links} visible={visible}

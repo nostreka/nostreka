@@ -79,13 +79,21 @@ export function draftQueue(storage, key) {
   }
   function add(edit) {
     const rows = read();
-    write([...rows.filter(row => !sameEntry(row, edit)), { id: crypto.randomUUID(), ...edit }]);
+    const previous = rows.find(row => sameEntry(row, edit));
+    const toggle = edit.action === "enable" || edit.action === "disable";
+    if (previous?.action === "save" && toggle) {
+      edit = { ...previous, enabled: edit.action === "enable" };
+    } else if (previous && edit.action === "save" && previous.action !== "remove") {
+      const enabled = previous.action === "save" ? previous.enabled : previous.action === "enable";
+      edit = { enabled, ...edit };
+    }
+    write([...rows.filter(row => !sameEntry(row, edit)), { ...edit, id: crypto.randomUUID() }]);
   }
   async function reconcile(send) {
     for (const draft of read()) {
-      const { id, action, kind, name, instructions, purpose, files, baseRevision } = draft;
+      const { action, kind, name, instructions, purpose, files, enabled, baseRevision } = draft;
       try {
-        await send({ action, kind, name, instructions, purpose, files, baseRevision });
+        await send({ action, kind, name, instructions, purpose, files, enabled, baseRevision });
       } catch (error) {
         if (error.status === 409) return draft;
         throw error;

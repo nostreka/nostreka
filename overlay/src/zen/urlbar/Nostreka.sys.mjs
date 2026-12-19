@@ -1246,7 +1246,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!catalog?.spaces.some(space => space.id === params.spaceId && !space.archived)) break;
       if ((view.mode && view.mode !== "spaces") || view.threadId || view.threadTab || view.originRef || view.sending) break;
       view.spaceId = params.spaceId;
-      if (view.mode === "spaces") view.section = params.section;
+      if (view.mode === "spaces") {
+        view.section = params.section;
+        delete view.query;
+      }
       persist(entry);
       push(entry, { type: "state", state: await ready(entry) });
       return;

@@ -126,6 +126,7 @@ async function guidance(state, settings, intent) {
   box.className = "guidance";
   const warning = box.querySelector("[role=alert]");
   let listing = false;
+  let showAll, opened, returnFocus, listScroll;
   function show(...children) {
     if (!box.open) return;
     listing = false;
@@ -160,8 +161,14 @@ async function guidance(state, settings, intent) {
         const description = isSkill ? row.purpose : row.instructions;
         const status = row.enabled === false ? t("Disabled", "Wyłączono") :
           row.active === false && t("Not used here", "Nie obowiązuje tutaj");
-        return choice(row.name, [status, description].filter(Boolean).join(" · "),
-          isSkill ? "spaces" : "file", () => inspect(row), sourceLabel(row, settings));
+        const entry = choice(row.name, [status, description].filter(Boolean).join(" · "),
+          isSkill ? "spaces" : "file", () => {
+            opened = row;
+            listScroll = box.scrollTop;
+            inspect(row);
+          }, sourceLabel(row, settings));
+        if (opened && sameEntry(row, opened)) returnFocus = entry;
+        return entry;
       }));
   }
   function inspect(row) {
@@ -385,6 +392,10 @@ async function guidance(state, settings, intent) {
     if (share) share.classList.add("guidance-share");
     const lastChange = last && details(t("Last change", "Ostatnia zmiana") + " · " + last.name,
       ...[changeText(last)].flat(), undo);
+    const expanded = showAll?.open;
+    showAll = other.length && details(t("Show all", "Pokaż wszystkie"),
+      section(other, "instruction"), section(other, "skill"));
+    if (showAll) showAll.open = !!expanded;
     show(status && message, offline && el("small", "", cachedLabel(at)),
       ...drafts.map(draft => choice(draft.name, draft.id === conflict?.id ? changedLabel : pendingLabel, "file",
         () => offline ? show(back(), el("h3", "", draft.name), entryText(draft), el("small", "", pendingLabel),
@@ -392,14 +403,17 @@ async function guidance(state, settings, intent) {
           compare(draft, draft))),
       lastChange, preview(data, tet, active, settings),
       section(rows, "instruction", true), section(rows, "skill", true),
-      other.length && details(t("Show all", "Pokaż wszystkie"),
-        section(other, "instruction"), section(other, "skill")),
+      showAll,
       data.limited && editable && button(edit, () => unlock(), "secondary"),
       sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
         t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
         if (await request("revokeGuidance", { spaceId, grant: access.grant })) box.close();
       }, "guidance-revoke"), advanced);
-    if (openSources) box.scrollTop = scrollTop;
+    if (opened) {
+      box.scrollTop = listScroll;
+      returnFocus?.focus({ preventScroll: true });
+      opened = returnFocus = null;
+    } else if (openSources) box.scrollTop = scrollTop;
     listing = true;
     if (sync) syncOptions(sync, data.revision).catch(() => sync.remove());
   }

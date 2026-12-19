@@ -14,14 +14,14 @@ const retryLabel = t("Reconnect", "Połącz ponownie");
 const closeLabel = t("Close view", "Zamknij widok");
 
 function BrowserBar({ origin, send, enabled }) {
-  const [address, edit] = useState("");
+  const [address, edit] = useState(null);
   const placeholder = t("Enter web address", "Wpisz adres strony");
   return <form className="media-bar row" onSubmit={event => {
     event.preventDefault();
-    const url = address.trim();
+    const url = event.currentTarget.elements.address.value.trim();
     if (enabled && url) {
       send({ type: "navigate", url });
-      edit("");
+      edit(null);
       event.currentTarget.elements.address.blur();
     }
   }}>
@@ -29,9 +29,10 @@ function BrowserBar({ origin, send, enabled }) {
     <Tool icon={ArrowRight} label={t("Forward", "Dalej")} disabled={!enabled} action={() => send({ type: "history", delta: 1 })} />
     <Tool icon={RotateCw} label={t("Reload", "Odśwież")} disabled={!enabled} action={() => send({ type: "reload" })} />
     <input className="grow" name="address" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
-      aria-label={placeholder} placeholder={origin || placeholder} title={origin || placeholder}
-      value={address} readOnly={!enabled} onChange={event => edit(event.target.value)} onBlur={() => edit("")}
-      onKeyDown={event => { if (event.key === "Escape") event.currentTarget.blur(); }} />
+      aria-label={placeholder} placeholder={placeholder} title={origin || placeholder}
+      value={address ?? origin ?? ""} readOnly={!enabled}
+      onChange={event => edit(event.target.value === origin ? null : event.target.value)}
+      onKeyDown={event => { if (event.key === "Escape") { edit(null); event.currentTarget.blur(); } }} />
   </form>;
 }
 

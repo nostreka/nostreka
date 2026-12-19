@@ -34,6 +34,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
   let previousFocus = null;
   let pinned = false;
   let waiting = false;
+  let unread = false;
   const listeners = new win.AbortController();
   const { signal } = listeners;
 
@@ -53,10 +54,11 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     if (state.unread) button.setAttribute("data-unread", state.unread);
     else button.removeAttribute("data-unread");
     button.toggleAttribute("data-waiting", !!state.waiting);
-    const needsAttention = state.waiting || state.unread;
-    if (!needsAttention) prompt.hidden = true;
-    else if (!waiting && (!browser || browser.hidden)) prompt.hidden = false;
-    waiting = !!needsAttention;
+    const newAttention = (state.waiting && !waiting) || (state.unread && !unread);
+    if (!state.waiting && !state.unread) prompt.hidden = true;
+    else if (newAttention && (!browser || browser.hidden)) prompt.hidden = false;
+    waiting = !!state.waiting;
+    unread = !!state.unread;
   }
 
   function prepare() {

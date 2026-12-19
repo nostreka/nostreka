@@ -182,3 +182,25 @@ test("draft reconciliation keeps the original revision through retries and stops
   await queue.reconcile(async () => {});
   assert.deepEqual(queue.read(), []);
 });
+
+// A toggle must keep the original revision, but an explicit conflict resolution must advance it even offline.
+test("offline toggles preserve the saved rule and its base revision", async () => {
+  const { draftQueue } = await import("../client/view/guidance-data.js");
+  let value;
+  const queue = draftQueue({ getItem: () => value, setItem: (_, next) => { value = next; },
+    removeItem: () => { value = null; } }, "owner");
+  const rule = { kind: "instruction", name: "Dates" };
+  queue.add({ ...rule, action: "save", instructions: "ISO", baseRevision: 2 });
+  queue.add({ ...rule, action: "disable", baseRevision: 3 });
+  const conflict = await queue.reconcile(async edit => {
+    assert.equal(edit.baseRevision, 2);
+    assert.equal(edit.instructions, "ISO");
+    assert.equal(edit.enabled, false);
+    throw Object.assign(new Error(), { status: 409 });
+  });
+  queue.add({ ...conflict, baseRevision: 4 });
+  const sent = [];
+  await queue.reconcile(async edit => sent.push(edit));
+  assert.deepEqual(sent, [{ ...rule, action: "save", instructions: "ISO", enabled: false,
+    purpose: undefined, files: undefined, baseRevision: 4 }]);
+});

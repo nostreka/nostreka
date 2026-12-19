@@ -39,7 +39,8 @@ const ApprovalText = memo(function ApprovalText({ text, t }) {
         <ApprovalTextBox parts={tail} detail="end" onClipped={setEndClipped} />
       </>}
       {(clipped || endClipped) && <small className="warning">
-        {t("Scroll to read all of it.", "Przewiń, żeby przeczytać całość.")}
+        {cut ? t("Scroll to review the visible sections.", "Przewiń, żeby przeczytać widoczne fragmenty.") :
+          t("Scroll to read all of it.", "Przewiń, żeby przeczytać całość.")}
       </small>}
     </div>
   );

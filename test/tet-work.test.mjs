@@ -346,12 +346,14 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const spaceId = "personal", runId = "first", calls = [], responses = [];
-  let now = 0;
+  let now = 0, busy = true;
+  const notices = [], published = [];
   let result = { runId, status: "waiting", request: { kind: "question", dismissible: true,
     questions: [{ id: "address", question: "Adres" }, { id: "notice", question: "Termin" }] } };
   const matters = createMatters(db, {
-    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
-    allowed: () => true, jobInSpace: () => true, ownerWords: () => "Przygotuj pismo", recent: () => ({}), deliver() {},
+    home: { ready: true }, changed() { published.push(card()); }, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, ownerWords: () => "Przygotuj pismo", recent: () => ({ busy }),
+    deliver(_, id) { notices.push(id); },
     jobResult: () => result,
     respondJob(_, __, response) { responses.push(response); },
     control(_, action, params) {
@@ -362,12 +364,23 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
       throw new Error("No acknowledgement");
     },
   });
-  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Pismo" }, signal,
-    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
   const visible = () => true;
   const card = () => matters.contactWork(visible).matters[0];
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Pismo" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
   const check = () => { now += 3000; return matters.check(signal, true); };
   await check();
+  // Tet being busy must defer only the notice, never the question or its controls.
+  const waiting = card();
+  assert.equal(waiting.state, "question");
+  assert.equal(waiting.request.kind, "question");
+  assert.ok(published.every(item => item.state !== "question" || item.request));
+  assert.deepEqual(notices, []);
+  busy = false;
+  await check();
+  await check();
+  assert.deepEqual(notices, [waiting.request.id]);
+  assert.equal(card().cardAt, waiting.cardAt);
   const reply = { id, spaceId, runId, commandId: crypto.randomUUID(), requestId: card().request.id,
     text: "Lipowa 8\nMiesiąc", answers: { address: "Lipowa 8", notice: "Miesiąc" }, files: [{ name: "umowa.pdf" }] };
   await assert.rejects(matters.onCard({ id, spaceId, stop: true, commandId: crypto.randomUUID() }, visible, signal), { status: 403 });
@@ -375,6 +388,8 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(card().canStop, true);
   assert.equal((await matters.onCard(reply, visible, signal)).pending, true);
   assert.equal(responses[0].dismiss, true);
+  assert.equal(card().state, "working");
+  assert.equal(card().request, undefined);
   assert.equal(calls[0].report, true);
   assert.equal(calls[0].text, "Revision 2.\nAdres: Lipowa 8\nTermin: Miesiąc");
   assert.deepEqual(calls[0].files, reply.files);

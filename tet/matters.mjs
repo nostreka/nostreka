@@ -65,8 +65,9 @@ const refused = error => [400, 403, 404, 409, 413, 426].includes(error.status);
 // A helper asks for a takeover through a pending question with the header Takeover.
 function stateOf(result) {
   if (result.status === "waiting") {
-    if (result.request?.kind === "approval") return "approval";
-    return result.request?.questions?.some(q => q.header === "Takeover") ? "takeover" : "question";
+    if (!result.request) return "working";
+    if (result.request.kind === "approval") return "approval";
+    return result.request.questions?.some(q => q.header === "Takeover") ? "takeover" : "question";
   }
   if (result.status === "completed") return result.report?.question ? "question" : "done";
   return result.status;
@@ -145,8 +146,9 @@ export function createMatters(db, {
   }
 
   // Saving a dormant matter wakes it again. A stopped matter stays stopped.
-  function saveJob(row, data, risk = null) {
-    const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},risk=${risk},status='active',revision=revision+1
+  function saveJob(row, data, risk = null, checkpoint = JSON.parse(row.checkpoint)) {
+    const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},checkpoint=${JSON.stringify(checkpoint)},
+      risk=${risk},status='active',revision=revision+1
       WHERE id=${row.id} AND revision=${row.revision} AND status IN ('active','delivered')`;
     if (!saved.changes) fail(409, "Work changed.");
     return get(row.id);
@@ -239,14 +241,14 @@ export function createMatters(db, {
     answering.add(requestId);
     try {
       const s = row.spaceId;
-      const { work } = JSON.parse(row.data);
+      const data = JSON.parse(row.data);
       const { key } = JSON.parse(row.checkpoint);
-      if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, work.ref))
+      if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, data.work.ref))
         fail(409, "This job request changed.");
       signal.throwIfAborted();
-      const result = await respondJob(s, work, { key, decision, answers, dismiss }, signal);
-      advance(row, "active", 0, null);
-      void Promise.resolve().then(updateWake).catch(() => {});
+      const result = await respondJob(s, data.work, { key, decision, answers, dismiss }, signal);
+      if (current(row)) saveJob(row, { ...data, state: "working" }, null, null);
+      soon(row.id);
       return result;
     } finally { answering.delete(requestId); }
   }
@@ -746,7 +748,8 @@ export function createMatters(db, {
       // The host names every run after the last one the ledger knows, so none is skipped between checks.
       const result = await jobResult(s, data.work, signal, { after: data.runs?.at(-1)?.runId ?? data.runId });
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
-      const waitingId = result.status === "waiting" && result.request ? hash([row.id, requestKey(result)]) : null;
+      const key = result.status === "waiting" && result.request && requestKey(result);
+      const waitingId = key ? hash([row.id, key]) : null;
       let updated = await reconcile(s, data, signal, waitingId);
       updated = record(data, result, result) || updated;
       // A run that ended before the current one reaches the person only when it ended with its own
@@ -763,9 +766,13 @@ export function createMatters(db, {
         }
         past.delivered = updated = true;
       }
-      if (updated || subject !== result) {
-        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
-        // A new turn can be working without any change to the request checkpoint.
+      // Publish the current request with its state, even while Tet is busy or posting an older result.
+      const pending = waitingId && !stopped(data) ? { key, card: { ...result.request, id: waitingId, job: data.title } } : null;
+      const requestChanged = pending?.card.id !== previous?.card?.id;
+      if (requestChanged && pending) data.cardAt = now();
+      const checkpoint = previous?.signature ? { ...previous, key: pending?.key, card: pending?.card } : pending;
+      if (updated || requestChanged || subject !== result) {
+        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null, checkpoint));
         changed();
       }
       const run = data.runs.find(run => run.runId === subject.runId);
@@ -780,18 +787,16 @@ export function createMatters(db, {
         return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
       }
       const waiting = subject.status === "waiting";
-      const key = waiting && subject.request && requestKey(subject);
-      const requestId = key && hash([row.id, key]);
-      if (subject.status === "working" || (waiting && (!requestId || stopping || previous?.card?.id === requestId))) {
-        const checkpoint = !stopping && requestId ? previous : null;
-        const risk = openWrites(data) ? row.risk : null;
-        if (previous !== checkpoint || row.risk !== risk) return advance(row, "active", jobInterval, checkpoint, risk);
-        // A heartbeat must not invalidate an in-flight answer or write.
+      // Polling and deferred notices must not invalidate an in-flight answer.
+      const poll = () => {
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
-        return;
+      };
+      if (subject.status === "working" || (waiting && (!pending || sql.get`SELECT 1 FROM tet_delivered WHERE id=${waitingId}`))) {
+        if (row.risk && !openWrites(data)) return advance(row, "active", jobInterval, pending);
+        return poll();
       }
       const history = await recent(s);
-      if (history.busy) return advance(row, "active", jobInterval, previous, row.risk);
+      if (history.busy) return poll();
       const assignment = await instructions(s, row, data);
       // The run list comes only with the current run's read, so it is not part of the result.
       const evidence = ({ runs, ...rest }) => rest;
@@ -805,10 +810,9 @@ export function createMatters(db, {
           hash([subject.runId, updated, evidence(fresh), stopping]) === signature;
       };
       if (waiting) {
-        await post(requestId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
-        const card = { ...subject.request, id: requestId, job: data.title };
-        data.cardAt = now();
-        return advance(saveJob(row, data), "active", jobInterval, { key, card });
+        await post(waitingId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
+        poll();
+        return true;
       }
       const completed = subject.status === "completed" && !stopping;
       const link = jobLink(data, completed
@@ -830,17 +834,17 @@ export function createMatters(db, {
           ? (data.language === "pl" ? "Do sprawdzenia. " : "Needs review. ") : "";
         const message = link + "\n\n" + warning + (review?.message ?? statusMessage(data, subject, stopping));
         event = { id, signature, message, retry };
-        if (!await verify() || !advance(row, "active", 5 * minute, event)) return false;
+        if (!await verify() || !advance(row, "active", 5 * minute, { ...event, ...pending })) return false;
         Object.assign(row, get(row.id));
       }
       await post(event.id, event.message, verify, completed && subject.files?.length ?
         { work: data.work, runId: subject.runId, files: subject.files } : undefined);
-      if (event.retry) return advance(row, "active", 5 * minute, null, "Result review pending.");
+      if (event.retry) return advance(row, "active", 5 * minute, pending, "Result review pending.");
       const delivered = JSON.parse(row.data);
       if (subject.runId === delivered.runId) delivered.cardAt = now();
       delivered.runs.find(entry => entry.runId === subject.runId).delivered = true;
       Object.assign(row, saveJob(row, delivered, row.risk));
-      return advance(row, "active", 0, null, row.risk);
+      return advance(row, "active", 0, pending, row.risk);
     }
     if (!allowBackgroundInference) return advance(row, "paused");
     if (kind === "monitor" && sourceFor(s, data.integration)?.revision !== data.revision) {

@@ -19,8 +19,9 @@ const editor = { id: "reply", reply, questions: [{ id: "text", question: reply, 
 // writing or streaming, but always show the current contents and request ID.
 export function useMatterRows(rows, matters = [], hold) {
   const positions = useRef(new Map());
+  const lastUserAt = Date.parse(rows.findLast(row => row.role === "user")?.createdAt);
   const cards = matters.map(matter => ({
-    id: "matter/" + matter.id, matter,
+    id: "matter/" + matter.id, matter, older: lastUserAt > (matter.cardAt ?? 0),
     at: (hold && positions.current.get(matter.id)) || matter.cardAt || 0,
   }));
   useLayoutEffect(() => {
@@ -30,7 +31,6 @@ export function useMatterRows(rows, matters = [], hold) {
   const result = [...rows];
   for (const card of cards.sort((a, b) => a.at - b.at)) {
     const after = result.findLastIndex(row => row.matter || Date.parse(row.createdAt) <= card.at);
-    card.older = result.slice(after + 1).some(row => row.role === "user");
     result.splice(after + 1, 0, card);
   }
   return result;
@@ -47,6 +47,7 @@ function answerText(item, answers) {
 export function MatterCard({ row: { matter, older }, state, links, openTab, artifacts }) {
   const { id, title, thread, report, request: pending, log, canStop, runId, spaceId } = matter;
   const status = matter.state;
+  const [drafts] = useState(() => new Map());
   const [toggle, setToggle] = useState();
   const [sending, setSending] = useState(false);
   const disabled = sending || state.offline || state.readOnly || state.loading;
@@ -73,7 +74,6 @@ export function MatterCard({ row: { matter, older }, state, links, openTab, arti
     <span role="status">{label}</span></>;
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
-  const waitingForRequest = !labels[status] && !pending && !report?.question;
   const results = matter.files?.map(f => artifacts.find(a => a.id === "job-" + f.fileId)).filter(Boolean);
   return <article className="matter stack" data-state={status}>
     {finished ? <button className="matter-heading row" aria-expanded={!collapsed}
@@ -118,8 +118,9 @@ export function MatterCard({ row: { matter, older }, state, links, openTab, arti
         {tab && <small>{t("Release control on the page first, then hand it back here.",
           "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i wybierz „Oddaj pomocnikowi”.")}</small>}
       </>}
-      {!matter.stopping && !waitingForRequest && status !== "cancelled" && <Pending key={question.id} expanded item={question}
-        state={state} links={links} visible={!disabled} textOnly={liveQuestion} onReply={({ answers, files }) => {
+      {!matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
+        answers={question === editor ? drafts : undefined} state={state} links={links}
+        visible={!disabled} textOnly={liveQuestion} onReply={({ answers, files }) => {
           const text = answerText(question, answers) || files.map(f => f.name).join(", ");
           return send({ text, files, ...(question !== editor && { answers }) });
         }} />}

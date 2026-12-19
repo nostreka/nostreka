@@ -22,7 +22,7 @@ export function menuAction(query, win, closeBar) {
     return { label: pl ? "Skróty klawiaturowe" : "Keyboard shortcuts", icon: icon("settings"),
       command(window) { closeBar(window); ZenSettings.open("shortcuts"); } };
   }
-  if (["fleet", "sync", "synchronizacja", "komputery", "import"].includes(term)) {
+  if (["fleet", "flota", "sync", "synchronizacja", "komputery", "import"].includes(term)) {
     const importing = term === "import";
     const id = importing ? "nostreka-import-zen" : "nostreka-computers";
     const item = win.document.getElementById(id);
@@ -70,13 +70,13 @@ export function installMenu(win, setup) {
 
   if (setup) {
     const commands = [
-      ["nostreka-computers", "Fleet", "chrome://browser/skin/device-desktop.svg", setup.fleet],
+      ["nostreka-computers", pl ? "Flota" : "Fleet", "chrome://browser/skin/device-desktop.svg", setup.fleet],
       ["nostreka-import-zen", pl ? "Import danych przeglądarki…" : "Import browser data…", "chrome://browser/skin/import.svg", setup.import],
     ];
     const items = commands.map(([id, label, , run]) => {
       const item = doc.createXULElement("menuitem");
       item.id = id;
-      item.setAttribute("label", id === "nostreka-computers" ? "Fleet…" : label);
+      item.setAttribute("label", id === "nostreka-computers" ? label + "…" : label);
       item.addEventListener("command", run);
       return item;
     });

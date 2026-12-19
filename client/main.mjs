@@ -11,7 +11,7 @@ import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
-import { fail } from "../shared/seszat.mjs";
+import { controls, fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
@@ -150,6 +150,24 @@ async function command(method, args) {
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
       return updateRoutes(args.routes, verified, selectedHome, args.directory);
+    case "modelRouting": {
+      const host = online(pool.hosts, args.environmentId);
+      if (!host.config.environment.capabilities.threadModelRouting) return [];
+      const { signal } = host.controller;
+      const { tiers } = await host.client.rpc(WS_METHODS.serverPreviewModelRouting, {
+        projectId: args.projectId ?? null, locationContext: false, tiers: ["routine", "standard", "complex", "all_in"],
+      }, signal);
+      signal.throwIfAborted();
+      if (online(pool.hosts, args.environmentId) !== host) fail(409, "Host changed.");
+      return tiers.map(({ complexity, enabled, status, winner, alternatives }) => {
+        const provider = host.config.providers.find(p => p.instanceId === winner?.instanceId);
+        const model = provider?.models.find(m => m.slug === winner.model);
+        const effort = controls(model).find(c => c.reasoning);
+        return { complexity, enabled, status, model: winner?.model, family: winner?.modelFamily,
+          effort: winner?.options.find(o => o.id === effort?.id)?.value ?? effort?.value,
+          families: alternatives.map(({ modelFamily, headroom }) => ({ modelFamily, headroom })) };
+      });
+    }
     case "localProviders": {
       const host = localService?.host;
       if (!localOwner(host)) throw new Error();

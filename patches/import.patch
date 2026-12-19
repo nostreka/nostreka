@@ -2,15 +2,24 @@ diff --git a/src/zen/migration/jar.inc.mn b/src/zen/migration/jar.inc.mn
 index f372af1..ad7d71d 100644
 --- a/src/zen/migration/jar.inc.mn
 +++ b/src/zen/migration/jar.inc.mn
-@@ -3,3 +3,11 @@
+@@ -3,3 +3,20 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
          content/browser/zen-images/migration/dia.png                            (../../zen/migration/brands/dia.png)
 +        content/browser/nostreka/import.xhtml                                    (../../zen/migration/import.xhtml)
 +        content/browser/nostreka/import.js                                       (../../zen/migration/import.js)
 +        content/browser/nostreka/import.css                                      (../../zen/migration/import.css)
-+        content/browser/nostreka/connect.xhtml                                   (../../zen/migration/connect.xhtml)
-+        content/browser/nostreka/connect.js                                      (../../zen/migration/connect.js)
++        content/browser/nostreka/settings.xhtml                                  (../../zen/migration/settings.xhtml)
++        content/browser/nostreka/settings.js                                     (../../zen/migration/settings.js)
++        content/browser/nostreka/settings.css                                    (../../zen/migration/settings.css)
++        content/browser/nostreka/SchibstedGrotesk-Latin.woff2                    (../../zen/migration/SchibstedGrotesk-Latin.woff2)
++        content/browser/nostreka/OFL.txt                                         (../../zen/migration/OFL.txt)
++        content/browser/nostreka/ui.js                                           (../../zen/migration/ui.js)
++        content/browser/nostreka/guidance.js                                     (../../zen/migration/guidance.js)
++        content/browser/nostreka/guidance-data.js                                (../../zen/migration/guidance-data.js)
++        content/browser/nostreka/guidance-session.js                             (../../zen/migration/guidance-session.js)
++        content/browser/nostreka/guidance-git.js                                 (../../zen/migration/guidance-git.js)
++        content/browser/nostreka/bridge.js                                       (../../zen/migration/bridge.js)
 +        content/browser/nostreka/connect.css                                     (../../zen/migration/connect.css)
 +        content/browser/nostreka/project.xhtml                                   (../../zen/migration/project.xhtml)
 +        content/browser/nostreka/project.js                                      (../../zen/migration/project.js)

@@ -95,7 +95,7 @@ export function notice(message, ...actions) {
   noticeTimer = undefined;
   const bar = document.querySelector("#notice");
   bar.replaceChildren();
-  if (message) bar.append(el("span", "", message), ...actions, tool("Dismiss", "close", () => notice()));
+  if (message) bar.append(el("span", "", message), ...actions, tool(t("Dismiss", "Zamknij"), "close", () => notice()));
 }
 
 export function flash(message) {
@@ -107,7 +107,7 @@ export function flash(message) {
 
 export function report(error) {
   if (error.name === "AbortError") return;
-  const target = document.querySelector("dialog[open] [role=alert]");
+  const target = document.querySelector("dialog[open] [role=alert], #library:not([hidden]) .guidance [role=alert]");
   if (target) target.textContent = error.message;
   else notice(error.message);
 }

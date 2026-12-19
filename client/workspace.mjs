@@ -93,7 +93,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   function guidanceHome(v) {
     if (!catalog || v.originRef || readOnly(v) || v.parentThreadId) return;
-    if (v.mode === "tet") {
+    if (v.mode === "tet" || v.mode === "guidance") {
       if (v.ref && !contactRef(v.ref)) return;
     } else if (v.mode !== "thread" || currentSpace(v) !== "personal" || v.live.modelLocked) return;
     return { environmentId: catalog.homeEnvironmentId, threadId: catalog.contact?.threadId, remote: !!homeConfig?.remote };
@@ -372,12 +372,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return data.value;
   }
   function guidanceTargets(v, host) {
-    const tet = v.mode === "tet";
+    const tet = v.mode === "tet" || (v.mode === "guidance" && !!home);
     if (homeConfig?.remote) {
       if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
       return;
     }
-    if ((!tet && v.mode !== "thread") || !granted(host) || v.originRef || readOnly(v)) return;
+    if ((!tet && v.mode !== "thread" && v.mode !== "guidance") || !granted(host) || v.originRef || readOnly(v)) return;
     const owner = home ? hosts.get(catalog?.homeEnvironmentId) : host;
     if (!localOwner(owner, !!home)) return;
     if (tet) {
@@ -515,7 +515,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     };
   }
   function push(v) {
-    if (!active(v)) return;
+    if (v.mode === "guidance" || !active(v)) return;
     syncWork(v);
     const next = state(v);
     v.lastSuggestion = next.promptSuggestion;
@@ -538,7 +538,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (clear) emit("view", { id, update: { type: "clear" } });
   }
   async function panel(v) {
-    if (!catalog || v.mode === "thread" || v.mode === "space") return;
+    if (!catalog || v.mode === "guidance" || v.mode === "thread" || v.mode === "space") return;
     const s = currentSpace(v);
     const data = await library("panel", s, {}, v.cancel.signal);
     if (!active(v) || s !== currentSpace(v)) return;
@@ -995,6 +995,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     close(spec.id);
     const { id, environmentId, threadId, parentThreadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
     const host = hosts.get(environmentId);
+    // A settings editor shares the revision and access checks, without opening a conversation stream.
+    if (spec.mode === "guidance") {
+      if (!native) fail(403, "Use browser settings.");
+      const v = { id, environmentId, spaceId, mode: spec.mode, live: empty(), cancel: new AbortController() };
+      const target = guidanceTargets(v, host)?.[0];
+      if (!target || (home && catalog?.homeEnvironmentId !== environmentId)) fail(403, "Guidance access unavailable.");
+      views.set(id, v);
+      return target;
+    }
     if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Host access is unavailable.");
     if (spec.mode === "space" && (threadId || parentThreadId || originRef || projectId || pending || spec.threadTab))
       fail(400, "Invalid Space view.");
@@ -1668,24 +1677,25 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           return snapshot;
         }
         if (!home || homeOffline) fail(403, "Guidance access unavailable.");
-        const targetSpace = v.mode === "tet" ? currentSpace(v) : "personal";
+        const targetSpace = v.mode === "thread" ? "personal" : currentSpace(v);
         const snapshot = await library("undoGuidance", targetSpace, { expectedRevision: params.expectedRevision }, signal);
         v.guidance = { home, space: targetSpace, revision: snapshot.revision };
         return snapshot;
       }
       case "resolveGuidanceProposal": {
+        if (v.mode === "guidance" && homeConfig?.remote) return remoteGuidance(v, method, params);
         const host = hosts.get(v.environmentId);
         if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
         if (!home && hasStandaloneLibrary(host)) {
           const snapshot = await standaloneCall("resolveGuidanceProposal", {
-            threadId: v.ref?.threadId, proposalId: params.proposalId,
+            threadId: v.mode === "guidance" ? params.workPreview?.threadId : v.ref?.threadId, proposalId: params.proposalId,
             approve: params.approve === true,
           }, signal);
           v.guidance = { home: standaloneLibrary, space: "personal", revision: snapshot.revision };
           return snapshot;
         }
         if (!home || homeOffline) fail(403, "Guidance access unavailable.");
-        const targetSpace = v.mode === "tet" ? currentSpace(v) : "personal";
+        const targetSpace = v.mode === "thread" ? "personal" : currentSpace(v);
         const snapshot = await library("resolveGuidanceProposal", targetSpace, {
           workPreview: v.mode === "thread" ? { environmentId: v.environmentId, threadId: v.ref?.threadId } : params.workPreview,
           proposalId: params.proposalId,
@@ -1742,11 +1752,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         check();
         const standalone = matchedTarget?.standalone === true;
         const edit = method === "editGuidance";
-        const targetSpace = v.mode === "tet" ? space : "personal";
+        const targetSpace = v.mode === "thread" ? "personal" : space;
         const provider = v.mode === "thread"
           ? host.config?.providers?.find(p => p.instanceId === (v.live.activeModel ?? v.live.modelSelection)?.instanceId)
           : undefined;
-        const viewContext = {
+        const viewContext = v.mode === "guidance" ? params.context : {
           mode: v.mode, threadId, messageIds: params.context?.messageIds,
           driver: provider?.driver ?? choiceFor(v, host).view.currentModel?.driver,
           host: host.name,
@@ -1754,7 +1764,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         };
         const data = edit
           ? { action: editAction, kind, name }
-          : v.mode === "tet" && params.sharing === true
+          : v.mode !== "thread" && params.sharing === true
             ? { sharing: true, context: viewContext }
             : { context: viewContext };
         if (edit && editAction === "save") {

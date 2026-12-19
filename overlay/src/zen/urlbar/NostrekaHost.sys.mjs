@@ -100,6 +100,7 @@ const pinned = id => verified?.hosts.some(h => h.environmentId === id);
 const registry = PathUtils.join(PathUtils.profileDir, "nostreka-hosts.json");
 const defaultKey = "nostreka.defaultHost";
 const required = ["orchestration:read", "orchestration:operate"];
+export const catalogTopic = "nostreka-catalog-changed";
 export const hostsTopic = "nostreka-hosts-changed";
 let callbacks;
 let stopped = false;
@@ -410,7 +411,7 @@ export async function connectRoutes(args) {
           remotes.delete(owner.environmentId);
         }
       }
-      callbacks.catalog();
+      catalogChanged();
     }
   }
   return broker("routes", args);
@@ -443,6 +444,11 @@ function disconnected(owner, denied = false) {
   }
   callbacks.disconnected(owner);
   notify();
+}
+
+function catalogChanged() {
+  callbacks.catalog();
+  Services.obs.notifyObservers(null, catalogTopic);
 }
 
 function receive(frame) {
@@ -548,19 +554,19 @@ function receive(frame) {
       break;
     case "catalogPending":
       catalogPending = true;
-      callbacks.catalog();
+      catalogChanged();
       break;
     case "catalog": {
       catalogPending = false;
       const previous = catalog;
       catalog = frame.catalog;
       if (!catalog) callbacks.homeRemoved(previous);
-      callbacks.catalog();
+      catalogChanged();
       break;
     }
     case "homeOffline":
       if (catalog) catalog.available = false;
-      callbacks.catalog();
+      catalogChanged();
       break;
     case "browserStopped": callbacks.browserStopped(frame); break;
     default: callbacks.event(frame);

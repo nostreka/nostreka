@@ -89,7 +89,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     if (!service.lazy || service.users) return;
     service.idle = setTimeout(() => {
       if (services.get(service.id) !== service || service.users ||
-          (!service.storage && [...views.values()].includes(service.environmentId)) ||
+          (!service.storage && [...views.values()].some(view => view.environmentId === service.environmentId)) ||
           (!service.tet && !service.storage && [...jobs.values()].some(ids => ids.has(service.environmentId)))) return;
       if (!service.tet && !service.storage && !pool.park(service.environmentId)) return;
       update.park(service.id);
@@ -472,21 +472,25 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   };
 
   function release(id) {
-    const env = views.get(id);
+    const env = views.get(id)?.environmentId;
     views.delete(id);
     for (const service of services.values()) if (service.environmentId === env) idle(service);
   }
   apply.command = async (method, args, run) => {
     if (method === "close") release(args.id);
+    let opening;
     if (method === "open") {
       release(args.id);
-      views.set(args.id, args.environmentId);
+      opening = { environmentId: args.environmentId };
+      views.set(args.id, opening);
     }
-    const environment = args.environmentId ?? args.ref?.environmentId ?? views.get(args.id);
+    const environment = args.environmentId ?? args.ref?.environmentId ?? views.get(args.id)?.environmentId;
     const requested = [...services.values()].filter(s => !s.tet && !s.storage && s.lazy && s.environmentId === environment);
     try {
-      if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call"].includes(method)) return await run();
+      if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call", "modelRouting"].includes(method)) return await run();
       return await use(requested[0], async () => {
+        // A close or replacement can overtake an open while a lazy host wakes up.
+        if (opening && views.get(args.id) !== opening) fail(409, "View closed.");
         if (method === "resolve" && args.ref?.source === "seszat" &&
             !pool.hosts.get(environment)?.threads.has(args.ref.threadId)) {
           await requested[0].synced;
@@ -494,7 +498,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         return run();
       });
     } catch (error) {
-      if (method === "open") release(args.id);
+      if (opening && views.get(args.id) === opening) release(args.id);
       throw error;
     }
   };

@@ -24,8 +24,8 @@ function sidebar() {
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: {}, browserStopped() {}, Services: { locale: { requestedLocale: "en" },
-      obs: { addObserver() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
-    hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: new Promise(() => {}),
+      obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: new Promise(() => {}),
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved })", context);

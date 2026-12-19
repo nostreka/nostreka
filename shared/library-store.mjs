@@ -828,7 +828,7 @@ export function createLibraryStore(db, options = {}) {
     return { ...JSON.parse(row.change), revision: row.revision };
   }
 
-  function write(s, messageId, args, baseRevision, restoring) {
+  function write(s, messageId, args, baseRevision, restoring, environmentId = null) {
     const {
       action,
       kind,
@@ -860,7 +860,8 @@ export function createLibraryStore(db, options = {}) {
       ? sql.get`SELECT revision FROM tet_guide_disabled_sources
           WHERE spaceId=${s} AND source='bundled' AND kind=${kind} AND name=${name}`
       : null;
-    const effective = listEntries(s).find(row => row.kind === kind && row.name === name);
+    const listOpts = environmentId ? { environmentId, excludeForeignLocal: true } : {};
+    const effective = listEntries(s, listOpts).find(row => row.kind === kind && row.name === name);
     const bundledItem = s === DEFAULT_SPACE ? bundledByKey.get(`${kind}\0${name}`) : null;
     const ts = Date.now();
 
@@ -878,7 +879,8 @@ export function createLibraryStore(db, options = {}) {
     }
 
     // Operations targeting a bundled entry (no active native override exists).
-    if (!old?.body && effective?.sourceKind === "bundled") {
+    const targetingBundled = !old?.body && (effective?.sourceKind === "bundled" || (restoring && (action === "enable" || action === "disable") && !!bundledItem));
+    if (targetingBundled) {
       if (action === "remove") {
         fail(403, "Bundled defaults cannot be removed. Disable it or override it instead.");
       }
@@ -1075,11 +1077,12 @@ export function createLibraryStore(db, options = {}) {
 
   function edit(s = DEFAULT_SPACE, messageId, args, baseRevision, { restoring = false, environmentId, threadId, runId } = {}) {
     const { kind, name, action } = args ?? {};
+    const listOpts = environmentId ? { environmentId, excludeForeignLocal: true } : {};
     db.exec("SAVEPOINT edit_guidance");
     try {
       const beforeNative = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
         FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
-      const beforeEffective = listEntries(s).find(row => row.kind === kind && row.name === name);
+      const beforeEffective = listEntries(s, listOpts).find(row => row.kind === kind && row.name === name);
       const before = beforeNative
         ? {
             purpose: beforeNative.purpose ?? "",
@@ -1100,10 +1103,10 @@ export function createLibraryStore(db, options = {}) {
             }
           : undefined;
       const restoreToBundled = !beforeNative && beforeEffective?.sourceKind === "bundled" && action === "save";
-      const result = write(s, messageId, args, baseRevision, restoring);
+      const result = write(s, messageId, args, baseRevision, restoring, environmentId);
       const afterNative = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
         FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
-      const afterEffective = listEntries(s).find(row => row.kind === kind && row.name === name);
+      const afterEffective = listEntries(s, listOpts).find(row => row.kind === kind && row.name === name);
       const after = afterNative
         ? {
             purpose: afterNative.purpose ?? "",

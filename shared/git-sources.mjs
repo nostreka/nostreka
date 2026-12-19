@@ -56,6 +56,9 @@ export function validateRepoUrl(raw, { allowFileUrls = false } = {}) {
       if (parsed.password) {
         fail(400, "Remove password from the SSH Git URL.");
       }
+      if (parsed.search || parsed.hash) {
+        fail(400, "Remove query parameters or fragments from the SSH Git URL.");
+      }
       if (!parsed.hostname) fail(400, "Enter a valid SSH Git repository URL.");
       return url;
     }

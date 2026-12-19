@@ -680,9 +680,11 @@ test("enforces source ownership, local isolation, cache expiry, Space boundaries
   assert.doesNotMatch(sExpired.rules, /From home/);
   await assert.rejects(() => pairedCtrl.readSkill({ revision: s1.revision, skill: "remote-skill" }), { status: 403 });
 
-  // 7. listForRole must exclude foreign local-only repos; removing last bundled entry must bump revision; query params rejected.
+  // 7. listForRole must exclude foreign local-only repos; removing last bundled entry must bump revision; query params rejected;
+  //    remote work host can disable/override a bundled rule even when Tet home has a local repo shadowing it.
   assert.equal(store.listForRole("personal", "work", { environmentId: "host-2", hostName: "draugr" }).some(e => e.repoUrl?.includes("host1.git")), false);
   assert.throws(() => validateRepoUrl("https://example.org/repo.git?token=secret"), { status: 400 });
+  assert.throws(() => validateRepoUrl("ssh://git@example.org/repo.git?token=secret"), { status: 400 });
   const emptyBumpDb = new DatabaseSync(":memory:");
   t.after(() => emptyBumpDb.close());
   const tmpDefaults = mkdtempSync(join(tmpdir(), "nostreka-defaults-bump-"));
@@ -691,7 +693,24 @@ test("enforces source ownership, local isolation, cache expiry, Space boundaries
   const sA = createLibraryStore(emptyBumpDb, { defaultsDir: tmpDefaults });
   const revWithDefault = sA.revision("personal");
   assert.ok(revWithDefault >= 1);
+  // Shadow r1 on host-1 with a local repo, then disable and override r1 from remote work host-2!
+  sA.reconcileRepoSource("home-local", {
+    repoUrl: "https://example.org/home-local.git",
+    branch: "main",
+    scope: "local",
+    hostEnvironmentId: "host-1",
+    commitSha: "8888888888888888888888888888888888888888",
+    entries: [{ kind: "instruction", name: "r1", instructions: "Home local r1", forRoles: "work" }],
+  });
+  const disRemote = sA.edit("personal", null, { action: "disable", kind: "instruction", name: "r1" }, sA.revision("personal"), { environmentId: "host-2" });
+  assert.equal(disRemote.targetLayer, "bundled");
+  assert.equal(sA.compileForWork({ spaceId: "personal", environmentId: "host-2" }).rules, "");
+  sA.undo("personal", disRemote.revision);
+  assert.match(sA.compileForWork({ spaceId: "personal", environmentId: "host-2" }).rules, /R1/);
+  const ovRemote = sA.edit("personal", null, { action: "save", kind: "instruction", name: "r1", instructions: "Native override from host-2" }, sA.revision("personal"), { environmentId: "host-2" });
+  assert.equal(ovRemote.overridesBundled, true);
+  assert.match(sA.compileForWork({ spaceId: "personal", environmentId: "host-2" }).rules, /Native override from host-2/);
   rmSync(join(tmpDefaults, "rules/r1.md"));
   const sB = createLibraryStore(emptyBumpDb, { defaultsDir: tmpDefaults });
-  assert.ok(sB.revision("personal") > revWithDefault);
+  assert.ok(sB.revision("personal") > ovRemote.revision);
 });

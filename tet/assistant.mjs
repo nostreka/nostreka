@@ -1059,7 +1059,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       let lastEdit;
       if (edit !== undefined) {
         const { baseRevision, context: _ctx, ...fields } = edit;
-        lastEdit = skills.edit(s, null, fields, baseRevision);
+        lastEdit = skills.edit(s, null, fields, baseRevision, { environmentId: viewContext?.environmentId });
       }
       const { entries, context, whyById, revision } = skills.snapshot(s);
       const workCompiled = skills.compileForWork({

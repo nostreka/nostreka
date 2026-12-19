@@ -333,3 +333,38 @@ test("a failing thread does not block search readiness and is retried after its 
   assert.equal(embeddings.settings().failed, false);
   assert.deepEqual(await found(), ["embed", "ok", "snapshot"]);
 });
+
+// A full snapshot of a very large thread can exhaust Tet's memory. Older messages, and the post that
+// started a reply's run, must come from history pages.
+test("a Tet thread is indexed from its bounded snapshot and older history pages", async t => {
+  using db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId)");
+  db.prepare("INSERT INTO tet_posts VALUES ('personal', 'tet', 'tet', 'post')").run();
+  const contact = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const thread = { id: "tet", title: "Tet", updatedAt: new Date().toISOString(), itemCount: 3 };
+  const item = (type, messageId, inputIntent) => ({ sourceThreadId: "tet",
+    item: { type, messageId, runId: "run", inputIntent, text: messageId, streaming: false } });
+  const home = { ready: true, environmentId: "home", client: { threads: {
+    list: () => [thread],
+    async getSnapshot(id, options) {
+      assert.deepEqual(options, { bounded: true });
+      return { projection: { thread, messages: [], runs: [], visibleTurnItems: [item("assistant_message", "reply")] },
+        historyCursor: "older", hasMoreHistory: true };
+    },
+    async getHistoryPage(id, query) {
+      assert.deepEqual(query, { cursor: "older", view: "conversation" });
+      return { items: [item("user_message", "post", "turn_start"), item("user_message", "steer", "steer")],
+        nextCursor: null, hasMoreHistory: false };
+    },
+  } } };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db, ref => sourceThread(hosts, ref));
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
+    data: JSON.parse(body).input.map((_, index) => ({ index, embedding: Array(1024).fill(1) })) }) }));
+  const embeddings = createEmbeddings(db, { lib, hosts, home, contact: () => contact, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  assert.deepEqual(db.prepare("SELECT messageId, post FROM tet_vectors ORDER BY messageId").all().map(row => ({ ...row })),
+    [{ messageId: "post", post: "post" }, { messageId: "reply", post: "post" }]);
+});

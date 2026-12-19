@@ -189,6 +189,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   let current = encoder(directory, provider, key);
   let timer, resident, switching, ready = false, failed = false;
   const stamps = new Map();
+  // A large thread's full snapshot can time out on every try. Rebuilding it each pass loads its host.
+  const snapshotRetries = new Map();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
   const sameModel = saved?.model === current.model && saved.provider === provider;
   // A configuration change also needs a successful probe before discarding a working index.
@@ -204,6 +206,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     ready = !!keep?.ready;
     failed = false;
     stamps.clear();
+    snapshotRetries.clear();
     const savedKey = secret ? null : key;
     sql.run`INSERT OR REPLACE INTO tet_search VALUES(1,${provider},${model},${savedKey},${Number(ready)})`;
     sql.run`DELETE FROM tet_vectors WHERE provider!=${provider} OR model!=${model} OR length(vector)!=${dimensions[provider] * 4}`;
@@ -239,10 +242,21 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     } finally { switching = null; }
   }
 
-  async function index(engine, rows, allowed) {
+  // Logs name the failure kind only, never message text or keys.
+  const failure = error => error?.reason ?? error?.status ?? error?.name ?? "error";
+  // A failed thread or batch keeps no vector or stamp, so a later pass retries it.
+  function skip(engine, pass, stage, error) {
+    if (engine.signal.aborted) throw error;
+    const kind = `${stage} ${failure(error)}`;
+    pass.skipped.set(kind, (pass.skipped.get(kind) ?? 0) + 1);
+  }
+
+  // Returns false when a batch was skipped.
+  async function index(engine, rows, allowed, pass) {
     // Group similar lengths to limit padding. Long inputs need quadratic attention buffers.
     rows.sort((a, b) => a.text.length - b.text.length);
     const local = engine.provider === "local";
+    let complete = true;
     for (let i = 0; i < rows.length; i += 64) {
       const group = rows.slice(i, i + 64);
       const writes = [];
@@ -252,8 +266,15 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         const batch = group.slice(j, j + size).filter(allowed);
         j += size;
         if (!batch.length) continue;
-        const vectors = await engine.embed(batch.map(row => local ? row.text.slice(0, 2500) :
-          Buffer.from(row.text.slice(0, 8000)).subarray(0, 8000).toString()));
+        let vectors;
+        try {
+          vectors = await engine.embed(batch.map(row => local ? row.text.slice(0, 2500) :
+            Buffer.from(row.text.slice(0, 8000)).subarray(0, 8000).toString()));
+        } catch (error) {
+          skip(engine, pass, "embed", error);
+          complete = false;
+          continue;
+        }
         engine.signal.throwIfAborted();
         batch.forEach((row, k) => writes.push({ row, vector: vectors[k] }));
       }
@@ -269,10 +290,12 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       } catch (error) { db.exec("ROLLBACK"); throw error; }
       resident.evict();
       for (const { row, vector } of accepted) resident.put(row.thread, row.id, row.post, vector);
+      pass.indexed += accepted.length;
     }
+    return complete;
   }
 
-  async function library(engine) {
+  async function library(engine, pass) {
     if (lib?.reconcileSpaceFiles?.()) resident?.evict();
     const rows = sql.all`SELECT seq message,thread,id,body->>'text' text FROM lib_messages
       WHERE seq NOT IN (SELECT message FROM tet_vectors WHERE message IS NOT NULL)
@@ -320,20 +343,23 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         return sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${row.itemId} AND revisionId=${row.id} AND deleted=0 AND dataless=0`;
       }
       return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`;
-    });
+    }, pass);
   }
 
-  async function live(engine, host) {
+  // Returns false when the host could not be listed or changed during the pass.
+  async function live(engine, host, pass) {
     const { environmentId, client, config } = host;
     let shells;
     try {
       shells = await listThreads(host);
       await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
-    } catch { return false; }
+    } catch (error) {
+      skip(engine, pass, "list", error);
+      return false;
+    }
     engine.signal.throwIfAborted();
     const active = ref => host.config === config && listed(host, ref.threadId) && lib.spaceOf(ref);
     const threads = new Set();
-    let complete = true;
     for (const shell of shells) {
       const ref = liveRef(environmentId, shell.id);
       const tet = host === home && contact()?.threadId === shell.id;
@@ -344,9 +370,19 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       if (stamps.get(thread) === stamp) { threads.add(thread); continue; }
       if (parent) sql.run`INSERT OR REPLACE INTO tet_delegations VALUES(${thread},${JSON.stringify(parent)})`;
       else sql.run`DELETE FROM tet_delegations WHERE thread=${thread}`;
-      const snapshot = await client.threads.getSnapshot(shell.id).catch(() => null);
+      if (snapshotRetries.get(thread) > Date.now()) {
+        skip(engine, pass, "snapshot", { reason: "backoff" });
+        threads.add(thread);
+        continue;
+      }
+      const snapshot = await client.threads.getSnapshot(shell.id).catch(error => skip(engine, pass, "snapshot", error));
       engine.signal.throwIfAborted();
-      if (!snapshot) { complete = false; threads.add(thread); continue; }
+      if (!snapshot) {
+        snapshotRetries.set(thread, Date.now() + 3_600_000);
+        threads.add(thread);
+        continue;
+      }
+      snapshotRetries.delete(thread);
       const { projection } = snapshot;
       if (!active(ref) || projection.thread.id !== shell.id || projection.thread.deletedAt || !ownsThread(host, projection.thread)) continue;
       threads.add(thread);
@@ -370,20 +406,20 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         previous.delete(id);
       }
       for (const id of previous.keys()) sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId=${id}`;
-      await index(engine, rows, row => active({ ...ref, messageId: row.id }));
+      const indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass);
       engine.signal.throwIfAborted();
-      if (active(ref) && !projection.messages.some(row => row.streaming) &&
+      if (indexed && active(ref) && !projection.messages.some(row => row.streaming) &&
           !projection.visibleTurnItems.some(row => row.item.streaming)) stamps.set(thread, stamp);
       else stamps.delete(thread);
     }
-    if (host.config !== config || !granted(host) || !host.ready) return;
+    if (host.config !== config || !granted(host) || !host.ready) return false;
     for (const { thread } of sql.all`SELECT DISTINCT thread FROM tet_vectors
       WHERE thread->>'source'='seszat' AND thread->>'environmentId'=${environmentId}`) {
       if (threads.has(thread)) continue;
       sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
       stamps.delete(thread);
     }
-    return complete;
+    return true;
   }
 
   function purgeRevoked() {
@@ -405,22 +441,33 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       }
       purgeRevoked();
       resident.evict();
-      await library(engine);
-      let complete = true;
+      const pass = { indexed: 0, skipped: new Map() };
+      await library(engine, pass).catch(error => skip(engine, pass, "library", error));
+      let reached = 0, unreached = 0;
       for (const host of hosts.values()) {
         engine.signal.throwIfAborted();
-        if (host.ready && granted(host) && !await live(engine, host)) complete = false;
+        if (!host.ready || !granted(host)) continue;
+        if (await live(engine, host, pass)) reached++;
+        else unreached++;
       }
       if (!engine.signal.aborted) {
         resident.evict();
-        failed = !complete;
-        if (!ready && complete && (home.ready || !hosts.size)) {
+        failed = unreached > 0 || pass.skipped.size > 0;
+        if (!ready && !unreached && (home.ready || !hosts.size)) {
           sql.run`UPDATE tet_search SET ready=1`;
           ready = true;
         }
+        if (pass.indexed || failed) {
+          const skipped = [...pass.skipped].map(([kind, count]) => `${count} ${kind}`).join(", ");
+          console.warn(`Tet search: ${pass.indexed} indexed, ${reached}/${reached + unreached} hosts reached, ` +
+            `${ready ? "ready" : "not ready"}${skipped ? `, skipped ${skipped}` : ""}.`);
+        }
       }
-    } catch {
-      if (!engine.signal.aborted) failed = true;
+    } catch (error) {
+      if (!engine.signal.aborted) {
+        failed = true;
+        console.warn(`Tet search: pass stopped (${failure(error)}).`);
+      }
     } finally {
       if (!engine.signal.aborted) schedule(home.ready || !hosts.size ? 30_000 : 5000);
     }

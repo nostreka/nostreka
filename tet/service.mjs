@@ -252,6 +252,20 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
       }
       case "spaceStorageBindings": return lib.storageBindings(s);
+      case "spaceStorageStatus": return lib.storageStatus(s, { all: ownerRequest });
+      case "setSpaceStorage": {
+        if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
+        if (p.scope === "default") {
+          return modified(lib.setDefaultStorage({
+            storageHostId: p.storageHostId,
+            storageRootId: p.storageRootId,
+          }));
+        }
+        return modified(await lib.setSpaceStorage(p.spaceId ?? s, {
+          storageHostId: p.storageHostId ?? null,
+          storageRootId: p.storageRootId ?? null,
+        }));
+      }
       case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
       case "spaceFilesStat": return requireSpaceFiles().stat(space, p.path);
       case "spaceFilesRead":

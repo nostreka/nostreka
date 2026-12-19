@@ -1319,9 +1319,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || homeOffline ||
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus"].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
+      if (method === "spaceStorageStatus") {
+        const snapshot = await library(method, v.spaceId, {}, v.cancel.signal);
+        return { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
+      }
       if (method === "resolveTaskProposal")
         return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;
@@ -1446,6 +1450,23 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
+      case "spaceStorageStatus": {
+        const snapshot = await action(method, {});
+        return { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
+      }
+      case "setSpaceStorage": {
+        if (readOnly(v) || memoryRevision(v) === undefined) fail(403, "Manage storage on your own Tet home.");
+        const updated = await action(method, {
+          scope: params.scope,
+          spaceId: params.spaceId,
+          storageHostId: params.storageHostId,
+          storageRootId: params.storageRootId,
+        });
+        const transport = home?.transport?.();
+        if (transport && updated?.status) return { ...updated, status: { ...updated.status, transport } };
+        if (transport && updated?.transport) return { ...updated, transport };
+        return updated;
+      }
       case "contactMemory": {
         const targetThreadId = catalog?.contact?.threadId;
         if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||

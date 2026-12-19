@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { picker, rememberedTier } from "../build/seszat/client/models.mjs";
 import { routingPreviewKey } from "../build/seszat/shared/seszat.mjs";
+import { modelRouting } from "../build/seszat/client/model-routing.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 
 const codexProvider = {
@@ -236,7 +237,7 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   const signal = AbortSignal.timeout(5000);
   let invoke;
-  let savedPolicy = null;
+  let savedPolicy = null, synced = 0;
   const providers = [structuredClone(codexProvider), structuredClone(claudeProvider)];
   const home = {
     environmentId: "home",
@@ -247,10 +248,12 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
       providers,
     },
     client: {
+      getConfig: async () => home.config,
       rpc(method, payload) {
         if (method === "server.getModelRouting") return Promise.resolve({ document: savedPolicy });
         if (method === "server.getModelRoutingState") return Promise.resolve({ pools: [] });
         if (method === "server.updateModelRouting") {
+          if (payload.expectedRevision !== (savedPolicy?.revision ?? null)) throw new Error("Conflict");
           savedPolicy = { revision: "rev-1", policy: payload.policy };
           return Promise.resolve({ document: savedPolicy });
         }
@@ -278,7 +281,7 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
     lib,
     config: {},
     changed() {},
-    work: { list: () => [] },
+    work: { list: () => [], routingHosts: async () => [], syncRouting: async () => { synced++; } },
     conversation: { contact: () => ref },
   });
   agent.attach({ feeds: [], list: async () => [] });
@@ -315,7 +318,7 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
       runId: "m1",
       userMessageId: "m1",
       name: "model_routing",
-      arguments: { action: "update", policy: badPolicy },
+      arguments: { action: "update", expectedRevision: null, policy: badPolicy },
       signal,
     }),
     /not in the live catalog/,
@@ -330,16 +333,26 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
       all_in: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "max" }] }] },
     },
   };
+  for (const invalid of [{ harness: "invented" }, { options: [{ id: "reasoningEffort", value: "invalid" }] }]) {
+    const policy = structuredClone(validPolicy);
+    Object.assign(policy.classes.standard.targets[0], invalid);
+    await assert.rejects(() => agent.updateModelRouting({ policy, expectedRevision: null }, signal), { status: 400 });
+    assert.equal(savedPolicy, null);
+    assert.equal(synced, 0);
+  }
   const updated = await invoke({
     threadId: "tet",
     runId: "m1",
     userMessageId: "m1",
     name: "model_routing",
-    arguments: { action: "update", policy: validPolicy, summary: "Curated tiers" },
+    arguments: { action: "update", expectedRevision: null, policy: validPolicy, summary: "Curated tiers" },
     signal,
   });
   assert.equal(updated.updated, true);
   assert.equal(updated.revision, "rev-1");
+  assert.equal(synced, 1);
+  await assert.rejects(() => agent.updateModelRouting({ policy: validPolicy, expectedRevision: null }, signal), { status: 409 });
+  assert.equal(synced, 1);
 
   // A newly appearing non-legacy model should be flagged on subsequent inspect.
   providers[0].models.push({
@@ -358,4 +371,18 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
   });
   assert.equal(afterNew.newModels.length, 1);
   assert.equal(afterNew.newModels[0].slug, "astra-6.4");
+});
+
+// Catches Settings accidentally using the composer's three quick picks and dropping Routine or its headroom.
+test("Settings previews all four routing tiers in the chosen project", async () => {
+  const client = { async rpc(method, input) {
+    assert.equal(method, "server.previewModelRouting");
+    assert.equal(input.projectId, "project");
+    return { tiers: input.tiers.map(complexity => ({ complexity, winner: { model: complexity },
+      alternatives: [{ modelFamily: "openai", headroom: 0.73 }] })) };
+  } };
+  const tiers = await modelRouting(client, "project");
+  assert.deepEqual(tiers.map(t => t.complexity), ["routine", "standard", "complex", "all_in"]);
+  assert.equal(tiers[0].winner.model, "routine");
+  assert.equal(tiers[0].alternatives[0].headroom, 0.73);
 });

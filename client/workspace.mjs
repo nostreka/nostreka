@@ -917,6 +917,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     });
   }
 
+  async function routingSettings(method, { homeEnvironmentId, remote, account, params = {} }) {
+    const source = home;
+    if (!source || homeOffline || !catalog?.available) fail(503, "Tet is offline.");
+    if (!native || homeEnvironmentId !== catalog.homeEnvironmentId || !!homeConfig.remote !== remote ||
+        account !== hash([catalog.owner, homeEnvironmentId])) fail(403, "Routing access changed.");
+    const result = await source.call(method, "personal", params);
+    if (home !== source || homeOffline) fail(409, "Routing access changed.");
+    return result;
+  }
+
   function loadLimits(host) {
     if (!host?.ready || !host.config.environment.capabilities.threadModelRouting || host.limitRequest) return;
     const signal = host.controller?.signal;
@@ -933,7 +943,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const key = routingPreviewKey(projectId, runtimeMode, false);
     if (!force && (host.routingPreviews?.has(key) || host.routingPreviewRequests?.has(key))) return;
     const signal = host.controller?.signal;
-    refreshModelRoutingPreview(host, { projectId, runtimeMode, locationContext: false }, signal).then(result => {
+    return refreshModelRoutingPreview(host, { projectId, runtimeMode, locationContext: false }, signal).then(result => {
       if (!signal?.aborted && result) {
         for (const view of views.values()) {
           if (view.environmentId === host.environmentId && view.mode === "thread") push(view);
@@ -1034,7 +1044,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     views.set(id, v);
     if (v.mode === "thread") {
       loadLimits(host);
-      loadRoutingPreview(v, host);
+      // Never open a new Auto draft with the winner cached before a Fleet update.
+      if (!v.ref) await loadRoutingPreview(v, host, true);
+      else loadRoutingPreview(v, host);
     }
     if (home && !catalog) {
       if (v.mode === "thread" && !originRef) scheduleRefresh();
@@ -2065,5 +2077,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
+  return { routingSettings, setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
 }

@@ -6,6 +6,7 @@ import { binding, bindingPath, requireBinding } from "../connect/pair.mjs";
 import { observe, serve } from "../connect/listener.mjs";
 import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
+import { routingDocument } from "../client/model-routing.mjs";
 import { workClient } from "../connect/work.mjs";
 import { routes } from "../shared/routes.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
@@ -57,6 +58,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       }
       return result;
     } finally { target.users--; idle(target); }
+  }
+  // Serialize pushes, including reconnects. A delayed wake-up always reads the
+  // latest home revision instead of replaying the document that woke it.
+  function pushRouting(target, reset) {
+    const push = async () => {
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(12000), ...(reset ? [reset.signal] : [])]);
+      const document = await routingDocument(home.client, signal);
+      if (reset && (!document || document.revision !== reset.expectedRevision)) fail(409, "Fleet policy changed.");
+      if (!document) return;
+      return invoke(target, "syncRouting", { document, resetRevision: reset?.hostRevision }, signal);
+    };
+    const pending = (target.routing ?? Promise.resolve()).then(push);
+    target.routing = pending.catch(() => {});
+    return pending;
   }
   function idleStorage(target) {
     clearTimeout(target.idle);
@@ -120,17 +135,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       return;
     }
     const request = workClient(channel);
-    const { environmentId, name, result, prepare, guidanceSync, gitSources } = await request("hello");
+    const { environmentId, name, result, prepare, guidanceSync, gitSources, modelRouting } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
-    const refresh = !target.ready || target.name !== name || target.result !== (result === 3) ||
-      target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true);
+    const reconnect = !target.ready;
+    const refresh = reconnect || target.name !== name || target.result !== (result === 3) ||
+      target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
+      target.modelRouting !== (modelRouting === true);
     Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 3, prepare,
-      guidanceSync: guidanceSync === true, gitSources: gitSources === true });
+      modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true });
     targets.set(route.id, target);
+    if (reconnect && target.modelRouting && home.ready) void pushRouting(target).catch(() => {});
     if (refresh) changed();
     idle(target);
   }, (route, removed, error) => {
@@ -253,6 +271,29 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    async routingHosts(signal) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+      return Promise.all([...targets.values()].map(async target => {
+        const { environmentId, name, modelRouting, ready } = target;
+        if (ready && modelRouting) {
+          try {
+            await target.routing;
+            const { models, revision, override } = await invoke(target, "routingCatalog", {}, deadline);
+            return { environmentId, name, models, revision, override, ready: true };
+          } catch { signal.throwIfAborted(); }
+        }
+        return { environmentId, name, ready: false, unsupported: !modelRouting, models: [] };
+      }));
+    },
+    syncRouting() {
+      return Promise.allSettled([...targets.values()].filter(t => t.ready && t.modelRouting).map(t => pushRouting(t)));
+    },
+    resetRouting(params, signal) {
+      const target = [...targets.values()].find(t => t.environmentId === params.environmentId);
+      if (!target?.ready || !target.modelRouting) fail(503, "Reconnect to the selected host.");
+      if (!params.hostRevision) fail(400, "Provide the local routing revision.");
+      return pushRouting(target, { ...params, signal });
+    },
     syncOptions() {
       const scope = directory?.guidanceFor("personal");
       if (scope) return { host: scope.host, syncGrants: scope.syncGrants, importGrants: scope.importGrants ?? [], syncHosts: syncHosts() };
@@ -297,6 +338,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     async call(environmentId, action, fields, signal) {
       const target = [...targets.values()].find(t => t.environmentId === environmentId);
       if (!target?.ready) fail(503, "Reconnect to the selected host.");
+      if (action === "start") await target.routing;
       const result = await invoke(target, action, fields, signal);
       if ((action === "start" || action === "prepare") && (result?.ref?.environmentId !== environmentId || result.ref.source !== "seszat")) {
         fail(502, "Unexpected work host.");

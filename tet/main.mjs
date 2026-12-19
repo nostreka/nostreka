@@ -128,8 +128,9 @@ async function main(path) {
         }
       }
       config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
-        // The paired owner’s Tet grant can change rules/skills through a turn, undo its last edit, resolve proposals or configure Space storage.
-        request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"].includes(input.method)),
+        // The native contact also manages Fleet routing. Web contacts cannot forward these calls.
+        request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory",
+          "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"].includes(input.method)),
         guidance: (input, signal) => request(input, signal, true),
       };
     }

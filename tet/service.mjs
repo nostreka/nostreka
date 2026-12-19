@@ -65,6 +65,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const hostChanged = host => {
     if (host.environmentId === homeEnvironmentId) {
       assistant?.sync();
+      if (host.ready) void work.syncRouting();
       watches?.sync();
     }
     changed();
@@ -339,6 +340,13 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     const visibleMatter = id => id === s || (space.seesOthers && spaces.find(row => row.id === id)?.visibleToOthers);
+    if (method === "routingSettings" || method === "updateModelRouting" || method === "resetModelRouting") {
+      if (!ownerRequest || s !== "personal") fail(403, "Use your own Tet home.");
+      if (!home.ready) fail(503, "Tet is offline.");
+      if (method === "routingSettings") return assistant.inspectModelRouting(signal, true);
+      if (method === "resetModelRouting") return modified(await work.resetRouting(p, signal));
+      return assistant.updateModelRouting(p, signal);
+    }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
       "undoGuidance", "resolveGuidanceProposal",

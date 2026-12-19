@@ -452,6 +452,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
   };
 
+  apply.routingAllowed = environmentId => !!control?.active && fleet.has(home) &&
+    services.get(home)?.environmentId === environmentId;
   apply.hostLoad = async routeId => {
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;

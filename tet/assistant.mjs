@@ -2,7 +2,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
-import { busy, controls, fail, granted, liveRef, validOptions } from "../shared/seszat.mjs";
+import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
+import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
@@ -607,41 +608,31 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     return followUp ? JSON.stringify({ followUp }) : "";
   }
 
-  function readyRoutingHosts() {
-    return [...hosts.values()].filter(h => h.ready && granted(h) && h.config);
+  function configuredCatalog() {
+    return [...hosts.values()].filter(h => h.ready && granted(h) && h.config)
+      .map(h => ({ environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true }));
   }
 
-  function liveCatalogForHost(host) {
-    const entries = [];
-    for (const provider of host.config?.providers ?? []) {
-      if (provider.applicationOnly || !provider.enabled || !provider.installed ||
-          provider.status !== "ready" || provider.auth?.status === "unauthenticated") continue;
-      for (const model of provider.models ?? []) {
-        entries.push({
-          harness: provider.driver,
-          provider: provider.displayName || provider.driver,
-          slug: model.slug,
-          name: model.name || model.slug,
-          aliases: model.aliases ?? [],
-          isDefault: Boolean(model.isDefault),
-          isLegacy: Boolean(model.isLegacy),
-          modelFamily: model.capabilities?.modelFamily ?? null,
-          options: controls(model).map(c => ({
-            id: c.id, label: c.label, type: c.type, reasoning: Boolean(c.reasoning),
-            defaultValue: c.value, options: c.options?.map(o => o.id),
-          })),
-        });
-      }
+  async function fleetCatalog(signal) {
+    const [config, remote] = await Promise.all([
+      home.client.getConfig(), work.routingHosts(signal),
+    ]);
+    signal.throwIfAborted();
+    if (!home.ready || !granted(home) || !config.environment.capabilities.threadModelRouting) {
+      fail(503, "Reconnect to Tet's home to manage model routing.");
     }
-    return entries;
+    const local = configuredCatalog().filter(h => h.environmentId !== home.environmentId &&
+      !remote.some(r => r.environmentId === h.environmentId));
+    return [{ environmentId: home.environmentId, name: home.name, models: routingCatalog(config), ready: true },
+      ...local, ...remote];
   }
 
-  function detectNewModels() {
+  function detectNewModels(catalog = configuredCatalog()) {
     const added = [];
-    for (const host of readyRoutingHosts()) {
+    for (const host of catalog) {
       const hasBaseline = !!sql.get`SELECT 1 FROM tet_known_models WHERE environmentId=${host.environmentId} LIMIT 1`;
       if (!hasBaseline) continue;
-      for (const entry of liveCatalogForHost(host)) {
+      for (const entry of host.models) {
         if (entry.isLegacy) continue;
         const known = sql.get`SELECT 1 FROM tet_known_models
           WHERE environmentId=${host.environmentId} AND harness=${entry.harness} AND slug=${entry.slug}`;
@@ -651,105 +642,39 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     return added;
   }
 
-  function recordKnownModels(hostList) {
-    const timestamp = now();
-    for (const host of hostList) {
-      for (const entry of liveCatalogForHost(host)) {
-        sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
-          VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
-      }
-    }
-  }
-
-  function resolveRoutingTargetHost(environmentId) {
-    const ready = readyRoutingHosts();
-    const target = environmentId
-      ? ready.find(h => h.environmentId === environmentId)
-      : (ready.find(h => h.environmentId === home.environmentId && h.config?.environment?.capabilities?.threadModelRouting)
-        ?? ready.find(h => h.config?.environment?.capabilities?.threadModelRouting));
-    if (!target) fail(503, "No ready host with model routing support is connected.");
-    if (!target.config?.environment?.capabilities?.threadModelRouting) {
-      fail(400, "The selected host does not support model routing.");
-    }
-    return target;
-  }
-
-  async function inspectModelRouting(environmentId, signal) {
-    const ready = readyRoutingHosts();
-    const target = resolveRoutingTargetHost(environmentId);
-    const [policyResult, stateResult] = await Promise.all([
-      target.client.rpc(WS_METHODS.serverGetModelRouting, {}, signal),
-      target.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal).catch(() => null),
+  async function inspectModelRouting(signal, settings = false) {
+    const [catalog, document, state, tiers] = await Promise.all([
+      fleetCatalog(signal), routingDocument(home.client, signal),
+      !settings && home.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal).catch(() => null),
+      settings && modelRouting(home.client, null, signal).catch(() => []),
     ]);
     return {
-      environmentId: target.environmentId,
-      host: target.name,
-      currentPolicy: policyResult?.document ?? null,
-      pools: stateResult?.pools?.filter(p => p.published).map(p => ({
-        poolId: p.poolId, models: p.models, headroom: p.headroom, reserve: p.reserve, availableAt: p.availableAt,
-      })) ?? [],
-      newModels: detectNewModels(),
-      hosts: ready.map(host => ({
-        environmentId: host.environmentId,
-        name: host.name,
-        models: liveCatalogForHost(host),
-      })),
+      environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
+      revision: document?.revision ?? null, hosts: catalog,
+      ...(settings ? { tiers } : {
+        pools: state?.pools?.filter(p => p.published).map(p => ({
+          poolId: p.poolId, models: p.models, headroom: p.headroom, reserve: p.reserve, availableAt: p.availableAt,
+        })) ?? [],
+        newModels: detectNewModels(catalog),
+      }),
     };
   }
 
   async function updateModelRouting(args, signal) {
-    if (!args.policy) fail(400, "Provide a complete ModelRoutingPolicy to update.");
-    const ready = readyRoutingHosts();
-    const target = resolveRoutingTargetHost(args.environmentId);
-    const readyProviders = ready.flatMap(host =>
-      (host.config?.providers ?? []).filter(p =>
-        !p.applicationOnly && p.enabled && p.installed && p.status === "ready" && p.auth?.status !== "unauthenticated"),
-    );
-    const normalizedClasses = {};
-    for (const tier of ["routine", "standard", "complex", "all_in"]) {
-      const classPolicy = args.policy.classes[tier];
-      const targets = [];
-      for (const item of classPolicy.targets) {
-        const matchingProviders = readyProviders.filter(p => p.driver === item.harness);
-        if (!matchingProviders.length) {
-          fail(400, `Tier ${tier}: no ready provider with harness "${item.harness}" is connected.`);
-        }
-        const matchedEntry = matchingProviders
-          .map(p => p.models?.find(m => m.slug === item.model || m.aliases?.includes(item.model)))
-          .find(Boolean);
-        if (!matchedEntry) {
-          fail(400, `Tier ${tier}: model "${item.model}" is not in the live catalog for harness "${item.harness}".`);
-        }
-        const options = item.options ?? [];
-        if (!validOptions(matchedEntry, { options })) {
-          fail(400, `Tier ${tier}: invalid options for ${item.harness}/${item.model}.`);
-        }
-        targets.push({ harness: item.harness, model: matchedEntry.slug, options });
+    const catalog = await fleetCatalog(signal);
+    const policy = validateRouting(args.policy, catalog);
+    const saved = await publishRouting(home.client, policy, args.expectedRevision, signal);
+    const timestamp = now();
+    for (const host of catalog) {
+      for (const entry of host.models) {
+        sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
+          VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
       }
-      normalizedClasses[tier] = { enabled: classPolicy.enabled, targets };
     }
-    const normalizedPolicy = {
-      schemaVersion: 2,
-      ...(args.policy.boostedFamilies ? { boostedFamilies: args.policy.boostedFamilies } : {}),
-      classes: normalizedClasses,
-    };
-    const expectedRevision = args.expectedRevision !== undefined
-      ? args.expectedRevision
-      : ((await target.client.rpc(WS_METHODS.serverGetModelRouting, {}, signal))?.document?.revision ?? null);
-    const saved = await target.client.rpc(
-      WS_METHODS.serverUpdateModelRouting,
-      { expectedRevision, policy: normalizedPolicy },
-      signal,
-    );
-    recordKnownModels(ready);
+    await work.syncRouting();
     changed?.();
-    return {
-      updated: true,
-      environmentId: target.environmentId,
-      revision: saved?.document?.revision ?? null,
-      policy: saved?.document?.policy ?? normalizedPolicy,
-      ...(args.summary ? { summary: args.summary } : {}),
-    };
+    return { updated: true, environmentId: home.environmentId, revision: saved.revision, policy: saved.policy,
+      ...(args.summary ? { summary: args.summary } : {}) };
   }
 
   function context(s, guidance, compact = false) {
@@ -971,8 +896,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     }
     const { args, change } = parseCall(name, input);
     if (name === "model_routing") {
-      if (args.action === "inspect") return inspectModelRouting(args.environmentId, signal);
-      if (target.context?.guest || !turn?.ownerRequest || turn.space !== s || turn.runId !== runId) {
+      if (target.context?.guest) fail(403, "Use your own Tet home.");
+      if (args.action === "inspect") return inspectModelRouting(signal);
+      if (!turn?.ownerRequest || turn.space !== s || turn.runId !== runId) {
         fail(403, "Only the owner’s current request can update model routing.");
       }
     }
@@ -1056,7 +982,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     }
   }
   return {
-    kata, taskReviews,
+    kata, taskReviews, inspectModelRouting, updateModelRouting,
     memoryRevision: skills.revision,
     contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {

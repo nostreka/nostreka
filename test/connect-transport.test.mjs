@@ -7,8 +7,8 @@ import { encryptedChannel, guidanceSession } from "../shared/channel.mjs";
 const random = () => randomBytes(32).toString("base64url");
 
 // Pair the real AES-GCM endpoints over controllable links, with no network or timers to mock.
-async function pair(t, deviceOptions) {
-  const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+async function pair(t, deviceOptions, service = "host") {
+  const grant = { id: random(), host: random(), device: random(), service, secret: random() };
   const host = {}, device = {};
   function start(link, peer, side) {
     const ready = Promise.withResolvers();
@@ -426,4 +426,40 @@ test("a contact without a thread still loads read-only Settings", { timeout: 500
   assert.equal(data.limited, true);
   assert.equal(data.entries[0].name, "plan");
   session.close();
+});
+
+// Catches a Fleet update overwriting a local policy or a stale reset replacing a newer local edit.
+test("encrypted tools sync follows Tet revisions until a work host overrides the policy", { timeout: 15000 }, async t => {
+  const { serveWork, workClient } = await import("../build/seszat/connect/work.mjs");
+  const { host, device } = await pair(t, {}, "tools");
+  let local = null;
+  const client = {
+    async getConfig() { return { environment: { capabilities: { threadModelRouting: true } }, providers: [] }; },
+    async rpc(method, input) {
+      if (method === "server.getModelRouting") return { document: local };
+      assert.equal(method, "server.updateModelRouting");
+      assert.equal(input.expectedRevision, local?.revision ?? null);
+      local = { policy: input.policy, revision: input.policy.boostedFamilies.join("-") || "none" };
+      return { document: local };
+    },
+  };
+  host.channel.onclose = () => {};
+  serveWork(host.channel, ":memory:", "tools", { client, name: "Work", environmentId: "work", personal: true });
+  const call = workClient(device.channel);
+  assert.equal((await call("hello")).modelRouting, true);
+  const classes = Object.fromEntries(["routine", "standard", "complex", "all_in"].map(tier =>
+    [tier, { enabled: true, targets: [{ harness: "codex", model: "astra", options: [] }] }]));
+  const sync = (revision, resetRevision) => call("syncRouting", { resetRevision, document: {
+    revision, policy: { schemaVersion: 2, classes, ...(revision !== "none" && { boostedFamilies: [revision] }) },
+  } });
+  await sync("openai");
+  assert.deepEqual(local.policy.classes, classes);
+  assert.equal((await sync("none")).revision, "none");
+  assert.deepEqual(local.policy.boostedFamilies, []);
+  local = { ...local, revision: "manual" };
+  assert.equal((await sync("google")).override, true);
+  assert.equal((await call("routingCatalog")).revision, "manual");
+  await assert.rejects(sync("google", "old"), { status: 409 });
+  assert.equal(local.revision, "manual");
+  assert.deepEqual(await sync("google", "manual"), { revision: "google", override: false });
 });

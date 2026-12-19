@@ -203,6 +203,8 @@ export function routingPreviewKey(projectId = null, runtimeMode = null, location
   return JSON.stringify([projectId ?? null, runtimeMode ?? null, !!locationContext]);
 }
 
+export const routingTiers = ["routine", "standard", "complex", "all_in"];
+
 export async function refreshModelRoutingPreview(
   host,
   { projectId = null, runtimeMode, locationContext = false } = {},
@@ -216,12 +218,13 @@ export async function refreshModelRoutingPreview(
     projectId: projectId ?? null,
     ...(runtimeMode && { runtimeMode }),
     locationContext: !!locationContext,
-    tiers: ["standard", "complex", "all_in"],
+    tiers: routingTiers,
   }, signal);
   pending.set(key, request);
   const result = await request.catch(() => null);
   if (pending.get(key) === request) {
     pending.delete(key);
+    if (!signal?.aborted && !result) host.routingPreviews?.delete(key);
     if (!signal?.aborted && result) {
       const cache = host.routingPreviews ?? (host.routingPreviews = new Map());
       cache.set(key, result);
@@ -317,7 +320,7 @@ export function validOptions(entry, selection) {
   const options = selection.options ?? [];
   if (!Array.isArray(options) || options.some(o => typeof o?.id !== "string") ||
       new Set(options.map(o => o.id)).size !== options.length) return false;
-  const allowed = controls(entry);
+  const allowed = entry.controls ?? controls(entry);
   return options.every(({ id, value }) => accepts(allowed.find(c => c.id === id), value));
 }
 

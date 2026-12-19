@@ -158,8 +158,27 @@ details[open] > summary::before { transform: rotate(45deg); }
 #providerList p { margin: 2px 0 0; font-size: 13px; }
 #servers p { margin: 2px 0 0 27px; font-size: 13px; }
 #servers label + p + label { margin: 10px 0 0 27px; }
-#tiers li { display: grid; grid-template-columns: 1fr 1.4fr 1.3fr; align-items: center; gap: 12px; }
-#tiers li > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+#tiers li { padding-block: 9px; }
+.tier-preview { display: grid; align-items: center; grid-template-columns: 1fr 1.6fr 1.3fr; width: 100%; gap: 8px; }
+.tier-preview > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+#tiers summary { padding: 8px; }
+#tiers details[open] h3 { color: var(--blue); }
+.tier-edit { padding: 6px 8px 10px 24px; }
+.tier-edit label { margin: 0; }
+.candidate { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-block: 12px; }
+.candidate label { flex: 1 1 118px; color: var(--sub); font-size: 13px; }
+.candidate label:first-child { flex-basis: 210px; }
+.candidate select { display: block; width: 100%; margin-top: 3px; color: CanvasText; font-size: 14px; }
+.candidate .actions { gap: 4px; }
+.candidate button { padding-inline: 9px; }
+#modelActions { margin-top: 18px; }
+#modelFeedback { flex: 1 1 220px; }
+#boosts { gap: 18px; }
+@media (max-width: 930px) {
+  .tier-preview { grid-template-columns: 1fr 1.6fr; }
+  .tier-preview > :last-child { grid-column: 1/-1; display: flex; gap: 10px; flex-wrap: wrap; text-align: left; }
+  .tier-edit { padding-left: 8px; }
+}
 .stack { display: grid; gap: 10px; }
 fieldset { margin: 0; padding: 0; border: 0; }
 .guidance-section { margin-top: 12px; }
@@ -193,8 +212,6 @@ fieldset { margin: 0; padding: 0; border: 0; }
   #devices summary { gap: 6px; grid-template-columns: 10px 20px 1fr auto; }
   .detail { margin-left: 0; }
   .load, #devices small { font-size: 12px; }
-  #tiers li { grid-template-columns: 1fr 1.5fr; }
-  #tiers li > :last-child { grid-column: 1/-1; text-align: left; }
 }
 @media (max-width: 480px) {
   #devices summary { grid-template-columns: 10px 20px 1fr; }

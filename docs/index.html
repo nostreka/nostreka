@@ -1,185 +1,173 @@
 <!doctype html>
-<html lang="en" class="night">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Nostreka — An open-source browser for working with AI agents</title>
-  <meta name="description" content="Nostreka is an open-source browser built on Zen Browser for macOS and Linux. Work with AI agents in tabs alongside your web pages.">
-  <meta name="theme-color" content="#090a0d">
+  <title>Nostreka — AI, domesticated.</title>
+  <meta name="description" content="Your post-chatbot desk — Nostreka brings together your own machines, the AI subscriptions you already pay for, a personal assistant, and your real browser. Open source.">
   <link rel="canonical" href="https://nostreka.com/">
-  <link rel="alternate" hreflang="en" href="https://nostreka.com/">
-  <link rel="alternate" hreflang="pl" href="https://nostreka.com/pl/">
-  <link rel="alternate" hreflang="x-default" href="https://nostreka.com/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Nostreka">
   <meta property="og:url" content="https://nostreka.com/">
   <meta property="og:locale" content="en_US">
-  <meta property="og:locale:alternate" content="pl_PL">
-  <meta property="og:title" content="Nostreka — An open-source browser for working with AI agents">
-  <meta property="og:description" content="Nostreka is an open-source browser built on Zen Browser for macOS and Linux. Work with AI agents in tabs alongside your web pages.">
-  <meta property="og:image" content="https://nostreka.com/assets/cover.jpg?v=2">
+  <meta property="og:title" content="Nostreka — AI, domesticated.">
+  <meta property="og:description" content="Your post-chatbot desk — Nostreka brings together your own machines, the AI subscriptions you already pay for, a personal assistant, and your real browser. Open source.">
+  <meta property="og:image" content="https://nostreka.com/assets/cover.jpg?v=3">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Nostreka with a Codex conversation next to the festival schedule it is testing.">
+  <meta property="og:image:alt" content="Nostreka — AI, domesticated. Your post-chatbot desk. macOS · Linux · Headless hosts · Open source.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
   <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/style.css?v=3">
-  <script type="module" src="/demo.js?v=2"></script>
+  <script>
+    try {
+      if (localStorage.getItem("theme") === "light") document.documentElement.classList.add("light");
+    } catch { /* Storage is optional. */ }
+  </script>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
 </head>
-<body>
-  <header class="site-header">
-    <span role="img" aria-label="Nostreka" class="logo"></span>
+<body id="top">
+  <header>
+    <a class="brand" href="#top" aria-label="Nostreka home">
+      <img class="on-dark" src="/assets/nostreka-dark-small.svg" alt="Nostreka">
+      <img class="on-light" src="/assets/nostreka-light-small.svg" alt="Nostreka">
+    </a>
     <nav aria-label="Main">
-      <a class="config" href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" target="_blank" rel="noopener noreferrer">
-        AI setup <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
-      </a>
-      <a class="gitlink" href="https://github.com/nostreka/nostreka" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
-        <svg class="ic git" aria-hidden="true"><use href="/assets/icons.svg?v=2#github"></use></svg> <span>GitHub</span>
-      </a>
-      <a class="lang" href="/pl/" hreflang="pl" lang="pl" aria-label="Polski">
-        <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#globe"></use></svg> PL
-      </a>
-      <button class="theme" type="button" aria-pressed="true" aria-label="Dark mode">
-        <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#theme"></use></svg>
-      </button>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Host guide</a>
+      <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
+      <a href="https://github.com/nostreka/nostreka">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
+    <button id="theme" aria-label="Light mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
   </header>
-
   <main>
-    <div class="hero">
-      <svg class="technical server-iso" viewBox="0 0 270 310" aria-hidden="true"><use href="/assets/icons.svg?v=2#server-iso"></use></svg>
-      <svg class="technical tab-iso" viewBox="0 0 270 310" aria-hidden="true"><use href="/assets/icons.svg?v=2#tab-iso"></use></svg>
-      <h1>An open-source browser<br> for working with AI agents.</h1>
-      <div class="actions">
-        <a class="download" href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10" aria-haspopup="dialog" aria-controls="downloads">
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg> Download
-        </a>
-        <button class="watch" type="button" aria-controls="browser" data-pause="Pause" data-resume="Resume">
-          <svg class="ic play" aria-hidden="true"><use href="/assets/icons.svg?v=2#play"></use></svg>
-          <svg class="ic pause" aria-hidden="true"><use href="/assets/icons.svg?v=2#pause"></use></svg>
-          <span>Play demo</span>
-        </button>
+    <section class="hero" aria-labelledby="headline">
+      <h1 id="headline">AI, domesticated<span>.</span></h1>
+      <p class="lead"><strong>Your post-chatbot desk</strong> — Nostreka brings together your own machines, the AI subscriptions you already pay for, a personal assistant, and your real browser. Open source.</p>
+
+      <div role="tablist" aria-label="Install Nostreka">
+        <button role="tab" id="mac-tab" aria-controls="mac" aria-selected="true">macOS</button>
+        <button role="tab" id="linux-tab" aria-controls="linux" aria-selected="false" tabindex="-1">Linux</button>
+        <button role="tab" id="host-tab" aria-controls="host" aria-selected="false" tabindex="-1">Remote host</button>
       </div>
+      <div role="tabpanel" id="mac" aria-labelledby="mac-tab">
+        <div class="bar">
+          <code>brew install --cask nostreka/tap/nostreka</code>
+          <button class="copy">Copy</button>
+        </div>
+        <p><a href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-0.1a10-darwin-arm64.dmg">Download .dmg ↓</a> for Apple silicon</p>
+      </div>
+      <div role="tabpanel" id="linux" aria-labelledby="linux-tab" hidden>
+        <div class="bar">
+          <a href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-0.1a10-linux-x64.tar.gz">Download .tar.gz ↓</a>
+          <span>Linux x86-64</span>
+        </div>
+        <p>Signed <a href="https://github.com/nostreka/nostreka/blob/main/updates/README.md">auto-updates</a> on restart. Arch Linux: <a href="https://github.com/nostreka/nostreka/blob/main/arch/README.md">nostreka-bin</a>.</p>
+      </div>
+      <div role="tabpanel" id="host" aria-labelledby="host-tab" hidden>
+        <div class="bar">
+          <code>curl -fsSL https://nostreka.com/<wbr>install-ai.sh | sh</code>
+          <button class="copy">Copy</button>
+        </div>
+        <p>For <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai">headless servers and extra machines</a>. Local hosts install automatically from the desktop app.</p>
+      </div>
+      <p role="status"></p>
+      <p class="release">Alpha · <a href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10">Browser v0.1.0-alpha.10</a> · <a href="https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12">Nostreka AI ai-v0.1.0-alpha.12</a> · MPL-2.0</p>
+    </section>
+
+    <div class="features">
+      <section>
+        <h2>Any harness, one setup</h2>
+        <p>Run the agent harnesses you already use across Mac and Linux. One set of rules, skills, and routing follows every model — and agents delegate work across machines and model families.</p>
+      </section>
+      <section>
+        <h2>Your real browser</h2>
+        <p>Built on Zen Browser and Firefox. Agent threads live beside your web pages in one sidebar — watch agents work live, share a signed-in tab when a task needs your context, or take over mid-run.</p>
+      </section>
+      <section>
+        <h2>Persistent and personal</h2>
+        <p>Close the app and your agents keep working, reachable from desktop and mobile. Keep your threads, local tasks (<code>ntsk</code>), and <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md#tet-as-a-personal-assistant">Tet</a> — a private personal assistant on its own host — in an open-source stack you control.</p>
+      </section>
     </div>
 
-    <section class="browser" id="browser" aria-label="Demo" inert>
-      <div class="toolbar" aria-hidden="true">
-        <div class="system-lights"><i></i><i></i><i></i></div>
-        <div class="web-nav">
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#sidebar"></use></svg>
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#back"></use></svg>
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#forward"></use></svg>
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#reload"></use></svg>
-        </div>
-        <div class="address"><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#globe"></use></svg> localhost:4321<span>/schedule</span></div>
-        <div class="utilities">
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#split"></use></svg>
-          <span class="tet"></span>
-          <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#menu"></use></svg>
-        </div>
-      </div>
-      <div class="workspaces">
-        <div class="sidebar" aria-hidden="true">
-          <div class="workspace"><span class="app-ic"></span> Studio <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#chevron"></use></svg></div>
-          <div class="thread-label">
-            <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#chat"></use></svg> Threads <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#plus"></use></svg>
-          </div>
-          <div class="pair">
-            <div class="tab"><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#chat"></use></svg> Stage filter</div>
-            <div class="tab nested"><i></i> Schedule</div>
-          </div>
-          <div class="tab"><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#plus"></use></svg> New tab</div>
-        </div>
+    <section class="details">
+      <h2 id="security">Trust boundaries</h2>
+      <table aria-labelledby="security">
+        <tbody>
+          <tr>
+            <th scope="row">Isolated by default</th>
+            <td>Agents browse in a separate container and cannot touch your logins, cookies, or password manager unless you explicitly share a tab. Private sign-in hides credentials even during shared sessions.</td>
+          </tr>
+          <tr>
+            <th scope="row">Your hardware, your access</th>
+            <td>Runs locally with no account required. Projects and history stay on your machines; remote hosts pair per device over WebRTC and an optional end-to-end encrypted <a href="https://github.com/nostreka/connect">Connect</a> relay — no open ports, no vendor cloud.</td>
+          </tr>
+          <tr>
+            <th scope="row">Zero telemetry</th>
+            <td>No analytics, no tracking, no third-party CDNs. Ordinary browsing works with no host and no AI account.</td>
+          </tr>
+          <tr>
+            <th scope="row">Verifiable releases</th>
+            <td>Signed browser and <code>nostreka-ai</code> <a href="https://github.com/nostreka/nostreka/blob/main/updates/README.md">updates</a>, with <code>SHA256SUMS</code> and matching source archives on versioned releases.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
 
-        <div class="chat-pane">
-          <div class="chat-title">
-            <strong>Stage filter</strong>
-            <div class="view-switch">
-              <button type="button" aria-pressed="false" data-view="chat">Chat</button>
-              <button type="button" aria-pressed="true" data-view="pro">Pro</button>
-            </div>
-          </div>
-          <div class="chat-log">
-            <p class="sent">Add a stage filter and test it.</p>
-            <button type="button" class="log-row change-file" aria-controls="change" aria-expanded="false" aria-label="Changes in schedule.tsx">
-              <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#code"></use></svg>
-              <code>schedule.tsx</code>
-              <span>+4</span><em>−1</em>
-              <svg class="ic expand" aria-hidden="true"><use href="/assets/icons.svg?v=2#chevron"></use></svg>
-            </button>
-            <pre id="change" hidden><code><del>− const rows = shows</del>
-<ins>+ const rows = stage === "all"
-+   ? shows
-+   : shows.filter(show =&gt;
-+       show.stage === stage)</ins></code></pre>
-            <div class="log-row checks" role="status">
-              <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#check"></use></svg> Tests <code class="count">3/3</code>
-            </div>
-          </div>
-          <div class="chat-write" aria-hidden="true">
-            <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#plus"></use></svg>
-            <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#send"></use></svg>
-          </div>
-        </div>
-
-        <div class="agent-tab">
-          <div class="access">
-            <span role="status"><i></i><span data-state data-owner="Your tab">Codex</span></span>
-            <button type="button" data-claim data-reset="Reset demo">Take over</button>
-          </div>
-          <div class="showcase">
-            <div class="poster">
-              <div class="festival-logo">FALA<span>26</span></div>
-              <div class="curves" aria-hidden="true"></div>
-            </div>
-            <div class="events">
-              <h2>Schedule</h2>
-              <div class="filters" role="group" aria-label="Stage">
-                <button type="button" data-scene="all" aria-pressed="true">All</button>
-                <button type="button" data-scene="hall" aria-pressed="false">Hall</button>
-                <button type="button" data-scene="garden" aria-pressed="false">Garden</button>
-              </div>
-              <div class="list-events" aria-live="polite">
-                <div data-room="hall"><span>17:00</span><b>Splot</b><span>Hall</span></div>
-                <div data-room="garden"><span>18:30</span><b>Flora Trio</b><span>Garden</span></div>
-                <div data-room="hall"><span>20:00</span><b>Rotor</b><span>Hall</span></div>
-                <div data-room="garden"><span>21:30</span><b>Juno Park</b><span>Garden</span></div>
-              </div>
-            </div>
-          </div>
-          <svg class="pointer" aria-hidden="true" viewBox="0 0 25 29"><use href="/assets/icons.svg?v=2#cursor"></use></svg>
-        </div>
-      </div>
+    <section class="details">
+      <h2 id="source">Open-source stack</h2>
+      <table class="repos" aria-labelledby="source">
+        <thead>
+          <tr><th scope="col">Repository</th><th scope="col">Role</th><th scope="col">License</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><a href="https://github.com/nostreka/nostreka">nostreka/nostreka</a></th>
+            <td>Desktop app (Zen/Firefox), conversation UI, Tet, and the <code>nostreka-ai</code> runtime.</td>
+            <td>MPL-2.0</td>
+          </tr>
+          <tr>
+            <th scope="row"><a href="https://github.com/nostreka/seszat">nostreka/seszat</a></th>
+            <td>Headless multi-agent engine and TypeScript SDK. Unofficial fork of T3 Code.</td>
+            <td>MIT</td>
+          </tr>
+          <tr>
+            <th scope="row"><a href="https://github.com/nostreka/connect">nostreka/connect</a></th>
+            <td>Rust device pairing, WebRTC signaling, encrypted sidebar sync, and E2EE relay.</td>
+            <td>MPL-2.0</td>
+          </tr>
+          <tr>
+            <th scope="row"><a href="https://github.com/nostreka/mobile">nostreka/mobile</a></th>
+            <td>iOS and Android client in Expo / React Native. Unofficial fork of T3 Code.</td>
+            <td>MIT</td>
+          </tr>
+          <tr>
+            <th scope="row"><a href="https://github.com/nostreka/tasks">nostreka/tasks</a></th>
+            <td>Local-first task ledger (<code>ntsk</code> CLI, TUI, and MCP). Fork of Kata.</td>
+            <td>MIT</td>
+          </tr>
+        </tbody>
+      </table>
     </section>
   </main>
-
-  <dialog id="downloads" aria-labelledby="dl-title">
-    <div class="panel-top">
-      <h2 id="dl-title">Nostreka</h2>
-      <a href="https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10" target="_blank" rel="noopener noreferrer">
-        0.1a10 <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg>
-      </a>
-      <button type="button" autofocus aria-label="Close" class="close"><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#close"></use></svg></button>
-    </div>
-    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-0.1a10-darwin-arm64.dmg" target="_blank" rel="noopener noreferrer">
-      <strong>macOS</strong><span>Apple silicon</span><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg>
-    </a>
-    <div class="brew">Homebrew
-      <code>brew install --cask nostreka/tap/nostreka</code>
-    </div>
-    <a class="file" href="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-0.1a10-linux-x64.tar.gz" target="_blank" rel="noopener noreferrer">
-      <strong>Linux</strong><span>x86-64</span><svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#download"></use></svg>
-    </a>
-    <div class="ai-setup">
-      <p>The browser sets up Nostreka AI automatically on this computer.</p>
-      <p>For additional hosts and headless servers</p>
-      <code>curl -fsSL https://nostreka.com/install-ai.sh | sh</code>
-      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" target="_blank" rel="noopener noreferrer">AI setup <svg class="ic" aria-hidden="true"><use href="/assets/icons.svg?v=2#external"></use></svg></a>
-    </div>
-  </dialog>
+  <footer>
+    <p>Created by <a href="https://github.com/i-kacba">Kacper Bąk</a>. Built on <a href="https://github.com/zen-browser/desktop">Zen Browser</a>, <a href="https://www.mozilla.org/firefox/">Firefox</a>, <a href="https://github.com/pingdotgg/t3code">T3 Code</a> (MIT) and <a href="https://github.com/kenn-io/kata">Kata</a> (MIT). Nostreka is independent of all upstream projects.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/nostreka/nostreka">GitHub</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Host guide</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/BUILDING.md">Build from source</a>
+      <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/TRADEMARK.md">Trademark</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/LICENSE">License</a>
+    </nav>
+  </footer>
 </body>
 </html>

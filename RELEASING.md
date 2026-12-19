@@ -142,8 +142,7 @@ as a regular user and check the version and profile in `about:support`.
 ## 4. Update the download page
 
 Once the downloads are public, update the version labels and release links in
-`docs/index.html` and `docs/pl/index.html`. Check the published links on
-[nostreka.com](https://nostreka.com/) and [the Polish page](https://nostreka.com/pl/),
+`docs/index.html`. Check the published links on [nostreka.com](https://nostreka.com/),
 including the redirects to both installers. GitHub Pages serves `docs/` from
 `main`. Leave `docs/CNAME` in place. Changing the domain in Pages settings can
 create a commit with the account email.

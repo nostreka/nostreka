@@ -88,13 +88,16 @@ async function detachOwnerLibraryClient() {
 }
 
 async function syncOwnerLibraryAttachment() {
-  if (!pendingLocalHost) {
+  const controller = await ensureOwnerLibrary({ createIfMissing: false });
+  const needed = !!controller && controller.shouldRegister();
+  if (!needed) {
     await detachOwnerLibraryClient();
     return;
   }
-  const controller = await ensureOwnerLibrary({ createIfMissing: false });
-  if (!controller || !controller.shouldRegister()) {
-    await detachOwnerLibraryClient();
+  if (!pendingLocalHost) {
+    // Request the Rust listener to attach the local Seszat host immediately (e.g. when the
+    // first local-only Git repo is attached on a paired host without a sync route).
+    post({ t: "ownerLibraryNeed", needed: true });
     return;
   }
   if (ownerLibraryClient) return;

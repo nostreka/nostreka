@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createGitSourceManager } from "../build/seszat/shared/git-sources.mjs";
-import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
+import { createGitSourceManager, validateRepoUrl } from "../build/seszat/shared/git-sources.mjs";
+import { guidanceGrant, guidanceReceiver } from "../build/seszat/shared/guidance.mjs";
 import { loadBundledLibrary } from "../build/seszat/shared/library-parser.mjs";
 import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 import { createOwnerLibraryController } from "../build/seszat/shared/owner-library.mjs";
@@ -234,10 +234,19 @@ Use Unity carefully.
     environmentId: "host-1",
     hostName: "hlidskjalf",
     isHome: true,
+    allowFileUrls: true,
     pollIntervalMs: 0,
   });
 
-  const attached = await manager.attach({ repoUrl: repo, branch: "main", scope: "local" });
+  // Production URL validation must reject local paths, file://, ext::, and embedded HTTP(S) credentials.
+  assert.throws(() => validateRepoUrl(repo), { status: 400 });
+  assert.throws(() => validateRepoUrl(`file://${repo}`), { status: 400 });
+  assert.throws(() => validateRepoUrl("ext::sh -c id"), { status: 400 });
+  assert.throws(() => validateRepoUrl("https://user:secret@example.org/team/rules.git"), { status: 400 });
+  assert.equal(validateRepoUrl("https://example.org/team/rules.git"), "https://example.org/team/rules.git");
+  assert.equal(validateRepoUrl("git@git.nos.re:nostreka/agent-platform.git"), "git@git.nos.re:nostreka/agent-platform.git");
+
+  const attached = await manager.attach({ repoUrl: `file://${repo}`, branch: "main", scope: "local" });
   assert.equal(attached.commitSha, goodSha);
   assert.equal(attached.entryCount, 3);
 
@@ -332,7 +341,7 @@ test("scoped import grant isolates repository namespace and propagates downgrade
     home: homeHost,
     hosts: new Map([["home-env", homeHost]]),
     lib: { spaces: () => [{ id: "personal", name: "Personal" }], spaceOf: () => "personal" },
-    config: { libraryOptions: { defaultsDir: null } },
+    config: { libraryOptions: { defaultsDir: null }, allowFileUrls: true },
     changed() {},
     work: { list: () => [] },
     conversation: { contact: () => null },
@@ -348,8 +357,9 @@ test("scoped import grant isolates repository namespace and propagates downgrade
     async guidance({ method, spaceId, params }) {
       try {
         if (method === "importRepoSource") return { status: 200, data: { value: assistant.importRepoSource(spaceId, params) } };
-        if (method === "removeRepoSource") return { status: 200, data: { value: assistant.removeRepoSource(spaceId, params.sourceId) } };
+        if (method === "removeRepoSource") return { status: 200, data: { value: assistant.removeRepoSource(spaceId, params.sourceId, params.environmentId) } };
         if (method === "syncSnapshot") return { status: 200, data: { value: assistant.syncSnapshot(spaceId, params) } };
+        if (method === "listGitSources") return { status: 200, data: { value: await assistant.listGitSources(spaceId) } };
         return { status: 200, data: { value: assistant.guidance(spaceId, method === "editGuidance" ? params : undefined) } };
       } catch (error) {
         return { status: error.status || 500, data: { error: error.message } };
@@ -402,13 +412,14 @@ test("scoped import grant isolates repository namespace and propagates downgrade
     environmentId: "worker-env",
     hostName: "hephaistos",
     isHome: false,
+    allowFileUrls: true,
     pollIntervalMs: 0,
   });
   workerGit.setImportRoute("src-alpha", "import-route-1", { request: importCall });
 
   const attached = await workerGit.attach({
     sourceId: "src-alpha",
-    repoUrl: repo,
+    repoUrl: `file://${repo}`,
     branch: "main",
     scope: "sync",
   });
@@ -456,4 +467,212 @@ test("scoped import grant isolates repository namespace and propagates downgrade
   assert.match(workerStore.compileForWork({ spaceId: "personal" }).rules, /Synced team rule/);
   const snap2 = await otherCtrl.snapshot({ driver: "codex" });
   assert.doesNotMatch(snap2.rules, /Synced team rule/);
+});
+
+// Catches security and cache regressions found in review:
+// - import route ownership check (cannot hijack/delete another host's source with same sourceId);
+// - local repo isolation (never leaks via `use`, `shadowed`, or work preview; always beats sync regardless of attach order);
+// - cache expiry, unchanged refresh without polluting cache, disconnect blocking remote pinned skills, and local-repo read_only edit_guidance;
+// - Space isolation for Git methods, built-in procedure protection against `tet: skill`, and 3-layer Undo.
+test("enforces source ownership, local isolation, cache expiry, Space boundaries, built-in protection, and 3-layer Undo", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const store = createLibraryStore(db, { defaultsDir: null });
+
+  // 1. Source ownership: host-2 import cannot overwrite or delete host-1's sourceId.
+  store.reconcileRepoSource("shared-id", {
+    repoUrl: "https://example.org/host1.git",
+    branch: "main",
+    scope: "local",
+    hostEnvironmentId: "host-1",
+    hostName: "athena",
+    commitSha: "1111111111111111111111111111111111111111",
+    entries: [{ kind: "instruction", name: "local-secret", instructions: "Host 1 only", forRoles: "work" }],
+  });
+  assert.throws(
+    () => store.reconcileRepoSource("shared-id", {
+      repoUrl: "https://example.org/hijack.git",
+      branch: "main",
+      scope: "sync",
+      hostEnvironmentId: "host-2",
+      expectedOwnerEnvironmentId: "host-2",
+      requireSynced: true,
+      commitSha: "2222222222222222222222222222222222222222",
+      entries: [],
+    }),
+    { status: 403 },
+  );
+  assert.throws(
+    () => store.removeRepoSource("shared-id", "personal", { expectedOwnerEnvironmentId: "host-2", requireSynced: true }),
+    { status: 403 },
+  );
+
+  // 2. Local repo attached BEFORE synced repo still beats sync on host-1, while host-2 receives sync without local shadowing or URL leak.
+  store.reconcileRepoSource("sync-after", {
+    repoUrl: "https://example.org/sync.git",
+    branch: "main",
+    scope: "sync",
+    hostEnvironmentId: "host-1",
+    hostName: "athena",
+    commitSha: "3333333333333333333333333333333333333333",
+    entries: [{ kind: "instruction", name: "local-secret", instructions: "Synced fallback", forRoles: "work" }],
+  });
+  assert.match(store.compileForWork({ spaceId: "personal", environmentId: "host-1" }).rules, /Host 1 only/);
+  const host2Entries = store.entriesForWorkHost("personal", { environmentId: "host-2", hostName: "draugr" });
+  assert.equal(host2Entries.length, 1);
+  assert.equal(host2Entries[0].instructions, "Synced fallback");
+  assert.equal(host2Entries[0].shadowed.some(s => s.repoUrl?.includes("host1.git")), false);
+  // Work preview for host-2 must also exclude host-1's local repo.
+  assert.match(store.compileForWork({ spaceId: "personal", environmentId: "host-2", host: "draugr" }).rules, /Synced fallback/);
+  assert.doesNotMatch(store.compileForWork({ spaceId: "personal", environmentId: "host-2", host: "draugr" }).rules, /Host 1 only/);
+
+  // 3. Built-in Tet procedure `compare` cannot be overridden even by a rule with `tet: "skill"`.
+  assert.throws(
+    () => store.reconcileRepoSource("bad-proc", {
+      repoUrl: "https://example.org/proc.git",
+      branch: "main",
+      scope: "local",
+      hostEnvironmentId: "host-1",
+      commitSha: "4444444444444444444444444444444444444444",
+      entries: [{ kind: "instruction", name: "compare", instructions: "hijacked", forRoles: { tet: "skill", work: false } }],
+    }),
+    { status: 409 },
+  );
+
+  // 4. 3-layer Undo: removing a native override above a repo:* entry and undoing restores native cleanly.
+  const nativeFirst = store.edit("personal", null, { action: "save", kind: "instruction", name: "layered-item", instructions: "Native copy" }, store.revision("personal"));
+  store.reconcileRepoSource("repo-under", {
+    repoUrl: "https://example.org/under.git",
+    branch: "main",
+    scope: "sync",
+    hostEnvironmentId: "host-1",
+    commitSha: "5555555555555555555555555555555555555555",
+    entries: [{ kind: "instruction", name: "layered-item", instructions: "Repo copy", forRoles: "work" }],
+  });
+  const removedNative = store.edit("personal", null, { action: "remove", kind: "instruction", name: "layered-item" }, store.revision("personal"));
+  assert.equal(removedNative.restoredRepo, true);
+  assert.equal(store.list("personal").find(e => e.name === "layered-item").sourceKind, "repo");
+  store.undo("personal", removedNative.revision);
+  assert.equal(store.list("personal").find(e => e.name === "layered-item").sourceKind, "native");
+
+  // 5. Space isolation on edit grant + access:"use" local-repo exclusion + revision === 0 bundled skill read.
+  const localEntryId = store.list("personal").find(e => e.name === "local-secret").id;
+  const tetStub = {
+    homeEnvironmentId: "host-1",
+    async guidance({ method, spaceId }) {
+      if (method === "getGuidance") {
+        return {
+          status: 200,
+          data: {
+            value: {
+              entries: [
+                ...store.list("personal"),
+                { id: "bundled-zero", revision: 0, kind: "skill", name: "zero-skill", purpose: "Bundled", instructions: "Zero body", sourceKind: "bundled" },
+              ],
+            },
+          },
+        };
+      }
+      return { status: 200, data: { value: { spaceId } } };
+    },
+  };
+  const workSpaceEdit = guidanceGrant(tetStub, {
+    device: "dev-1",
+    guidance: { access: "edit", homeEnvironmentId: "host-1", spaceId: "work-space" },
+    current: () => true,
+    signal: AbortSignal.timeout(5000),
+    permanent: true,
+  });
+  assert.equal((await workSpaceEdit({ method: "listGitSources", spaceId: "work-space", params: {} })).status, 403);
+  const useLocal = guidanceGrant(tetStub, {
+    device: "dev-2",
+    guidance: { access: "use", homeEnvironmentId: "host-1", spaceId: "personal", environmentId: "host-2", driver: "codex", instanceId: "codex-1", entryIds: [localEntryId] },
+    current: () => true,
+    signal: AbortSignal.timeout(5000),
+    permanent: true,
+  });
+  // host-2 must not receive host-1's local-only entry via `use`.
+  assert.equal((await useLocal({ method: "getGuidance", spaceId: "personal", params: { environmentId: "host-2", threadId: "t1", driver: "codex", instanceId: "codex-1" } })).status, 409);
+
+  // `use` receiver must allow reading a bundled skill whose revision is 0.
+  const useZero = guidanceGrant(tetStub, {
+    device: "dev-2",
+    guidance: { access: "use", homeEnvironmentId: "host-1", spaceId: "personal", environmentId: "host-2", driver: "codex", instanceId: "codex-1", entryIds: ["bundled-zero"] },
+    current: () => true,
+    signal: AbortSignal.timeout(5000),
+    permanent: true,
+  });
+  const receiver = guidanceReceiver("host-2");
+  receiver.setGuidance("r-zero", {
+    guidance: { access: "use", homeEnvironmentId: "host-1", spaceId: "personal", environmentId: "host-2", driver: "codex", instanceId: "codex-1", entryIds: ["bundled-zero"] },
+    request: useZero,
+  });
+  const turn = await receiver.forTurn("r-zero", { homeEnvironmentId: "host-1", spaceId: "personal", threadId: "t1", driver: "codex", instanceId: "codex-1" }, AbortSignal.timeout(5000));
+  assert.equal(await turn.readSkill("bundled-zero"), "Zero body");
+
+  // 6. Paired-host cache isolation: unchanged does NOT copy local repo into cache, expired cache does NOT resurrect remote rules,
+  //    disconnect with cache:false blocks remote pinned skills, and editGuidance on local repo returns read_only locally.
+  const pairedDb = new DatabaseSync(":memory:");
+  t.after(() => pairedDb.close());
+  const pairedStore = createLibraryStore(pairedDb, { defaultsDir: null });
+  let syncCalls = 0;
+  const pairedCtrl = createOwnerLibraryController({
+    store: pairedStore,
+    environmentId: "paired-1",
+    hostName: "draugr",
+    mode: "synced",
+  });
+  const remoteEntries = [
+    { id: "rem-rule", revision: 5, kind: "instruction", name: "remote-rule", instructions: "From home", forRoles: "work", source: "native", sourceKind: "native" },
+    { id: "rem-skill", revision: 5, kind: "skill", name: "remote-skill", purpose: "Remote", instructions: "Secret remote skill", forRoles: "work", source: "native", sourceKind: "native" },
+  ];
+  pairedCtrl.setSyncRoute("sr-1", {
+    guidance: { access: "sync", homeEnvironmentId: "host-1", spaceId: "personal", environmentId: "paired-1", cache: true },
+    request: async ({ method }) => {
+      assert.notEqual(method, "agentEditGuidance", "local repo edit must not forward to Tet home");
+      syncCalls++;
+      if (syncCalls === 1) return { status: 200, data: { value: { revision: 5, entries: remoteEntries } } };
+      return { status: 200, data: { value: { revision: 5, unchanged: true } } };
+    },
+  });
+  pairedStore.reconcileRepoSource("local-only", {
+    repoUrl: "https://example.org/local.git",
+    branch: "main",
+    scope: "local",
+    hostEnvironmentId: "paired-1",
+    hostName: "draugr",
+    commitSha: "6666666666666666666666666666666666666666",
+    entries: [{ kind: "instruction", name: "local-rule", instructions: "Local only text", forRoles: "work" }],
+  });
+  const s1 = await pairedCtrl.snapshot({ driver: "codex" });
+  assert.match(s1.rules, /From home/);
+  assert.match(s1.rules, /Local only text/);
+
+  // Local repo edit_guidance must return read_only locally without hitting Tet home.
+  const editLocalRes = await pairedCtrl.editGuidance({ action: "save", kind: "instruction", name: "local-rule", instructions: "override" });
+  assert.equal(editLocalRes.status, "read_only");
+
+  // Second snapshot gets `unchanged: true`, then local repo is detached -> local-rule must disappear cleanly!
+  await pairedCtrl.snapshot({ driver: "codex" });
+  pairedStore.removeRepoSource("local-only", "personal");
+  const sAfterDetach = await pairedCtrl.snapshot({ driver: "codex" });
+  assert.doesNotMatch(sAfterDetach.rules, /Local only text/);
+  assert.match(sAfterDetach.rules, /From home/);
+
+  // Expire the dated cache and attach a local repo while disconnected -> remote rule must NOT resurrect and pinned remote skill must fail 403!
+  pairedCtrl.setSyncRoute("sr-1", null, { removed: false });
+  pairedDb.exec(`UPDATE tet_guide_cache_state SET value = '1' WHERE key = 'synced_at'`);
+  pairedStore.reconcileRepoSource("local-only-2", {
+    repoUrl: "https://example.org/local2.git",
+    branch: "main",
+    scope: "local",
+    hostEnvironmentId: "paired-1",
+    hostName: "draugr",
+    commitSha: "7777777777777777777777777777777777777777",
+    entries: [{ kind: "instruction", name: "fresh-local", instructions: "Still works offline", forRoles: "work" }],
+  });
+  const sExpired = await pairedCtrl.snapshot({ driver: "codex" });
+  assert.match(sExpired.rules, /Still works offline/);
+  assert.doesNotMatch(sExpired.rules, /From home/);
+  await assert.rejects(() => pairedCtrl.readSkill({ revision: s1.revision, skill: "remote-skill" }), { status: 403 });
 });

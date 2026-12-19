@@ -473,14 +473,25 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let lock = Arc::new(Mutex::new(lock));
     let client = ConnectClient::restore(saved.get("credentials").unwrap_or(&Value::Null)).map_err(denied)?;
     let existing = if external { Some(Existing::new(lock.clone(), saved.clone(), root).map_err(|e| AppError::msg(e.0))?) } else { None };
+    let (owner_need_tx, mut owner_need_rx) = mpsc::unbounded_channel::<bool>();
     let listener = Arc::new(Listener {
         root: root.to_owned(),
         home: home.to_owned(),
         saved: saved.clone(),
         existing: existing.clone(),
-        worker: Worker::new(root, home, &saved, external),
+        worker: Worker::new(root, home, &saved, external, Some(owner_need_tx)),
         owner_library_link: Mutex::new(None),
     });
+    {
+        let listener = listener.clone();
+        tokio::spawn(async move {
+            while let Some(needed) = owner_need_rx.recv().await {
+                if needed {
+                    listener.ensure_owner_library_host(Duration::from_secs(15)).await;
+                }
+            }
+        });
+    }
     // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache exists on disk,
     // attach local Seszat immediately so worker turns continue while Tet home or Connect is offline.
     if !external && !truthy(saved.get("person")) && (has_valid_synced_cache(home) || has_local_repo_entries(home)) {

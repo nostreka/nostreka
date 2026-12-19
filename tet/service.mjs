@@ -164,8 +164,14 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
+      if ([
+        "importRepoSource", "removeRepoSource", "listGitSources",
+        "attachGitSource", "refreshGitSource", "updateGitSourceScope", "detachGitSource",
+      ].includes(method) && s !== "personal") {
+        fail(403, "Git repository sources are only available in Personal.");
+      }
       if (method === "importRepoSource") return modified(assistant.importRepoSource(s, p));
-      if (method === "removeRepoSource") return modified(assistant.removeRepoSource(s, p?.sourceId));
+      if (method === "removeRepoSource") return modified(assistant.removeRepoSource(s, p?.sourceId, p?.environmentId));
       if (method === "listGitSources") return assistant.listGitSources(s, signal);
       if (method === "attachGitSource") return modified(await assistant.attachGitSource(s, p, signal));
       if (method === "refreshGitSource") return modified(await assistant.refreshGitSource(s, p, signal));

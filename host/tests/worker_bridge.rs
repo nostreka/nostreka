@@ -173,7 +173,7 @@ async fn worker_serves_a_rust_channel_with_the_javascript_service_code() {
     let grant = json!({ "id": random(), "host": random(), "device": random(), "service": "host", "secret": random() });
     let mut device = Peer::connect(&grant, true).await;
     let opened = device.opened().await;
-    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), true);
+    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), true, None);
     let events = std::mem::replace(&mut device.events, mpsc::unbounded_channel().1);
     let route = host_route(&grant, "host", "host", None);
     let served = worker
@@ -234,7 +234,7 @@ async fn worker_reaches_tet_guidance_through_the_listener() {
 "#,
         ),
     ]);
-    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), false);
+    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), false, None);
 
     // This host calls the Tet home as the device of a guidance grant.
     let shared = json!({ "id": random(), "host": random(), "device": random(), "service": "guidance", "secret": random() });

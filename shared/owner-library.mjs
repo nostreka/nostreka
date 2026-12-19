@@ -48,6 +48,7 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
   const ruleSections = [];
   const skills = [];
   const filesBySkill = new Map();
+  const localOnlySkillNames = new Set();
   for (const entry of entries) {
     if (entry.enabled === false) continue;
     if (entry.harnesses?.length && (!driver || !entry.harnesses.includes(driver))) continue;
@@ -75,12 +76,16 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
         main: entry.instructions,
         files: Object.freeze({ ...(entry.files ?? {}) }),
       });
+      if (entry.sourceKind === "bundled" || (entry.sourceKind === "repo" && entry.repoScope === "local" && entry.sourceHostEnvironmentId === environmentId)) {
+        localOnlySkillNames.add(entry.name);
+      }
     }
   }
   return {
     revision: String(revision),
     rules: ruleSections.join("\n\n"),
     skills,
+    localOnlySkillNames,
     readSkill(skillName, path) {
       const pinned = filesBySkill.get(skillName);
       if (!pinned) return undefined;
@@ -242,14 +247,12 @@ export function createOwnerLibraryController({
         fail(409, "Rejected stale Rules & Skills snapshot.");
       }
       if (guidance.cache) {
-        // Refresh cache timestamp on confirmed verification with Tet home.
-        store.applySyncedSnapshot({
+        // Refresh cache timestamp on confirmed verification with Tet home WITHOUT rewriting
+        // cached entries (so local-only Git repos are never copied into the remote cache table).
+        store.touchSyncedSnapshot({
           routeId,
           homeEnvironmentId: guidance.homeEnvironmentId,
-          spaceId: guidance.spaceId ?? DEFAULT_SPACE,
           revision: value.revision,
-          entries: store.list(guidance.spaceId ?? DEFAULT_SPACE),
-          cache: true,
           syncedAt: Date.now(),
         });
       }
@@ -365,7 +368,8 @@ export function createOwnerLibraryController({
       await ensureSynced(signal, hasFallback ? { timeoutMs: TURN_SYNC_TIMEOUT_MS } : { timeoutMs: 8_000 });
     }
     if (activeSync && !activeSync.guidance.cache && memorySnapshot) {
-      const localRepos = store.list(DEFAULT_SPACE).filter(e => e.sourceKind === "repo");
+      const localRepos = store.list(DEFAULT_SPACE, { environmentId, excludeForeignLocal: true, includeSynced: false })
+        .filter(e => e.sourceKind === "repo");
       const merged = mergeMemoryAndLocalEntries(memorySnapshot.entries, localRepos);
       const rev = localRepos.length ? `${memorySnapshot.revision}+local:${store.revision(DEFAULT_SPACE)}` : memorySnapshot.revision;
       const compiled = compileFromEntries(merged, rev, {
@@ -380,14 +384,22 @@ export function createOwnerLibraryController({
     const state = store.cacheState();
     const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
     if (state.valid || hasLocalRepos) {
+      // Never resurrect expired remote cache rows when serving local-only Git repos offline.
+      const includeSynced = state.valid;
       const compiled = store.compileForWork({
         spaceId: DEFAULT_SPACE,
         driver,
         host: hostName,
         environmentId,
+        includeSynced,
       });
-      const pinKey = `${compiled.revision}:${driver}:${hostName}`;
-      rememberPinned(pinnedSnapshots, pinKey, compiled);
+      const localOnlySkillNames = new Set(
+        (compiled.entries ?? [])
+          .filter(e => e.sourceKind === "bundled" || (e.sourceKind === "repo" && e.repoScope === "local" && e.sourceHostEnvironmentId === environmentId))
+          .map(e => e.name),
+      );
+      const pinKey = `${compiled.revision}:${includeSynced ? "synced" : "local-only"}:${driver}:${hostName}`;
+      rememberPinned(pinnedSnapshots, pinKey, { ...compiled, localOnlySkillNames });
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
     // If offline and the dated cache expired (with no local-only Git repos), detach so Seszat stops suppressing legacy instructions.
@@ -399,20 +411,23 @@ export function createOwnerLibraryController({
   }
 
   async function readSkill({ revision, skill, path }) {
+    let remoteAllowed = true;
     if (mode === "synced") {
       const state = store.cacheState();
       const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
-      if (!activeSync && !state.valid && !hasLocalRepos) {
+      const syncLive = !!activeSync && !store.isRouteRetired(activeSync.routeId);
+      remoteAllowed = syncLive || state.valid;
+      if (!remoteAllowed && !hasLocalRepos) {
         void detach();
         onChanged();
-        fail(403, "Skill unavailable.");
-      }
-      if (activeSync && store.isRouteRetired(activeSync.routeId) && !hasLocalRepos) {
         fail(403, "Skill unavailable.");
       }
     }
     const pinned = pinnedSnapshots.get(revision);
     if (!pinned) fail(403, "Skill unavailable.");
+    if (!remoteAllowed && !pinned.localOnlySkillNames?.has(skill)) {
+      fail(403, "Skill unavailable.");
+    }
     const content = pinned.readSkill(skill, path);
     if (typeof content !== "string") fail(404, "Skill unavailable.");
     return content;
@@ -422,6 +437,26 @@ export function createOwnerLibraryController({
     if (mode === "local") {
       if (!onLocalEditGuidance) fail(403, "Guidance editing is unavailable on this host.");
       return onLocalEditGuidance(input);
+    }
+    // If the targeted entry is provided by a local-only Git repository on this host (and not
+    // shadowed by a native override), report read_only locally without forwarding to Tet home.
+    const kind = input?.kind;
+    const name = typeof input?.name === "string" ? input.name.trim() : "";
+    if (kind && name) {
+      const localOnly = store.list(DEFAULT_SPACE, { environmentId, excludeForeignLocal: true, includeSynced: false })
+        .find(e => e.sourceKind === "repo" && e.kind === kind && e.name === name);
+      if (localOnly) {
+        const remoteNative = memorySnapshot?.entries?.some(e => e.kind === kind && e.name === name && (!e.sourceKind || e.sourceKind === "native"))
+          || (store.cacheState().valid && store.list(DEFAULT_SPACE).some(e => e.kind === kind && e.name === name && e.sourceKind === "native"));
+        if (!remoteNative) {
+          return {
+            status: "read_only",
+            kind,
+            name,
+            message: "This entry comes from an attached Git repository on this computer. Edit it in Git instead.",
+          };
+        }
+      }
     }
     const sync = activeSync;
     if (!sync || store.isRouteRetired(sync.routeId)) {

@@ -1495,6 +1495,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "updateGitSourceScope":
       case "refreshGitSource":
       case "detachGitSource": {
+        if (currentSpace(v) !== "personal" || (params?.spaceId !== undefined && params.spaceId !== "personal")) {
+          fail(403, "Git repository sources are only available in Personal.");
+        }
         if (homeConfig?.remote) return remoteGuidance(v, method, params);
         const host = hosts.get(v.environmentId);
         if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");

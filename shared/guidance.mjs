@@ -5,16 +5,19 @@ import { fail } from "./seszat.mjs";
 const denied = { status: 403, data: { error: "Guidance access unavailable." } };
 const changed = { status: 409, data: { error: "Shared guidance changed. Refresh access before starting." } };
 
-const EDIT_METHODS = [
-  "getGuidance",
-  "editGuidance",
-  "undoGuidance",
-  "resolveGuidanceProposal",
+const GIT_METHODS = [
   "listGitSources",
   "attachGitSource",
   "updateGitSourceScope",
   "refreshGitSource",
   "detachGitSource",
+];
+const EDIT_METHODS = [
+  "getGuidance",
+  "editGuidance",
+  "undoGuidance",
+  "resolveGuidanceProposal",
+  ...GIT_METHODS,
 ];
 const IMPORT_METHODS = ["importRepoSource", "removeRepoSource"];
 
@@ -41,6 +44,7 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     if (!active() || call?.spaceId !== spaceId || !params || typeof params !== "object") return denied;
     if (access === "edit") {
       if (!EDIT_METHODS.includes(method)) return denied;
+      if (GIT_METHODS.includes(method) && spaceId !== "personal") return denied;
       if (method === "editGuidance" && !Number.isSafeInteger(params.baseRevision)) return changed;
     } else if (access === "sync") {
       // A sync route is held by a paired host operator, never an unlocked browser editor.
@@ -96,7 +100,14 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     if (!active()) return denied;
     if (status !== 200) return { status, data: { error: data.error } };
     if (access === "edit" || access === "sync" || access === "import") return { status, data: { value: data.value } };
-    const rows = data.value.entries.filter(row => selected.has(row.id));
+    const rows = data.value.entries.filter(row => {
+      if (!selected.has(row.id)) return false;
+      // Local-only Git repo entries must never leave their owning host through a `use` grant.
+      if (row.sourceKind === "repo" && row.repoScope === "local" && row.sourceHostEnvironmentId !== environmentId) {
+        return false;
+      }
+      return true;
+    });
     if (rows.length !== selected.size) return changed;
     if (method === "readSkill") {
       const row = rows.find(row => row.id === params.entryId);
@@ -142,7 +153,7 @@ export function guidanceReceiver(environmentId) {
     if (expected.size) fail(409, changed.data.error);
     return { entries, async readSkill(entryId, stop) {
       const revision = skills.get(entryId);
-      if (!revision) fail(403, denied.data.error);
+      if (!Number.isSafeInteger(revision)) fail(403, denied.data.error);
       const row = await request("readSkill", { entryId, revision }, stop);
       if (row.entryId !== entryId || row.revision !== revision) fail(409, changed.data.error);
       return row.instructions;

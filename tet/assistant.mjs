@@ -13,7 +13,7 @@ import { ownsThread } from "./lineage.mjs";
 import { createPeople } from "./people.mjs";
 import { createMatters } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
-import { createGitSourceManager } from "../shared/git-sources.mjs";
+import { createGitSourceManager, validateRepoUrl } from "../shared/git-sources.mjs";
 import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
@@ -1084,14 +1084,18 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       };
     },
     importRepoSource(s, params) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
+      const cleanUrl = validateRepoUrl(params.repoUrl, { allowFileUrls: config?.allowFileUrls === true });
       const reconciled = skills.reconcileRepoSource(params.sourceId, {
         spaceId: s,
-        repoUrl: params.repoUrl,
+        repoUrl: cleanUrl,
         branch: params.branch,
         subpath: params.subpath ?? "",
         scope: "sync",
         hostEnvironmentId: params.environmentId,
         hostName: params.hostName ?? "",
+        expectedOwnerEnvironmentId: params.environmentId,
+        requireSynced: true,
         commitSha: params.commitSha,
         entries: params.entries ?? [],
         fetchedAt: params.fetchedAt ?? Date.now(),
@@ -1099,8 +1103,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       changed?.();
       return reconciled;
     },
-    removeRepoSource(s, sourceId) {
-      const removed = skills.removeRepoSource(sourceId, s);
+    removeRepoSource(s, sourceId, expectedOwnerEnvironmentId = null) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
+      const removed = skills.removeRepoSource(sourceId, s, {
+        expectedOwnerEnvironmentId,
+        requireSynced: Boolean(expectedOwnerEnvironmentId),
+      });
       if (removed.existed) changed?.();
       return removed;
     },
@@ -1113,6 +1121,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       return { removed };
     },
     async listGitSources(s, signal) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
       const homeSources = skills.listRepoSources(s);
       const byId = new Map(homeSources.map(src => [src.sourceId, src]));
       const remoteHosts = (work?.syncOptions?.()?.syncHosts ?? []).filter(h => h.gitSources);
@@ -1127,6 +1136,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       return [...byId.values()].sort((a, b) => (a.attachOrder ?? 0) - (b.attachOrder ?? 0));
     },
     async attachGitSource(s, params, signal) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
       const targetEnv = params?.hostEnvironmentId;
       if (targetEnv && targetEnv !== home.environmentId) {
         const result = await work.call(targetEnv, "gitSources", {
@@ -1151,6 +1161,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       });
     },
     async refreshGitSource(s, params, signal) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
       const targetEnv = params?.hostEnvironmentId;
       if (targetEnv && targetEnv !== home.environmentId) {
         const result = await work.call(targetEnv, "gitSources", {
@@ -1164,6 +1175,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       return gitSources.refresh(params?.sourceId, { force: true, signal });
     },
     async updateGitSourceScope(s, params, signal) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
       const targetEnv = params?.hostEnvironmentId;
       if (targetEnv && targetEnv !== home.environmentId) {
         const result = await work.call(targetEnv, "gitSources", {
@@ -1172,7 +1184,10 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
           scope: params.scope,
         }, signal);
         if (params.scope === "local") {
-          skills.removeRepoSource(params.sourceId, s);
+          skills.removeRepoSource(params.sourceId, s, {
+            expectedOwnerEnvironmentId: targetEnv,
+            requireSynced: true,
+          });
         }
         changed?.();
         return result;
@@ -1181,13 +1196,17 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       return gitSources.setScope(params?.sourceId, params?.scope, { signal });
     },
     async detachGitSource(s, params, signal) {
+      if (s !== "personal") fail(403, "Git repository sources are only available in Personal.");
       const targetEnv = params?.hostEnvironmentId;
       if (targetEnv && targetEnv !== home.environmentId) {
         await work.call(targetEnv, "gitSources", {
           op: "detach",
           sourceId: params.sourceId,
-        }, signal).catch(() => {});
-        const removed = skills.removeRepoSource(params.sourceId, s);
+        }, signal);
+        const removed = skills.removeRepoSource(params.sourceId, s, {
+          expectedOwnerEnvironmentId: targetEnv,
+          requireSynced: true,
+        });
         changed?.();
         return removed;
       }

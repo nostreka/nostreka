@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   isValidRelativeSkillPath,
@@ -394,6 +394,9 @@ export function createLibraryStore(db, options = {}) {
   const sql = db.createTagStore();
   const bundledList = loadInitialBundled(options);
   const bundledByKey = new Map(bundledList.map(entry => [`${entry.kind}\0${entry.name}`, entry]));
+  const bundledDigest = bundledList.length
+    ? createHash("sha256").update(JSON.stringify(bundledList)).digest("hex")
+    : "";
 
   function getMeta(key) {
     return sql.get`SELECT value FROM tet_guide_meta WHERE key=${key}`?.value;
@@ -437,6 +440,22 @@ export function createLibraryStore(db, options = {}) {
     const next = revision(s) + 1;
     setMeta(`rev:${s}`, next);
     return next;
+  }
+
+  // Whenever bundled defaults are present and their content changes across an upgrade,
+  // bump the monotonic revision so synced hosts pull the updated pack instead of getting `unchanged`.
+  if (bundledDigest) {
+    const prevBundledDigest = getMeta("bundled_digest");
+    if (prevBundledDigest !== bundledDigest) {
+      setMeta("bundled_digest", bundledDigest);
+      bumpRevision(DEFAULT_SPACE);
+    }
+  }
+
+  function conflictsWithBuiltInProcedure(kind, name, forRoles) {
+    if (!BUILT_IN_PROCEDURES.some(p => p.name === name)) return false;
+    if (kind === "skill") return true;
+    return effectiveRoleMode({ kind, forRoles }, "tet") === "skill";
   }
 
   function rawNativeOrCachedRows(s) {
@@ -499,8 +518,12 @@ export function createLibraryStore(db, options = {}) {
    *   bundled < synced repo:* < local repo:* < native
    * Disabling a bundled entry applies strictly to the `bundled` layer so it
    * never disables a later `repo:*` or `native` entry of the same `(kind, name)`.
+   *
+   * When `excludeForeignLocal` is true, `repoScope === "local"` rows owned by another
+   * host are filtered out BEFORE collision resolution so they never shadow synced entries
+   * or leak repo URLs in `shadowed` metadata.
    */
-  function listEntries(s = DEFAULT_SPACE) {
+  function listEntries(s = DEFAULT_SPACE, { environmentId = null, excludeForeignLocal = false, includeSynced = true } = {}) {
     const stacks = new Map();
     const pushLayer = entry => {
       const key = `${entry.kind}\0${entry.name}`;
@@ -530,21 +553,36 @@ export function createLibraryStore(db, options = {}) {
     // Partition `tet_guides` rows: on authoritative/local stores these are all `native`;
     // on paired-host synced caches (`applySyncedSnapshot`), synced bundled & synced repo:* rows
     // also live here and must sit below local-only repo:* and below synced native rows.
-    const guideRows = rawNativeOrCachedRows(s).map(formatNativeOrCachedRow);
+    const guideRows = includeSynced ? rawNativeOrCachedRows(s).map(formatNativeOrCachedRow) : [];
     const syncedBundled = [];
-    const syncedRepos = [];
+    const syncedCachedRepos = [];
     const nativeRows = [];
     for (const row of guideRows) {
       if (row.sourceKind === "bundled") syncedBundled.push(row);
-      else if (row.sourceKind === "repo") syncedRepos.push(row);
+      else if (row.sourceKind === "repo") syncedCachedRepos.push(row);
       else nativeRows.push(row);
     }
 
     for (const row of syncedBundled) pushLayer(row);
-    for (const row of syncedRepos) pushLayer(row);
+    for (const row of syncedCachedRepos) pushLayer(row);
 
-    // 2. Attached Git repository layers in deterministic attach_order ASC
-    for (const row of rawRepoLayers(s)) pushLayer(row);
+    // 2. Attached Git repository layers strictly ordered: synced repo:* < local repo:*
+    // Within each tier, deterministic attach_order ASC (later attached overrides earlier).
+    const repoRows = rawRepoLayers(s);
+    const syncedRepoRows = [];
+    const localRepoRows = [];
+    for (const row of repoRows) {
+      if (row.repoScope === "sync") {
+        syncedRepoRows.push(row);
+      } else {
+        if (excludeForeignLocal && (!row.sourceHostEnvironmentId || row.sourceHostEnvironmentId !== environmentId)) {
+          continue;
+        }
+        localRepoRows.push(row);
+      }
+    }
+    for (const row of syncedRepoRows) pushLayer(row);
+    for (const row of localRepoRows) pushLayer(row);
 
     // 3. Native layer (highest precedence)
     for (const row of nativeRows) pushLayer(row);
@@ -566,13 +604,20 @@ export function createLibraryStore(db, options = {}) {
       const mergedShadowed = lowerSummary.length
         ? lowerSummary
         : (Array.isArray(winner.shadowed) ? winner.shadowed : []);
+      const underneathSourceKind = lower.length
+        ? lower[lower.length - 1].sourceKind
+        : (mergedShadowed[0]?.sourceKind ?? null);
       const overridesBundled = winner.sourceKind === "native" &&
         (lower.some(item => item.sourceKind === "bundled") || winner.overridesBundled === true);
+      const overridesRepo = winner.sourceKind === "native" &&
+        (lower.some(item => item.sourceKind === "repo") || winner.overridesRepo === true);
       const repoCollision = winner.sourceKind === "repo" &&
         (lower.some(item => item.sourceKind === "repo") || winner.repoCollision === true);
       resolved.push({
         ...winner,
         overridesBundled,
+        overridesRepo,
+        underneathSourceKind,
         repoCollision,
         shadowed: mergedShadowed,
       });
@@ -620,8 +665,12 @@ export function createLibraryStore(db, options = {}) {
         whyById[entry.id] = describeWhy(entry, { role: "tet" });
       }
     }
-    const skills = BUILT_IN_PROCEDURES.map(p => ({ ...p, files: {} })).concat(personalSkills);
-    const skillMap = new Map(skills.map(row => [row.name, row]));
+    const builtInSkills = BUILT_IN_PROCEDURES.map(p => ({ ...p, files: {} }));
+    const builtInNames = new Set(builtInSkills.map(p => p.name));
+    const safePersonalSkills = personalSkills.filter(row => !builtInNames.has(row.name));
+    const skills = builtInSkills.concat(safePersonalSkills);
+    // Built-in procedures are registered last so they can never be overridden in lookup().
+    const skillMap = new Map([...safePersonalSkills, ...builtInSkills].map(row => [row.name, row]));
     return {
       revision: revision(s),
       entries: all,
@@ -649,15 +698,11 @@ export function createLibraryStore(db, options = {}) {
     const candidates = [hostName, environmentId]
       .filter(v => typeof v === "string" && v.trim())
       .map(v => v.trim().toLowerCase());
-    return listEntries(spaceId).filter(entry => {
+    // Exclude foreign local-only repos BEFORE collision resolution so they never shadow
+    // synced entries or leak repo URLs in `shadowed` metadata.
+    return listEntries(spaceId, { environmentId, excludeForeignLocal: true }).filter(entry => {
       if (!entry.enabled) return false;
       if (!effectiveRoleMode(entry, "work")) return false;
-      // Local-only Git sources never leave their owning host.
-      if (entry.sourceKind === "repo" && entry.repoScope === "local") {
-        if (!entry.sourceHostEnvironmentId || entry.sourceHostEnvironmentId !== environmentId) {
-          return false;
-        }
-      }
       if (entry.hosts?.length) {
         if (!candidates.length) return false;
         const allowed = new Set(entry.hosts.map(h => h.trim().toLowerCase()));
@@ -717,9 +762,13 @@ export function createLibraryStore(db, options = {}) {
     }
   }
 
-  function compileForWork({ spaceId = DEFAULT_SPACE, driver, host, environmentId } = {}) {
+  function compileForWork({ spaceId = DEFAULT_SPACE, driver, host, environmentId, includeSynced = true } = {}) {
     const rev = revision(spaceId);
-    const all = listEntries(spaceId);
+    const all = listEntries(spaceId, {
+      environmentId,
+      excludeForeignLocal: Boolean(environmentId),
+      includeSynced,
+    });
     const active = all.filter(e => e.enabled && matchesWorkFilters(e, { driver, host, environmentId }));
     const ruleSections = [];
     const skillSummaries = [];
@@ -805,19 +854,20 @@ export function createLibraryStore(db, options = {}) {
       ? sql.get`SELECT revision FROM tet_guide_disabled_sources
           WHERE spaceId=${s} AND source='bundled' AND kind=${kind} AND name=${name}`
       : null;
+    const effective = listEntries(s).find(row => row.kind === kind && row.name === name);
+    const bundledItem = s === DEFAULT_SPACE ? bundledByKey.get(`${kind}\0${name}`) : null;
+    const ts = Date.now();
+
     if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now ||
-        (old?.revision ?? 0) > baseRevision || (disabledBundled?.revision ?? 0) > baseRevision) {
+        (old?.revision ?? 0) > baseRevision || (disabledBundled?.revision ?? 0) > baseRevision ||
+        (!restoring && (effective?.revision ?? 0) > baseRevision)) {
       fail(409, "This entry changed. Reload it before applying your draft.");
     }
     if (old?.body != null && old.source && old.source !== "native") {
       fail(403, "This entry comes from an attached Git repository. Edit it there instead.");
     }
 
-    const effective = listEntries(s).find(row => row.kind === kind && row.name === name);
-    const bundledItem = s === DEFAULT_SPACE ? bundledByKey.get(`${kind}\0${name}`) : null;
-    const ts = Date.now();
-
-    if (!old?.body && effective?.sourceKind === "repo") {
+    if (!restoring && !old?.body && effective?.sourceKind === "repo") {
       fail(403, "This entry comes from an attached Git repository. Edit it there instead.");
     }
 
@@ -867,12 +917,14 @@ export function createLibraryStore(db, options = {}) {
       sql.run`UPDATE tet_guides SET purpose=NULL, body=NULL, files_json=NULL, messageId=NULL,
         enabled=1, revision=${nextRev}, updated_at=${ts}
         WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
+      const revealed = listEntries(s).find(row => row.kind === kind && row.name === name);
       return {
         removed: name,
         kind,
         name,
         revision: nextRev,
-        ...(bundledItem ? { restoredBundled: true } : {}),
+        ...(revealed?.sourceKind === "bundled" ? { restoredBundled: true } : {}),
+        ...(revealed?.sourceKind === "repo" ? { restoredRepo: true } : {}),
       };
     }
 
@@ -929,6 +981,9 @@ export function createLibraryStore(db, options = {}) {
         : seededFromBundled
           ? serializeForRoles(seededFromBundled.forRoles)
           : "all";
+    if (conflictsWithBuiltInProcedure(kind, name, parseForRoles(forRoles))) {
+      fail(409, "Built-in skill.");
+    }
     const hosts = rawHosts !== undefined
       ? normalizeStringList(rawHosts)
       : old?.body
@@ -1200,6 +1255,8 @@ export function createLibraryStore(db, options = {}) {
     scope = "local",
     hostEnvironmentId = null,
     hostName = null,
+    expectedOwnerEnvironmentId = null,
+    requireSynced = false,
   }) {
     validateSourceId(sourceId);
     if (typeof repoUrl !== "string" || !repoUrl.trim() || repoUrl.length > 1024) {
@@ -1211,7 +1268,15 @@ export function createLibraryStore(db, options = {}) {
     if (!["local", "sync"].includes(scope)) fail(400, "Invalid Git source scope.");
     const cleanSubpath = normalizeSubpath(subpath);
     const ts = Date.now();
-    const existing = sql.get`SELECT attach_order, scope FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+    const existing = sql.get`SELECT attach_order, scope, host_environment_id FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+    if (expectedOwnerEnvironmentId) {
+      if (existing && existing.host_environment_id !== expectedOwnerEnvironmentId) {
+        fail(403, "This Git source belongs to another computer.");
+      }
+      if (requireSynced && existing && existing.scope !== "sync") {
+        fail(403, "Cannot modify a local-only Git source through an import route.");
+      }
+    }
     const nextOrder = existing
       ? existing.attach_order
       : (sql.get`SELECT coalesce(max(attach_order), 0) AS value FROM tet_guide_repo_sources`.value + 1);
@@ -1243,6 +1308,8 @@ export function createLibraryStore(db, options = {}) {
       scope = "local",
       hostEnvironmentId = null,
       hostName = null,
+      expectedOwnerEnvironmentId = null,
+      requireSynced = false,
       commitSha,
       entries = [],
       fetchedAt = Date.now(),
@@ -1266,6 +1333,8 @@ export function createLibraryStore(db, options = {}) {
         scope,
         hostEnvironmentId,
         hostName,
+        expectedOwnerEnvironmentId,
+        requireSynced,
       });
       const nextRev = bumpRevision(spaceId);
       sql.run`DELETE FROM tet_guide_repo_entries WHERE source_id=${sourceId} AND spaceId=${spaceId}`;
@@ -1278,8 +1347,9 @@ export function createLibraryStore(db, options = {}) {
         if (!["instruction", "skill"].includes(kind) || !name || name.length > MAX_NAME_CHARS) {
           fail(400, `Invalid entry name in repository ${sourceId}.`);
         }
-        if (kind === "skill" && BUILT_IN_PROCEDURES.some(p => p.name === name)) {
-          fail(409, `Repository skill '${name}' conflicts with a built-in Tet procedure.`);
+        const normalizedRoles = normalizeForRoles(entry.forRoles, kind === "skill" ? "work" : "all");
+        if (conflictsWithBuiltInProcedure(kind, name, normalizedRoles)) {
+          fail(409, `Repository entry '${name}' conflicts with a built-in Tet procedure.`);
         }
         if (!instructions || Buffer.byteLength(instructions, "utf8") > MAX_FILE_BYTES) {
           fail(400, `Entry '${name}' exceeds the 64 KiB text limit.`);
@@ -1292,7 +1362,7 @@ export function createLibraryStore(db, options = {}) {
         seen.add(key);
         const files = kind === "skill" ? normalizeFiles(entry.files) : {};
         const filesJson = Object.keys(files).length ? JSON.stringify(files) : null;
-        const forRoles = serializeForRoles(normalizeForRoles(entry.forRoles, kind === "skill" ? "work" : "all"));
+        const forRoles = serializeForRoles(normalizedRoles);
         const hosts = normalizeStringList(entry.hosts);
         const harnesses = normalizeStringList(entry.harnesses);
         const invocation = kind === "skill" ? normalizeInvocation(entry.invocation) : "auto";
@@ -1331,11 +1401,20 @@ export function createLibraryStore(db, options = {}) {
     return getRepoSource(sourceId);
   }
 
-  function removeRepoSource(sourceId, spaceId = DEFAULT_SPACE) {
+  function removeRepoSource(sourceId, spaceId = DEFAULT_SPACE, { expectedOwnerEnvironmentId = null, requireSynced = false } = {}) {
     validateSourceId(sourceId);
     db.exec("SAVEPOINT remove_repo_source");
     try {
-      const existed = !!sql.get`SELECT 1 FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+      const existing = sql.get`SELECT host_environment_id, scope FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+      if (expectedOwnerEnvironmentId && existing) {
+        if (existing.host_environment_id !== expectedOwnerEnvironmentId) {
+          fail(403, "This Git source belongs to another computer.");
+        }
+        if (requireSynced && existing.scope !== "sync") {
+          fail(403, "Cannot remove a local-only Git source through an import route.");
+        }
+      }
+      const existed = !!existing;
       const hadEntries = !!sql.get`SELECT 1 FROM tet_guide_repo_entries WHERE source_id=${sourceId} LIMIT 1`;
       sql.run`DELETE FROM tet_guide_repo_entries WHERE source_id=${sourceId}`;
       sql.run`DELETE FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
@@ -1522,6 +1601,28 @@ export function createLibraryStore(db, options = {}) {
     return { retired: [] };
   }
 
+  function touchSyncedSnapshot({
+    routeId,
+    homeEnvironmentId,
+    revision: remoteRevision,
+    syncedAt = Date.now(),
+  }) {
+    if (!routeId || isRouteRetired(routeId)) fail(403, "Sync access was revoked.");
+    if (!Number.isSafeInteger(remoteRevision) || remoteRevision < 0) {
+      fail(400, "Invalid synced snapshot revision.");
+    }
+    const highest = Number(getCacheMeta("highest_revision") ?? 0);
+    const prevHome = getCacheMeta("home_environment_id");
+    if (prevHome && homeEnvironmentId && prevHome === homeEnvironmentId && remoteRevision < highest) {
+      fail(409, "Rejected stale Rules & Skills snapshot.");
+    }
+    setCacheMeta("route_id", routeId);
+    if (homeEnvironmentId) setCacheMeta("home_environment_id", homeEnvironmentId);
+    setCacheMeta("highest_revision", Math.max(highest, remoteRevision));
+    setCacheMeta("synced_at", syncedAt);
+    return cacheState(syncedAt);
+  }
+
   function applySyncedSnapshot({
     routeId,
     homeEnvironmentId,
@@ -1683,6 +1784,7 @@ export function createLibraryStore(db, options = {}) {
     cacheState,
     retireRoute,
     reconcileActiveRoutes,
+    touchSyncedSnapshot,
     applySyncedSnapshot,
     queueDraft,
     listDrafts,

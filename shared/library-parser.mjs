@@ -774,20 +774,68 @@ function parseLsTreeZ(stdout) {
   return records;
 }
 
-async function readGitBlobs(gitDir, oids) {
+const MAX_REPO_FILES = 512;
+const MAX_TOTAL_REPO_BYTES = 2 * 1024 * 1024;
+const GIT_INSPECT_TIMEOUT_MS = 30_000;
+
+async function readGitBlobs(gitDir, oids, { signal, timeoutMs = GIT_INSPECT_TIMEOUT_MS, maxTotalBytes = MAX_TOTAL_REPO_BYTES } = {}) {
   if (!oids.length) return new Map();
+  if (signal?.aborted) {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    throw err;
+  }
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["-C", gitDir, "cat-file", "--batch"], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
     let stderr = "";
-    child.stdout.on("data", chunk => chunks.push(chunk));
-    child.stderr.on("data", chunk => { stderr += chunk.toString("utf8"); });
-    child.on("error", reject);
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const killChild = () => {
+      try { child.kill("SIGKILL"); } catch {}
+    };
+    const onAbort = () => {
+      killChild();
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      finish(err);
+    };
+    const timer = setTimeout(() => {
+      killChild();
+      finish(new LibraryValidationError("Timed out reading repository contents."));
+    }, timeoutMs);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    // Overhead allowance for batch headers (`<sha> blob <size>\n` + trailing `\n`).
+    const maxBufferBytes = maxTotalBytes + oids.length * 128;
+    child.stdout.on("data", chunk => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBufferBytes) {
+        killChild();
+        finish(new LibraryValidationError("Repository Rules & Skills content exceeds the 2 MiB total size limit."));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", chunk => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+    child.on("error", err => finish(err));
     child.on("close", code => {
+      if (settled) return;
       if (code !== 0) {
-        reject(new Error(stderr.trim() || `git cat-file exited with code ${code}`));
+        finish(new Error(stderr.trim() || `git cat-file exited with code ${code}`));
         return;
       }
       const buf = Buffer.concat(chunks);
@@ -796,22 +844,27 @@ async function readGitBlobs(gitDir, oids) {
       for (const expectedOid of oids) {
         const nl = buf.indexOf(0x0a, pos);
         if (nl === -1) {
-          reject(new Error("Unexpected end of git cat-file output."));
+          finish(new Error("Unexpected end of git cat-file output."));
           return;
         }
         const header = buf.subarray(pos, nl).toString("utf8");
         pos = nl + 1;
         const parts = header.split(" ");
         if (parts[1] === "missing") {
-          reject(new Error(`Missing git blob ${expectedOid}.`));
+          finish(new Error(`Missing git blob ${expectedOid}.`));
           return;
         }
         const size = Number(parts[2]);
+        if (!Number.isSafeInteger(size) || size < 0 || pos + size > buf.length) {
+          finish(new Error("Corrupt git cat-file output."));
+          return;
+        }
         out.set(expectedOid, buf.subarray(pos, pos + size));
         pos += size + 1; // trailing LF
       }
-      resolve(out);
+      finish(null, out);
     });
+    child.stdin.on("error", () => {});
     child.stdin.end(oids.join("\n") + "\n");
   });
 }
@@ -835,7 +888,7 @@ export async function parseGitCommitTree(
     const res = await execFile(
       "git",
       ["-C", gitDir, "ls-tree", "-l", "-z", rootSpec],
-      { encoding: "buffer", maxBuffer: 16 * 1024 * 1024, signal },
+      { encoding: "buffer", maxBuffer: 4 * 1024 * 1024, timeout: GIT_INSPECT_TIMEOUT_MS, signal },
     );
     topOut = res.stdout;
   } catch (error) {
@@ -878,11 +931,12 @@ export async function parseGitCommitTree(
   }
 
   const toFetch = [];
+  let cumulativeBytes = 0;
   for (const sub of treePathsToWalk) {
     const { stdout } = await execFile(
       "git",
       ["-C", gitDir, "ls-tree", "-r", "-l", "-z", `${commitSha}:${rootPrefix}${sub}`],
-      { encoding: "buffer", maxBuffer: 32 * 1024 * 1024, signal },
+      { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, timeout: GIT_INSPECT_TIMEOUT_MS, signal },
     );
     for (const record of parseLsTreeZ(stdout)) {
       const relPath = `${sub}/${record.path}`;
@@ -899,12 +953,25 @@ export async function parseGitCommitTree(
           { filePath: displayPath, commitSha },
         );
       }
+      if (toFetch.length >= MAX_REPO_FILES) {
+        throw new LibraryValidationError(
+          `Repository exceeds the ${MAX_REPO_FILES}-file limit inside rules/ and skills/.`,
+          { filePath: displayPath, commitSha },
+        );
+      }
+      cumulativeBytes += record.size ?? 0;
+      if (cumulativeBytes > MAX_TOTAL_REPO_BYTES) {
+        throw new LibraryValidationError(
+          "Repository Rules & Skills content exceeds the 2 MiB total size limit.",
+          { filePath: displayPath, commitSha },
+        );
+      }
       toFetch.push({ relPath, displayPath, oid: record.oid, mode: record.mode });
     }
   }
 
   const uniqueOids = [...new Set(toFetch.map(f => f.oid))];
-  const blobs = await readGitBlobs(gitDir, uniqueOids);
+  const blobs = await readGitBlobs(gitDir, uniqueOids, { signal });
   for (const item of toFetch) {
     rawFiles.push({
       relPath: item.relPath,

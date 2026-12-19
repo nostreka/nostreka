@@ -671,9 +671,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         params.instanceId !== undefined) throw failure(403, "Editing access ended.");
     if (!request || access.offline) throw offline();
     const { environmentId, instanceId, spaceId, ...fields } = params;
+    const gitMethods = [
+      "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
+    ];
+    if (gitMethods.includes(method) && spaceId !== "personal") {
+      throw failure(403, "Git repository sources are only available in Personal.");
+    }
     const passthroughMethods = [
       "editGuidance", "undoGuidance", "resolveGuidanceProposal",
-      "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
+      ...gitMethods,
     ];
     const call = { method, spaceId, params: passthroughMethods.includes(method) ? fields : { context: fields.context } };
     const { status, data } = await request("guidance", call, view.controller.signal);

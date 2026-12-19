@@ -423,6 +423,13 @@ export function connect({ hosts, tet, standaloneLibrary }, authorized, disconnec
       case "getGuidance": case "editGuidance": case "undoGuidance":
         if (!v.state.guidanceTargets?.some(target => target.unified) || params.sharing) fail(403, "Editing unavailable.");
         return call(method, params);
+      case "listGitSources": case "attachGitSource": case "updateGitSourceScope":
+      case "refreshGitSource": case "detachGitSource":
+        if (!v.state.guidanceTargets?.some(target => target.unified) ||
+            (params?.spaceId !== undefined && params.spaceId !== "personal")) {
+          fail(403, "Git repository sources are unavailable.");
+        }
+        return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":

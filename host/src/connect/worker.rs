@@ -69,6 +69,7 @@ struct Inner {
     script: PathBuf,
     init: Value,
     state: Mutex<State>,
+    on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
 }
 
 #[derive(Clone)]
@@ -88,12 +89,19 @@ fn json_frame(value: &Value) -> Vec<u8> {
 
 impl Worker {
     /// `root` is the installation directory with `node` and `connect/worker.mjs`.
-    pub fn new(root: &Path, home: &Path, saved: &Value, external: bool) -> Self {
+    pub fn new(
+        root: &Path,
+        home: &Path,
+        saved: &Value,
+        external: bool,
+        on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
+    ) -> Self {
         let worker = Self(Arc::new(Inner {
             node: root.join("node"),
             script: root.join("connect/worker.mjs"),
             init: json!({ "t": "init", "home": home, "saved": saved, "external": external }),
             state: Mutex::new(State::default()),
+            on_owner_library_need,
         }));
         let idle = worker.clone();
         tokio::spawn(async move { idle.retire_when_idle().await });
@@ -387,6 +395,13 @@ impl Worker {
             "guidance-abort" => {
                 if let Some(stop) = state.aborts.remove(&(generation, seq)) {
                     stop.stop();
+                }
+            }
+            "ownerLibraryNeed" => {
+                let needed = message.get("needed") == Some(&Value::Bool(true));
+                drop(state);
+                if let Some(tx) = &self.0.on_owner_library_need {
+                    let _ = tx.send(needed);
                 }
             }
             _ => {}

@@ -9,6 +9,7 @@ import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { GuidanceRequests } from "./guidance-cards.jsx";
+import { useMatterRows } from "./matters.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -121,9 +122,7 @@ function Status({ state, isDocument, focus, live }) {
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.length || live ? null :
-          running || state.activeJob ? <p className="working truncate">
-            {running ? label : <>{t("In progress", "W toku")} · <bdi>{state.activeJob}</bdi></>}
-          </p> :
+          running ? <p className="working truncate">{label}</p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
@@ -277,7 +276,9 @@ function Conversation({ ref, state }) {
     if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  const rows = showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open);
+  const [composing, setComposing] = useState(!!state.draft?.text);
+  const rows = useMatterRows(showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open),
+    state.matters, composing || state.running || messages.some(m => m.streaming));
   const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
@@ -469,17 +470,17 @@ function Conversation({ ref, state }) {
   const fresh = state.platform === "web" && empty && !tet && !state.threadId && !recordKind && !state.loading && !readOnly;
   const scene = preview ? " previewing" : showWork ? " detailed" : "";
   return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "") + (fresh ? " new-thread" : "")}
-    onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
+    onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack, .matter") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
     onDragOver={e => {
-      if (e.target.closest(".pro-panel") || container.current.querySelector("footer .answering")) {
+      if (e.target.closest(".pro-panel, .matter") || container.current.querySelector("footer .answering")) {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault();
       } else drop.onDragOver(e);
     }} onDragLeave={drop.onDragLeave}
     onDropCapture={e => {
       if (e.dataTransfer.types.includes("Files")) {
-        if (e.target.closest(".request-stack")) { setDrag(false); return; }
+        if (e.target.closest(".request-stack, .matter .answer-dock")) { setDrag(false); return; }
         e.stopPropagation();
-        if (e.target.closest(".pro-panel") || container.current.querySelector("footer .answering")) {
+        if (e.target.closest(".pro-panel, .matter") || container.current.querySelector("footer .answering")) {
           e.preventDefault();
           setDrag(false);
           return;
@@ -522,7 +523,7 @@ function Conversation({ ref, state }) {
               <div className="column">
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
-                <MessagesTimeline rows={rows} open={open} toggle={toggle} flags={flags} links={links}
+                <MessagesTimeline rows={rows} matterProps={{ state, openTab, artifacts }} open={open} toggle={toggle} flags={flags} links={links}
                   team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} />
                 {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
@@ -554,7 +555,7 @@ function Conversation({ ref, state }) {
               if (overlay) closePanel(false);
             }} />
           {state.guidance && <GuidanceRequests state={state} />}
-          {!readOnly && <Composer ref={composer} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
+          {!readOnly && <Composer ref={composer} onComposing={setComposing} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>
       </div>

@@ -341,7 +341,7 @@ export function jobPages(post, target, signal, notify) {
         if (value.state) {
           const { environmentId, threadId, threadTabs } = value.state;
           if (environmentId !== route.environmentId || threadId !== route.threadId) throw failure(403);
-          job.tabs = threadTabs.filter(tab => tab.kind === "preview");
+          job.tabs = threadTabs.filter(tab => tab.kind === "preview").map(tab => ({ ...tab, job: { environmentId, threadId } }));
           notify(tabs());
         }
         ({ value } = await post("poll", { id: job.id, after: value.version, seen: value.revision }, signal));

@@ -362,7 +362,7 @@ test("Tet forwards browser input only through the current job's work-host view",
   granted = true;
   views.sync([job]);
   await setImmediate();
-  assert.deepEqual(pages, [tab]);
+  assert.deepEqual(pages, [{ ...tab, job }]);
   const viewer = await views.call("threadMediaOpen", { threadId: "tet", tab });
   await views.call("threadMediaSend", { ...viewer, data: { type: "control" } });
   assert.ok(calls.every(call => call.id === "worker-view" && call.params.threadId === "job"));

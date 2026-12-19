@@ -166,3 +166,40 @@
 .user .chat-markdown [data-markdown-alert] { --alert: currentColor; }
 .chat-markdown [data-markdown-alert-label] { color: var(--alert); gap: 6px; font-weight: 500; }
 .chat-markdown [data-markdown-alert-label] svg { width: 14px; height: 14px; }
+
+.matter {
+  --banner-pad: 6px;
+  --banner-icon: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--fog) 60%, var(--paper));
+  font-size: 14px;
+  line-height: 1.5;
+}
+.matter-heading { text-align: start; font-size: 13px; padding: 0; min-height: 24px; }
+.matter-heading strong { font-family: var(--heading); font-size: 14px; }
+.matter-heading [role=status] { color: var(--blue); font-size: 12px; font-weight: 550; }
+.matter[data-state=done] .matter-heading [role=status] { color: var(--green); }
+.matter[data-state=failed] .matter-heading [role=status] { color: var(--danger); }
+.matter-heading[aria-expanded=true] svg { transform: rotate(180deg); }
+.matter-log { color: var(--muted); font-size: 13px; padding-inline-start: 10px; border-inline-start: 2px solid var(--edge); }
+.matter-log > div + div { margin-top: 5px; }
+.matter-log bdi, .matter p { white-space: pre-wrap; }
+.matter .question-card { background: transparent; padding: 0 0 10px; margin: 0; box-shadow: none; border: 0; }
+.matter .question-body, .matter .approval-body { padding: 0; }
+.matter .answer-dock { order: 0; }
+.matter .answer-editor { padding: 4px 5px; border-radius: 16px; box-shadow: none; }
+.matter .answer-editor .primary { border-radius: 12px; }
+.matter-actions { justify-content: space-between; margin: -4px -6px -8px; }
+.matter-actions button { padding: 4px 6px; min-height: 30px; }
+.matter-actions svg { width: 13px; height: 13px; }
+@container message-lane (max-width: 460px) {
+  .matter { padding: 12px; }
+  .matter-heading { flex-wrap: wrap; gap: 2px 6px; }
+  .matter-heading strong { flex-basis: 100%; }
+  .matter-heading [role=status] { flex: 1; }
+  .matter .answer-editor textarea { grid-area: 2/1/3/-1; padding-inline: 8px; }
+  .matter .answer-editor .answer-actions { grid-column: 2/4; }
+  .matter-actions button { min-height: 38px; }
+}

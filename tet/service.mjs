@@ -338,6 +338,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
+    const visibleMatter = id => id === s || (space.seesOthers && spaces.find(row => row.id === id)?.visibleToOthers);
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
       "undoGuidance", "resolveGuidanceProposal",
@@ -597,7 +598,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         const { targetThreadId, eventIds } = p;
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
-        return { ...assistant.background.contactWork(), files: conversation.jobFiles(targetThreadId, eventIds) };
+        return { ...assistant.background.contactWork(visibleMatter), files: conversation.jobFiles(targetThreadId, eventIds) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
@@ -781,10 +782,10 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "resume": return watches.resume(p.id, s);
       case "helper": return watches.helpers.enable(s, p.enabled);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
-      case "respondWork": {
+      case "writeMatter": {
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === p.targetThreadId);
-        return modified(await assistant.background.respond(p, signal));
+        return modified(await assistant.background.onCard(p, visibleMatter, signal));
       }
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "contactMemory": {

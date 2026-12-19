@@ -131,10 +131,11 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
   </button>;
 }
 
-export function Composer({ ref, state, sent, preview, onPoint, jump }) {
+export function Composer({ ref, state, sent, preview, onPoint, jump, onComposing }) {
   const prompt = useRef(null);
   const models = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
+  useLayoutEffect(() => onComposing(!!draft.text), [!!draft.text, onComposing]);
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
   const [sending, setSending] = useState(false);

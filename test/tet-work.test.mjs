@@ -120,27 +120,36 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const text = "Compare and edit";
   await matters.launch(space, origin, { title: "Report", commandId, brief: text }, signal,
     () => call("start", { space, commandId, text, requireResult: true, files }));
-  assert.equal(matters.contactWork().activeJob, "Report");
-  assert.deepEqual(matters.contactWork().jobThreads, [{ environmentId, threadId }]);
+  const contact = () => matters.contactWork(() => true);
+  const card = () => contact().matters[0];
+  assert.equal(card().title, "Report");
+  assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
   assert.match(sent.text, /preview_open with open=true.*Stop before submitting/);
   assert.deepEqual(inputs, files.map(f => f.mime));
   assert.deepEqual(sent.attachments.map(f => f.name), files.map(f => f.name));
   assert.ok(sent.text.includes(messageId) && sent.text.includes(text));
-  const run = { threadId, id: "run", ordinal: 1, userMessageId: messageId, status: "completed" };
-  const request = { id: "color", kind: "user_input", status: "pending", responseCapability: { type: "message" } };
+  const run = { threadId, id: "run", ordinal: 1, userMessageId: messageId, status: "waiting" };
+  const request = { id: "color", kind: "user_input", status: "pending", responseCapability: { type: "live" } };
   const question = { threadId, runId: run.id, requestId: request.id, type: "user_input_request",
     questions: [{ id: "background", question: "Color?" }] };
   const projection = { thread: { id: threadId, ownerSubject: "member", lineage: {}, modelSelection: { model: "test" } },
     runs: [run], runtimeRequests: [request], turnItems: [question], visibleTurnItems: [],
     messages: [{ id: messageId, threadId, role: "user", runId: run.id, text, createdAt: new Date().toISOString() }] };
   const check = () => { now += 3000; return matters.check(signal, true); };
-  const answer = (card, params) => matters.respond({ requestId: card.id, ...params }, signal);
+  const answer = (item, params) => matters.onCard({ id: item.id, spaceId: space, runId: item.runId,
+    requestId: item.request.id, commandId: crypto.randomUUID(), ...params }, () => true, signal);
   await check();
-  const [choice] = matters.contactWork().requests;
-  assert.equal(choice.kind, "question");
-  assert.deepEqual(matters.contactWork().jobThreads, [{ environmentId, threadId }]);
+  const choice = card();
+  assert.equal(choice.request.kind, "question");
+  const hidden = matters.contactWork(() => false);
+  assert.deepEqual(hidden.jobThreads, []);
+  assert.deepEqual(Object.keys(hidden.matters[0]).sort(), ["canStop", "cardAt", "id", "spaceId", "state"]);
+  assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
   const answers = { background: "blue" };
-  await answer(choice, { answers });
+  await assert.rejects(answer(choice, { text: "blue", answers, files }), { status: 400 });
+  assert.deepEqual(await answer(choice, { text: "blue", answers }), { accepted: true, answered: true });
+  assert.equal(card().log[0].text, "blue");
+  run.status = "completed";
   request.status = "resolved";
   question.questionAnswer = { requestId: request.id, answers };
   const next = { ...run, id: "next", ordinal: 2, status: "waiting", userMessageId: "async-answer:color" };
@@ -150,12 +159,12 @@ test("a tools grant carries the brief, exact requests and finished files back to
   projection.turnItems.push(approval);
   projection.runtimeRequests = [{ id: "allow", kind: "command", status: "pending", responseCapability: { type: "live" } }];
   await check();
-  const [card] = matters.contactWork().requests;
-  await assert.rejects(answer(card, { decision: "acceptAlways" }), { status: 400 });
+  const original = card();
+  await assert.rejects(answer(original, { decision: "acceptAlways" }), { status: 409 });
   approval.prompt = "Run something else?";
-  await assert.rejects(answer(card, { decision: "accept" }), { status: 409 });
+  await assert.rejects(answer(original, { decision: "accept" }), { status: 409 });
   await check();
-  await answer(matters.contactWork().requests[0], { decision: "decline" });
+  await answer(card(), { decision: "decline" });
   assert.deepEqual(replies.map(r => r.answers ?? r.decision), [answers, "decline"]);
   next.status = "completed";
   projection.runtimeRequests = [];
@@ -172,7 +181,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     projection.visibleTurnItems.push({ visibility: "local", sourceItemId: name, sourceThreadId: threadId, item });
   }
   await check();
-  assert.equal(matters.contactWork().activeJob, undefined);
+  assert.equal(card().state, "done");
   const delivery = events.at(-1);
   assert.equal(delivery.files.length, 3);
   assert.equal((await call("result", target)).answer, "Reviewed the sources.");
@@ -312,6 +321,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.deepEqual(matters.read(space, id).runs.map(run => [run.runId, run.status, run.report?.revision, run.reportRequired]),
     [["run-1", "completed", 2, true], ["run-2", "completed", 3, true], ["run-3", "completed", undefined, false],
       ["run-4", "completed", undefined, false], ["run-5", "completed", undefined, false]]);
+  assert.equal(matters.contactWork(() => true).matters[0].missingReport, false);
 
   // An answer to a live question is recorded with its command, so a retry never sends it again.
   await check();
@@ -329,4 +339,61 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   }
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
+});
+
+// An ended question must start a reported write, and a missing acknowledgement must never replay it or grant approval.
+test("a card returns a lost reply once and keeps approvals separate from text", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const spaceId = "personal", runId = "first", calls = [], responses = [];
+  let now = 0;
+  let result = { runId, status: "waiting", request: { kind: "question", dismissible: true,
+    questions: [{ id: "address", question: "Adres" }, { id: "notice", question: "Termin" }] } };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, ownerWords: () => "Przygotuj pismo", recent: () => ({}), deliver() {},
+    jobResult: () => result,
+    respondJob(_, __, response) { responses.push(response); },
+    control(_, action, params) {
+      if (action === "stop") throw Object.assign(new Error("Refused"), { status: 403 });
+      assert.equal(action, "write");
+      calls.push(params);
+      if (params.lookup) return null;
+      throw new Error("No acknowledgement");
+    },
+  });
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Pismo" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+  const visible = () => true;
+  const card = () => matters.contactWork(visible).matters[0];
+  const check = () => { now += 3000; return matters.check(signal, true); };
+  await check();
+  const reply = { id, spaceId, runId, commandId: crypto.randomUUID(), requestId: card().request.id,
+    text: "Lipowa 8\nMiesiąc", answers: { address: "Lipowa 8", notice: "Miesiąc" }, files: [{ name: "umowa.pdf" }] };
+  await assert.rejects(matters.onCard({ id, spaceId, stop: true, commandId: crypto.randomUUID() }, visible, signal), { status: 403 });
+  assert.equal(card().request.id, reply.requestId);
+  assert.equal(card().canStop, true);
+  assert.equal((await matters.onCard(reply, visible, signal)).pending, true);
+  assert.equal(responses[0].dismiss, true);
+  assert.equal(calls[0].report, true);
+  assert.equal(calls[0].text, "Revision 2.\nAdres: Lipowa 8\nTermin: Miesiąc");
+  assert.deepEqual(calls[0].files, reply.files);
+  result = { runId, status: "completed", userMessageId: "brief" };
+  await check();
+  assert.equal(calls[1].lookup, true);
+  assert.equal(calls[1].commandId, reply.commandId);
+  assert.equal(card().missingReport, true);
+  assert.equal(card().log[0].status, "returned");
+  assert.equal(card().log[0].text, reply.text);
+  assert.deepEqual(card().log[0].files, ["umowa.pdf"]);
+  assert.equal((await matters.onCard(reply, visible, signal)).returned, true);
+  assert.equal(calls.length, 2);
+  result = { runId: "second", status: "waiting", request: { kind: "approval", prompt: "Wysłać pismo?" } };
+  now += 60000;
+  await check();
+  const approval = { id, spaceId, runId: "second", requestId: card().request.id };
+  await matters.onCard({ ...approval, text: "Tak", commandId: crypto.randomUUID() }, visible, signal);
+  assert.equal(responses.length, 1);
+  await matters.onCard({ ...approval, decision: "accept", commandId: crypto.randomUUID() }, visible, signal);
+  assert.equal(responses[1].decision, "accept");
 });

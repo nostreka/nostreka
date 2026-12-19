@@ -119,7 +119,7 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
       messages: [{ ref, eventId: "result", files: [] }] });
     if (method === "contactWork" && params.eventIds.length) {
       if (++calls !== 2) return { status: 503, data: {} };
-      return ok({ requests: [{ id: "color" }], activeJob: "Report", jobThreads: [{ environmentId: "work", threadId: "job" }], files: [{ eventId: "result", id: "job-1" }] });
+      return ok({ matters: [{ id: "color", title: "Report" }], jobThreads: [{ environmentId: "work", threadId: "job" }], files: [{ eventId: "result", id: "job-1" }] });
     }
     return new Promise(() => {});
   } });
@@ -131,8 +131,8 @@ test("an unchanged Tet conversation retries missing job metadata until the view 
   assert.equal(calls, 1);
   t.mock.timers.tick(5000);
   await new Promise(setImmediate);
-  assert.equal(state.requests[0].id, "color");
-  assert.equal(state.activeJob, "Report");
+  assert.deepEqual(state.requests, []);
+  assert.equal(state.matters[0].title, "Report");
   assert.equal(state.messages[0].files[0].id, "job-1");
   // A page revealed after the contact loads must follow its own host grant.
   const row = { id: "job", tabs: [{ kind: "preview", tabId: "page" }, { kind: "device" }] };

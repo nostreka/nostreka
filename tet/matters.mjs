@@ -180,23 +180,60 @@ export function createMatters(db, {
         return data.work && running(data) && !stopped(data) && jobInSpace(row.spaceId, data.work.ref);
       });
   }
-  function contactWork() {
-    const requests = [];
-    const jobThreads = [];
-    let activeJob;
-    for (const row of contactJobs()) {
-      const { work, title } = JSON.parse(row.data);
-      const { environmentId, threadId: jobId } = work.ref;
-      jobThreads.push({ environmentId, threadId: jobId });
-      const checkpoint = JSON.parse(row.checkpoint);
-      if (checkpoint?.card) requests.push(checkpoint.card);
-      else if (!checkpoint && !row.risk) activeJob ??= title;
+  // A hidden Space must not leak its title, requests, files, log or page subscription.
+  function contactWork(visible) {
+    const matters = [], jobThreads = [];
+    for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled') ORDER BY rowid`) {
+      const { id, spaceId } = row;
+      const data = JSON.parse(row.data);
+      const { work, title, runs, changes = [], runId, cardAt } = data;
+      if (!work || !jobInSpace(spaceId, work.ref)) continue;
+      const state = data.state ?? (row.status === "active" ? "working" : "done");
+      const stopping = stopped(data);
+      const canStop = row.status === "active" && running(data) && !stopping;
+      const card = { id, spaceId, state, cardAt, canStop };
+      matters.push(card);
+      if (!visible(spaceId)) continue;
+      const { environmentId, threadId } = work.ref;
+      if (canStop) jobThreads.push({ environmentId, threadId });
+      const current = runs?.find(run => run.runId === runId);
+      const waiting = ["approval", "question", "takeover"].includes(state);
+      Object.assign(card, { title, thread: work.ref, runId, stopping,
+        request: waiting && !stopping ? JSON.parse(row.checkpoint)?.card : undefined,
+        report: current?.report, files: current?.files,
+        missingReport: settled(current?.status) && current.reportRequired && !current.report,
+        log: changes.filter(c => !c.stop).map(c => ({
+          text: c.text, files: c.files, tet: !!c.origin,
+          status: c.acknowledged ? "delivered" : c.returned ? "returned" : "unconfirmed",
+        })) });
     }
-    return { requests, activeJob, jobThreads };
+    return { matters, jobThreads };
+  }
+
+  // Bind the card action to the Space and request the person actually saw.
+  async function onCard({ id, spaceId, commandId, requestId, runId, decision, stop: stopping,
+    text, answers, files }, visible, signal) {
+    const row = matterRow(spaceId, id);
+    if (!commandId) fail(400, "Missing command ID.");
+    const data = JSON.parse(row.data);
+    const card = JSON.parse(row.checkpoint)?.card;
+    if (!stopping && !visible(spaceId)) fail(403, "Open the matter’s Space first.");
+    const previous = data.changes?.find(c => c.commandId === commandId);
+    if (previous) return receipt(previous);
+    if (!await allowed(spaceId, JSON.parse(row.origin)) || !current(row)) fail(409, "This matter changed.");
+    if (stopping) return stop(spaceId, { id, commandId }, undefined, signal);
+    if (runId !== data.runId || requestId !== card?.id)
+      fail(409, "This matter changed.");
+    if (decision !== undefined) {
+      if (card?.kind !== "approval" || !["accept", "decline"].includes(decision) || text || answers || files?.length)
+        fail(409, "This approval changed.");
+      return respond({ requestId, decision }, signal);
+    }
+    return write(spaceId, { id, commandId, text, answers, files }, undefined, signal);
   }
   const answering = new Set();
   async function respond(params, signal) {
-    const { requestId, decision, answers, feedback, dismiss } = params;
+    const { requestId, decision, answers, dismiss } = params;
     const row = contactJobs().find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
     if (!requestId || !row || answering.has(requestId)) fail(409, "This job request changed.");
     answering.add(requestId);
@@ -207,7 +244,7 @@ export function createMatters(db, {
       if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, work.ref))
         fail(409, "This job request changed.");
       signal.throwIfAborted();
-      const result = await respondJob(s, work, { key, decision, answers, feedback, dismiss }, signal);
+      const result = await respondJob(s, work, { key, decision, answers, dismiss }, signal);
       advance(row, "active", 0, null);
       void Promise.resolve().then(updateWake).catch(() => {});
       return result;
@@ -251,6 +288,7 @@ export function createMatters(db, {
     const latest = get(id);
     const data = JSON.parse(latest.data);
     data.state = "cancelled";
+    data.cardAt = now();
     sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},status='cancelled',checkpoint='null',risk=NULL,revision=revision+1
       WHERE id=${id}`;
     changed();
@@ -301,10 +339,13 @@ export function createMatters(db, {
     }
     // The turn that asked has ended, and Seszat would answer it in a run that owes no report.
     // The answer, with every answered question, goes out as a write that starts a reported run.
-    const words = question ? [...question.questions.filter(item => answers?.[item.id] !== undefined)
-      .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")), text].join("\n") : text;
+    const replies = question ? question.questions.filter(item => answers?.[item.id] !== undefined)
+      .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")) : [];
+    // Card text is the person's answers, already in replies. Tet may add separate instructions.
+    const words = replies.length ? (origin ? [...replies, text] : replies).join("\n") : text;
     const revision = nextRevision(changes);
-    changes.push({ revision, commandId, origin, text: words, ...(question && { answer: question.id }), acknowledged: false });
+    changes.push({ revision, commandId, origin, text: origin ? words : text, ...(question && { answer: question.id }),
+      ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
     row = saveJob(row, data, "Write unconfirmed.");
     changed();
     const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
@@ -408,6 +449,7 @@ export function createMatters(db, {
       }
     }
     const state = stateOf(result);
+    if (state !== "working" && (data.runId !== result.runId || state !== data.state)) data.cardAt = now();
     const endedAt = !settled(result.status) ? undefined
       : data.endedAt?.runId === result.runId ? data.endedAt : { runId: result.runId, at: now() };
     if (data.runId !== result.runId || data.state !== state || data.endedAt !== endedAt) updated = true;
@@ -430,7 +472,7 @@ export function createMatters(db, {
     if (existing && existing.status !== "active") return view(existing);
     if (!await allowed(s, origin)) fail(403, "Source unavailable.");
     signal.throwIfAborted();
-    const row = existing ?? put(id, "job", s, origin, data, now() + minute);
+    const row = existing ?? put(id, "job", s, origin, { ...data, cardAt: now() }, now() + minute);
     if (existing) data = JSON.parse(row.data);
     let dispatched = !!existing;
     try {
@@ -442,7 +484,7 @@ export function createMatters(db, {
       dispatched = true;
       const work = existing ? JSON.parse(existing.data).work ?? await recoverJob(s, data) : await start();
       if (!data.work) {
-        saveJob(row, { ...data, work });
+        saveJob(row, { ...data, work, cardAt: now() });
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${id}`;
       }
       return { ...view(get(id)), nextWake };
@@ -697,7 +739,10 @@ export function createMatters(db, {
         Object.assign(row, saveJob(row, data));
       }
       if (!active()) return advance(row, "paused", 0, previous, unknown);
-      if (await reconcile(s, data, signal)) Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
+      if (await reconcile(s, data, signal)) {
+        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
+        changed();
+      }
       // The host names every run after the last one the ledger knows, so none is skipped between checks.
       const result = await jobResult(s, data.work, signal, { after: data.runs?.at(-1)?.runId ?? data.runId });
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
@@ -718,7 +763,11 @@ export function createMatters(db, {
         }
         past.delivered = updated = true;
       }
-      if (updated || subject !== result) Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
+      if (updated || subject !== result) {
+        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
+        // A new turn can be working without any change to the request checkpoint.
+        changed();
+      }
       const run = data.runs.find(run => run.runId === subject.runId);
       // A stop applies to the run it was sent to. Only a confirmed stop removes a waiting card;
       // a stop that may have landed still makes a cancelled run final. Rows saved before matters had one run.
@@ -758,7 +807,8 @@ export function createMatters(db, {
       if (waiting) {
         await post(requestId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
         const card = { ...subject.request, id: requestId, job: data.title };
-        return advance(row, "active", jobInterval, { key, card });
+        data.cardAt = now();
+        return advance(saveJob(row, data), "active", jobInterval, { key, card });
       }
       const completed = subject.status === "completed" && !stopping;
       const link = jobLink(data, completed
@@ -787,6 +837,7 @@ export function createMatters(db, {
         { work: data.work, runId: subject.runId, files: subject.files } : undefined);
       if (event.retry) return advance(row, "active", 5 * minute, null, "Result review pending.");
       const delivered = JSON.parse(row.data);
+      if (subject.runId === delivered.runId) delivered.cardAt = now();
       delivered.runs.find(entry => entry.runId === subject.runId).delivered = true;
       Object.assign(row, saveJob(row, delivered, row.risk));
       return advance(row, "active", 0, null, row.risk);
@@ -920,7 +971,7 @@ export function createMatters(db, {
   }
 
   return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
-    respond, contactWork,
+    onCard, contactWork,
     waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;

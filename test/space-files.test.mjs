@@ -510,8 +510,9 @@ test("security boundaries, mount identity, immutable folderName, deleteSpace and
   }
 
   // Unmounted/replaced root (different inode at same path) refuses writes with 503.
+  // Rename instead of removing so ext4's LIFO inode freelist cannot reuse the same inode number.
   const bulkSpace = lib.createSpace({ name: "BulkWork", storageRootId: "bulk" });
-  fs.rmSync(extRoot, { recursive: true, force: true });
+  fs.renameSync(extRoot, `${extRoot}-old`);
   fs.mkdirSync(extRoot, { mode: 0o700 });
   fs.mkdirSync(join(extRoot, bulkSpace.folderName), { mode: 0o700 });
   await assert.rejects(

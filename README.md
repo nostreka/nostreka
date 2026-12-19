@@ -1,69 +1,92 @@
 <p align="center">
-  <img src="overlay/nostreka/nostreka.svg" width="72" alt="">
+  <img src="overlay/nostreka/nostreka.svg" width="64" alt="Nostreka">
 </p>
 <h1 align="center">Nostreka</h1>
-<p align="center">An open-source desktop browser for working with coding agents.</p>
+<p align="center">An open-source desktop browser for working with AI agents.</p>
 <p align="center">
+  <a href="https://nostreka.com/">Website &amp; demo</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="HOST.md">Host guide</a> ·
   <a href="BUILDING.md">Build from source</a> ·
-  <a href="HOST.md">Conversation hosts</a> ·
-  <a href="connect/README.md">Sync computers</a> ·
   <a href="LICENSE">MPL 2.0</a>
 </p>
 
-[Nostreka](https://nostreka.com/) puts web pages, conversations and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and runs its own conversation client. [Nostreka AI](HOST.md) runs agents, Tet or both on a local or remote computer.
+<p align="center">
+  <a href="https://nostreka.com/">
+    <img src="docs/assets/cover.jpg" width="100%" alt="Nostreka with a Codex conversation next to the schedule page it is testing, showing a diff, passing tests and a Take over control.">
+  </a>
+</p>
 
-## Nostreka 0.1a10
+[Nostreka](https://nostreka.com/) puts web pages, coding-agent conversations, code diffs and interactive results in the same vertical tab bar. It builds on [Zen Browser](https://github.com/zen-browser/desktop) and Firefox, runs agents through your existing provider subscriptions on a local or remote computer, and sends no product telemetry. Ordinary browsing requires no AI account.
 
-**Alpha for Linux x86-64 and macOS on Apple silicon**
+## What it does
 
-- [Browser · v0.1.0-alpha.10](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10) includes the conversation client. It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. Browsing requires no AI account.
-- [Nostreka AI · ai-v0.1.0-alpha.12](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12) includes [Seszat 1.2.16](https://github.com/nostreka/seszat/releases/tag/v1.2.16), Tet, the web client and the Connect operator. [Install it](HOST.md#install-nostreka-ai) on the computer that runs your agents and configure your provider there. Skip this download if you already use a remote host.
+- **Conversations live in your sidebar.** Keep agent threads beside localhost, pull requests and docs in Split View. Closing an idle tab leaves running work on its host; reopening it brings back unread replies and pending approvals.
+- **Share browser tabs safely.** Watch an agent test a page, click **Take over** to step in, use **Private sign-in** to hide credentials from the agent and other viewers, or **Point out a change** directly on an element or image.
+- **Chat and Pro views on the same thread.** Switch between a quiet chat view and full work logs, Git changes, subagent tabs and device previews without changing the model or losing your draft.
+- **Bring your own subscriptions.** Drives your local [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](HOST.md#use-a-local-claude-code-installation) installation. Projects, files and conversation history stay on the computer running the host.
+- **Work across computers without opening ports.** Pair another machine directly over HTTPS or link hosts through an optional end-to-end encrypted [Connect](https://github.com/nostreka/connect) relay with WebRTC and encrypted sidebar sync.
+- **Optional personal assistant.** Enable [Tet](HOST.md#tet-as-a-personal-assistant) for semantic history search, shared rules and skills, scheduled reminders and embedded [Tasks](https://github.com/nostreka/tasks).
 
-**Browser 0.1a10** installs AI 0.1a12 (build 276). If you run AI 0.1a5 or 0.1a6 on this computer, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before using local conversations. If you run a portal, [update the operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022).
+## Install
 
-For coding agents, you can [use your local Claude Code installation](HOST.md#use-a-local-claude-code-installation). If you run Tet, [check the Codex CLI version and profile](HOST.md#tet-as-a-personal-assistant) before upgrading the host.
+**Alpha · macOS (Apple silicon) and Linux (x86-64)**
 
-Download the [0.1a10 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-2fbcc4dda5eb3fdb3a858875dc860be3188a39e9-source.tar) or find the [matching sources](BUILDING.md#distribution) and `SHA256SUMS` on each release page. Download your package and its `.sha256` file into the same directory. Check it with `sha256sum -c FILE.sha256` on Linux or `shasum -a 256 -c FILE.sha256` on macOS. Replace `FILE` with the full package name.
+### macOS (Apple silicon)
 
-For browser versions 0.1a2 through 0.1a5, see [earlier browser sources](BUILDING.md#earlier-browser-sources).
-
-On macOS Apple silicon, [install via Homebrew](homebrew/README.md):
+Install via [Homebrew](homebrew/README.md) (signed and notarized `Nostreka.app`):
 
 ```sh
 brew install --cask nostreka/tap/nostreka
 ```
 
-On Arch Linux x86_64, [install `nostreka-bin` from the signed pacman repository](arch/README.md) to receive browser updates with system upgrades.
+Or download the `.dmg` from [Browser · v0.1.0-alpha.10](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10).
 
-For headless or additional computers without the browser, install [Nostreka AI](HOST.md#install-nostreka-ai) in one command:
+### Linux (x86-64)
+
+Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.10](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
+
+### Headless or additional hosts
+
+To run agents on a remote or headless computer without installing the browser, install [Nostreka AI](HOST.md#install-nostreka-ai) in one command:
 
 ```sh
 curl -fsSL https://nostreka.com/install-ai.sh | sh
 ```
 
-Install standalone browser downloads in a writable location. If your older build has no updater, quit Nostreka and replace the whole installation once at the same path. Keep your profile. The standalone browser applies [signed updates](updates/README.md) on the next normal restart. Local builds keep the updater disabled by default. [Nostreka AI updates separately](HOST.md#storage-and-updates) and can keep running while the browser restarts.
+Add `-s -- setup` to register a background service (`systemd --user` on Linux or `LaunchAgent` on macOS) and pair it with another device.
 
-## Using Nostreka
+## Quick start
 
-On a trusted computer, leave **Unlock Fleet automatically on this computer** selected when you unlock Fleet. [Lock Fleet](connect/README.md) removes the saved key from the profile.
+1. **Launch Nostreka.** It uses [Zen 1.26b](https://github.com/zen-browser/desktop/releases/tag/1.26b) and Firefox 162.0 with its own profile. To bring in an existing Zen sidebar, bookmarks or history, open **☰ → Import browser data…**.
+2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **Hosts → This computer**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12) runtime automatically.
+3. **Sign in to your agent CLI.** On the host computer, make sure [Codex CLI](https://developers.openai.com/codex/cli/) (`codex login`) is on your `PATH`, or set up your [local Claude Code installation](HOST.md#use-a-local-claude-code-installation).
+4. **Start a conversation.** Press <kbd>Ctrl</kbd>+<kbd>T</kbd> or <kbd>⌘</kbd>+<kbd>T</kbd> and press Enter for a new draft, or select text on any page and choose **Ask about selection**. Pick a project folder below the title whenever a task needs one—even partway through a thread.
 
-- To find developer tools, open **☰ → Tools** beside the address bar. You can also press <kbd>Ctrl</kbd> + <kbd>L</kbd> or <kbd>⌘</kbd> + <kbd>L</kbd>, type `tools` and select **Tools**.
-- Use **☰ → Import browser data…** to preview a Zen profile and choose its sidebar, bookmarks or history. The sidebar includes folders, split groups, Essentials, pins and ordinary web tabs. Sign in to sites separately.
-- Open **Fleet** at the bottom of the sidebar or choose **☰ → Fleet** to [install a local host](HOST.md#install-nostreka-ai), [pair a personal host directly](HOST.md#pair-a-personal-host-directly) or sync browsers with an optional [Connect server](connect/README.md).
-- On a machine without a browser, run `curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup` to install Nostreka AI and configure a background service. Choose what to run and optionally pair from another device. [Existing host requirements](HOST.md#keep-an-existing-installation) apply before switching.
-- Press <kbd>Ctrl</kbd> + <kbd>T</kbd> or <kbd>⌘</kbd> + <kbd>T</kbd> to open a URL, search the web or find a conversation. Press Enter in the empty field for a blank draft. With text in the field, select **New conversation** to review it before sending.
-- Paste several lines into the new tab field to open a [draft](HOST.md#start-a-conversation). If the selected host disconnects, the draft stays on this computer.
-- Select text on a page and choose **Ask about selection** to add it to a new or existing thread, or to Tet. You can keep the page beside the conversation and include its link when you send.
-- Select text in a message and choose **Reply with quote**. Preview attached images in the draft. While a message is [queued](HOST.md#start-a-conversation), you can withdraw it or bring it back to edit.
-- Switch between **Chat** and **Pro** in the same thread without changing the model. **Pro** includes the [full model picker and work log](HOST.md#start-a-conversation). Drop files into a conversation or paste an image to attach it.
-- With [Fleet on Connect](HOST.md#open-conversations-on-the-web), unlock locally and choose which hosts and Tet home to allow. You can remember access in a private browser profile or allow one tab for up to 30 minutes.
-- Select the folder below the title to [choose a project](HOST.md#choose-a-project). You can do this partway through a conversation.
-- Open **Preview** to try an interactive result or point to a change in an image while writing your reply.
-- Expand a conversation or open **Thread tabs** on the web to see shared pages, devices, changes, files and subagents. Open a delegated subagent to chat and answer requests in its own thread. [Watch the agent, take control or share a signed-in tab](HOST.md#browse-with-an-agent).
-- Open [**Threads**](HOST.md#return-to-a-conversation) to find a question or an unread reply. From a conversation, press <kbd>Ctrl</kbd> + <kbd>K</kbd> or <kbd>⌘</kbd> + <kbd>K</kbd> to search titles and messages. Select a match to jump to the passage.
-- Open an interactive HTML result beside the source in Split View. Find it again under **Library → Files** or search by title. The file opens at its latest version. A message always opens the version it showed.
+Useful shortcuts:
 
-If a session, import or sync brings in multiple Zen Spaces, open **Menu → History** and select a saved tab set. Switching sets leaves the original tabs, folders and containers in place. On macOS, the same menu lets you retry authentication or lock the tabs again. Locked sets stay locked on Linux. A sidebar containing locked Zen Spaces cannot be imported. Nostreka Spaces still organize conversations, notes and files.
+- <kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd> — search conversation titles and messages.
+- **Threads** (or `?` beside it) — jump to **Waiting for you** for pending approvals, questions and tasks across Spaces.
+- **☰ → Tools** (or <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>⌘</kbd>+<kbd>L</kbd> → `tools`) — open browser developer tools.
+- **Preview** — inspect versioned HTML results or images beside the thread and mark changes inline.
+
+## Repositories
+
+| Repository | Role |
+| --- | --- |
+| [nostreka/nostreka](https://github.com/nostreka/nostreka) | Desktop browser (Zen/Firefox patches & overlay), conversation UI, Tet and the `nostreka-ai` runtime bundle. |
+| [nostreka/seszat](https://github.com/nostreka/seszat) | Self-hosted headless engine and TypeScript SDK for coding agents (unofficial fork of T3 Code). |
+| [nostreka/connect](https://github.com/nostreka/connect) | Rust device-pairing, WebRTC signaling, encrypted sidebar sync and end-to-end encrypted relay server. |
+| [nostreka/mobile](https://github.com/nostreka/mobile) | Mobile client (Expo / React Native) for Nostreka AI and Seszat hosts (unofficial fork of T3 Code). |
+| [nostreka/tasks](https://github.com/nostreka/tasks) | Local-first task ledger (`ntsk` CLI, TUI and MCP server) bundled with Nostreka AI (fork of Kata). |
+
+## Documentation, verification and upgrading
+
+- **Full guides:** [Conversation hosts & Tet (`HOST.md`)](HOST.md) · [Sync & Fleet (`connect/README.md`)](connect/README.md) · [Build from source (`BUILDING.md`)](BUILDING.md) · [macOS build (`BUILDING-macOS.md`)](BUILDING-macOS.md) · [Releasing (`RELEASING.md`)](RELEASING.md)
+- **Current releases:** [Browser `v0.1.0-alpha.10`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.10) installs [Nostreka AI `ai-v0.1.0-alpha.12`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.12) (build 276, including [Seszat 1.2.16](https://github.com/nostreka/seszat/releases/tag/v1.2.16)). Nostreka AI updates separately and can keep running while the browser restarts.
+- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a10 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.10/nostreka-2fbcc4dda5eb3fdb3a858875dc860be3188a39e9-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
+- **Upgrading from earlier alphas:** If you run AI `0.1a5` or `0.1a6`, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before enabling local conversations. Portal operators should [update operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022). If you run Tet, [check the Codex CLI version and profile requirements](HOST.md#tet-as-a-personal-assistant) before upgrading.
 
 ## Credits and license
 

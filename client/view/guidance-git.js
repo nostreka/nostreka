@@ -71,9 +71,9 @@ export function gitSources(state, spaceId) {
     grants = options.importGrants ?? [];
     body.replaceChildren(...sources.map(source => sourceRow(source, offline)));
     if (!offline) {
-      // An interrupted attach can leave a scoped grant without a source.
+      // Failed attaches and sync upgrades can leave a grant without a synced source.
       for (const grant of grants) {
-        if (sources.some(row => row.sourceId === grant.sourceId)) continue;
+        if (sources.some(row => row.sourceId === grant.sourceId && row.scope === "sync")) continue;
         body.append(el("section", "stack guidance-source", el("small", "", grant.label, " · ", grant.sourceId),
           button(t("Revoke import access…", "Cofnij dostęp do importu…"), () => run(async () => {
             if (await fleet("revokeImportGuidance", { id: grant.id })) await load();
@@ -108,11 +108,13 @@ export function gitSources(state, spaceId) {
   async function mutate(method, params, host) {
     const { sourceId, repoUrl, scope } = params;
     const grant = grants.find(row => row.sourceId === sourceId && row.environmentId === params.hostEnvironmentId);
-    if (scope === "sync" && host !== home) {
+    const importing = scope === "sync" && host !== home;
+    const revoking = grant && (scope === "local" || method === "detachGitSource");
+    if (importing) {
       const { device, environmentId } = host;
       if (!await fleet("importGuidance", { target: { device, environmentId }, sourceId,
         repoUrl: repositoryAddress(repoUrl).text })) return;
-    } else if (grant && (scope === "local" || method === "detachGitSource")) {
+    } else if (revoking) {
       if (!await fleet("revokeImportGuidance", { id: grant.id })) return;
     }
     status.textContent = t("Updating…", "Aktualizowanie…");
@@ -126,7 +128,7 @@ export function gitSources(state, spaceId) {
         const alert = body.querySelector("[data-source='" + sourceId + "'] .warning");
         if (alert) return alert.scrollIntoView({ block: "nearest" });
       }
-      if (scope === "sync" && host !== home && !grant) await load();
+      if (importing || revoking) await load();
       throw error;
     }
     await session.refresh();

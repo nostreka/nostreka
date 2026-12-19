@@ -61,6 +61,7 @@ export function activeEntries(data, tet) {
   if (data.limited) return data.entries.filter(row => row.active);
   if (tet) return data.entries.filter(entry => entry.enabled &&
     (entry.forRoles === "all" || entry.forRoles === "tet" || entry.forRoles?.tet));
+  if (Array.isArray(data.workPreview?.entries)) return data.workPreview.entries;
   const ids = new Set(data.workPreview.activeIds);
   return data.entries.filter(entry => ids.has(entry.id));
 }

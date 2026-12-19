@@ -32,6 +32,17 @@ test("guidance sharing respects the selected agent’s host", async () => {
   assert.equal(shareableWith({ sourceKind: "native" }, other), true);
 });
 
+// A local-only home override must not hide the lower layer active on another computer.
+test("work preview uses the effective entry and provenance of the work host", async () => {
+  const { activeEntries, previewEntries } = await import("../client/view/guidance-data.js");
+  const bundled = { id: "default", kind: "instruction", name: "Review", sourceKind: "bundled", instructions: "Review every diff." };
+  const home = { ...bundled, id: "home", sourceKind: "repo", repoScope: "local", instructions: "Home only." };
+  const why = { role: "work", deliveryMode: "always", sourceKind: "bundled" };
+  const data = { entries: [home], workPreview: { entries: [bundled], activeIds: [bundled.id], why: { [bundled.id]: why } } };
+  assert.deepEqual(previewEntries(data, false, activeEntries(data, false)), [{ ...bundled, why }]);
+  assert.deepEqual(activeEntries({ entries: [home], workPreview: { activeIds: [home.id] } }, false), [home]);
+});
+
 // A dual-role skill delivered as a rule must keep its explanation and text before unlock.
 test("guidance preview matches provenance by delivery mode", async () => {
   const { contactSnapshot, previewEntries } = await import("../client/view/guidance-data.js");

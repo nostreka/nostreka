@@ -93,7 +93,7 @@ function explanation(why, settings) {
   if (why.overridesBundled || lower.some(row => row.sourceKind === "bundled"))
     body.append(el("p", "", t("Overrides built-in", "Nadpisuje wbudowane")));
   for (const row of lower.filter(row => row.sourceKind === "repo")) {
-    const label = why.repoCollision ? t("This newer source takes precedence over ", "Nowsze źródło ma pierwszeństwo przed ") :
+    const label = why.repoCollision ? t("Takes precedence over ", "Ma pierwszeństwo przed ") :
       t("Overrides the version from ", "Nadpisuje wersję z ");
     const name = settings ? repositoryAddress(row.repoUrl).text || row.sourceId : row.sourceHostName;
     body.append(el("p", "", name ? label + name : t("Overrides another version.", "Nadpisuje inną wersję.")));
@@ -369,7 +369,7 @@ async function guidance(state, settings, intent) {
       (openSources && previous?.offline === offline ? openSources : gitSources(state, spaceId));
     const active = activeEntries(data, tet);
     const rows = settings ? data.entries : active;
-    const other = settings ? [] : data.entries.filter(row => !active.includes(row));
+    const other = settings ? [] : data.entries.filter(row => !active.some(entry => sameEntry(entry, row)));
     const message = Object.assign(el("small", "accent", status), { role: "status" });
     const last = data.lastChange;
     const undo = button(t("Undo change", "Cofnij zmianę"), async () => {

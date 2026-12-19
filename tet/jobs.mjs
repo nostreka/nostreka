@@ -89,7 +89,7 @@ export function workBrief(text, messageId, files) {
   return text + "\n\nAsk questions or seek exact approval through a pending request. Never act on an unanswered request. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "Stop before submitting a form and ask for approval. When a page needs the person, for example to sign in, ask them " +
-    "through a pending request with the header Takeover to take control, use Private sign-in and hand back the tab. " +
+    "through a pending request whose question starts with the line Takeover to take control, use Private sign-in and hand back the tab. " +
     "Never ask for credentials. Pause during takeover. Check preview_status and get a fresh " +
     "snapshot after hand-back. If the shared browser is unavailable, tell the person. " +
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
@@ -114,6 +114,12 @@ function pendingRequest(projection, run) {
     if (!card) continue;
     // A contact may authorize one action, never a standing grant.
     if (card.options) card.options = card.options.filter(o => ["accept", "decline"].includes(o.decision));
+    // A message-mode question has no header of its own, so a helper marks a takeover with a first line Takeover.
+    if (card.questions) card.questions = card.questions.map(question => {
+      const [first, ...rest] = question.question.split("\n");
+      return first.trim() === "Takeover" && rest.join("\n").trim()
+        ? { ...question, header: "Takeover", question: rest.join("\n").trim() } : question;
+    });
     return card;
   }
 }

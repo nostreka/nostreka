@@ -44,7 +44,7 @@ function answerText(item, answers) {
   }).join("\n");
 }
 
-export function MatterCard({ row: { matter, older }, state, links, openTab, artifacts }) {
+export function MatterCard({ row: { matter, older }, state, links, openTab }) {
   const { id, title, thread, report, request: pending, log, canStop, runId, spaceId } = matter;
   const status = matter.state;
   const [drafts] = useState(() => new Map());
@@ -74,7 +74,6 @@ export function MatterCard({ row: { matter, older }, state, links, openTab, arti
     <span role="status">{label}</span></>;
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
-  const results = matter.files?.map(f => artifacts.find(a => a.id === "job-" + f.fileId)).filter(Boolean);
   return <article className="matter stack" data-state={status}>
     {finished ? <button className="matter-heading row" aria-expanded={!collapsed}
       onClick={() => setToggle({ at: matter.cardAt, closed: !collapsed })}>{heading}<ChevronDown /></button> :
@@ -97,8 +96,8 @@ export function MatterCard({ row: { matter, older }, state, links, openTab, arti
       {matter.missingReport && <p className="warning" role="status">{t("The helper did not provide the required report. Open Details to check the result.",
         "Pomocnik nie przekazał wymaganego raportu. Sprawdź wynik w szczegółach.")}</p>}
       {report?.summary && <p dir="auto">{report.summary}</p>}
-      {results?.length > 0 && <div className="media row wrap">
-        {results.map(file => <Attachment key={file.id} file={file} links={links} />)}
+      {matter.files?.length > 0 && <div className="media row wrap">
+        {matter.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
       </div>}
       {status === "question" && !pending && report?.question && <p dir="auto">{report.question}</p>}
       {status === "approval" && pending && <ComposerPendingApprovalActions t={t} disabled={disabled}

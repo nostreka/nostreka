@@ -7,6 +7,7 @@ const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
 const files = z.array(z.strictObject({ name: z.string().trim().min(1).max(512), messageId: key.optional() })).max(8).optional()
   .describe("Attachments of this conversation to stage onto the matter, by file name. Add the messageId when a name occurs in several messages.");
+const tell = z.boolean().optional().describe("True only when the person asked you to tell them when the matter finishes.");
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("Only true if the person agreed to a quiet-hours exception for this schedule.");
 const reminder = z.strictObject({
@@ -77,9 +78,9 @@ const actions = {
   initiative: tool("Pause or resume unsolicited follow-up for this Space. Explicitly requested work continues.",
     { action: z.enum(["pause", "resume"]) }, true),
   start_matter: tool("Hand work that needs a computer, takes more than a minute or two, waits on the outside world or produces a document to a helper on a ready work host. The brief carries the facts you already know that the work needs, the required result, constraints, sources and limits. Files attached to this message go with it; name earlier attachments of this conversation in files instead. Language is the person's, for the helper's reports.",
-    { environmentId: key, title: text.max(160), brief: text, language: z.enum(["pl", "en"]).optional(), files }, true),
+    { environmentId: key, title: text.max(160), brief: text, language: z.enum(["pl", "en"]).optional(), files, tell }, true),
   write_to_matter: tool("Write to a matter's helper by matter ID. While its question waits, this answers it; pass answers by question ID when it asks several. Otherwise it is a correction to the running turn or a new turn. It never answers an approval. Name attachments of this conversation in files.",
-    { id: key, text, answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files }, true),
+    { id: key, text, answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files, tell }, true),
   read_matter: tool("Read a matter by ID: its state, pending question, every run with the helper's report, and your writes with their revisions.",
     { id: key }),
   stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),

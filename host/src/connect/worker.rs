@@ -240,6 +240,47 @@ impl Worker {
         host: Value,
         tet: Option<Value>,
         channel: Channel,
+        events: mpsc::UnboundedReceiver<ChannelEvent>,
+        on_fail: OnFail,
+        on_close: Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        self.open_channel(
+            |ch| json!({ "t": "open", "ch": ch, "route": route, "host": host, "tet": tet }),
+            channel,
+            events,
+            on_fail,
+            on_close,
+        )
+        .await
+    }
+
+    /// Hand an outbound device-side `"storage"` channel (JSON + binary frames) to the worker.
+    pub async fn open_storage(
+        &self,
+        route: &Route,
+        channel: Channel,
+        events: mpsc::UnboundedReceiver<ChannelEvent>,
+    ) -> bool {
+        self.open_channel(
+            |ch| json!({ "t": "storage-open", "ch": ch, "route": route }),
+            channel,
+            events,
+            Box::new(|| {}),
+            Box::new(|| {}),
+        )
+        .await
+    }
+
+    /// Notify the worker that a storage route went down or was permanently removed.
+    pub fn storage_down(&self, route_id: &str, removed: bool) {
+        let mut state = self.0.state.lock().unwrap();
+        self.post(&mut state, &json!({ "t": "storage-down", "routeId": route_id, "removed": removed }));
+    }
+
+    async fn open_channel(
+        &self,
+        open_message: impl FnOnce(u32) -> Value,
+        channel: Channel,
         mut events: mpsc::UnboundedReceiver<ChannelEvent>,
         on_fail: OnFail,
         on_close: Box<dyn FnOnce() + Send>,
@@ -258,7 +299,7 @@ impl Worker {
                 ch,
                 Slot { generation, channel: channel.clone(), opened: Some(opened), consumed: HashMap::new(), on_fail: Some(on_fail) },
             );
-            let message = json!({ "t": "open", "ch": ch, "route": route, "host": host, "tet": tet });
+            let message = open_message(ch);
             self.post(&mut state, &message);
             ch
         };
@@ -294,14 +335,14 @@ impl Worker {
                             let _ = process.out.send(frame(1, &body));
                         }
                     }
-                    ChannelEvent::Closed { .. } => {
+                    ChannelEvent::Closed { code, .. } => {
                         if let Some(mut slot) = state.channels.remove(&ch)
                             && let Some(opened) = slot.opened.take()
                         {
                             let _ = opened.send(false);
                         }
                         if owned {
-                            pump.post(&mut state, &json!({ "t": "closed", "ch": ch }));
+                            pump.post(&mut state, &json!({ "t": "closed", "ch": ch, "code": code }));
                         }
                         drop(state);
                         if let Some(on_close) = on_close.take() {

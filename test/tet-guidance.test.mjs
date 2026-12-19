@@ -110,6 +110,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
 // A stale device must neither overwrite a concurrent change nor revive a deleted or revoked share.
 test("Tet edits conflict per entry and only a live recipient can read shared steps", async t => {
   const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   db.exec(`CREATE TABLE tet_guides(spaceId,kind,name,purpose,body,messageId,PRIMARY KEY(spaceId,kind,name));
     INSERT INTO tet_guides VALUES ('work','instruction','unit','','Use EUR',NULL)`);
   const agent = createAssistant(db, { home: {}, lib: {}, config: { libraryOptions: { defaultsDir: null } }, work: { list: () => [] } });
@@ -267,6 +268,7 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
   const homeDb = new DatabaseSync(":memory:");
   const workerDb = new DatabaseSync(":memory:");
   let allowAuthorize = true;
+  homeDb.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   let lastAuthorizePrompt = "";
   let onAuthorizeCall = null;
   const home = {
@@ -535,6 +537,7 @@ test("work previews require a confirmed machine and thread in the requested Spac
 // Read-only Settings needs the whole list without disclosing disabled bodies, sibling files or private undo data.
 test("the contact lists inactive metadata and previews only applicable content", async t => {
   const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   const agent = createAssistant(db, { home: {}, lib: {}, config: { libraryOptions: { defaultsDir: null } }, work: { list: () => [] } });
   t.after(async () => { await agent.close(); db.close(); });
   const edit = changes => agent.guidance("personal", { action: "save", kind: "instruction",

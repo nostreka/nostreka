@@ -517,7 +517,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
   });
   // Result copies go with their source: the Tet conversation, or the matter's thread, as the library forgets it.
-  if (sql.get`SELECT 1 FROM sqlite_master WHERE type='table' AND name='lib_removed'`) db.exec(`CREATE TRIGGER IF NOT EXISTS tet_forget_results AFTER INSERT ON lib_removed
+  db.exec(`CREATE TRIGGER IF NOT EXISTS tet_forget_results AFTER INSERT ON lib_removed
     WHEN new.key->>'source'='seszat' AND new.key->>'messageId' IS NULL BEGIN
       DELETE FROM tet_job_files WHERE threadId=new.key->>'threadId' OR EXISTS (SELECT 1 FROM tet_matters m
         WHERE m.kind='job' AND m.data->'$.work.ref'->>'environmentId'=new.key->>'environmentId'

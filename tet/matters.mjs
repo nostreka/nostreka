@@ -47,16 +47,35 @@ function jobLink(data, target) {
     environmentId + "/" + threadId + "#" + target + ")";
 }
 
-function statusMessage(data, result) {
+const day = 24 * 60 * minute;
+const runStatuses = ["working", "waiting", "completed", "failed", "cancelled"];
+const settled = status => ["completed", "failed", "cancelled"].includes(status);
+// Whether the matter's current run still runs. Rows saved before matters had no runs.
+const running = data => !settled(data.runs?.find(run => run.runId === data.runId)?.status);
+const openWrites = data => (data.changes ?? []).some(change => !change.stop && !change.acknowledged && !change.returned);
+
+// The matter's state comes from its current run, its pending request and its report.
+// A helper asks for a takeover through a pending question with the header Takeover.
+function stateOf(result) {
+  if (result.status === "waiting") {
+    if (result.request?.kind === "approval") return "approval";
+    return result.request?.questions?.some(q => q.header === "Takeover") ? "takeover" : "question";
+  }
+  if (result.status === "completed") return result.report?.question ? "question" : "done";
+  return result.status;
+}
+
+function waitingMessage(data) {
+  return data.waiting ?? (data.language === "pl" ? "Pomocnik czeka na Twoją odpowiedź." : "The helper is waiting for your answer.");
+}
+
+function statusMessage(data, result, stopping) {
   const pl = data.language === "pl";
   if (result.status === "cancelled") return pl ? "Zadanie zostało przerwane." : "The job was interrupted.";
   if (result.status === "failed") return pl ? "Zadanie zakończyło się błędem." : "The job failed.";
-  if (data.changes?.some(change => change.stop)) return pl
+  if (stopping) return pl
     ? "Praca skończyła się, zanim zdołałem potwierdzić zatrzymanie."
     : "Work finished before I could confirm it stopped.";
-  if (result.superseded) return pl
-    ? "W tym wątku jest już nowsza praca. Sprawdź bieżący stan."
-    : "This thread has newer work. Check its current state.";
   if (result.files?.length) return pl
     ? "Załączam pliki z zadania. Nie sprawdziłem jeszcze ich zawartości."
     : "The files are attached. I haven't checked their contents yet.";
@@ -95,9 +114,10 @@ export function createMatters(db, {
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration } = JSON.parse(row.data);
+    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, state } = JSON.parse(row.data);
     if (repeat) delete repeat.language;
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
+      ...(kind === "job" && { state: state ?? (status === "delivered" ? "done" : "working") }),
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
   function list(s) {
@@ -116,32 +136,40 @@ export function createMatters(db, {
     return wake;
   }
 
+  // Saving a dormant matter wakes it again. A stopped matter stays stopped.
   function saveJob(row, data, risk = null) {
-    const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},risk=${risk},revision=revision+1
-      WHERE id=${row.id} AND revision=${row.revision} AND status='active'`;
+    const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},risk=${risk},status='active',revision=revision+1
+      WHERE id=${row.id} AND revision=${row.revision} AND status IN ('active','delivered')`;
     if (!saved.changes) fail(409, "Work changed.");
     return get(row.id);
   }
 
   function jobRow(s, ref) {
     if (ref?.source !== "seszat" || !jobInSpace(s, ref)) return;
-    return sql.get`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status='active'
+    return sql.get`SELECT * FROM tet_matters WHERE kind='job' AND spaceId=${s} AND status IN ('active','delivered')
       AND json_extract(data,'$.work.ref.environmentId')=${ref.environmentId}
       AND json_extract(data,'$.work.ref.threadId')=${ref.threadId}`;
   }
 
-  function assignment(s, ref) {
-    const row = jobRow(s, ref);
-    if (!row) return;
-    const { title, runId, changes = [] } = JSON.parse(row.data);
-    return { ref, title, runId, running: !changes.some(change => change.stop) };
+  function matterRow(s, id) {
+    const row = get(id);
+    const work = row?.kind === "job" && JSON.parse(row.data).work;
+    if (!work || row.spaceId !== s || !jobInSpace(s, work.ref)) fail(404, "Matter unavailable.");
+    return row;
+  }
+
+  // Check a moved-up wake now instead of at the next scheduled one.
+  function soon(id) {
+    sql.run`UPDATE tet_matters SET nextCheck=${now()} WHERE id=${id} AND status='active'`;
+    void Promise.resolve().then(updateWake).catch(() => {});
   }
 
   function contactJobs() {
     return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`
       .filter(row => {
         const data = JSON.parse(row.data);
-        return data.work && jobInSpace(row.spaceId, data.work.ref) && !data.changes?.some(change => change.stop);
+        return data.work && running(data) && jobInSpace(row.spaceId, data.work.ref) &&
+          !data.changes?.some(change => change.stop && (change.runId ?? data.runId) === data.runId);
       });
   }
   function contactWork() {
@@ -173,6 +201,7 @@ export function createMatters(db, {
       signal.throwIfAborted();
       const result = await respondJob(s, work, { key, decision, answers, feedback, dismiss }, signal);
       advance(row, "active", 0, null);
+      void Promise.resolve().then(updateWake).catch(() => {});
       return result;
     } finally { answering.delete(requestId); }
   }
@@ -181,69 +210,149 @@ export function createMatters(db, {
     const request = await ownerWords(s, JSON.parse(row.origin));
     const changes = [];
     for (const change of data.changes ?? []) {
+      if (change.returned) continue;
       const words = change.origin ? await ownerWords(s, change.origin) : change.text;
       changes.push({ revision: change.revision, words, acknowledged: !!change.acknowledged });
     }
     return { request, brief: data.brief, changes };
   }
 
-  async function assignments(s, jobs) {
-    const result = [];
-    for (const item of list(s)) {
-      if (item.kind !== "job" || !item.work) continue;
-      const { ref } = item.work;
-      let row = jobRow(s, ref);
-      if (!row) continue;
-      const data = JSON.parse(row.data);
-      const live = jobs.find(job => job.ref.threadId === ref.threadId && job.ref.environmentId === ref.environmentId);
-      if (!data.runId && live?.runId) {
-        data.runId = live.runId;
-        row = saveJob(row, data, row.risk);
-      }
-      const detail = await instructions(s, row, data).catch(() => null);
-      if (detail && current(row) && jobInSpace(s, ref)) result.push({ ...assignment(s, ref), ...detail,
-        status: live?.status ?? "unconfirmed", risk: row.risk });
-    }
-    return result;
+  // What Tet and the matter card read: the ledger's state, every run with its report and every write.
+  function read(s, id) {
+    const row = matterRow(s, id);
+    const { title, brief, work, runs = [], changes = [] } = JSON.parse(row.data);
+    return { id, title, brief, state: view(row).state, thread: work.ref, risk: row.risk,
+      request: JSON.parse(row.checkpoint)?.card ?? null, runs,
+      writes: changes.map(({ revision, text, stop, acknowledged, returned, runId }) =>
+        ({ revision, ...(stop ? { stop: true } : { text }), status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed",
+          ...(runId && { runId }) })) };
   }
 
-  // Persist the owner's change before the RPC. A failed or ambiguous response
-  // cannot authorize replay or let an older draft through as a current result.
-  async function controlJob(s, params, stop, origin) {
-    const { ref, text, commandId = randomUUID() } = params;
-    const direction = origin && !stop ? "Direction from Tet. Keep the existing limits.\n" + text : text;
-    const send = runId => control(s, { ref, runId, text: direction, commandId }, stop);
-    let row = jobRow(s, ref);
-    if (!row) return send(params.runId);
-    if (!stop && (typeof text !== "string" || !text.trim() || text.length > 64000)) fail(400, "Write a direction.");
+  function settle(id, commandId, outcome) {
+    const latest = get(id);
+    if (latest?.status !== "active") return;
+    const data = JSON.parse(latest.data);
+    Object.assign(data.changes.find(change => change.commandId === commandId), outcome);
+    // A concurrent check may have saved first. The next check reconciles this write by its command ID.
+    try { saveJob(latest, data, openWrites(data) ? latest.risk : null); }
+    catch (error) { if (error.status !== 409) throw error; }
+    changed();
+  }
+
+  function receipt(change) {
+    return { accepted: !!change.acknowledged, ...(change.returned && { returned: true }), revision: change.revision,
+      ...(change.runId && { runId: change.runId }) };
+  }
+
+  // Persist the write before dispatch. A lost acknowledgement is reconciled by its
+  // command ID on the next check and never sent again. A pending question takes the
+  // text as its answer instead; an approval never does.
+  const writing = new Set();
+  async function write(s, params, origin, signal) {
+    const { text, files = [], answers, commandId = randomUUID() } = params;
+    if (typeof text !== "string" || !text.trim() || text.length > 64000) fail(400, "Write a message.");
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
+    let row = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
+    if (!row) return control(s, "write", { ref: params.ref, text, files, commandId }, signal);
     const data = JSON.parse(row.data);
     const changes = data.changes ??= [];
     const previous = changes.find(change => change.commandId === commandId);
-    if (previous) return { accepted: !!previous.acknowledged, runId: data.runId, revision: previous.revision };
-    if (changes.some(change => change.stop && change.acknowledged)) fail(409, "Stop already requested.");
-    if (!data.runId) data.runId = (await jobResult(s, data.work)).runId;
-    if (!data.runId || (params.runId && params.runId !== data.runId) || !jobInSpace(s, ref)) {
-      fail(409, "Unable to confirm this run.");
+    if (previous) return receipt(previous);
+    if (data.state === "cancelled") fail(409, "This matter was stopped. Start a new matter.");
+    const card = JSON.parse(row.checkpoint)?.card;
+    if (answers && card?.kind !== "question") fail(409, "The helper is not waiting for an answer.");
+    if (card?.kind === "question") {
+      const ids = card.questions.map(question => question.id);
+      if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
+      await respond({ requestId: card.id, answers: answers ?? { [ids[0]]: text } }, signal);
+      return { answered: true };
     }
     const revision = changes.length + 2;
-    changes.push({ revision, commandId, origin, text, stop, acknowledged: false });
-    row = saveJob(row, data, stop ? "Stop unconfirmed." : "Correction unconfirmed.");
+    changes.push({ revision, commandId, origin, text, acknowledged: false });
+    row = saveJob(row, data, "Write unconfirmed.");
+    changed();
+    const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + text;
+    writing.add(commandId);
+    let sent;
+    try {
+      sent = await control(s, "write", { ref: data.work.ref, text: message, files, commandId }, signal);
+    } catch (error) {
+      if (![400, 403, 404, 409, 413].includes(error.status)) {
+        soon(row.id);
+        return { accepted: false, pending: true, revision };
+      }
+      settle(row.id, commandId, { returned: true });
+      throw error;
+    } finally { writing.delete(commandId); }
+    settle(row.id, commandId, { acknowledged: true, runId: sent?.runId ?? null });
+    soon(row.id);
+    return { accepted: true, revision, runId: sent?.runId ?? null };
+  }
+
+  async function stop(s, params, origin, signal) {
+    const { commandId = randomUUID() } = params;
+    if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
+    let row = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
+    if (!row) return control(s, "stop", { ref: params.ref, runId: params.runId, commandId }, signal);
+    const data = JSON.parse(row.data);
+    const changes = data.changes ??= [];
+    const previous = changes.find(change => change.commandId === commandId);
+    if (previous) return receipt(previous);
+    if (!running(data) || row.status !== "active") fail(409, "Nothing is running in this matter.");
+    if (changes.some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === data.runId)) {
+      fail(409, "Stop already requested.");
+    }
+    changes.push({ revision: changes.length + 2, commandId, origin, stop: true, runId: data.runId, acknowledged: false });
+    row = saveJob(row, data, "Stop unconfirmed.");
     changed();
     try {
-      await send(data.runId);
+      await control(s, "stop", { ref: data.work.ref, runId: data.runId, commandId }, signal);
     } catch (error) {
       if (!origin) throw error;
-      return { accepted: false, pending: true, runId: data.runId, revision };
+      return { accepted: false, pending: true };
     }
-    const latest = get(row.id);
-    if (latest.status === "active") {
-      const updated = JSON.parse(latest.data);
-      updated.changes.find(change => change.commandId === commandId).acknowledged = true;
-      saveJob(latest, updated, updated.changes.at(-1).acknowledged ? null : latest.risk);
-      changed();
+    settle(row.id, commandId, { acknowledged: true });
+    soon(row.id);
+    return { accepted: true };
+  }
+
+  // Look up each write whose acknowledgement was lost. A write the host never
+  // received is returned instead of being sent again.
+  async function reconcile(s, data, signal) {
+    let updated = false;
+    for (const change of data.changes ?? []) {
+      if (change.stop || change.acknowledged || change.returned || writing.has(change.commandId)) continue;
+      const found = await control(s, "write", { ref: data.work.ref, commandId: change.commandId, lookup: true }, signal);
+      if (found?.pending) continue;
+      Object.assign(change, found ? { acknowledged: true, runId: found.runId ?? null } : { returned: true });
+      updated = true;
     }
-    return { accepted: true, runId: data.runId, revision };
+    return updated;
+  }
+
+  // Track every run on the matter thread, its report and the matter's state.
+  function record(data, result, subject) {
+    const before = JSON.stringify([data.runId, data.state, data.runs, data.endedAt]);
+    const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
+    const entry = runId => runs.find(run => run.runId === runId) ?? runs[runs.push({ runId }) - 1];
+    for (const item of [subject, result]) {
+      const run = entry(item.runId);
+      run.status = item.status;
+      if (item.files) run.files = item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size }));
+      if (item.report) run.report = item.report;
+    }
+    data.runId = result.runId;
+    data.state = stateOf(result);
+    if (!settled(result.status)) delete data.endedAt;
+    else if (data.endedAt?.runId !== result.runId) data.endedAt = { runId: result.runId, at: now() };
+    return JSON.stringify([data.runId, data.state, data.runs, data.endedAt]) !== before;
+  }
+
+  // A settled matter is checked less often the longer it rests, so a turn written in
+  // its thread still reaches the ledger. After a week it rests until written to again.
+  function idle(data) {
+    const since = now() - (data.endedAt?.at ?? now());
+    return since > 7 * day ? null : Math.min(60 * minute, Math.max(minute, since));
   }
 
   // Save the return route and confirm a wake before dispatch. Recovery only
@@ -521,71 +630,91 @@ export function createMatters(db, {
         Object.assign(row, saveJob(row, data));
       }
       if (!active()) return advance(row, "paused", 0, previous, unknown);
+      if (await reconcile(s, data, signal)) Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null));
       const result = await jobResult(s, data.work, signal);
-      if (!result.runId || !["working", "waiting", "completed", "failed", "cancelled"].includes(result.status) ||
-          (data.runId && data.runId !== result.runId && (data.rootRunId ?? data.runId) !== result.rootRunId))
-        throw new Error("Missing work result.");
-      if (data.runId !== result.runId) {
-        data.rootRunId = result.rootRunId;
-        data.runId = result.runId;
-        Object.assign(row, saveJob(row, data, row.risk));
+      if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
+      // A run that ended between two checks still reaches the ledger. It reaches the person only
+      // when it ended with its own report or files; a run that a newer one continued, such as a
+      // question answered in a new turn, does not.
+      let subject = result, updated = false;
+      for (const past of data.runs?.filter(run => run.runId !== result.runId && !run.delivered) ?? []) {
+        const ended = await jobResult(s, data.work, signal, past.runId);
+        if (ended.runId === past.runId && settled(ended.status) && (ended.report || ended.files?.length)) {
+          subject = ended;
+          break;
+        }
+        // An unreadable earlier run never blocks the current one.
+        if (ended.runId === past.runId && runStatuses.includes(ended.status)) record(data, result, ended);
+        past.delivered = updated = true;
       }
-      const stopping = data.changes?.some(change => change.stop);
-      const waiting = result.status === "waiting";
-      const key = waiting && result.request && requestKey(result);
+      if (record(data, result, subject) || updated) Object.assign(row, saveJob(row, data, row.risk));
+      const run = data.runs.find(run => run.runId === subject.runId);
+      // A stop applies to the run it was sent to. Rows saved before matters had one run.
+      const stopping = data.changes?.some(change => change.stop && (change.runId ?? subject.runId) === subject.runId);
+      if (run.delivered) {
+        // Settled and delivered: rest until the person or Tet writes again.
+        if (stopping && subject.status === "cancelled") return advance(row, "cancelled", 0, null);
+        const delay = idle(data);
+        return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
+      }
+      const waiting = subject.status === "waiting";
+      const key = waiting && subject.request && requestKey(subject);
       const requestId = key && hash([row.id, key]);
-      if (result.status === "working" || (waiting && (!requestId || stopping || previous?.card?.id === requestId))) {
+      if (subject.status === "working" || (waiting && (!requestId || stopping || previous?.card?.id === requestId))) {
         const checkpoint = !stopping && requestId ? previous : null;
-        const risk = data.changes?.at(-1)?.acknowledged === false ? row.risk : null;
+        const risk = openWrites(data) ? row.risk : null;
         if (previous !== checkpoint || row.risk !== risk) return advance(row, "active", jobInterval, checkpoint, risk);
-        // A heartbeat must not invalidate an in-flight answer or steering request.
+        // A heartbeat must not invalidate an in-flight answer or write.
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
         return;
       }
       const history = await recent(s);
       if (history.busy) return advance(row, "active", jobInterval, previous, row.risk);
       const assignment = await instructions(s, row, data);
-      const signature = hash([data.runId, assignment, result, stopping]);
+      const signature = hash([subject.runId, assignment, subject, stopping]);
       const verify = async () => {
         if (!await valid()) return false;
         const updated = await instructions(s, row, data);
-        const fresh = await jobResult(s, data.work, signal);
+        const fresh = await jobResult(s, data.work, signal, subject.runId);
         const latest = await recent(s);
         return !latest.busy && latest.version === history.version &&
-          hash([data.runId, updated, fresh, stopping]) === signature;
+          hash([subject.runId, updated, fresh, stopping]) === signature;
       };
       if (waiting) {
-        await post(requestId, jobLink(data, data.work.messageId) + " · " + data.waiting, verify);
-        const card = { ...result.request, id: requestId, job: data.title };
+        await post(requestId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
+        const card = { ...subject.request, id: requestId, job: data.title };
         return advance(row, "active", jobInterval, { key, card });
       }
-      const completed = result.status === "completed" && !result.superseded && !stopping;
+      const completed = subject.status === "completed" && !stopping;
       const link = jobLink(data, completed
-        ? result.document?.messageId ?? result.messageId ?? data.work.messageId : data.work.messageId);
+        ? subject.document?.messageId ?? subject.messageId ?? data.work.messageId : data.work.messageId);
       // Reuse a prepared event after an uncertain acknowledgement. The SDK
       // deduplicates by ID and requires the same text on every retry.
       let event = previous?.signature === signature ? previous : null;
       if (!event) {
-        let report;
-        const reviewDue = completed && allowBackgroundInference && !!(result.answer || result.document?.text);
+        let review;
+        const reviewDue = completed && allowBackgroundInference && !!(subject.answer || subject.document?.text);
         if (reviewDue && await valid()) {
           try {
-            report = await reviewWork(home, { ...assignment, result, recent: history.messages }, signal);
+            review = await reviewWork(home, { ...assignment, result: subject, recent: history.messages }, signal);
           } catch { signal.throwIfAborted(); }
         }
-        const retry = !!reviewDue && !report;
-        const id = hash([row.id, signature, report ? "review" : "status"]);
-        const warning = report?.meetsRequirements === false
+        const retry = !!reviewDue && !review;
+        const id = hash([row.id, signature, review ? "review" : "status"]);
+        const warning = review?.meetsRequirements === false
           ? (data.language === "pl" ? "Do sprawdzenia. " : "Needs review. ") : "";
-        const message = link + "\n\n" + warning + (report?.message ?? statusMessage(data, result));
+        const message = link + "\n\n" + warning + (review?.message ?? statusMessage(data, subject, stopping));
         event = { id, signature, message, retry };
         if (!await verify() || !advance(row, "active", 5 * minute, event)) return false;
         Object.assign(row, get(row.id));
       }
-      await post(event.id, event.message, verify, completed && result.files?.length ?
-        { work: data.work, runId: result.runId, files: result.files } : undefined);
+      await post(event.id, event.message, verify, completed && subject.files?.length ?
+        { work: data.work, runId: subject.runId, files: subject.files } : undefined);
       if (event.retry) return advance(row, "active", 5 * minute, null, "Result review pending.");
-      return advance(row, "delivered", 0, null);
+      const delivered = JSON.parse(row.data);
+      delivered.runs.find(entry => entry.runId === subject.runId).delivered = true;
+      Object.assign(row, saveJob(row, delivered, row.risk));
+      return advance(row, "active", 0, null, row.risk);
     }
     if (!allowBackgroundInference) return advance(row, "paused");
     if (kind === "monitor" && sourceFor(s, data.integration)?.revision !== data.revision) {
@@ -705,20 +834,22 @@ export function createMatters(db, {
           continue;
         }
         // Never consume an unverified change. Retry with the last good cursor.
-        if (advance(row, "active", row.kind === "job" ? 15_000 : 5 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
+        const data = JSON.parse(row.data);
+        const delay = row.kind !== "job" ? 5 * minute : running(data) ? 15_000 : idle(data) ?? 60 * minute;
+        if (advance(row, "active", delay, JSON.parse(row.checkpoint), unknown)) mutated = true;
       } finally { checking.delete(row.id); }
     }
     return mutated;
   }
 
-  return { list, add, launch, assignment, assignments, controlJob, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
+  return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
     respond, contactWork,
     waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;
       return { environmentId, threadId, spaceId: row.spaceId, title };
     }),
-    nextTimer: () => sql.get`SELECT MIN(CASE WHEN kind='job' THEN MIN(nextCheck,${now() + jobInterval}) ELSE nextCheck END) AS due
-      FROM tet_matters WHERE kind IN ('job','reminder') AND status='active'`.due,
+    // Writes and answers move a matter's check up and re-arm this timer themselves.
+    nextTimer: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind IN ('job','reminder') AND status='active'`.due,
     nextDue: () => sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due };
 }

@@ -361,7 +361,7 @@ function runActivity({ thread, turnItems }, run) {
       item.status === "running" && (item.type === "web_search" || item.type === "dynamic_tool"));
     if (item?.type === "web_search") return "web_search";
     if (item?.toolName === "ask_memory") return "ask_memory";
-    if (item?.toolName === "start_work") return "start_work";
+    if (item?.toolName === "start_matter") return "start_work";
     if (item?.type === "dynamic_tool") return "checking";
     return "replying";
   }

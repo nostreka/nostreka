@@ -5,7 +5,8 @@ import { instant, key, schema, text } from "./skills.mjs";
 
 const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
-const target = { environmentId: key, threadId: z.string().min(1).max(512), runId: z.string().min(1).max(512) };
+const files = z.array(z.string().trim().min(1).max(512)).max(8).optional()
+  .describe("File names of attachments in this conversation to stage onto the matter.");
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("Only true if the person agreed to a quiet-hours exception for this schedule.");
 const reminder = z.strictObject({
@@ -75,11 +76,13 @@ const actions = {
     { id: key, action: z.enum(["pause", "resume", "cancel", "edit"]), reminder: reminder.optional() }, true),
   initiative: tool("Pause or resume unsolicited follow-up for this Space. Explicitly requested work continues.",
     { action: z.enum(["pause", "resume"]) }, true),
-  start_work: tool("Choose a ready host with result support. Files attached to this message go with the brief. Include the required result, constraints, sources and limits in the brief. Provide a short title and factual waiting and stopped messages. Set language for offline status messages.",
-    { environmentId: key, title: text.max(160), brief: text, language: z.enum(["pl", "en"]).optional(),
-      waiting: text.max(320), stopped: text.max(320) }, true),
-  steer_work: tool("Pass a correction to the original running job only.", { ...target, text }, true),
-  stop_work: tool("Interrupt the original running job only.", target, true),
+  start_matter: tool("Hand work that needs a computer, takes more than a minute or two, waits on the outside world or produces a document to a helper on a ready work host. The brief carries the facts you already know that the work needs, the required result, constraints, sources and limits. Files attached to this message go with it; name earlier attachments of this conversation in files instead. Language is the person's, for the helper's reports.",
+    { environmentId: key, title: text.max(160), brief: text, language: z.enum(["pl", "en"]).optional(), files }, true),
+  write_to_matter: tool("Write to a matter's helper by matter ID. While its question waits, this answers it; pass answers by question ID when it asks several. Otherwise it is a correction to the running turn or a new turn. It never answers an approval. Name attachments of this conversation in files.",
+    { id: key, text, answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files }, true),
+  read_matter: tool("Read a matter by ID: its state, pending question, every run with the helper's report, and your writes with their revisions.",
+    { id: key }),
+  stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),
   model_routing: tool("Inspect connected Seszat harnesses, live model catalogs and current model routing policy (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Always inspect first and use only model slugs and options present in the live catalog.",
     { action: z.enum(["inspect", "update"]), environmentId: key.optional(),
       expectedRevision: z.string().max(64).nullable().optional(),

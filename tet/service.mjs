@@ -223,14 +223,16 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     if (!lib.spaceFiles?.enabled) fail(503, "Space folder storage is not configured.");
     return lib.spaceFiles;
   }
-  async function control(s, p, stop) {
+  // Stop a matter's current run, or write to it by command ID (lookup only reads).
+  async function control(s, action, p, signal) {
     if (p.ref?.environmentId === homeEnvironmentId) {
       requireWorker();
-      return conversation.control(s, p, stop);
+      return conversation.control(s, action, p, signal);
     }
     if (p.ref?.source !== "seszat" || lib.spaceOf(p.ref) !== s) fail(403, "Work unavailable in this Space.");
-    return modified(await work.call(p.ref.environmentId, stop ? "stop" : "steer",
-      { space: s, threadId: p.ref.threadId, text: p.text, runId: p.runId, commandId: p.commandId }));
+    const { text, files, runId, commandId, lookup } = p;
+    return modified(await work.call(p.ref.environmentId, action,
+      { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup }, signal));
   }
 
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
@@ -701,7 +703,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "cancel": return watches[method](p.id, s);
-      case "stopWork": return assistant.background.controlJob(s, p, true);
+      case "stopWork": return assistant.background.stop(s, p, undefined, signal);
     }
     if (space.archived) fail(409, "Restore this Space to make changes.");
     switch (method) {
@@ -826,7 +828,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);
       }
-      case "steerWork": return assistant.background.controlJob(s, p, false);
+      case "steerWork": return assistant.background.write(s, p, undefined, signal);
       default: fail(400, "Unknown home request.");
     }
   }

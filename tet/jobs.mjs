@@ -5,7 +5,7 @@ import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
 import { ownsThread } from "./lineage.mjs";
-import { fail, granted } from "../shared/seszat.mjs";
+import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 
 const MAX_HISTORY_PAGES = 50;
 const MAX_DOCUMENT_BYTES = 256 * 1024;
@@ -13,6 +13,34 @@ const MAX_DOCUMENT_TEXT = 16_000;
 const approvalKind = Schema.is(ProviderRequestKind);
 const ACTIVE_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "interrupted", "rolled_back"]);
+
+// Every helper run of a matter ends with this report through Seszat's run output schema.
+const notes = description => ({ type: "array", items: { type: "string", minLength: 1, maxLength: 500 }, maxItems: 20, description });
+export const reportSchema = {
+  type: "object", additionalProperties: false,
+  required: ["summary", "verified", "notVerified", "files", "revision"],
+  properties: {
+    summary: { type: "string", minLength: 1, maxLength: 2000,
+      description: "Two to four sentences for the person, in their language: what you did and what came of it." },
+    verified: notes("What you checked yourself."),
+    notVerified: notes("What you could not check or only assumed."),
+    files: notes("Names of the files you published in this thread for the person."),
+    question: { type: "string", minLength: 1, maxLength: 2000,
+      description: "Only when you stopped because the person must answer before you can continue: that question." },
+    revision: { type: "integer", minimum: 0,
+      description: "The highest revision number from Tet's messages in this thread that you have applied. The brief is 1." },
+  },
+};
+
+// Seszat checked the value against the schema. Keep only the expected fields.
+export function workReport(value) {
+  const { summary, verified, notVerified, files, question, revision } = value ?? {};
+  const notes = list => Array.isArray(list) && list.length <= 20 && list.every(item => typeof item === "string" && item.length <= 500);
+  if (typeof summary !== "string" || !summary.trim() || summary.length > 2000 || ![verified, notVerified, files].every(notes) ||
+      !Number.isSafeInteger(revision) || revision < 0 ||
+      (question !== undefined && (typeof question !== "string" || !question.trim() || question.length > 2000))) return;
+  return { summary, verified, notVerified, files, ...(question && { question }), revision };
+}
 
 export function validId(value, limit = 200) {
   return typeof value === "string" && value.length > 0 && value.length <= limit &&
@@ -60,10 +88,12 @@ export async function verifyAccess(host, expectedGeneration, signal) {
 export function workBrief(text, messageId, files) {
   return text + "\n\nAsk questions or seek exact approval through a pending request. Never act on an unanswered request. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
-    "Stop before submitting a form and ask for approval. For sign-in ask the person to take control, use Private sign-in " +
-    "and hand back the tab. Never ask for credentials. Pause during takeover. Check preview_status and get a fresh " +
+    "Stop before submitting a form and ask for approval. When a page needs the person, for example to sign in, ask them " +
+    "through a pending request with the header Takeover to take control, use Private sign-in and hand back the tab. " +
+    "Never ask for credentials. Pause during takeover. Check preview_status and get a fresh " +
     "snapshot after hand-back. If the shared browser is unavailable, tell the person. " +
-    "Return a written summary. Publish each finished file here: use seszat_attachment_prepare_upload, POST the bytes " +
+    "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
+    "Publish each finished file here: use seszat_attachment_prepare_upload, POST the bytes " +
     "to uploadUrl, then seszat_attachment_publish with the same metadata and attachmentId as id. Keep URLs private." +
     (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +
       messageId + " and its zero-based index." : "");
@@ -115,6 +145,39 @@ export async function answerWork(host, target, response, signal) {
     await threads.respondToRequest(threadId, { requestId, answers });
   }
   return { answered: true };
+}
+
+// A write's message ID is its command ID, so finding the message proves the write landed
+// and tells which run it joined. A lookup never sends anything.
+export async function writtenMessage(host, threadId, commandId, signal) {
+  try {
+    const { target } = await interruptible(host.client.threads.readMessageContext(
+      { threadId, messageId: commandId, before: 0, after: 0 }), signal);
+    return { messageId: commandId, runId: target.runId ?? null };
+  } catch (error) {
+    if (error?._tag !== "SeszatMessageNotFoundError") throw error;
+    return null;
+  }
+}
+
+// Steer the running run. Otherwise start a new run that owes the matter's report:
+// a steer cannot carry a schema, so it relies on the schema of the run it joins.
+export async function writeWork(host, threadId, { text, attachments, commandId, signal }) {
+  const { runs } = await interruptible(host.client.threads.get(threadId), signal);
+  const own = runs.filter(run => run.threadId === threadId).sort((a, b) => a.ordinal - b.ordinal);
+  const schema = own.find(run => run.outputSchema)?.outputSchema;
+  const ref = liveRef(host.environmentId, threadId);
+  const deliver = running => send(host, ref, { text, attachments, ...(!running && schema && { outputSchema: schema }) },
+    { delivery: running ? "steer" : "auto", targetRunId: running?.id, commandId, messageId: commandId, signal });
+  let running = own.findLast(run => run.status === "running");
+  try { await deliver(running); }
+  catch (error) {
+    // The run ended before the steer was dispatched. Nothing was sent yet.
+    if (!running || error.status !== 409) throw error;
+    running = undefined;
+    await deliver();
+  }
+  return { messageId: commandId, runId: running?.id ?? null };
 }
 
 export async function workFile(host, target, signal) {
@@ -259,27 +322,26 @@ export async function workResult(host, target = {}, signal) {
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
     }
-    const matches = projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId);
-    if (matches.length !== 1 || !validId(matches[0].id)) return unknown();
-    // A message-mode reply may dispatch a new run. Only follow the immediate
-    // continuation of an answered question in the original assignment.
-    let run = matches[0];
-    for (const next of projection.runs.filter(r => r.threadId === threadId && r.ordinal > run.ordinal)
-      .sort((a, b) => a.ordinal - b.ordinal)) {
-      if (run.status !== "completed" || !projection.turnItems?.some(item =>
-        item.threadId === threadId && item.runId === run.id && item.type === "user_input_request" &&
-        item.questionAnswer?.requestId === item.requestId && next.userMessageId === "async-answer:" + item.requestId)) break;
-      run = next;
-    }
-    const identity = { runId: run.id, ...(run !== matches[0] && { rootRunId: matches[0].id }) };
-    const superseded = run.status === "completed" && projection.runs.some(next =>
-      next.threadId === threadId && next.ordinal > run.ordinal && next.status !== "rolled_back" &&
-      !(next.status === "cancelled" && !next.startedAt && !next.workStartedAt) && !next.delegatedCompletion);
+    if (projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId).length !== 1) return unknown();
+    // A matter is the whole thread: its current run is the live one, otherwise the latest.
+    // Every turn counts, including those the person writes in the thread itself.
+    const runs = projection.runs.filter(run => run?.threadId === threadId && validId(run.id) && run.status !== "rolled_back" &&
+      !(run.status === "cancelled" && !run.startedAt && !run.workStartedAt)).sort((a, b) => a.ordinal - b.ordinal);
+    const run = target.runId ? runs.find(run => run.id === target.runId)
+      : runs.findLast(run => run.status === "waiting" || (ACTIVE_STATUSES.has(run.status) && run.status !== "queued")) ?? runs.at(-1);
+    if (!run) return unknown();
+    // Only the newest run asked for a report can owe it. A report belongs to the turn that
+    // submitted it: its own run, or a later turn that paid what an earlier one owed.
+    const asked = runs.findLast(candidate => candidate.outputSchema && candidate.ordinal <= run.ordinal);
+    const owned = asked?.output && (asked.id === run.id ||
+      new Date(asked.output.submittedAt).getTime() >= new Date(run.requestedAt).getTime());
+    const report = owned && workReport(asked.output.value);
+    const identity = { runId: run.id, ...(report && { report }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
-      (!target.statusOnly && run.status === "completed" && !superseded);
-    const request = canWait && !superseded && !projection.thread.archivedAt ? pendingRequest(projection, run) : undefined;
+      (!target.statusOnly && run.status === "completed");
+    const request = canWait && !projection.thread.archivedAt ? pendingRequest(projection, run) : undefined;
     const requestId = request?.id;
     let status;
     if (run.status === "waiting" || requestId) {
@@ -362,8 +424,7 @@ export async function workResult(host, target = {}, signal) {
 
     async function completed(answer, messageId) {
       const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };
-      if (superseded) result.superseded = true;
-      else if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
+      if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
         const document = await publishedDocument(host, projection, run, runRows, signal).catch(() => undefined);
         if (document) result.document = document;
         const publications = runRows.filter(row => row.visibility === "local" && row.sourceItemId === row.item.id &&

@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, settledJob, workBrief, workResult } from "./jobs.mjs";
+import { jobRows, jobSummary, reportSchema, settledJob, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -282,6 +282,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (preview) context.push(["selection", "Preview feedback", preview]);
     if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files);
     const message = contextMessage(text, context);
+    if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;
     message.attachments = await outgoing(files, home, signal);
     check();
     let freshContext = false;
@@ -376,13 +377,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const row = sql.get`SELECT w.runId,p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
       WHERE w.environmentId=${environmentId} AND w.threadId=${threadId} AND p.kind='work'`;
     if (!row) return;
-    // A later turn in the same thread can have a different pending request.
+    // The current run of the thread, including later turns.
     const result = settledJob(row.runId, thread) ??
       await workResult(host, { ...ref, messageId: row.messageId, statusOnly: true }, signal);
     signal?.throwIfAborted();
-    if (!host.ready || lib.spaceOf(ref) !== s || (row.runId && result.runId && result.runId !== row.runId)) return;
-    if (!row.runId && result.runId) sql.run`UPDATE tet_work SET runId=${result.runId} WHERE environmentId=${environmentId}
-      AND threadId=${threadId} AND runId IS NULL`;
+    if (!host.ready || lib.spaceOf(ref) !== s) return;
+    if (result.runId && result.runId !== row.runId) sql.run`UPDATE tet_work SET runId=${result.runId}
+      WHERE environmentId=${environmentId} AND threadId=${threadId}`;
     return { ref, title: thread?.title ?? result.title, ...jobSummary(result) };
   }
 
@@ -404,16 +405,24 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       partial: current.length !== groups.size };
   }
 
-  async function control(s, { ref, text, commandId, runId }, stop) {
+  // The same protocol as a work host: stop the current run, or write by command ID.
+  async function control(s, action, { ref, text, files = [], commandId, runId, lookup }, signal) {
     if (commandId != null && (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId))) fail(400, "Invalid command ID.");
     const host = catalog.requireAccess(s, ref);
+    available(sql.get`SELECT 1 FROM tet_work WHERE environmentId=${ref.environmentId} AND threadId=${ref.threadId}`);
+    if (action === "write") {
+      if (!commandId || (!lookup && (typeof text !== "string" || !text.trim()))) fail(400, "Write a message.");
+      const written = await writtenMessage(host, ref.threadId, commandId, signal);
+      if (written || lookup) return written;
+      const attachments = await outgoing(files, host, signal);
+      available(lib.spaceOf(ref) === s);
+      const result = await writeWork(host, ref.threadId, { text, attachments, commandId, signal });
+      changed();
+      return result;
+    }
     const current = await job(s, ref);
     available(current?.running && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
-    if (stop) await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
-    else {
-      if (typeof text !== "string" || !text.trim()) fail(400, "Write a direction.");
-      await send(host, ref, { text }, { delivery: "steer", targetRunId: current.runId, commandId });
-    }
+    await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
     changed();
   }
   return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };

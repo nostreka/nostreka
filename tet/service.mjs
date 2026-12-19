@@ -13,6 +13,7 @@ import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./li
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
+import { proxyTasksRpc } from "./tasks.mjs";
 import { parseCall } from "./tools.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
@@ -237,13 +238,22 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
+      if (method === "tasksProxy") {
+        if (s !== "personal") fail(403, "Tasks bridge requires the Personal sync scope.");
+        return proxyTasksRpc(p, tasks, {
+          signal,
+          onProjectMutation: () => {
+            if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
+          },
+        });
+      }
       if ([
         "importRepoSource", "removeRepoSource", "listGitSources",
         "attachGitSource", "refreshGitSource", "updateGitSourceScope", "detachGitSource",
@@ -420,6 +430,22 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           limit: p.limit ?? 200,
           includeText: p.includeText === true,
         });
+      }
+      case "resolveTask": {
+        available(assistant.kata);
+        const resolved = await assistant.kata.resolveIssue(p.uid, signal).catch(error => {
+          if (error.status === 401) fail(502, "Tasks ledger is unavailable.");
+          throw error;
+        });
+        signal.throwIfAborted();
+        if (!granted(home)) fail(403, "Access to your home ended.");
+        const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);
+        if (!project) fail(404, "Task unavailable.");
+        return {
+          spaceId: project.id,
+          issue: resolved.issue,
+          title: project.id === s || project.visibleToOthers ? resolved.title : undefined,
+        };
       }
       case "projectTasks":
       case "resolveTaskProposal": {

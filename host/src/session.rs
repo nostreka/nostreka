@@ -250,6 +250,11 @@ impl LocalHost {
                     self.tet_folder.join("tasks-local.json"),
                 );
             }
+        } else if !self.tet_only {
+            cmd.env(
+                "NOSTREKA_LOCAL_TASKS_FILE",
+                self.home.join("userdata/secrets/tasks-bridge.json"),
+            );
         }
         unsafe {
             cmd.pre_exec(|| {

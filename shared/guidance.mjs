@@ -48,8 +48,8 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
       if (method === "editGuidance" && !Number.isSafeInteger(params.baseRevision)) return changed;
     } else if (access === "sync") {
       // A sync route is held by a paired host operator, never an unlocked browser editor.
-      // Only read-only filtered snapshots and authorize-gated agent edits are allowed.
-      if (!["syncSnapshot", "agentEditGuidance"].includes(method)) {
+      // Only read-only filtered snapshots, authorize-gated agent edits and allowlisted Tasks RPCs are allowed.
+      if (!["syncSnapshot", "agentEditGuidance", "tasksProxy"].includes(method)) {
         return denied;
       }
       if (params.environmentId !== undefined && params.environmentId !== environmentId) {

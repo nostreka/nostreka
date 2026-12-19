@@ -12,12 +12,14 @@ const DEFAULT_BINARY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "n
 const STARTUP_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 8_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const RPC_TIMEOUT_MS = 25_000;
 const SSE_CONNECT_TIMEOUT_MS = 10_000;
-const MAX_REQUEST_BYTES = 1 * 1024 * 1024;
+export const MAX_REQUEST_BYTES = 1 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_SEARCH_CHARS = 4096;
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PATCH", "DELETE"]);
-const ALLOWED_REQUEST_HEADERS = [
+export const ALLOWED_REQUEST_HEADERS = [
   "accept",
   "content-type",
   "last-event-id",
@@ -25,8 +27,9 @@ const ALLOWED_REQUEST_HEADERS = [
   "if-match",
   "idempotency-key",
   "x-idempotency-key",
+  "x-seszat-thread-id",
 ];
-const ALLOWED_RESPONSE_HEADERS = [
+export const ALLOWED_RESPONSE_HEADERS = [
   "content-type",
   "etag",
   "retry-after",
@@ -341,6 +344,83 @@ export async function proxyTasksRequest(request, response, tasks, {
     signal?.removeEventListener("abort", onClientAbort);
     connectTimeout.signal.removeEventListener("abort", onTimeoutAbort);
   }
+}
+
+export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation } = {}) {
+  if (!tasks) fail(503, "Tasks ledger is unavailable.");
+  const { method, pathname, search = "", headers: rawHeaders = {}, bodyBase64 } = params ?? {};
+  if (typeof method !== "string" || typeof pathname !== "string" ||
+      pathname === "/api/v1/events/stream" || !isAllowedTasksRoute(method, pathname)) {
+    fail(403, "Tasks route not allowed.");
+  }
+  if (typeof search !== "string" || search.length > MAX_SEARCH_CHARS ||
+      (search && !search.startsWith("?")) || /[\x00-\x1f\x7f#]/.test(search)) {
+    fail(400, "Invalid Tasks query.");
+  }
+  let body;
+  if (bodyBase64 !== undefined && bodyBase64 !== null && bodyBase64 !== "") {
+    if (method === "GET" || method === "HEAD") fail(400, "Tasks request body not allowed.");
+    if (typeof bodyBase64 !== "string" || bodyBase64.length > Math.ceil(MAX_REQUEST_BYTES * 4 / 3) + 4 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(bodyBase64) || bodyBase64.length % 4 !== 0) {
+      fail(400, "Invalid Tasks request body.");
+    }
+    body = Buffer.from(bodyBase64, "base64");
+    if (body.length > MAX_REQUEST_BYTES) fail(413, "Tasks request is too large.");
+  }
+  const { baseUrl, token } = await tasks.endpoint(signal);
+  const headers = new Headers({ "accept-encoding": "identity" });
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (rawHeaders && typeof rawHeaders === "object" && !Array.isArray(rawHeaders)) {
+    for (const name of ALLOWED_REQUEST_HEADERS) {
+      const value = rawHeaders[name];
+      if (typeof value === "string" && value.length <= 2048 && !/[\r\n\0]/.test(value)) {
+        headers.set(name, value);
+      }
+    }
+  }
+  const deadline = AbortSignal.timeout(RPC_TIMEOUT_MS);
+  const scope = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let upstream;
+  try {
+    upstream = await fetch(`${baseUrl}${pathname}${search}`, {
+      method,
+      headers,
+      body: body && body.length > 0 ? body : undefined,
+      signal: scope,
+      redirect: "manual",
+    });
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
+    if (deadline.aborted) fail(504, "Tasks ledger did not answer in time.");
+    fail(502, "Tasks ledger is unavailable.");
+  }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => {});
+    fail(502, "Unexpected tasks redirect.");
+  }
+  const outHeaders = {};
+  for (const name of ALLOWED_RESPONSE_HEADERS) {
+    const value = upstream.headers.get(name);
+    if (value) outHeaders[name] = value;
+  }
+  let raw = Buffer.alloc(0);
+  if (method !== "HEAD" && upstream.status !== 204 && upstream.status !== 304 && upstream.body) {
+    raw = await readBoundedBody(upstream.body, MAX_RESPONSE_BYTES, scope, 502, "Tasks response is too large.");
+    const forms = secretForms(token);
+    if (forms.length && forms.some(form => raw.includes(form))) {
+      raw = Buffer.from(redactText(raw.toString("utf8"), token), "utf8");
+    }
+  } else {
+    await upstream.body?.cancel().catch(() => {});
+  }
+  if (upstream.status >= 200 && upstream.status < 300 && isProjectMutation(method, pathname)) {
+    onProjectMutation?.();
+  }
+  return {
+    status: upstream.status,
+    headers: outHeaders,
+    bodyBase64: raw.length ? raw.toString("base64") : "",
+  };
 }
 
 export async function startTasksDaemon({ binary = DEFAULT_BINARY, dir }) {

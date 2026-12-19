@@ -333,7 +333,8 @@ export async function workResult(host, target = {}, signal) {
     // Only the newest run asked for a report can owe it, and the report belongs to exactly one
     // run: the one executing when it was submitted, which is the asked run or a later turn
     // that paid what it owed. Runs of a thread execute one after another in ordinal order.
-    const time = value => new Date(value).getTime();
+    // Projections carry Effect DateTime values; an accepted output carries an ISO string.
+    const time = value => Date.parse(value?.toJSON?.() ?? value);
     const asked = runs.findLast(candidate => candidate.outputSchema && candidate.ordinal <= run.ordinal);
     const submitted = asked?.output && time(asked.output.submittedAt);
     const owner = submitted && runs.filter(candidate => candidate.ordinal >= asked.ordinal &&

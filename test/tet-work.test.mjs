@@ -196,9 +196,11 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     visibleTurnItems: [], messages: [] };
   const sent = [];
   let now = 0, lose = false;
+  const instant = (at = now) => ({ toJSON: () => new Date(at).toISOString() });
   const begin = (messageId, outputSchema) => {
     const run = { threadId: projection.thread.id, id: "run-" + (projection.runs.length + 1), ordinal: projection.runs.length + 1,
-      userMessageId: messageId, status: "running", requestedAt: new Date(now).toISOString(), startedAt: new Date(now).toISOString(),
+      // Like Seszat's DateTime values, these serialize to ISO text but are not Dates.
+      userMessageId: messageId, status: "running", requestedAt: instant(), startedAt: instant(),
       ...(outputSchema && { outputSchema }) };
     projection.runs.push(run);
     projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", runId: run.id, text: "" });

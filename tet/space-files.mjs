@@ -442,9 +442,23 @@ export function createSpaceFiles(db, options = {}) {
   const archiveDir = tetDir ? join(tetDir, "space-archive") : null;
   const defaultStagingDir = tetDir ? join(tetDir, "space-staging") : null;
 
+  function canonicalPath(p) {
+    const abs = resolve(p);
+    try { return fs.realpathSync(abs); } catch { return abs; }
+  }
+
   function collectForbidden({ builtIn }) {
     const raw = [];
-    if (seszatHome) raw.push(resolve(seszatHome));
+    // Local and --tet-only homes run Seszat with SESZAT_HOME=NOSTREKA_HOME and place
+    // tetDir at $NOSTREKA_HOME/userdata/secrets/tet; the built-in spaces/ child is
+    // intentionally inside that home while custom roots must never overlap it.
+    const tetCanon = tetDir && canonicalPath(tetDir);
+    const seszatCanon = seszatHome && canonicalPath(seszatHome);
+    const tetInsideSeszat = tetCanon && seszatCanon &&
+      tetCanon !== seszatCanon && isSameOrInside(tetCanon, seszatCanon);
+    if (seszatHome && (!builtIn || !tetInsideSeszat)) {
+      raw.push(resolve(seszatHome));
+    }
     if (!builtIn) {
       raw.push(...extraForbidden);
       if (nostrekaHome) raw.push(resolve(nostrekaHome));

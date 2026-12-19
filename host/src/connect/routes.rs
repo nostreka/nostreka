@@ -303,7 +303,7 @@ impl Routes {
             direct: true,
             expires: Arc::new(move || if guard.authorized() { expires } else { Some(0) }),
         };
-        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (events_tx, events) = mpsc::unbounded_channel();
         let channel = match control.open(&route, offer, options, events_tx) {
             Ok(channel) => channel,
             Err(_) => {
@@ -327,9 +327,22 @@ impl Routes {
             channel.close();
             return Err(());
         }
+        self.spawn_events(id.to_owned(), route, serial, session, current, channel, events);
+        Ok(())
+    }
+
+    fn spawn_events(
+        &self,
+        id: String,
+        route: Route,
+        serial: u64,
+        session: Arc<AtomicBool>,
+        current: Current,
+        channel: Channel,
+        mut events: mpsc::UnboundedReceiver<ChannelEvent>,
+    ) {
         let routes = self.clone();
         let service = self.0.service.clone();
-        let id = id.to_owned();
         tokio::spawn(async move {
             let (forward, receiver) = mpsc::unbounded_channel();
             let mut receiver = Some(receiver);
@@ -342,12 +355,21 @@ impl Routes {
                             channel.close();
                             continue;
                         };
-                        let bound = service.open(route.clone(), channel.clone(), receiver, current.clone()).await;
-                        let accepted = bound && current.get();
-                        if accepted {
-                            routes.opened(&id, serial);
-                        }
-                        let _ = reply.send(accepted);
+                        // Spawn service.open so events keep pumping while device-side handlers (e.g. storage hello) exchange frames before resolving.
+                        let routes = routes.clone();
+                        let service = service.clone();
+                        let route = route.clone();
+                        let channel = channel.clone();
+                        let current = current.clone();
+                        let id = id.clone();
+                        tokio::spawn(async move {
+                            let bound = service.open(route, channel, receiver, current.clone()).await;
+                            let accepted = bound && current.get();
+                            if accepted {
+                                routes.opened(&id, serial);
+                            }
+                            let _ = reply.send(accepted);
+                        });
                     }
                     ChannelEvent::Closed { code, reason, retry_at } => {
                         let _ = forward.send(ChannelEvent::Closed { code, reason: reason.clone(), retry_at });
@@ -360,7 +382,6 @@ impl Routes {
                 }
             }
         });
-        Ok(())
     }
 
     fn opened(&self, id: &str, serial: u64) {
@@ -427,4 +448,116 @@ fn rand_unit() -> f64 {
     let mut bytes = [0u8; 8];
     let _ = getrandom::fill(&mut bytes);
     (u64::from_le_bytes(bytes) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connect::channel::{ChannelRoute, Link};
+    use crate::connect::encode;
+    use serde_json::json;
+    use tokio::sync::oneshot;
+
+    struct DummyLink;
+    impl Link for DummyLink {
+        fn alive(&self) -> bool { true }
+        fn stop(&self, _code: u16, _reason: Option<&str>, _retry_at: Option<i64>) {}
+        fn signal(&self, _data: String) {}
+        fn forward(&self, _packet: Arc<Vec<u8>>) {}
+        fn use_relay(&self, _want: bool) {}
+    }
+
+    struct HelloService;
+    impl Service for HelloService {
+        fn open(
+            &self,
+            _route: Route,
+            _channel: Channel,
+            mut events: mpsc::UnboundedReceiver<ChannelEvent>,
+            _current: Current,
+        ) -> BoxFuture<'static, bool> {
+            Box::pin(async move {
+                matches!(
+                    events.recv().await,
+                    Some(ChannelEvent::Message(v)) if v.get("ok") == Some(&json!(true))
+                )
+            })
+        }
+
+        fn down(&self, _route: &Route, _removed: bool) {}
+    }
+
+    // Catches regressions where Routes::dial awaited Service::open inline inside events.recv(),
+    // deadlocking device-side storage channels that exchange `hello` before acknowledging open.
+    #[tokio::test]
+    async fn open_pumps_events_while_service_open_awaits_hello() {
+        let routes = Routes::new(Arc::new(HelloService));
+        let route = Route {
+            id: "route-storage-1".into(),
+            host: "host-1".into(),
+            device: "device-1".into(),
+            service: "storage".into(),
+            side: "device".into(),
+            web: None,
+            guidance: None,
+            tet_route_id: None,
+            mode: "control".into(),
+            origin: "https://connect.example".into(),
+            stun: None,
+            secret: encode(&[9u8; 32]),
+            token: encode(&[8u8; 32]),
+            expires: None,
+            fleet_unlocked: false,
+        };
+        let serial = 1;
+        let session = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let channel = Channel::new(
+            ChannelRoute {
+                id: route.id.clone(),
+                host: route.host.clone(),
+                device: route.device.clone(),
+                service: route.service.clone(),
+                secret: route.secret.clone(),
+                host_side: false,
+                stun: None,
+                brief: false,
+                direct: false,
+                expires: Arc::new(|| None),
+            },
+            encode(&[1u8; 16]),
+            Arc::new(DummyLink),
+            tx.clone(),
+        );
+        {
+            let mut state = routes.0.state.lock().unwrap();
+            state.active.insert(
+                route.id.clone(),
+                Entry {
+                    route: route.clone(),
+                    serial,
+                    delay: 4000,
+                    sessions: vec![Session { active: session.clone(), channel: Some(channel.clone()) }],
+                    retry: None,
+                    expiry: None,
+                },
+            );
+        }
+        let current = Current {
+            routes: Arc::downgrade(&routes.0),
+            id: route.id.clone(),
+            serial,
+            session: session.clone(),
+        };
+        routes.spawn_events(route.id.clone(), route, serial, session, current, channel.clone(), rx);
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(ChannelEvent::Open(reply_tx)).unwrap();
+        tx.send(ChannelEvent::Message(json!({ "id": 1, "ok": true }))).unwrap();
+
+        let accepted = tokio::time::timeout(Duration::from_secs(2), reply_rx).await.unwrap().unwrap();
+        assert!(accepted);
+        assert_eq!(routes.0.state.lock().unwrap().active["route-storage-1"].delay, 500);
+        channel.close();
+    }
 }

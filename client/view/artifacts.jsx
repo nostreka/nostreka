@@ -131,7 +131,7 @@ export function Attachment({ file, links, save, reply }) {
   </div>;
 }
 
-export function Page({ file, html, frame, resize, close, ready, offset, openDocument }) {
+export function Page({ file, html, frame, resize, close, ready, offset, openDocument, anchor }) {
   const sent = useRef(false);
   useLayoutEffect(() => {
     const node = frame.current;
@@ -160,7 +160,7 @@ export function Page({ file, html, frame, resize, close, ready, offset, openDocu
     onLoad={event => {
       if (sent.current) return;
       sent.current = true;
-      event.currentTarget.contentWindow.postMessage({ html, interactive: !!openDocument || !!file.publishedHeight, project: !!openDocument, inline: !!resize }, "*");
+      event.currentTarget.contentWindow.postMessage({ html, anchor, interactive: !!openDocument || !!file.publishedHeight, project: !!openDocument, inline: !!resize }, "*");
     }} />;
 }
 

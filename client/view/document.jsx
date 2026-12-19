@@ -90,7 +90,7 @@ function ProjectDocument({ state }) {
       </div> :
       file.mime === "application/pdf" ? <Pdf file={file} /> :
       file.mime.startsWith("image/") ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
-      file.html !== undefined && !source ? <Page key={file.revisionId + attempt} file={file} html={file.html} frame={frame} openDocument={openDocument} /> :
+      file.html !== undefined && !source ? <Page key={file.revisionId + attempt} file={file} html={file.html} frame={frame} anchor={position.anchor} openDocument={openDocument} /> :
       <DocumentText key={file.revisionId + attempt} file={file} text={file.text} position={position} links={{ openDocument, path: name }} />}
   </>;
 }

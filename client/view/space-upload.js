@@ -16,7 +16,7 @@ export async function uploadFile(call, path, file, progress) {
     }
     await call("spaceFilesUploadCommit", { uploadId, sha256: bytesToHex(digest.digest()) });
   } catch (error) {
-    if (error.name !== "AbortError") await call("spaceFilesUploadAbort", { uploadId }).catch(() => {});
+    await call("spaceFilesUploadAbort", { uploadId }).catch(() => {});
     throw error;
   }
 }

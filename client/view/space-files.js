@@ -110,6 +110,7 @@ export function spaceFiles(container, space, initial = "") {
   status.role = "status";
   const area = el("div", "stack file-area", crumbs, actions, status, conflicts, table);
   container.replaceChildren(area);
+  let undoPath;
   let folder = initial, listing, order = "name", direction = 1, generation = 0, uploading = false;
 
   async function load(path = folder) {
@@ -146,19 +147,20 @@ export function spaceFiles(container, space, initial = "") {
 
   function remove(entry) {
     const directory = entry.kind === "directory";
-    const text = !entry.dataless && entry.size <= 10 * 1024 * 1024 && /^(text\/|application\/(json|xml|javascript))/.test(entry.mime);
     const history = t("You can restore this file from its text history.", "Plik możesz przywrócić z historii tekstu.");
     const bin = t("Recovery depends on your cloud provider’s recycle bin or a folder backup.",
       "Odzyskanie zależy od kosza w chmurze lub kopii zapasowej folderu.");
     confirm(removeLabel + " “" + entry.name + "”?", [
-      el("p", "", directory && t("This deletes everything in the folder. ", "Usuniesz całą zawartość folderu. "), text ? history : bin),
+      el("p", "", directory && t("This deletes everything in the folder. ", "Usuniesz całą zawartość folderu. "), entry.canUndoDelete ? history : bin),
     ], removeLabel, async () => {
       const { path } = entry;
       const { undoRevisionId } = await request("spaceFilesRemove", {
-        path, baseRevisionId: entry.revisionId, recursive: directory,
+        path, expectedKind: directory ? "folder" : "file", baseRevisionId: entry.revisionId, recursive: directory,
       });
+      undoPath = undoRevisionId && path;
       const undo = undoRevisionId && button(t("Undo", "Cofnij"), async () => {
         await request("spaceFilesUndoRestore", { path, revisionId: undoRevisionId, baseRevisionId: null });
+        undoPath = undefined;
         notice();
         await load();
       }, "accent");
@@ -184,6 +186,10 @@ export function spaceFiles(container, space, initial = "") {
       if (entry) await request("spaceFilesMove", { from: entry.path, to: path, baseRevisionId: entry.revisionId });
       else if (directory) await request("spaceFilesMkdir", { path });
       else await request("spaceFilesWrite", { path, text: text.value, baseRevisionId: null });
+      if (undoPath && (undoPath === path || (entry?.kind === "directory" && undoPath.startsWith(entry.path + "/")))) {
+        undoPath = undefined;
+        notice();
+      }
       filter.value = "";
       await load();
     });
@@ -224,6 +230,7 @@ export function spaceFiles(container, space, initial = "") {
         direction = active ? -direction : 1;
         order = key;
         render();
+        table.querySelector(".file-sort .accent").focus({ preventScroll: true });
       }, active ? "accent" : "muted");
     }
     table.replaceChildren(el("div", "file-row file-sort", heading("name", t("Name", "Nazwa")),
@@ -236,19 +243,43 @@ export function spaceFiles(container, space, initial = "") {
   async function upload(items) {
     if (uploading) return notice(t("An upload is already in progress.", "Przesyłanie już trwa."));
     uploading = true;
-    const call = (method, params) => {
-      if (!area.isConnected) throw new DOMException("View changed", "AbortError");
+    const call = async (method, params) => {
+      // A refreshed list can still cancel its upload. A closed view is cleaned up by the workspace.
+      if (!container.isConnected || (!area.isConnected && method !== "spaceFilesUploadAbort"))
+        throw new DOMException("View changed", "AbortError");
       return request(method, params);
     };
+    let uploaded = 0, skipped = 0, failed = 0, firstError;
     try {
       for await (const { path, file } of items) {
         if (!area.isConnected) return;
         status.textContent = t("Uploading ", "Przesyłanie ") + path;
-        if (file) await uploadFile(call, path, file, offset => {
-          status.textContent = path + " · " + sizeLabel(offset) + " / " + sizeLabel(file.size);
-        });
-        else await request("spaceFilesMkdir", { path });
+        try {
+          if (!file) {
+            await call("spaceFilesMkdir", { path });
+            continue;
+          }
+          await uploadFile(call, path, file, offset => {
+            status.textContent = path + " · " + sizeLabel(offset) + " / " + sizeLabel(file.size);
+          });
+          uploaded++;
+        } catch (error) {
+          if (error.name === "AbortError") throw error;
+          // Only count an existing file as skipped. An offset conflict is a failed upload.
+          if (file && error.status === 409 && (await call("spaceFilesStat", { path }).catch(() => null))?.kind === "file") {
+            skipped++;
+          } else {
+            failed++;
+            firstError ??= path + " · " + error.message;
+          }
+        }
       }
+      if (area.isConnected) notice([
+        t("Uploaded ", "Przesłano ") + uploaded,
+        t("Skipped existing ", "Pominięto istniejące ") + skipped,
+        t("Failed ", "Nieudane ") + failed,
+        firstError,
+      ].filter(Boolean).join(" · "));
     } catch (error) { report(error); } finally {
       uploading = false;
       status.textContent = "";

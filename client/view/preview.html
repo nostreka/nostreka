@@ -27,8 +27,11 @@
             !document.fullscreenElement && !document.querySelector(":modal")) parent.postMessage({ escape: true }, "*");
       });
       addEventListener("message", event => {
-        if (event.source === parent && Number.isSafeInteger(event.data?.scroll))
-          scrollTo({ top: event.data.scroll, behavior: "instant" });
+        if (event.source !== parent) return;
+        if (Number.isSafeInteger(event.data?.scroll)) scrollTo({ top: event.data.scroll, behavior: "instant" });
+        const anchor = event.data?.anchor;
+        if (typeof anchor === "string" && anchor)
+          (document.getElementById(anchor) || document.getElementsByName(anchor)[0])?.scrollIntoView();
       });
       if (!document.getElementById("t3-theme")) {
         const root = document.documentElement;
@@ -41,7 +44,11 @@
       }
     <\/script>`;
     frame.srcdoc = event.data.html + (event.data.interactive ? report : "");
-    frame.onload = () => parent.postMessage({ ready: true }, "*");
+    frame.onload = () => {
+      if (event.data.project && event.data.anchor)
+        frame.contentWindow.postMessage({ anchor: event.data.anchor }, "*");
+      parent.postMessage({ ready: true }, "*");
+    };
     addEventListener("message", update => {
       if (update.source === parent && Number.isSafeInteger(update.data?.scroll))
         frame.contentWindow.postMessage({ scroll: update.data.scroll }, "*");

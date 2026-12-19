@@ -600,6 +600,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "spaceFilesRemove":
         return modified(requireSpaceFiles().remove(space, p.path, {
           baseRevisionId: p.baseRevisionId,
+          expectedKind: p.expectedKind,
           recursive: p.recursive === true,
         }));
       case "spaceFilesUndoRestore":

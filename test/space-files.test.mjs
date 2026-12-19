@@ -393,6 +393,20 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
   assert.equal(fs.readFileSync(planPath, "utf8"), "Choose marble");
   assert.ok(restored.revisionId !== v2.revisionId);
 
+  // Moving unchanged bytes must update both filename search and the content type, including folder descendants.
+  const source = await lib.spaceFiles.write(personal, "oldfolder/oldname.md", { text: "uniquecontent" });
+  lib.spaceFiles.move(personal, source.path, "oldfolder/newname.html");
+  const renamed = lib.spaceFiles.stat(personal, "oldfolder/newname.html");
+  lib.spaceFiles.move(personal, "oldfolder", "newfolder");
+  assert.equal(lib.spaceFiles.stat(personal, "newfolder/newname.html").revisionId, renamed.revisionId);
+  lib.reconcileSpaceFiles(personal.id);
+  const indexed = db.prepare("SELECT mime, kind, searchable FROM lib_space_files WHERE itemId=?").get(source.itemId);
+  assert.deepEqual({ ...indexed }, { mime: "text/html", kind: "document", searchable: "text" });
+  for (const word of ["oldfolder", "oldname"]) assert.equal(lib.search(personal.id, word).length, 0);
+  for (const word of ["newfolder", "newname", "uniquecontent"]) assert.equal(lib.search(personal.id, word).length, 1);
+  lib.spaceFiles.move(personal, "newfolder/newname.html", "newfolder/newname.bin");
+  assert.equal(lib.search(personal.id, "uniquecontent").length, 0);
+
   // Undo retention keeps at least UNDO_MIN_KEEP (20) versions even when older than 30 days.
   let rev = restored.revisionId;
   for (let i = 0; i < UNDO_MIN_KEEP + 4; i++) {

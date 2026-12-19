@@ -99,11 +99,36 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   const closed = await open(archived.id);
   assert.deepEqual((await closed("spaceFilesList")).entries, []);
   await assert.rejects(closed("spaceFilesMkdir", { path: "oops" }), { status: 403 });
+  // A stale confirmation must never delete a replacement, even when it is also a folder.
+  await call("spaceFilesMkdir", { path: "swap" });
+  const [folder] = (await call("spaceFilesList")).entries;
+  const deletion = { path: folder.path, expectedKind: "folder", baseRevisionId: folder.revisionId, recursive: true };
+  await call("spaceFilesMove", { from: "swap", to: "original" });
+  await call("spaceFilesMkdir", { path: "swap" });
+  await assert.rejects(call("spaceFilesRemove", deletion), { status: 409 });
+  const replacement = await call("spaceFilesStat", { path: "swap" });
+  await call("spaceFilesRemove", { ...deletion, baseRevisionId: replacement.revisionId });
+  await call("spaceFilesWrite", { path: "swap", text: "replacement" });
+  await assert.rejects(call("spaceFilesRemove", deletion), { status: 409 });
+  assert.equal((await call("spaceFilesRead", { path: "swap" })).size, 11);
   const path = "nested/large #1.bin";
   const bytes = randomBytes(17 * 1024 * 1024 + 1);
   await call("spaceFilesMkdir", { path: "nested", spaceId: "personal" });
   const send = (method, { file, ...params }) => call(method, file ? { ...params, files: [{ file }] } : params);
+  // Aborting after an acknowledged part must release staging, including when the view disappears.
+  let interrupted;
+  await assert.rejects(uploadFile(async (method, params) => {
+    const reply = await send(method, params);
+    if (method === "spaceFilesUploadStart") interrupted = reply.uploadId;
+    return reply;
+  }, path, new Blob(["part"]), () => { throw new DOMException("Cancelled", "AbortError"); }), { name: "AbortError" });
+  await assert.rejects(call("spaceFilesUploadStatus", { uploadId: interrupted }), { status: 404 });
+  const { id } = await request("open", { mode: "space", spaceId: space.id });
+  const { uploadId } = await request("call", { id, method: "spaceFilesUploadStart", params: { path, size: 12 } });
+  await request("close", { id });
+  await assert.rejects(call("spaceFilesUploadStatus", { uploadId }), { status: 404 });
   await uploadFile(send, path, new Blob([bytes]), () => {});
+  await assert.rejects(call("spaceFilesUploadStart", { path, size: 10 }), { status: 409 });
   let offset = 0;
   const stat = await call("spaceFilesStat", { path });
   await assert.rejects(downloadStream(call, { ...stat, revisionId: "old" }).getReader().read(), /File changed/);
@@ -120,6 +145,10 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   const { entries, conflicts } = await call("spaceFilesList", { path: "nested" });
   assert.deepEqual(entries.map(row => row.name), ["large #1.bin", "note.md"]);
   assert.deepEqual(conflicts.map(row => row.name), ["note-safeBackup-1.md"]);
+  writeFileSync(join(dir, "special?.md"), "not writable");
+  const invalid = await call("spaceFilesStat", { path: "nested/special?.md" });
+  assert.equal((await call("spaceFilesRemove", { path: invalid.path, expectedKind: "file",
+    baseRevisionId: invalid.revisionId })).undoRevisionId, undefined);
   const note = entries[1];
   const result = await call("spaceFilesRemove", { path: note.path, baseRevisionId: note.revisionId });
   await call("spaceFilesUndoRestore", { path: note.path, revisionId: result.undoRevisionId, baseRevisionId: null });

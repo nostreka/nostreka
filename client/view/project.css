@@ -87,7 +87,11 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
   .file-row > small, .file-sort button { font-size: 11px; }
   .file-row .tool { width: 30px; }
   .file-row .project-file { flex-wrap: wrap; justify-content: start; }
-  .project-file .truncate { max-width: calc(100% - 24px); }
+  .project-file .truncate {
+    max-width: calc(100% - 24px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 .project-file { justify-content: flex-start; width: 100%; padding: 10px 0; text-align: start; font-size: 14px; }
 .project-file svg, .document-heading > svg { color: var(--muted); }

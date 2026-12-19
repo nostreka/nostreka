@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
@@ -73,7 +74,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
-  let lib, embeddings;
+  let lib, embeddings, backup;
   const syncStorageQueue = new Map();
   const syncStorageDirty = new Set();
   const syncStorageReconcile = new Set();
@@ -142,6 +143,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     event => {
       if (event.type === "connected") {
         scheduleStorageSync(event.hostId, { reconcile: true });
+        if (event.hostId === config.backup?.storageHostId) void backup?.start();
       } else if (event.type === "hint") {
         scheduleStorageSync(event.hostId, { reconcile: false });
       }
@@ -185,6 +187,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     },
   });
   assistant.attach(watches);
+  backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
   let projectTimer, projectDiscovery, projectRefreshQueued = false, decisions, links;
   const projectSync = new AbortController();
   async function discoverProjects() {
@@ -455,6 +458,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return modified(lib.recreateSpaceFolder(p.spaceId ?? s));
       case "spaceStorageStatus": {
         const snapshot = lib.storageStatus(s, { all: ownerRequest });
+        if (ownerRequest && backup) snapshot.backup = backup.status();
         const remotes = work.storage.list();
         if (!remotes.length) return snapshot;
         const remoteSpacesByHost = new Map();
@@ -666,7 +670,11 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
           helpers, workHosts: work.list() };
       }
-      case "history": return conversation.history(s, p);
+      case "history": {
+        const page = conversation.history(s, p);
+        if (!p.before && p.ref?.source === "backup") page.context = conversation.prior(s, p.ref);
+        return page;
+      }
       case "reference": {
         const { ref } = p;
         if (ref.source === "library") {
@@ -730,6 +738,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         // Connect has its own work channel. Only the owner may reserve a fresh ID there.
         if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
         const ref = liveRef(p.environmentId, randomUUID());
+        if (p.archive) {
+          available(p.archive.source === "backup" && lib.spaceOf(p.archive) === s);
+          const live = lib.linkContinuation(p.archive, ref);
+          if (live.environmentId !== p.environmentId) fail(409, "Open the continuation on its work host.");
+          return modified(live);
+        }
         lib.assign(ref, s);
         return modified(ref);
       }
@@ -868,12 +882,14 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     },
     start() {
       lib.spaceFiles?.startWatching(lib.allSpaces());
+      void backup?.start();
       void embeddings.sync();
       assistant.sync();
       watches.start();
       if (assistant.kata) void discoverProjects();
     },
     async close() {
+      await backup?.close();
       lib.spaceFiles?.close();
       await embeddings.close();
       projectSync.abort();

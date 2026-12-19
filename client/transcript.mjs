@@ -156,7 +156,7 @@ const contextKinds = new Set(["selection", "memory", "tet", "archive"]);
 
 function citation(hit) {
   const { source, environmentId, threadId, messageId, fileId } = hit?.ref ?? {};
-  if (!["seszat", "tet", "chatgpt", "library"].includes(source) ||
+  if (!["seszat", "tet", "chatgpt", "backup", "library"].includes(source) ||
       ![environmentId, threadId, messageId].every(value => typeof value === "string" && value)) return;
   const ref = { source, environmentId, threadId, messageId };
   if (typeof fileId === "string") ref.fileId = fileId;
@@ -627,7 +627,7 @@ export async function findFile(client, ref) {
   }
 }
 
-export async function readAttachment(host, ref, { write, signal, version } = {}) {
+export async function readAttachment(host, ref, { write, signal, version, allowMissing = false } = {}) {
   try {
     const { client } = host;
     const base = origin(host);
@@ -647,6 +647,10 @@ export async function readAttachment(host, ref, { write, signal, version } = {})
     const response = await host.fetch(base + relativeUrl, {
       redirect: "error", credentials: "omit", signal: deadline(signal),
     });
+    if (allowMissing && (response.status === 404 || response.status === 410)) {
+      await response.body?.cancel();
+      return null;
+    }
     if (response.status !== 200 || !response.body) throw new Error();
     const chunks = [];
     let size = 0;

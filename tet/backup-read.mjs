@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MPL-2.0
+import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
+import { fail, liveRef } from "../shared/seszat.mjs";
+import { verifyAccess } from "./jobs.mjs";
+import { listed, listThreads, ownsThread } from "./lineage.mjs";
+
+// Run these checks on the machine holding the thread, including for Connect callers.
+export async function readBackup(host, action, { threadId, messageId, fileId }, signal, conversation) {
+  const generation = await verifyAccess(host, undefined, signal);
+  if (generation == null) fail(503, "Reconnect to the work host.");
+  const { client, environmentId } = host;
+  let result;
+  if (action === "backupThreads") {
+    const rows = await listThreads(host);
+    result = rows.map(({ id, title, createdAt, updatedAt, archivedAt, itemCount }) => ({
+      id, title, createdAt, updatedAt, archived: archivedAt != null, itemCount, parent: host.lineage.parents.get(id),
+    }));
+  } else {
+    let { projection } = await client.threads.getSnapshot(threadId, { bounded: action === "backupFile" });
+    const { thread } = projection;
+    if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread)) fail(403, "Conversation unavailable.");
+    if (action === "backupFile") {
+      result = await readAttachment(host, { ...liveRef(environmentId, threadId), messageId, fileId }, { signal, allowMissing: true });
+    } else {
+      if (projection.visibleTurnItems.some(row => row.sourceThreadId !== threadId)) {
+        await listThreads(host);
+        projection = { ...projection, visibleTurnItems: projection.visibleTurnItems.filter(row => listed(host, row.sourceThreadId)) };
+      }
+      const expanded = await expandTranscript(client, projection);
+      const { messages } = transcript(expanded, environmentId, host.person?.subject);
+      result = messages.filter(m => !m.guidance && ["user", "assistant"].includes(m.role)).map(m => {
+        const { id, role, author, text, createdAt, quote, reply } = m;
+        const files = m.files.map(({ id, name, mime, ref }) => ({ id, name, mime, threadId: ref.threadId }));
+        if (m.eventId && conversation) files.push(...conversation.jobFiles(threadId, [m.eventId]));
+        return { id, role, author, text, createdAt, quote, reply, files };
+      });
+    }
+  }
+  if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
+  return result;
+}

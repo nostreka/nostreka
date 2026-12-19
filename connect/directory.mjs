@@ -212,7 +212,7 @@ export function operator(saved, client, update, { file, services, select, reconc
       const list = await client.routes(status, saved.managerId);
       const pairs = people && await client.people(status, saved.managerId);
       if (!current()) return;
-      const wanted = list.filter(select).filter(route => {
+      const wanted = list.filter(route => select(route, status)).filter(route => {
         if (!["control", "offline"].includes(route.mode)) throw new Error("Unsupported route.");
         return local.allow(route);
       });

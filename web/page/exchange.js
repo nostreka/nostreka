@@ -265,7 +265,7 @@ export function portalNavigation(executors, homes, names) {
   }
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
-    if (row.ref?.source !== "chatgpt" || row.isDocument) continue;
+    if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument) continue;
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
@@ -304,7 +304,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
       if (host.route.service === "tet") {
-        if (current.split === host.route.host && (hit.contact || hit.ref.source === "chatgpt")) hits.push(hit);
+        if (current.split === host.route.host && (hit.contact || ["chatgpt", "backup"].includes(hit.ref.source))) hits.push(hit);
       } else if (!hit.contact && hit.ref.source === "seszat" &&
           host.nav.threads.some(row => row.threadId === threadId && row.environmentId === environmentId) &&
           visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);

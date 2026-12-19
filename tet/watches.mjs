@@ -14,7 +14,7 @@ const failure = (status, message) => Object.assign(new Error(message), { status 
 function request(input) {
   const { spaceId = 'personal', ref, feedId, agreement, confirmed } = input ?? {};
   const { source, environmentId, threadId, messageId } = ref ?? {};
-  if (confirmed !== true || !['seszat', 'tet', 'chatgpt'].includes(source) ||
+  if (confirmed !== true || !['seszat', 'tet', 'chatgpt', 'backup'].includes(source) ||
       ![spaceId, environmentId, threadId, messageId, feedId].every(value => text(value)) ||
       !text(agreement, 4000)) throw failure(400, 'An explicit release request with a source message is required');
   return { spaceId, ref: { source, environmentId, threadId, messageId }, feedId };
@@ -55,7 +55,7 @@ function message(id, ref, release) {
   const original = `t3-thread://v2/${ref.environmentId}/${ref.threadId}#${ref.messageId}`;
   return {
     eventId: digest([id, release.id]),
-    text: ref.source === 'chatgpt' ? notes : `${notes} · [Original message](<${original}>)`,
+    text: ['chatgpt', 'backup'].includes(ref.source) ? notes : `${notes} · [Original message](<${original}>)`,
   };
 }
 
@@ -241,7 +241,8 @@ export function createWatches(db, hooks) {
       get(id)?.revision === revision && !quiet();
     let confirmed;
     try {
-      confirmed = await hooks.deliver({ spaceId, destination, event }, current);
+      const target = destination ?? (await prepare(scope(row))).destination;
+      confirmed = await hooks.deliver({ spaceId, destination: target, event }, current);
     } catch {
       // The server might already have the event. Keep the wake and the exact message.
     }

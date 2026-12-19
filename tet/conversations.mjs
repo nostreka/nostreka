@@ -143,7 +143,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   function reserve(s, kind, commandId, origin, preparing = false) {
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
     if (kind === "archive") {
-      available(origin?.source === "chatgpt" && lib.spaceOf(origin) === s);
+      available(["chatgpt", "backup"].includes(origin?.source) && lib.spaceOf(origin) === s);
       const entry = available(lib.page(s, origin, { limit: 1 }));
       if (entry.isDocument) fail(403, "This document is read-only.");
     }
@@ -189,7 +189,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       available(online(hosts, home.environmentId).generation === generation);
       if (kind === "tet") available(contact()?.threadId === threadId);
       else available(lib.spaceOf(ref) === s);
-      if (kind === "archive") available(origin?.source === "chatgpt" && lib.spaceOf(origin) === s &&
+      if (kind === "archive") available(["chatgpt", "backup"].includes(origin?.source) && lib.spaceOf(origin) === s &&
         lib.continuation(origin)?.threadId === threadId);
     }
     check();
@@ -425,5 +425,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, isContact, history, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

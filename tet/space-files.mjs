@@ -503,6 +503,7 @@ export function createSpaceFiles(db, options = {}) {
 
   // Load host-local approved roots. Never accept root paths over remote APIs.
   const roots = new Map();
+  const backupRoots = new Map();
   if (defaultSpacesPath && options.enableDefaultRoot !== false) {
     assertRootPathAllowed(defaultSpacesPath, { builtIn: true });
     roots.set("spaces", {
@@ -534,7 +535,10 @@ export function createSpaceFiles(db, options = {}) {
       mountPath = resolve(spec.mountPath);
       check(isSameOrInside(resolved, mountPath), 400, "Mount path must contain the storage root.");
     }
-    roots.set(id, {
+    check(spec.purpose === undefined || spec.purpose === "backup", 400, "Invalid storage root purpose.");
+    check(!roots.has(id) && !backupRoots.has(id), 400, "Duplicate storage root ID.");
+    const approved = spec.purpose === "backup" ? backupRoots : roots;
+    approved.set(id, {
       id,
       label: typeof spec.label === "string" && spec.label.trim() ? spec.label.trim() : id,
       path: resolved,
@@ -1117,8 +1121,12 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   function verifyRoot(rootId, { requireWritable = false, createBuiltIn = false } = {}) {
-    const root = roots.get(rootId);
+    return verifyApprovedRoot(roots.get(rootId), { requireWritable, createBuiltIn });
+  }
+
+  function verifyApprovedRoot(root, { requireWritable = false, createBuiltIn = false } = {}) {
     if (!root) throw fail(404, "Storage root not found.");
+    const rootId = root.id;
     if (requireWritable && root.readOnly) throw fail(403, "Storage root is read-only.");
     if (createBuiltIn && root.builtIn && !fs.existsSync(root.path)) {
       fs.mkdirSync(root.path, { recursive: true, mode: 0o700 });
@@ -1132,6 +1140,13 @@ export function createSpaceFiles(db, options = {}) {
     check(!st.isSymbolicLink() && st.isDirectory(), 403, "Storage root must be a real directory.");
     const realPath = fs.realpathSync(root.path);
     assertRootPathAllowed(realPath, { builtIn: root.builtIn });
+    // Check both directions on every use, including after a mount or symlink change.
+    const others = backupRoots.has(rootId) ? roots : backupRoots;
+    for (const other of others.values()) {
+      const path = canonicalPath(other.path);
+      check(!isSameOrInside(realPath, path) && !isSameOrInside(path, realPath), 403,
+        "Backup and Space roots must be separate.");
+    }
 
     // Verify dedicated mount points BEFORE pinning or writing, so an unmounted volume never writes to /.
     if (root.mountPath) {
@@ -1174,7 +1189,33 @@ export function createSpaceFiles(db, options = {}) {
     }
 
     const stagingDir = requireWritable ? resolveAndVerifyStaging(root, realPath, dev) : null;
+    if (stagingDir) {
+      for (const other of others.values()) {
+        check(!isSameOrInside(stagingDir, canonicalPath(other.path)), 403, "Staging directory overlaps storage.");
+      }
+    }
     return { root, realPath, dev, ino, stagingDir };
+  }
+
+  // Backups never get a Space, an index entry, an undo copy or a read API.
+  async function writeBackup(rootId, path, stream, { signal, size }) {
+    const root = backupRoots.get(rootId);
+    check(root, 404, "Backup root not configured.");
+    check(typeof path === "string" && /^(?:home\/(?:tet\.sqlite|tasks\.db)|threads\/[a-f0-9]{64}\.json|files\/[a-f0-9]{64})$/.test(path),
+      400, "Invalid backup path.");
+    const { realPath, stagingDir } = verifyApprovedRoot(root, { requireWritable: true });
+    const temp = join(stagingDir, `upload-${randomUUID()}.part`);
+    try {
+      await pipeline(stream, fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
+      signal.throwIfAborted();
+      check(fs.lstatSync(temp).size === size, 400, "Incomplete backup file.");
+      const fresh = verifyApprovedRoot(root, { requireWritable: true });
+      check(fresh.realPath === realPath && fresh.stagingDir === stagingDir, 409, "Storage root changed.");
+      const { fullPath } = resolveTargetPath(realPath, path, { mustExist: false });
+      placeStagedFileAtomic(temp, fullPath);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
   }
 
   function resolveSpaceDir(space, { requireWritable = false } = {}) {
@@ -2756,7 +2797,9 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   return {
-    enabled: roots.size > 0,
+    enabled: roots.size > 0 || backupRoots.size > 0,
+    hasBackupRoot: id => backupRoots.has(id),
+    writeBackup,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

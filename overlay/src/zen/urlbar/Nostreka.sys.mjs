@@ -64,7 +64,7 @@ const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 function ownerOf(view) {
   if (!view || view.shared) return;
   if (contactOwner && view.environmentId === contactOwner.environmentId && view.account === contactOwner.account &&
-      (view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.item || view.fileRef)) return contactOwner;
+      (view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.item || view.fileRef || view.originRef)) return contactOwner;
   // A local draft made before the first handshake cannot move to a remote host.
   const owner = view.environmentId ? hostFor(view.environmentId) : host.enabled && host;
   if (owner && view.account === owner.account) return owner;
@@ -1622,8 +1622,15 @@ async function openReference(win, { ref, spaceId, contact, document }) {
       item: { id: ref.threadId, versionId: ref.messageId } });
   }
   if (ref.source === "seszat") return openThread(win, hostFor(ref.environmentId), ref.threadId, ref.messageId);
-  if (ref.source === "chatgpt") {
-    openView(win, { environmentId: homeHost().environmentId, spaceId,
+  if (["chatgpt", "backup"].includes(ref.source)) {
+    let owner = homeHost();
+    if (ref.source === "backup" && contactOwner) {
+      const row = catalog.history.find(row => row.ref.source === "backup" &&
+        row.ref.environmentId === ref.environmentId && row.ref.threadId === ref.threadId);
+      const worker = hostFor(row?.live?.environmentId ?? ref.environmentId);
+      owner = canDraft(worker) ? worker : allHosts().find(canDraft) ?? owner;
+    }
+    openView(win, { environmentId: owner.environmentId, account: owner.account, spaceId,
       originRef: ref, focusId: ref.messageId, inspecting: true });
   }
 }
@@ -2041,7 +2048,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false) {
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
           if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
-          if (hit?.source === "chatgpt") return openReference(win, { ref: hit, spaceId });
+          if (["chatgpt", "backup"].includes(hit?.source)) return openReference(win, { ref: hit, spaceId });
           return openThread(win, owner, thread.id, hit?.messageId);
         } });
     }
@@ -2049,9 +2056,9 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false) {
   const home = homeHost();
   if (!home || home.denied) return rows;
   for (const row of history) {
-    if (row.ref.source !== "chatgpt" || row.live && hostFor(row.live.environmentId)?.threads.has(row.live.threadId)) continue;
+    if (!["chatgpt", "backup"].includes(row.ref.source) || row.live && hostFor(row.live.environmentId)?.threads.has(row.live.threadId)) continue;
     const { spaceId } = row;
-    rows.push({ spaceId, title: row.title, source: "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
+    rows.push({ spaceId, title: row.title, source: row.ref.source === "backup" ? "Nostreka" : "ChatGPT", refs: [row.ref], time: Date.parse(row.createdAt) || 0,
       open: ref => openReference(win, { ref: ref || row.ref, spaceId }) });
   }
   const spaceId = contactSpace;
@@ -3530,7 +3537,7 @@ function localMatches(query, win) {
       matches.push({ label: row.title, icon, recent: Date.parse(row.createdAt), archived: true,
         command: window => openReference(window, row).catch(unavailable),
         createdAt: row.createdAt,
-        extraPayload: { prettyName: row.ref.source === "tet" ? "Tet" : "ChatGPT" } });
+        extraPayload: { prettyName: row.ref.source === "tet" ? "Tet" : row.ref.source === "backup" ? "Nostreka" : "ChatGPT" } });
     }
     for (const file of catalog.files) {
       if (filter || !text || !file.name.toLowerCase().includes(text)) continue;

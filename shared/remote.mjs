@@ -195,7 +195,7 @@ export function homeGrant(tet, native = false) {
       return { status: 403, data: { error: "Unavailable through the Tet home." } };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
-    if (method === "reserve") params = { environmentId: params.environmentId };
+    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive };
     if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {

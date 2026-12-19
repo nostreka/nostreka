@@ -426,7 +426,7 @@ Every Space, including Personal, has a folder. In **History and files**, select 
 
 Markdown and HTML links resolve relative to the document inside the Space, including `[Plan](sub/plan.pdf)` and `<img src="../diagram.svg">`. HTML opens in a sandbox with a **Source** view. Plain text, images, PDF and Word text previews are available up to 16 MiB. Use **Download** for larger files or cloud-only items. Browsing leaves cloud placeholders untouched. Sync copies marked `-safeBackup-` appear separately with **Compare** and **Delete**. Use **Undo** after deleting a local text file up to 10 MiB. For folders, binaries and other files, recovery depends on your cloud recycle bin or backup.
 
-Search and `ask_memory` use the current revisions and respect both Space switches. Space files live in ordinary readable folders under `<tet-dir>/spaces/<folderName>/` (or host-locally approved roots declared in `0600` `<tet-dir>/storage-roots.json` or `storageRoots` in `tet/config.json`; for Linux fstab-style mounted volumes, set `mountPath` and a same-filesystem `stagingDir` so unmounted roots are rejected before pinning or writing), while `tet.sqlite`, `tasks/tasks.db`, frozen conversation proofs, `space-undo/` and `space-archive/` stay inside `<tet-dir>`. Back up both `<tet-dir>` and any configured Space file roots before making them the only copy.
+Search and `ask_memory` use the current revisions and respect both Space switches. Space files live in ordinary readable folders under `<tet-dir>/spaces/<folderName>/` (or host-locally approved roots declared in `0600` `<tet-dir>/storage-roots.json` or `storageRoots` in `tet/config.json`; for Linux fstab-style mounted volumes, set `mountPath` and a same-filesystem `stagingDir` so unmounted roots are rejected before pinning or writing), while `tet.sqlite`, `tasks/tasks.db`, frozen conversation proofs, `space-undo/` and `space-archive/` stay inside `<tet-dir>`. See [Back up and restore a Tet home](#back-up-and-restore-a-tet-home) before making these folders the only copy.
 
 To run a dedicated Space storage host on a NAS or bulk server with no Seszat or AI providers, write host-approved roots to `0600` `$NOSTREKA_HOME/userdata/secrets/storage.json` (`{ "name": "...", "storageRoots": [...] }`), run `nostreka-ai setup --role storage` (or `nostreka-ai serve --storage-only`), and pair it via `nostreka-ai connect pair --origin https://<connect> --storage`. Clients and the Tet home then stream Space file bytes directly 1-hop over E2EE Connect `"storage"` channels while keeping private after-image text undo inside `$NOSTREKA_HOME/userdata/secrets/storage/`.
 
@@ -462,6 +462,33 @@ The reviewer reads task descriptions, recent comments, project links and open ta
 To enable release reminders, set `feeds` to an array of objects with `id`, `name` and a GitHub releases API `url` such as `https://api.github.com/repos/owner/project/releases`. Choose the bell under a message to watch for the next stable release. The home confirms your Tet conversation before accepting the reminder. It keeps the agreed quiet hours and retries the same message until the contact confirms receipt. The Tet badge counts unread release notifications from all Spaces. Opening Spaces does not acknowledge the message. Tet checks recent releases every hour by default and follows additional pages after a gap. GitHub can list an old draft or prerelease outside that window when it becomes stable. Check **Watches** for any delays or to pause or cancel the reminder.
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call` and `/files/*` (plus `POST /mcp` and `/tasks/*` when those grants are enabled). The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
+
+## Back up and restore a Tet home
+
+Update the storage host **before** adding a backup root. Older versions can expose it as a Space root. Create a private sibling of the Spaces folder and add this entry to the storage host's `storageRoots`. Keep staging on the same filesystem outside both folders and outside cloud sync. Include `mountPath` for a dedicated mount.
+
+```json
+{ "id": "backup", "purpose": "backup", "path": "/data/files/Backup", "stagingDir": "/data/.staging", "mountPath": "/data" }
+```
+
+Add one setting to the home's private configuration and restart the home. Use the paired storage host's environment ID, or the home's own ID for locally approved storage.
+
+```json
+{ "backup": { "storageHostId": "<environment-id>", "rootId": "backup" } }
+```
+
+Update paired work hosts too. The home-only Connect `tools` route now allows three read-only backup operations. The work host verifies ownership before returning thread metadata, visible messages or their attachments and published files. This adds no agent tool, general SDK access or write permission. Only the home can upload to the backup root. Space file operations cannot list, bind or read it.
+
+The home checks for changes every 15 minutes. It writes one JSON file per changed active or archived conversation under `threads/` and stores attachments by content hash under `files/`. If the source host reports a removed attachment, the conversation retains its name and file type with `missing: true`. Other read failures are retried. An offline host keeps its previous export. See **Last successful backup** in storage settings for each host and the home databases. Changed databases are copied with SQLite online backup at most once per 24 hours. Every file is closed in staging before atomic replacement.
+
+Protect the parent folder, including Spaces, with your own snapshots or version history. Sync can propagate deletions. The backup omits installation credentials, device grants and provider sessions. Conversation text and files remain in plain form, including anything private you put in them.
+
+To restore on a fresh installation with the home stopped:
+
+1. Copy `home/tet.sqlite` to `<tet-dir>/tet.sqlite` and `home/tasks.db` to `<tet-dir>/tasks/tasks.db`. Use private directories and files (0700 and 0600) with no old SQLite journals. Open only the restored copies.
+2. Keep the same owner and home environment ID. For a local home, restore `$NOSTREKA_HOME/userdata/environment-id` before setup. You can recover the ID with `SELECT home FROM tet_owner` on the restored database. Recreate private configuration and reconnect Space storage separately.
+3. Run `nostreka-ai restore-threads /path/to/Backup [TET_DIR]` before starting the home. The default destination is `$NOSTREKA_HOME/userdata/secrets/tet`.
+4. Start the home, sign in and pair devices again. Find a conversation in History, open its files or reply from a desktop with a work host. A reply starts a new thread with the archived exchange as context. Native sessions do not resume.
 
 ## Open conversations on the web
 

@@ -14,6 +14,7 @@ Usage: nostreka-ai install
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --config TET_CONFIG
+       nostreka-ai restore-threads BACKUP_ROOT [TET_DIR]
        nostreka-ai files spaces | list | stat | get | put | mkdir | mv | rm | mcp
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
@@ -131,6 +132,12 @@ fn main() -> ExitCode {
             return finish(
                 install::run_update_command(&root, Some(&rest[0])),
                 "Update failed. The installed release is unchanged.",
+            );
+        }
+        "restore-threads" if matches!(rest.len(), 1 | 2) => {
+            return finish(
+                exec_node(&root, "tet/restore.mjs", rest),
+                "Could not import conversations.",
             );
         }
         "serve" => {

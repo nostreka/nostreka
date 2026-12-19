@@ -15,7 +15,7 @@ const fold = text => text.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').
 // Rebuild the key in one order. Ignore presentation fields from callers.
 function threadRef(ref) {
   const { source, environmentId, threadId } = ref ?? {};
-  check(['tet', 'chatgpt', 'seszat'].includes(source) && valid(environmentId) && valid(threadId));
+  check(['tet', 'chatgpt', 'backup', 'seszat'].includes(source) && valid(environmentId) && valid(threadId));
   return { source, environmentId, threadId };
 }
 
@@ -349,7 +349,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       if (existing) return existing;
       const s = spaceOf(thread);
       found(s);
-      // Tet histories can converge on the same contact. ChatGPT continuations are exclusive.
+      // Tet histories can converge on the same contact. Other archive continuations are exclusive.
       const previous = sql.get`SELECT key FROM lib_threads WHERE continuation=${json(live)}`;
       conflict(!previous || (thread.source === 'tet' && JSON.parse(previous.key).source === 'tet'),
         'Continuation already linked');

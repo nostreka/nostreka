@@ -50,8 +50,8 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .project-documents:empty { display: none; }
 .project-columns { display: grid; gap: 32px; }
 @container (min-width: 860px) {
-  .project-page:has(.project-columns > :first-child:not([hidden])) { width: min(100%, 1180px); }
-  .project-columns:has(> :first-child:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 5cqw; }
+  .project-page:has(.project-columns > :first-child:not([hidden]) + .project-documents:not(:empty)) { width: min(100%, 1180px); }
+  .project-columns:has(> :first-child:not([hidden]) + .project-documents:not(:empty)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 5cqw; }
 }
 @container (max-width: 859px) {
   .project-documents { order: -1; }

@@ -442,11 +442,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return !!catalog?.canManageStorage && !homeOffline && !readOnly(v);
   }
 
+  // The tasks a conversation and its subagents touched in one Space, open ones first.
+  function threadTasks(spaceId, ids) {
+    return (catalog?.taskLinks ?? []).filter(task => task.spaceId === spaceId && task.threadIds?.some(id => ids.includes(id)))
+      .map(({ issue, title, closed }) => ({ ref: issue, title, closed: !!closed }))
+      .toSorted((a, b) => a.closed - b.closed);
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
       mode: v.mode, folder: v.section?.folder, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,

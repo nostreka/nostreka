@@ -82,7 +82,7 @@ function spaceOf(view) {
 
 function needsHome(view, source = catalog) {
   const threadId = view?.parentThreadId || view?.threadId;
-  return view && (view.threadTab?.kind === "task" || view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.originRef || view.item ||
+  return view && (view.threadTab?.kind === "tasks" || view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.originRef || view.item ||
     (view.fileRef && view.fileRef.source !== "seszat") || (view.spaceId && view.spaceId !== "personal") ||
     (threadId && source?.assignments.some(({ ref, spaceId }) => spaceId !== "personal" && ref.threadId === threadId &&
       ref.environmentId === view.environmentId)));
@@ -444,7 +444,7 @@ function sidebarState(tab, view, owner, thread, item) {
   } else if (denied || (!catalogPending && (privateSpace || differentAccount || (catalog === null && bound)))) {
     delete view.lastPlacement;
     delete view.offlineLabel;
-  } else if (view.threadTab?.kind !== "task" && view.lastPlacement && tab.label && !placeholderLabels.has(tab.label.trim())) {
+  } else if (view.threadTab?.kind !== "tasks" && view.lastPlacement && tab.label && !placeholderLabels.has(tab.label.trim())) {
     view.offlineLabel ||= tab.label;
   }
   const ended = item ? (item.kind === "agent" && !item.live) || undefined : view.endedAgent;
@@ -598,7 +598,7 @@ export function hostLabel(browser, uri) {
   const current = browser.browsingContext?.currentWindowGlobal;
   if (!current || !uri?.equals(current.documentURI) ||
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
-  if (view.threadTab?.kind === "task") return spaceAddress(view.threadTab.spaceId);
+  if (view.threadTab?.kind === "tasks") return spaceAddress(view.threadTab.spaceId);
   if (view.mode === "space") return spaceAddress(view.spaceId);
   return view.attachmentId ? "Files · " + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
@@ -643,7 +643,7 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 
 function decorateState(entry, state) {
   const { view } = entry;
-  if (view.threadTab?.kind === "task") return;
+  if (view.threadTab?.kind === "tasks") return;
   if (view.mode === "tet") view.jobPages = state.threadTabs;
   if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
@@ -896,9 +896,9 @@ function ready(entry) {
   const spaceId = spaceOf(view);
   const threadTab = view.threadTab && threadTabDescriptor(view);
   if (view.threadTab && !threadTab) throw new Error("Thread tab unavailable");
-  if (threadTab?.kind === "task") {
+  if (threadTab?.kind === "tasks") {
     return broker("open", { id, environmentId: homeHost().environmentId, mode: "space",
-      spaceId: threadTab.spaceId, section: { issue: threadTab.issue } }).then(state => {
+      spaceId: threadTab.spaceId, section: { threads: threadTab.threads } }).then(state => {
       if (!valid(entry) || !threadTabDescriptor(view)) throw new Error("This view changed");
       return state;
     });
@@ -1012,7 +1012,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
-  if (view.mode === "space" || view.threadTab?.kind === "task") {
+  if (view.mode === "space" || view.threadTab?.kind === "tasks") {
     const spaceId = view.threadTab?.spaceId ?? view.spaceId;
     if (view.threadTab && !threadTabDescriptor(view)) throw new Error("Task unavailable");
     if (method === "openSpaces") return openSpaces(win, spaceId, params.section);
@@ -1645,9 +1645,9 @@ function openTabFor(win, owner, threadId, except) {
 // Agent tabs have their own drafts. Only the root tab settles a conversation.
 // Children keep a local reference. Titles, preview URLs and access come from
 // the current host snapshot, never a restored tab or a page request.
-function threadTabRef({ kind, tabId, hostId, deviceId, childId, runId, spaceId, issue }) {
+function threadTabRef({ kind, tabId, hostId, deviceId, childId, runId, spaceId }) {
   switch (kind) {
-    case "task": return { kind, spaceId, issue };
+    case "tasks": return { kind, spaceId };
     case "agent": return { kind, childId };
     case "preview": return { kind, tabId };
     case "device": return { kind, hostId, deviceId };
@@ -1687,17 +1687,24 @@ function taskTabs(view, thread, space) {
   space ??= catalog.spaces.find(s => s.id === id);
   if (!space) return [];
   const ids = new Set([root, ...(thread?.tabs ?? []).filter(t => t.kind === "agent").map(t => t.childId)]);
-  return catalog.taskLinks.flatMap(({ spaceId, issue, title, threadIds }) =>
-    threadIds?.some(key => ids.has(key)) && (id === spaceId ||
-      (space.seesOthers && title && catalog.spaces.find(s => s.id === spaceId)?.visibleToOthers))
-      ? [{ kind: "task", spaceId, issue, title: "#" + issue + (title ? " · " + title : "") }] : []);
+  // One row per Space lists the tasks this conversation and its subagents touched, open ones counted.
+  const rows = new Map();
+  for (const { spaceId, title, threadIds, closed } of catalog.taskLinks) {
+    if (!threadIds?.some(key => ids.has(key)) || (id !== spaceId &&
+        !(space.seesOthers && title && catalog.spaces.find(s => s.id === spaceId)?.visibleToOthers))) continue;
+    if (!rows.has(spaceId)) rows.set(spaceId, { kind: "tasks", spaceId, threads: [...ids], open: 0 });
+    if (!closed) rows.get(spaceId).open++;
+  }
+  const label = /^pl\b/i.test(Services.locale.requestedLocale) ? "Zadania" : "Tasks";
+  return Array.from(rows.values(), row => ({ ...row, title: [label,
+    row.spaceId !== id && catalog.spaces.find(s => s.id === row.spaceId)?.name, row.open].filter(Boolean).join(" · ") }));
 }
 
 function threadTabDescriptor(view, ref = view.threadTab) {
   const thread = threadFor(view);
   const owner = ownerOf(view);
   if (!thread || thread.nested || !owner?.ready || (!catalog && needsHome(view))) return;
-  if (ref.kind === "task") return taskTabs(view, thread).find(tab => tab.spaceId === ref.spaceId && tab.issue === ref.issue);
+  if (ref.kind === "tasks") return taskTabs(view, thread).find(tab => tab.spaceId === ref.spaceId);
   if (ref.kind === "agent") {
     const child = owner.threads.get(ref.childId);
     if (!child || child.parentId !== thread.id) return;
@@ -1729,9 +1736,8 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   notice(tab, owner, !item);
   let title = item?.title || view.offlineLabel || "Unavailable";
   // Tet can revoke a cross-Space link even while the worker is offline.
-  if (!hidden && !item && kind === "task") {
-    const ref = view.threadTab;
-    const task = taskTabs(view, threadFor(view), space).find(t => t.spaceId === ref.spaceId && t.issue === ref.issue);
+  if (!hidden && !item && kind === "tasks") {
+    const task = taskTabs(view, threadFor(view), space).find(t => t.spaceId === view.threadTab.spaceId);
     if (task) title = task.title;
     else hidden = true;
   }
@@ -1858,7 +1864,7 @@ function scheduleThreadTabs(parent, revealEnded = false) {
       if (current.separateThreadTab) continue;
       wanted.delete(threadTabKey(current.threadTab));
       // The next catalog refresh will reconcile task links once Tet has looked up the parent.
-      if (current.threadTab.kind === "task" && (catalogPending || catalog === undefined ||
+      if (current.threadTab.kind === "tasks" && (catalogPending || catalog === undefined ||
           (catalog?.threadSpaces && sidebarPlacement(view, owner) === undefined))) continue;
       refreshThreadTab(win, child);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from 'node:crypto';
+import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -66,7 +67,7 @@ function attachment(ref, file) {
     bytes, text: searchable ? bytes.toString('utf8') : '' };
 }
 
-export function createLibrary(db, sourceThread = ref => ref) {
+export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const sql = db.createTagStore();
   atomic(() => {
     if (sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_links'`) {
@@ -90,6 +91,11 @@ export function createLibrary(db, sourceThread = ref => ref) {
         SELECT r.id reader, s.id source FROM lib_spaces r JOIN lib_spaces s
         ON r.id=s.id OR (r.seesOthers AND s.visibleToOthers);
     `);
+    const spaceCols = new Set(db.prepare('PRAGMA table_info(lib_spaces)').all().map(col => col.name));
+    if (!spaceCols.has('folderName')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderName TEXT');
+    if (!spaceCols.has('storageHostId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN storageHostId TEXT');
+    if (!spaceCols.has('storageRootId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN storageRootId TEXT');
+    if (!spaceCols.has('folderCreated')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderCreated INTEGER NOT NULL DEFAULT 0');
   });
   db.exec(`
     CREATE TABLE IF NOT EXISTS lib_threads(
@@ -115,6 +121,40 @@ export function createLibrary(db, sourceThread = ref => ref) {
     CREATE INDEX IF NOT EXISTS lib_saves ON lib_revisions(spaceId,saveKey);
   `);
 
+  const spaceFiles = options.storage ? createSpaceFiles(db, options.storage) : null;
+
+  function allocateFolderName(displayName, storageRootId = null) {
+    const taken = new Set(
+      sql.all`SELECT folderName FROM lib_spaces WHERE folderName IS NOT NULL`
+        .map(row => row.folderName.normalize('NFC').toLowerCase()),
+    );
+    if (spaceFiles?.enabled) {
+      const rootId = storageRootId ?? spaceFiles.getDefaultBinding().storageRootId;
+      for (const name of spaceFiles.diskFolderNamesInRoot(rootId)) taken.add(name);
+    }
+    return sanitizeFolderName(displayName, taken);
+  }
+
+  function ensureInitialFolders() {
+    atomic(() => {
+      for (const row of sql.all`SELECT id, name, storageRootId FROM lib_spaces WHERE folderName IS NULL ORDER BY rowid`) {
+        const folderName = allocateFolderName(row.name, row.storageRootId);
+        sql.run`UPDATE lib_spaces SET folderName=${folderName} WHERE id=${row.id}`;
+      }
+    });
+    if (!spaceFiles?.enabled) return;
+    for (const row of sql.all`SELECT * FROM lib_spaces WHERE folderCreated=0 ORDER BY rowid`) {
+      const sp = spaceInfo(row);
+      try {
+        if (spaceFiles.ensureSpaceFolder(sp)) {
+          sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${row.id}`;
+        }
+      } catch {
+        // Leave folderCreated=0 if root is temporarily unavailable/unmounted at boot.
+      }
+    }
+  }
+
   function atomic(action) {
     db.exec('SAVEPOINT library_write');
     try {
@@ -132,25 +172,54 @@ export function createLibrary(db, sourceThread = ref => ref) {
   let projects = new Map();
   function linkProjects(rows) {
     if (projects.size === rows.length && rows.every(({ id, name }) => projects.get(id) === name)) return false;
+    const insertedIds = [];
     atomic(() => {
       for (const { id, name } of rows) {
-        sql.run`INSERT INTO lib_spaces(id,name) VALUES (${id},${name})
-          ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`;
+        const existing = sql.get`SELECT id, name FROM lib_spaces WHERE id=${id}`;
+        if (existing) {
+          if (existing.name !== name) sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
+        } else {
+          const folderName = allocateFolderName(name, null);
+          sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated) VALUES (${id},${name},${folderName},0)`;
+          insertedIds.push(id);
+        }
       }
     });
     projects = new Map(rows.map(({ id, name }) => [id, name]));
+    if (spaceFiles?.enabled) {
+      for (const id of insertedIds) {
+        const sp = space(id);
+        try {
+          if (spaceFiles.ensureSpaceFolder(sp)) {
+            sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${id}`;
+            spaceFiles.watchSpace(sp);
+          }
+        } catch { /* leave folderCreated=0 if root unavailable */ }
+      }
+    }
     return true;
   }
 
   function spaceInfo(row) {
-    return { ...row, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
+    const { folderCreated: _folderCreated, ...rest } = row;
+    return { ...rest, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
       ...(projects.has(row.id) && { kataProject: projects.get(row.id) }),
       visibleToOthers: Boolean(row.visibleToOthers) };
   }
 
   function hasContents(id) {
-    return sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}
-      UNION ALL SELECT 1 FROM lib_revisions WHERE spaceId=${id} LIMIT 1`;
+    if (sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}
+      UNION ALL SELECT 1 FROM lib_revisions WHERE spaceId=${id} LIMIT 1`) return true;
+    if (spaceFiles?.enabled) {
+      if (sql.get`SELECT 1 FROM lib_space_files WHERE spaceId=${id} AND deleted=0 LIMIT 1`) return true;
+      const row = sql.get`SELECT * FROM lib_spaces WHERE id=${id}`;
+      if (row && spaceFiles.hasDiskContents(spaceInfo(row))) return true;
+    }
+    return false;
+  }
+
+  function allSpaces() {
+    return sql.all`SELECT * FROM lib_spaces ORDER BY rowid`.map(spaceInfo);
   }
 
   function spaces() {
@@ -169,22 +238,43 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return atomic(() => {
       const current = space(id);
       const { name = current.name, archived = current.archived, seesOthers = current.seesOthers,
-        visibleToOthers = current.visibleToOthers } = changes;
+        visibleToOthers = current.visibleToOthers,
+        storageHostId = current.storageHostId, storageRootId = current.storageRootId } = changes;
       check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
       check(!current.kataProject || name === current.name);
       check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+      check(storageHostId === null || valid(storageHostId));
+      check(storageRootId === null || valid(storageRootId));
+      conflict(storageHostId === current.storageHostId && storageRootId === current.storageRootId,
+        "Changing a Space's storage location requires moving its files.");
+      // Display-name updates never rename or move the Space's immutable folderName.
       sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)},
         seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)} WHERE id=${id}`;
       return space(id);
     });
   }
 
-  function createSpace({ name, seesOthers = true, visibleToOthers = true }) {
+  function createSpace({ name, seesOthers = true, visibleToOthers = true, storageHostId = null, storageRootId = null }) {
     check(valid(name) && typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+    check(storageHostId === null || valid(storageHostId));
+    check(storageRootId === null || valid(storageRootId));
     const id = randomUUID();
-    sql.run`INSERT INTO lib_spaces(id,name,seesOthers,visibleToOthers)
-      VALUES (${id},${name.trim()},${Number(seesOthers)},${Number(visibleToOthers)})`;
-    return space(id);
+    const trimmed = name.trim();
+    if (spaceFiles?.enabled && spaceFiles.isLocalHost(storageHostId)) {
+      const targetRoot = storageRootId ?? spaceFiles.getDefaultBinding().storageRootId;
+      check(spaceFiles.hasRoot(targetRoot), 404, 'Storage root not found.');
+    }
+    const folderName = allocateFolderName(trimmed, storageRootId);
+    let created = 0;
+    if (spaceFiles?.enabled) {
+      const probe = { id, name: trimmed, folderName, storageHostId, storageRootId };
+      if (spaceFiles.ensureSpaceFolder(probe)) created = 1;
+    }
+    sql.run`INSERT INTO lib_spaces(id,name,seesOthers,visibleToOthers,folderName,storageHostId,storageRootId,folderCreated)
+      VALUES (${id},${trimmed},${Number(seesOthers)},${Number(visibleToOthers)},${folderName},${storageHostId},${storageRootId},${created})`;
+    const result = space(id);
+    if (spaceFiles?.enabled && created) spaceFiles.watchSpace(result);
+    return result;
   }
 
   function deleteSpace(id) {
@@ -192,9 +282,19 @@ export function createLibrary(db, sourceThread = ref => ref) {
       space(id);
       check(id !== 'personal');
       conflict(!projects.has(id) && !hasContents(id), 'Space is not empty');
+      // Remove orphaned undo/archive blobs inside NOSTREKA_HOME, never deleting the Space folder on disk.
+      spaceFiles?.cleanupSpaceBlobs(id);
       sql.run`DELETE FROM lib_spaces WHERE id=${id}`;
       return true;
     });
+  }
+
+  ensureInitialFolders();
+  if (spaceFiles?.enabled && options.autoMigrate !== false) {
+    const migration = spaceFiles.migrateFromSqlite(allSpaces(), options.migrationOptions);
+    if (migration.errors.length) {
+      console.warn(`Space file migration deferred ${migration.errors.length} item(s).`);
+    }
   }
 
   const removed = ref => sql.get`SELECT 1 FROM lib_removed WHERE key=${json(ref)}`;
@@ -452,14 +552,82 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return item;
   }
 
+  function spaceFileToItem(row) {
+    return {
+      id: row.itemId,
+      revisionId: row.revisionId,
+      spaceId: row.spaceId,
+      name: row.relPath,
+      kind: row.kind,
+      mime: row.mime,
+      sha256: row.sha256,
+      searchable: row.searchable,
+      createdAt: row.updatedAt,
+      dataless: Boolean(row.dataless),
+    };
+  }
+
   function items(s, project = null) {
-    return sql.all`SELECT data,spaceId FROM lib_revisions WHERE seq IN (
+    const revRows = sql.all`SELECT data,spaceId FROM lib_revisions WHERE seq IN (
       SELECT max(seq) FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
         AND (${project} IS NULL OR spaceId=${project}) GROUP BY id) ORDER BY seq DESC`.map(revision);
+    if (!spaceFiles?.enabled) return revRows;
+    const migratedIds = new Set(
+      sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(row => row.itemId),
+    );
+    const live = revRows.filter(row => !migratedIds.has(row.id));
+    const seen = new Set(live.map(row => row.id));
+    for (const row of sql.all`SELECT * FROM lib_space_files
+      WHERE deleted=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
+        AND (${project} IS NULL OR spaceId=${project})
+      ORDER BY updatedAt DESC`) {
+      if (!seen.has(row.itemId)) {
+        live.push(spaceFileToItem(row));
+        seen.add(row.itemId);
+      }
+    }
+    return live;
   }
 
   // The Space tab and the agent tools address the same current revision by name.
   function documents(s) {
+    if (spaceFiles?.enabled) {
+      function requireProjectSpace() {
+        const sp = space(s);
+        found(projects.has(s) && !sp.archived);
+        return sp;
+      }
+      return {
+        list() {
+          const sp = requireProjectSpace();
+          const { entries } = spaceFiles.list(sp, '');
+          return entries
+            .filter(entry => entry.kind === 'file' && documentType(entry.name))
+            .map(({ name, revisionId }) => ({ name, revisionId }))
+            .sort((a, b) => Number(b.name === 'decisions.md') - Number(a.name === 'decisions.md')
+              || a.name.localeCompare(b.name));
+        },
+        read(name, revisionId) {
+          const sp = requireProjectSpace();
+          check(valid(name) && documentType(name));
+          const mime = documentType(name);
+          const binary = !mime.startsWith('text/');
+          const result = spaceFiles.read(sp, name, { revisionId: revisionId ?? null, allowHydrate: false, asBase64: binary });
+          if (binary) return { name, revisionId: result.revisionId, mime, base64: result.base64 };
+          return { name, revisionId: result.revisionId, text: result.text };
+        },
+        write({ name, text, base64, baseRevisionId }) {
+          const sp = requireProjectSpace();
+          check(valid(name) && documentType(name));
+          const mime = documentType(name);
+          const binary = !mime.startsWith('text/');
+          check(binary ? typeof base64 === 'string' && text === undefined : typeof text === 'string' && base64 === undefined,
+            400, binary ? 'Provide base64 only for this file.' : 'Provide text only for this document.');
+          const written = spaceFiles.writeSync(sp, name, { text, base64, baseRevisionId });
+          return { name, revisionId: written.revisionId };
+        },
+      };
+    }
     function rows() {
       found(projects.has(s) && !space(s).archived);
       return items(s, s).filter(projectDocument);
@@ -505,19 +673,103 @@ export function createLibrary(db, sourceThread = ref => ref) {
   function versionHistory(s) {
     const rows = sql.all`SELECT id,revisionId,data->>'name' AS name,data->>'createdAt' AS createdAt
       FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC`;
+    if (spaceFiles?.enabled) {
+      const seen = new Set(rows.map(r => `${r.id}\0${r.revisionId}`));
+      for (const row of sql.all`SELECT itemId AS id, revisionId, relPath AS name, updatedAt AS createdAt
+        FROM lib_space_files WHERE deleted=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
+        ORDER BY updatedAt DESC`) {
+        if (!seen.has(`${row.id}\0${row.revisionId}`)) {
+          rows.unshift(row);
+          seen.add(`${row.id}\0${row.revisionId}`);
+        }
+      }
+      for (const row of sql.all`SELECT itemId AS id, revisionId, relPath AS name, createdAt
+        FROM lib_space_undo WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
+        ORDER BY seq DESC`) {
+        if (!seen.has(`${row.id}\0${row.revisionId}`)) {
+          rows.push(row);
+          seen.add(`${row.id}\0${row.revisionId}`);
+        }
+      }
+    }
     return Map.groupBy(rows, row => row.id);
   }
 
   function versions(s, id) {
-    return sql.all`SELECT data,spaceId FROM lib_revisions WHERE id=${id}
+    const revRows = sql.all`SELECT data,spaceId FROM lib_revisions WHERE id=${id}
       AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC`.map(revision);
+    if (!spaceFiles?.enabled) return revRows;
+    const out = [];
+    const seen = new Set();
+    const sf = sql.get`SELECT * FROM lib_space_files WHERE itemId=${id} AND deleted=0
+      AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) LIMIT 1`;
+    if (sf) {
+      out.push(spaceFileToItem(sf));
+      seen.add(sf.revisionId);
+    }
+    for (const u of sql.all`SELECT * FROM lib_space_undo WHERE itemId=${id}
+      AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC`) {
+      if (seen.has(u.revisionId)) continue;
+      seen.add(u.revisionId);
+      out.push({ id: u.itemId, revisionId: u.revisionId, spaceId: u.spaceId, name: u.relPath,
+        kind: u.mime === 'text/markdown' ? 'note' : 'document', mime: u.mime, sha256: u.sha256,
+        searchable: 'text', createdAt: u.createdAt });
+    }
+    for (const r of revRows) {
+      if (seen.has(r.revisionId)) continue;
+      seen.add(r.revisionId);
+      out.push(r);
+    }
+    return out;
   }
 
   function item(s, id, revisionId) {
     const requested = revisionId ?? null;
-    return revision(sql.get`SELECT data,spaceId,bytes FROM lib_revisions WHERE id=${id}
+    if (spaceFiles?.enabled) {
+      const sf = sql.get`SELECT * FROM lib_space_files WHERE itemId=${id} AND deleted=0
+        AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) LIMIT 1`;
+      if (sf) {
+        if (requested && requested !== sf.revisionId) {
+          const undo = spaceFiles.readUndoByRevision(sf.spaceId, requested, sf.relPath);
+          if (undo) {
+            const base = { id: sf.itemId, revisionId: undo.revisionId, spaceId: sf.spaceId, name: sf.relPath,
+              kind: sf.kind, mime: undo.mime, sha256: undo.sha256, searchable: 'text', createdAt: undo.createdAt };
+            return sf.kind === 'note' ? { ...base, text: undo.text } : { ...base, base64: undo.bytes.toString('base64') };
+          }
+          const archived = spaceFiles.readArchiveBlob(sf.spaceId, requested, { itemId: sf.itemId, relPath: sf.relPath });
+          if (archived) {
+            return { id: sf.itemId, revisionId: requested, spaceId: sf.spaceId, name: sf.relPath,
+              kind: sf.kind, mime: archived.mime, sha256: archived.sha256,
+              searchable: sf.searchable, createdAt: archived.createdAt, base64: archived.bytes.toString('base64') };
+          }
+          return null;
+        } else if (!sf.deleted) {
+          const sp = space(sf.spaceId);
+          const read = spaceFiles.read(sp, sf.relPath, { allowHydrate: false, asBase64: sf.kind !== 'note' });
+          const base = { id: sf.itemId, revisionId: read.revisionId, spaceId: sf.spaceId, name: sf.relPath,
+            kind: sf.kind, mime: read.mime, sha256: read.sha256, searchable: sf.searchable, createdAt: sf.updatedAt };
+          return sf.kind === 'note' ? { ...base, text: read.text } : { ...base, base64: read.base64 };
+        }
+      }
+    }
+    const row = sql.get`SELECT data,spaceId,bytes FROM lib_revisions WHERE id=${id}
       AND (${requested} IS NULL OR revisionId=${requested})
-      AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC LIMIT 1`);
+      AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC LIMIT 1`;
+    if (!row) return null;
+    const entry = revision(row);
+    if (spaceFiles?.enabled && entry.migratedRelPath && entry.text === undefined && entry.base64 === undefined) {
+      const undo = spaceFiles.readUndoByRevision(entry.spaceId, entry.revisionId, entry.migratedRelPath);
+      if (undo) {
+        return entry.kind === 'note' ? { ...entry, text: undo.text } : { ...entry, base64: undo.bytes.toString('base64') };
+      }
+      const archived = spaceFiles.readArchiveBlob(entry.spaceId, entry.revisionId, {
+        itemId: entry.id,
+        relPath: entry.migratedRelPath,
+      });
+      if (archived) return { ...entry, base64: archived.bytes.toString('base64') };
+      return null;
+    }
+    return entry;
   }
 
   function latest(s, id, baseRevisionId) {
@@ -540,11 +792,44 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return { ...data, spaceId: s };
   }
 
+  function uniqueNotePath(sp, displayName) {
+    const raw = sanitizeFileName(displayName, { appendMd: true });
+    const existing = new Set(spaceFiles.list(sp, '').entries.map(e => e.name.normalize('NFC').toLowerCase()));
+    if (!existing.has(raw.normalize('NFC').toLowerCase())) return raw;
+    const dot = raw.lastIndexOf('.');
+    const stem = dot > 0 ? raw.slice(0, dot) : raw;
+    const ext = dot > 0 ? raw.slice(dot) : '.md';
+    let n = 2;
+    while (existing.has(`${stem}-${n}${ext}`.normalize('NFC').toLowerCase())) n++;
+    return `${stem}-${n}${ext}`;
+  }
+
   function note(s, { name, text, refs = [], id, baseRevisionId }) {
     return atomic(() => {
       check(valid(name) && typeof text === 'string' && Array.isArray(refs));
       const links = refs.map(original);
       for (const ref of links) found(canRead(s, ref));
+      if (spaceFiles?.enabled) {
+        const sp = space(s);
+        if (id !== undefined) {
+          const sf = sql.get`SELECT * FROM lib_space_files WHERE itemId=${id} AND spaceId=${s} AND deleted=0 LIMIT 1`;
+          if (sf) {
+            check(sf.kind === 'note');
+            const written = spaceFiles.writeSync(sp, sf.relPath, { text, baseRevisionId, preserveItemId: id });
+            return { id, revisionId: written.revisionId, spaceId: s, name: sf.relPath, kind: 'note',
+              text, refs: links, createdAt: written.updatedAt };
+          }
+          if (sql.get`SELECT 1 FROM lib_file_migrations WHERE itemId=${id} AND status='done'`) {
+            found(false);
+          }
+        } else if (links.length === 0) {
+          check(baseRevisionId === undefined);
+          const relPath = uniqueNotePath(sp, name);
+          const written = spaceFiles.writeSync(sp, relPath, { text, baseRevisionId: null });
+          return { id: written.itemId, revisionId: written.revisionId, spaceId: s, name: written.path,
+            kind: 'note', text, refs: [], createdAt: written.updatedAt };
+        }
+      }
       return append(s, { id, baseRevisionId }, { kind: 'note', name, text, refs: links });
     });
   }
@@ -552,6 +837,10 @@ export function createLibrary(db, sourceThread = ref => ref) {
   // Bytes and words are always read from the original or supplied by the trusted SDK adapter.
   function save(s, input, live = {}) {
     return atomic(() => {
+      if (spaceFiles?.enabled && input.id !== undefined) {
+        conflict(!sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${input.id}`,
+          'Cannot replace a Space file with a conversation proof.');
+      }
       const fileRef = original(input.fileRef);
       const at = input.statementRef ? original(input.statementRef) : null;
       check(fileRef.fileId && (!at || (at.messageId && !at.fileId)));
@@ -577,6 +866,26 @@ export function createLibrary(db, sourceThread = ref => ref) {
 
   function undo(s, id, revisionId) {
     return atomic(() => {
+      if (spaceFiles?.enabled) {
+        const sf = sql.get`SELECT * FROM lib_space_files WHERE itemId=${id} AND spaceId=${s} AND deleted=0 LIMIT 1`;
+        if (sf) {
+          check(valid(id) && valid(revisionId));
+          conflict(sf.revisionId === revisionId, 'Revision changed. Compare or save a separate copy.');
+          const prev = sql.get`SELECT revisionId FROM lib_space_undo
+            WHERE spaceId=${s} AND itemId=${id} AND relPath=${sf.relPath} AND revisionId!=${revisionId} ORDER BY seq DESC LIMIT 1`;
+          if (prev) {
+            spaceFiles.restoreUndoSync(space(s), sf.relPath, prev.revisionId, { baseRevisionId: revisionId });
+          } else {
+            const currentUndo = sql.get`SELECT created FROM lib_space_undo WHERE spaceId=${s} AND revisionId=${revisionId}`;
+            conflict(Boolean(currentUndo?.created), 'No previous version available to undo.');
+            spaceFiles.remove(space(s), sf.relPath, { baseRevisionId: revisionId });
+          }
+          return true;
+        }
+        if (sql.get`SELECT 1 FROM lib_file_migrations WHERE itemId=${id} AND status='done'`) {
+          found(false);
+        }
+      }
       latest(s, id, revisionId);
       sql.run`DELETE FROM lib_revisions WHERE revisionId=${revisionId}`;
       return true;
@@ -589,14 +898,19 @@ export function createLibrary(db, sourceThread = ref => ref) {
       const isItem = typeof target === 'string';
       const ref = isItem ? null : threadRef(target);
       if (ref) conflict(sourceThread(ref) === ref, 'Move the parent conversation instead.');
-      const from = isItem ? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId : spaceOf(ref);
+      const sfRow = isItem && spaceFiles?.enabled
+        ? sql.get`SELECT spaceId FROM lib_space_files WHERE itemId=${target} AND deleted=0 LIMIT 1` : null;
+      const from = isItem ? (sfRow?.spaceId ?? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId) : spaceOf(ref);
       found(from);
       check(!space(to).archived);
       const gained = sql.all`SELECT id,name FROM lib_spaces WHERE id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
       const unavailable = new Map();
       if (isItem) {
-        if (commit) sql.run`UPDATE lib_revisions SET spaceId=${to} WHERE id=${target}`;
+        if (commit && from !== to) {
+          if (sfRow) spaceFiles.moveAcrossSpaces(space(from), space(to), target);
+          sql.run`UPDATE lib_revisions SET spaceId=${to} WHERE id=${target}`;
+        }
       } else {
         // The archived prefix and live replies form one conversation in either direction.
         const key = json(continuation(ref) ?? ref);
@@ -628,13 +942,46 @@ export function createLibrary(db, sourceThread = ref => ref) {
     if (item.kind === 'document') {
       if (item.searchable !== 'text') return { item };
       const { bytes } = sql.get`SELECT bytes FROM lib_revisions WHERE seq=${row.seq}`;
+      if (bytes == null) return;
       item.text = Buffer.from(bytes).toString('utf8');
     }
     return { item, project };
   }
 
+  function reconcileSpaceFiles(reader = null) {
+    if (!spaceFiles?.enabled) return false;
+    const rows = reader
+      ? sql.all`SELECT * FROM lib_spaces WHERE id IN (SELECT source FROM lib_access WHERE reader=${reader})`
+      : sql.all`SELECT * FROM lib_spaces`;
+    let any = false;
+    for (const row of rows) {
+      if (spaceFiles.reconcileSpace(spaceInfo(row))) any = true;
+    }
+    return any;
+  }
+
+  function searchSpaceFileRow(row) {
+    if (!spaceFiles?.enabled || !row || row.deleted || row.dataless) return null;
+    const sp = space(row.spaceId);
+    const item = spaceFileToItem(row);
+    if (row.searchable === 'text') {
+      const local = spaceFiles.readTextIfLocal(sp, row.relPath);
+      if (!local || local.mtimeNs !== row.diskMtimeNs || local.size !== row.diskSize) return null;
+      item.text = local.text;
+    }
+    const project = projects.get(row.spaceId);
+    if (project && row.searchable === 'text') return { item, project };
+    return { item };
+  }
+
   function readHit(s, ref, { before, after }) {
     if (ref.source === 'library') {
+      if (spaceFiles?.enabled) {
+        const sf = sql.get`SELECT * FROM lib_space_files WHERE itemId=${ref.threadId} AND revisionId=${ref.messageId}
+          AND deleted=0 AND dataless=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) LIMIT 1`;
+        if (sf) return searchSpaceFileRow(sf);
+        if (sql.get`SELECT 1 FROM lib_file_migrations WHERE itemId=${ref.threadId} AND status='done'`) return null;
+      }
       const row = sql.get`SELECT seq,data,spaceId FROM lib_revisions WHERE id=${ref.threadId} AND revisionId=${ref.messageId}
         AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})`;
       return row && searchItem(row);
@@ -673,14 +1020,32 @@ export function createLibrary(db, sourceThread = ref => ref) {
     }
     if (!key) {
       let remaining = limit;
-      for (const row of sql.iterate`SELECT seq,spaceId,data FROM lib_revisions
-        WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) AND instr(words,${phrase})
-        AND (${itemId} IS NULL OR id=${itemId})
-        ORDER BY seq DESC`) {
-        const hit = searchItem(row);
-        if (!hit) continue;
-        hits.push(hit);
-        if (!--remaining) break;
+      if (spaceFiles?.enabled) {
+        reconcileSpaceFiles(s);
+        for (const row of sql.iterate`SELECT * FROM lib_space_files
+          WHERE deleted=0 AND dataless=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
+            AND instr(words,${phrase}) AND (${itemId} IS NULL OR itemId=${itemId})
+          ORDER BY updatedAt DESC`) {
+          const hit = searchSpaceFileRow(row);
+          if (!hit) continue;
+          hits.push(hit);
+          if (!--remaining) break;
+        }
+      }
+      if (remaining > 0) {
+        const migrated = spaceFiles?.enabled
+          ? new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId))
+          : null;
+        for (const row of sql.iterate`SELECT seq,spaceId,data,id FROM lib_revisions
+          WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) AND instr(words,${phrase})
+          AND (${itemId} IS NULL OR id=${itemId})
+          ORDER BY seq DESC`) {
+          if (migrated?.has(row.id)) continue;
+          const hit = searchItem(row);
+          if (!hit) continue;
+          hits.push(hit);
+          if (!--remaining) break;
+        }
       }
     }
     const date = hit => hit.item?.createdAt ?? hit.createdAt;
@@ -699,7 +1064,26 @@ export function createLibrary(db, sourceThread = ref => ref) {
     return hits.slice(0, limit);
   }
 
-  return { spaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  function storageBindings(s) {
+    const sp = space(s);
+    if (!spaceFiles) {
+      return {
+        enabled: false,
+        defaults: { storageHostId: null, storageRootId: 'spaces' },
+        roots: [],
+        space: { id: sp.id, folderName: sp.folderName, storageHostId: sp.storageHostId, storageRootId: sp.storageRootId },
+      };
+    }
+    return {
+      enabled: spaceFiles.enabled,
+      defaults: spaceFiles.getDefaultBinding(),
+      roots: spaceFiles.roots(),
+      space: { id: sp.id, folderName: sp.folderName, ...spaceFiles.effectiveBinding(sp) },
+    };
+  }
+
+  return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
-    search, readHit, items, item, documents, versions, versionHistory, note, save, undo };
+    search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
+    spaceFiles, reconcileSpaceFiles, storageBindings };
 }

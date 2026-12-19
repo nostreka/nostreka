@@ -77,7 +77,15 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     (...args) => assistant?.people.sync(...args),
     importGrants => assistant?.reconcileRemoteImportSources(importGrants.map(g => g.sourceId)),
   );
-  const lib = createLibrary(db, sourceThread.bind(null, hosts));
+  const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
+  const lib = createLibrary(db, sourceThread.bind(null, hosts), storageDir ? {
+    storage: {
+      tetDir: storageDir,
+      localHostId: homeEnvironmentId,
+      roots: config.storageRoots,
+      onChange: changed,
+    },
+  } : undefined);
   // The local host checks this view on demand. A move changes access in the same transaction.
   db.exec(`
     CREATE VIEW IF NOT EXISTS seszat_personal_threads AS
@@ -141,6 +149,10 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     if (home.tetOnly) fail(403, "This computer serves Tet only. Choose a work host.");
   }
   const modified = result => { changed(); return result; };
+  function requireSpaceFiles() {
+    if (!lib.spaceFiles?.enabled) fail(503, "Space folder storage is not configured.");
+    return lib.spaceFiles;
+  }
   async function control(s, p, stop) {
     if (p.ref?.environmentId === homeEnvironmentId) {
       requireWorker();
@@ -238,6 +250,28 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "projectDocuments": {
         const documents = lib.documents(s);
         return p.name === undefined ? documents.list() : documents.read(p.name, p.revisionId);
+      }
+      case "spaceStorageBindings": return lib.storageBindings(s);
+      case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
+      case "spaceFilesStat": return requireSpaceFiles().stat(space, p.path);
+      case "spaceFilesRead":
+        return requireSpaceFiles().read(space, p.path, {
+          revisionId: p.revisionId ?? null,
+          allowHydrate: p.allowHydrate === true,
+          asBase64: p.asBase64 === true,
+        });
+      case "spaceFilesUndoList": return requireSpaceFiles().listUndo(space, p.path);
+      case "spaceFilesUndoRead": return requireSpaceFiles().readUndo(space, p.path, p.revisionId);
+      case "spaceFilesChanges": {
+        const sf = requireSpaceFiles();
+        lib.reconcileSpaceFiles(s);
+        const visible = new Map(spaces.filter(row => row.id === s || (space.seesOthers && row.visibleToOthers))
+          .map(row => [row.id, row]));
+        return sf.changesFeed(visible, {
+          since: p.since ?? 0,
+          limit: p.limit ?? 200,
+          includeText: p.includeText === true,
+        });
       }
       case "projectTasks":
       case "resolveTaskProposal": {
@@ -391,6 +425,32 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
       case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
+      case "spaceFilesWrite":
+        return modified(await requireSpaceFiles().write(space, p.path, {
+          text: p.text,
+          base64: p.base64,
+          baseRevisionId: p.baseRevisionId ?? null,
+        }));
+      case "spaceFilesMkdir": return modified(requireSpaceFiles().mkdir(space, p.path));
+      case "spaceFilesMove":
+        return modified(requireSpaceFiles().move(space, p.from, p.to, { baseRevisionId: p.baseRevisionId }));
+      case "spaceFilesRemove":
+        return modified(requireSpaceFiles().remove(space, p.path, {
+          baseRevisionId: p.baseRevisionId,
+          recursive: p.recursive === true,
+        }));
+      case "spaceFilesUndoRestore":
+        return modified(await requireSpaceFiles().restoreUndo(space, p.path, p.revisionId, {
+          baseRevisionId: p.baseRevisionId ?? null,
+        }));
+      case "spaceFilesUploadStart": return requireSpaceFiles().startUpload(space, p);
+      case "spaceFilesUploadStatus": return requireSpaceFiles().uploadStatus(space, p.uploadId);
+      case "spaceFilesUploadCommit":
+        return modified(await requireSpaceFiles().commitUpload(space, p.uploadId, {
+          sha256: p.sha256,
+          baseRevisionId: p.baseRevisionId,
+        }));
+      case "spaceFilesUploadAbort": return requireSpaceFiles().abortUpload(space, p.uploadId);
       case "moveSaved": {
         const moved = catalog.moveSaved(s, p, true);
         assistant.invalidateSession();
@@ -464,6 +524,11 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
 
   return {
     db, call,
+    spaceFiles: lib.spaceFiles,
+    isGranted: () => granted(home),
+    getSpace(id) {
+      return lib.spaces().find(row => row.id === id) ?? null;
+    },
     documentTool(tool, args) {
       const { space, name } = args;
       const project = available(lib.spaces().find(row => row.kataProject === space));
@@ -477,12 +542,14 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },
     start() {
+      lib.spaceFiles?.startWatching(lib.allSpaces());
       void embeddings.sync();
       assistant.sync();
       watches.start();
       if (assistant.kata) void discoverProjects();
     },
     async close() {
+      lib.spaceFiles?.close();
       await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);

@@ -11,6 +11,7 @@ import { fail } from "../shared/seszat.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
 import { serveDocuments } from "./documents.mjs";
 import { createHome } from "./service.mjs";
+import { handleFilesHttpRequest } from "./space-files.mjs";
 import { proxyTasksRequest, startTasksDaemon } from "./tasks.mjs";
 
 function writePrivateJsonAtomic(path, data) {
@@ -202,7 +203,8 @@ async function main(path) {
       const controller = new AbortController();
       const { signal } = controller;
       response.on("close", () => controller.abort());
-      response.setHeader("Content-Type", "application/json");
+      const isFilesRoute = rawUrl.startsWith("/files/");
+      if (!isFilesRoute) response.setHeader("Content-Type", "application/json");
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("X-Content-Type-Options", "nosniff");
       let device;
@@ -212,8 +214,13 @@ async function main(path) {
           if (!device || connectGrants.has(device)) return false;
         } catch { /* Deny access if the database becomes unavailable. */ }
         controller.abort();
-        response.statusCode = 401;
-        response.end(JSON.stringify({ error: "Reconnect to Tet." }));
+        if (!response.headersSent) {
+          response.setHeader("Content-Type", "application/json");
+          response.statusCode = 401;
+          response.end(JSON.stringify({ error: "Reconnect to Tet." }));
+        } else if (!response.writableEnded) {
+          response.destroy();
+        }
         return true;
       }
       try {
@@ -230,6 +237,18 @@ async function main(path) {
           watch(revoked);
           signal.addEventListener("abort", () => unwatch(revoked), { once: true });
           if (revoked()) return;
+        }
+        if (isFilesRoute) {
+          if (!home.isGranted()) fail(403, "Access to your home ended.");
+          if (!home.spaceFiles?.enabled) fail(503, "Space folder storage is not configured.");
+          await handleFilesHttpRequest(request, response, {
+            spaceFiles: home.spaceFiles,
+            getSpace: id => home.getSpace(id),
+            changed,
+            signal,
+            revoked,
+          });
+          return;
         }
         if (!documents && (request.method !== "POST" || request.url !== "/call" ||
             request.headers["content-type"] !== "application/json")) fail(400, "Invalid request.");
@@ -250,10 +269,18 @@ async function main(path) {
         if (!revoked()) response.end(JSON.stringify({ value, revision }));
       } catch (error) {
         // Upstream errors can include prompts or signed URLs. Only send our own errors.
-        if (revoked()) return;
-        const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
-        response.statusCode = safe ? error.status : 502;
-        response.end(JSON.stringify({ error: safe ? error.message : "Tet could not complete this request." }));
+        if (revoked() || response.writableEnded) return;
+        const safe = [400, 403, 404, 405, 409, 413, 416, 401, 502, 503].includes(error.status);
+        if (!response.headersSent) {
+          response.setHeader("Content-Type", "application/json");
+          response.statusCode = safe ? error.status : 502;
+          response.end(JSON.stringify({
+            error: safe ? error.message : "Tet could not complete this request.",
+            ...(safe && error.offset !== undefined ? { offset: error.offset } : {}),
+          }));
+        } else {
+          response.destroy();
+        }
       } finally {
         unwatch(revoked);
       }

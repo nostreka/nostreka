@@ -13,6 +13,7 @@ import {
   isAllowedTasksRoute,
   parseTasksProxyPath,
 } from "../tet/tasks.mjs";
+import { createAgentFilesBackend, handleAgentFilesHttp } from "../shared/agent-files.mjs";
 
 const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
 // Leave headroom on the shared 16-slot guidance channel for Rules & Skills sync calls.
@@ -64,6 +65,10 @@ export function createTasksBridge({ home, author = "seszat" }) {
   let url = null;
   const routes = new Map(); // routeId -> { routeId, guidance, request }
   const knownRoutes = new Set();
+  const storageByRoute = new Map(); // routeId -> { routeId, hostId, name, roots, client, channel }
+  const storageByHostId = new Map(); // hostId -> entry
+  const knownStorageHosts = new Map(); // hostId -> { name }
+  const revokedStorageHosts = new Set();
   let inFlight = 0;
   let confirmedRoutes = null; // Set<string> | null
   let revoked = false;
@@ -75,6 +80,87 @@ export function createTasksBridge({ home, author = "seszat" }) {
     for (const route of routes.values()) selected = route;
     return selected;
   }
+
+  async function callHomeSync(method, params, signal) {
+    if (revoked || closed) {
+      throw Object.assign(new Error("Access ended."), { status: 401 });
+    }
+    const route = pickRoute();
+    if (!route) {
+      throw Object.assign(new Error("Tet home is offline."), { status: 503 });
+    }
+    if (inFlight >= MAX_IN_FLIGHT) {
+      throw Object.assign(new Error("Too many concurrent requests."), { status: 429 });
+    }
+    let reply;
+    inFlight++;
+    try {
+      reply = await route.request(
+        { method, spaceId: route.guidance?.spaceId ?? "personal", params },
+        signal,
+      );
+    } catch {
+      throw Object.assign(new Error(revoked ? "Access ended." : "Tet home is offline."), { status: revoked ? 401 : 503 });
+    } finally {
+      inFlight--;
+    }
+    if (!reply || typeof reply.status !== "number") {
+      throw Object.assign(new Error(revoked ? "Access ended." : "Tet home is offline."), { status: revoked ? 401 : 503 });
+    }
+    if (reply.status === 401 || reply.status === 403) {
+      const msg = reply.data?.error || "Access ended.";
+      // Preserve explicit Space visibility 403s from Tet home; map grant revocation to 401.
+      const isVisibility = reply.status === 403 && msg.includes("not visible");
+      throw Object.assign(new Error(msg), { status: isVisibility ? 403 : 401 });
+    }
+    if (reply.status !== 200) {
+      const status = [400, 404, 409, 413, 429, 502, 503, 504].includes(reply.status) ? reply.status : 502;
+      throw Object.assign(new Error(reply.data?.error || "Tet home request failed."), { status });
+    }
+    return reply.data?.value;
+  }
+
+  const filesBackend = createAgentFilesBackend({
+    resolveSpace: ({ space, threadId, parentThreadId, signal }) =>
+      callHomeSync("spaceFilesResolve", { space, threadId, parentThreadId }, signal),
+    listSpaces: ({ threadId, parentThreadId, signal }) =>
+      callHomeSync("spaceFilesResolve", { threadId, parentThreadId }, signal),
+    getRemoteStorage(hostId) {
+      const entry = storageByHostId.get(hostId);
+      if (entry) {
+        return {
+          name: entry.name,
+          online: entry.channel?.active !== false,
+          revoked: false,
+          client: entry.client,
+        };
+      }
+      if (revokedStorageHosts.has(hostId)) {
+        return { name: hostId, online: false, revoked: true, client: null };
+      }
+      const known = knownStorageHosts.get(hostId);
+      if (known) {
+        return { name: known.name, online: false, revoked: false, client: null };
+      }
+      return null;
+    },
+    homeOp: ({ space, op, path, from, to, text, base64, baseRevisionId, asBase64, includeConflicts, recursive, ctx, signal }) =>
+      callHomeSync("spaceFilesHomeOp", {
+        space,
+        op,
+        ...(path !== undefined ? { path } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(base64 !== undefined ? { base64 } : {}),
+        ...(baseRevisionId !== undefined ? { baseRevisionId } : {}),
+        ...(asBase64 !== undefined ? { asBase64 } : {}),
+        ...(includeConflicts !== undefined ? { includeConflicts } : {}),
+        ...(recursive !== undefined ? { recursive } : {}),
+        threadId: ctx?.threadId ?? null,
+        parentThreadId: ctx?.parentThreadId ?? null,
+      }, signal),
+  });
 
   function enqueue(task) {
     queue = queue.then(task).catch(() => {});
@@ -113,6 +199,10 @@ export function createTasksBridge({ home, author = "seszat" }) {
       const provided = digestAuth(authSalt, authorization);
       if (!timingSafeEqual(provided, expectedAuth)) {
         return sendJson(response, 401, { error: "Tasks access denied." });
+      }
+      const rawUrl = request.url ?? "";
+      if (rawUrl.startsWith("/files/") || rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
+        return await handleAgentFilesHttp(request, response, filesBackend, { signal });
       }
       const method = request.method ?? "";
       const parsed = parseTasksProxyPath(request.url ?? "", "/tasks");
@@ -216,7 +306,7 @@ export function createTasksBridge({ home, author = "seszat" }) {
     token = randomBytes(32).toString("base64url");
     expectedAuth = digestAuth(authSalt, "Bearer " + token);
     const srv = createServer(
-      { maxHeaderSize: 4096, requestTimeout: BRIDGE_REQUEST_TIMEOUT_MS },
+      { maxHeaderSize: 4096, requestTimeout: 0 },
       (req, res) => { void handleRequest(req, res); },
     );
     srv.listen({ host: "127.0.0.1", port: 0 });
@@ -278,10 +368,33 @@ export function createTasksBridge({ home, author = "seszat" }) {
         }
       });
     },
+    setStorageChannel(routeId, info) {
+      if (!info?.hostId || !info?.client) return;
+      const prev = storageByRoute.get(routeId);
+      if (prev && storageByHostId.get(prev.hostId) === prev) storageByHostId.delete(prev.hostId);
+      const entry = { routeId, hostId: info.hostId, name: info.name || info.hostId, roots: info.roots ?? [], client: info.client, channel: info.channel };
+      storageByRoute.set(routeId, entry);
+      storageByHostId.set(entry.hostId, entry);
+      knownStorageHosts.set(entry.hostId, { name: entry.name });
+      revokedStorageHosts.delete(entry.hostId);
+    },
+    removeStorageChannel(routeId, { revoked: isRevoked = false } = {}) {
+      const prev = storageByRoute.get(routeId);
+      if (!prev) return;
+      storageByRoute.delete(routeId);
+      if (storageByHostId.get(prev.hostId) === prev) storageByHostId.delete(prev.hostId);
+      if (isRevoked) {
+        knownStorageHosts.delete(prev.hostId);
+        revokedStorageHosts.add(prev.hostId);
+      }
+    },
     close() {
       closed = true;
       routes.clear();
       knownRoutes.clear();
+      storageByRoute.clear();
+      storageByHostId.clear();
+      knownStorageHosts.clear();
       removeDescriptor();
       return enqueue(() => stopServer());
     },

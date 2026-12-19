@@ -135,6 +135,17 @@ export function serveStorage(channel, store, {
     return validSpaceRef(raw, hostId);
   }
 
+  function ensureTracked(sp) {
+    if (!store?.registerSpace) return;
+    // Confirm the Space folder exists inside an approved root before registering its FK row in storage.sqlite.
+    spaceFiles.resolveSpaceDir(sp, { requireWritable: false });
+    const wasWatched = store.isWatched?.(sp.id) === true;
+    if (!store.registerSpace(sp)) {
+      fail(409, "Space folder binding does not match this storage host.");
+    }
+    if (!wasWatched) spaceFiles.watchSpace(sp);
+  }
+
   channel.onbinary = async (id, bytes) => {
     const entry = active.get(id);
     if (!entry?.stream || entry.stream.closed) return;
@@ -233,18 +244,21 @@ export function serveStorage(channel, store, {
       }
       if (action === "list") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.list(sp, msg.path ?? "");
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "stat") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.stat(sp, msg.path);
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "read") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const wantsStream = msg.stream === true || msg.offset !== undefined || msg.length !== undefined;
         if (!wantsStream) {
           const value = spaceFiles.read(sp, msg.path, { allowHydrate: msg.allowHydrate !== false,
@@ -314,6 +328,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "write") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = await spaceFiles.write(sp, msg.path, {
           text: msg.text,
           base64: msg.base64,
@@ -325,6 +340,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "uploadStart") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.startUpload(sp, {
           path: msg.path,
           baseRevisionId: msg.baseRevisionId ?? null,
@@ -403,12 +419,14 @@ export function serveStorage(channel, store, {
       }
       if (action === "mkdir") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.mkdir(sp, msg.path);
         await sendJson({ id, ok: true, value });
         return;
       }
       if (action === "move") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.move(sp, msg.from, msg.to, { baseRevisionId: msg.baseRevisionId, expectedKind: msg.expectedKind });
         store?.notifyChange?.();
         await sendJson({ id, ok: true, value });
@@ -416,6 +434,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "remove") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = spaceFiles.remove(sp, msg.path, {
           baseRevisionId: msg.baseRevisionId,
           expectedKind: msg.expectedKind,
@@ -439,6 +458,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "undoRestore") {
         const sp = resolveRef(msg.space);
+        ensureTracked(sp);
         const value = await spaceFiles.restoreUndo(sp, msg.path, msg.revisionId, {
           baseRevisionId: msg.baseRevisionId ?? null,
         });

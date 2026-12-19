@@ -14,6 +14,7 @@ Usage: nostreka-ai install
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --config TET_CONFIG
+       nostreka-ai files spaces | list | stat | get | put | mkdir | mv | rm | mcp
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
        nostreka-ai connect manage --origin ORIGIN [--person]
@@ -183,6 +184,12 @@ fn main() -> ExitCode {
                     "Nostreka local service unavailable",
                 );
             }
+        }
+        "files" => {
+            return finish(
+                exec_node(&root, "storage/files-cli.mjs", rest),
+                "Nostreka Space files unavailable",
+            );
         }
         "web" => {
             return finish(

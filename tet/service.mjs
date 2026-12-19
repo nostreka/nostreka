@@ -14,6 +14,7 @@ import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
+import { filterAgentEntries } from "../shared/agent-files.mjs";
 import { parseCall } from "./tools.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
@@ -232,13 +233,105 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       { space: s, threadId: p.ref.threadId, text: p.text, runId: p.runId, commandId: p.commandId }));
   }
 
+  function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
+    const activeSpaces = lib.spaces().filter(row => !row.archived);
+    let callerSpaceId = "personal";
+    if (typeof environmentId === "string" && environmentId && typeof threadId === "string" && threadId) {
+      const assigned = lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
+      if (assigned) {
+        callerSpaceId = assigned;
+      } else if (typeof parentThreadId === "string" && parentThreadId) {
+        callerSpaceId = lib.spaceOf(liveRef(environmentId, parentThreadId), { requireAssignment: true }) ?? "personal";
+      }
+    }
+    const callerSpace = activeSpaces.find(row => row.id === callerSpaceId)
+      ?? activeSpaces.find(row => row.id === "personal")
+      ?? { id: "personal", seesOthers: true, visibleToOthers: true };
+    const isPermitted = row => row.id === callerSpace.id || (callerSpace.seesOthers && row.visibleToOthers);
+    const bindingOf = row => {
+      const eff = lib.spaceFiles?.enabled
+        ? lib.spaceFiles.effectiveBinding(row)
+        : { storageHostId: homeEnvironmentId, storageRootId: "spaces" };
+      return {
+        id: row.id,
+        name: row.name,
+        kataProject: row.kataProject ?? null,
+        folderName: row.folderName ?? null,
+        storageHostId: eff.storageHostId,
+        storageRootId: eff.storageRootId,
+        isLocalHome: lib.spaceFiles?.enabled ? lib.spaceFiles.isLocalHost(eff.storageHostId) : true,
+      };
+    };
+    if (spaceQuery === undefined || spaceQuery === null || spaceQuery === "") {
+      return {
+        callerSpaceId: callerSpace.id,
+        spaces: activeSpaces.filter(isPermitted).map(bindingOf),
+      };
+    }
+    if (typeof spaceQuery !== "string" || !spaceQuery.trim()) fail(400, "Invalid Space.");
+    const q = spaceQuery.trim();
+    const ql = q.toLowerCase();
+    let match = activeSpaces.find(row => row.id === q)
+      ?? activeSpaces.find(row => row.kataProject === q);
+    if (!match) {
+      const exactName = activeSpaces.filter(row => row.name === q);
+      if (exactName.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
+      match = exactName[0];
+    }
+    if (!match) {
+      const ci = activeSpaces.filter(row => (row.kataProject && row.kataProject.toLowerCase() === ql) ||
+        row.name.toLowerCase() === ql);
+      if (ci.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
+      match = ci[0];
+    }
+    if (!match) fail(404, "Space not found.");
+    if (!isPermitted(match)) fail(403, "Space is not visible from this conversation.");
+    return { callerSpaceId: callerSpace.id, space: bindingOf(match), spaceRow: match };
+  }
+
+  async function runAgentHomeSpaceOp(p) {
+    const resolved = resolveAgentSpaces(p.environmentId, p.threadId, p.space, { parentThreadId: p.parentThreadId });
+    const sf = requireSpaceFiles();
+    if (!resolved.space.isLocalHome) fail(400, "Use the Space's storage host directly.");
+    const row = resolved.spaceRow;
+    const op = p.op;
+    if (op === "list") {
+      const res = sf.list(row, p.path ?? "");
+      return { ...res, entries: filterAgentEntries(res.entries, { includeConflicts: p.includeConflicts === true }) };
+    }
+    if (op === "stat") return sf.stat(row, p.path);
+    if (op === "read") {
+      return sf.read(row, p.path, { allowHydrate: true, asBase64: p.asBase64 === true, maxBytes: 10 * 1024 * 1024 });
+    }
+    if (op === "write") {
+      if (typeof p.base64 === "string" && Buffer.byteLength(p.base64, "base64") > 10 * 1024 * 1024) {
+        fail(413, "Files larger than 10 MiB on a remote Tet home require a dedicated storage host.");
+      }
+      if (typeof p.text === "string" && Buffer.byteLength(p.text, "utf8") > 10 * 1024 * 1024) {
+        fail(413, "Files larger than 10 MiB on a remote Tet home require a dedicated storage host.");
+      }
+      return modified(await sf.write(row, p.path, {
+        text: p.text,
+        base64: p.base64,
+        baseRevisionId: p.baseRevisionId ?? null,
+      }));
+    }
+    if (op === "mkdir") return modified(sf.mkdir(row, p.path));
+    if (op === "move") return modified(sf.move(row, p.from, p.to, { baseRevisionId: p.baseRevisionId }));
+    if (op === "remove") {
+      return modified(sf.remove(row, p.path, { baseRevisionId: p.baseRevisionId, recursive: p.recursive === true }));
+    }
+    fail(400, "Unknown Space file operation.");
+  }
+
   async function call(method, s, p, signal, ownerRequest = false) {
     signal.throwIfAborted();
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "undoGuidance", "resolveGuidanceProposal",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
+      "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -253,6 +346,15 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
         });
+      }
+      if (method === "spaceFilesResolve") {
+        if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
+        const res = resolveAgentSpaces(p.environmentId, p.threadId, p.space, { parentThreadId: p.parentThreadId });
+        return res.space ? { callerSpaceId: res.callerSpaceId, space: res.space } : res;
+      }
+      if (method === "spaceFilesHomeOp") {
+        if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
+        return runAgentHomeSpaceOp(p);
       }
       if ([
         "importRepoSource", "removeRepoSource", "listGitSources",
@@ -726,6 +828,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     db, call,
     spaceFiles: lib.spaceFiles,
     workHosts: work,
+    homeEnvironmentId,
+    resolveAgentSpaces,
     syncStorageHost: scheduleStorageSync,
     isGranted: () => granted(home),
     getSpace(id) {

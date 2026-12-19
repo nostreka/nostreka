@@ -1,0 +1,399 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MPL-2.0
+// `nostreka-ai files` streaming CLI and stdio `nostreka-documents` MCP server.
+// Resolves Space permissions via the Tet home control plane and streams bytes
+// 1-hop to/from the Space's storage host through the host's private loopback bridge.
+import { createReadStream, createWriteStream, lstatSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+
+const HELP = `\
+Usage: nostreka-ai files spaces [--json]
+       nostreka-ai files list <space> [path] [--json]
+       nostreka-ai files stat <space> <path> [--json]
+       nostreka-ai files get <space> <path> [-o|--out <file>]
+       nostreka-ai files put <space> <path> [src|-] (--base-revision <rev|null> | --create)
+       nostreka-ai files mkdir <space> <path>
+       nostreka-ai files mv <space> <from> <to> [--base-revision <rev>]
+       nostreka-ai files rm <space> <path> [--base-revision <rev>] [--recursive]
+       nostreka-ai files mcp`;
+
+function defaultNostrekaHome() {
+  if (process.env.NOSTREKA_HOME) return resolve(process.env.NOSTREKA_HOME);
+  const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
+  return join(xdg, "nostreka/host");
+}
+
+function readPrivateBridgeFile(filePath) {
+  try {
+    const st = lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
+    if ((st.mode & 0o077) !== 0) return null;
+    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    const url = typeof raw.url === "string" ? raw.url : "";
+    const token = typeof raw.token === "string" ? raw.token : "";
+    const pid = typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 1 ? raw.pid : 0;
+    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(url) || !/^[a-zA-Z0-9_-]{32,128}$/.test(token) || !pid) {
+      return null;
+    }
+    process.kill(pid, 0);
+    return { origin: url.slice(0, -"/tasks".length), token };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveFilesBridgeEndpoint(env = process.env) {
+  if (env.NOSTREKA_FILES_SERVER && env.NOSTREKA_FILES_TOKEN) {
+    const origin = env.NOSTREKA_FILES_SERVER.replace(/\/+$/, "");
+    if (/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin)) {
+      return { origin, token: env.NOSTREKA_FILES_TOKEN };
+    }
+  }
+  if (env.NTSK_SERVER && env.NTSK_AUTH_TOKEN && /^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(env.NTSK_SERVER)) {
+    return { origin: env.NTSK_SERVER.slice(0, -"/tasks".length), token: env.NTSK_AUTH_TOKEN };
+  }
+  if (env.NOSTREKA_LOCAL_TASKS_FILE) {
+    const found = readPrivateBridgeFile(env.NOSTREKA_LOCAL_TASKS_FILE);
+    if (found) return found;
+  }
+  const home = defaultNostrekaHome();
+  for (const candidate of [
+    join(home, "userdata/secrets/tasks-bridge.json"),
+    join(home, "userdata/secrets/tet/tasks-local.json"),
+  ]) {
+    const found = readPrivateBridgeFile(candidate);
+    if (found) return found;
+  }
+  throw Object.assign(new Error("Nostreka bridge is unavailable. Ensure Nostreka AI is running and paired."), { status: 503 });
+}
+
+function commonHeaders(endpoint, env = process.env) {
+  const headers = { authorization: `Bearer ${endpoint.token}` };
+  if (env.SESZAT_THREAD_ID) headers["x-seszat-thread-id"] = env.SESZAT_THREAD_ID;
+  if (env.SESZAT_PARENT_THREAD_ID) headers["x-seszat-parent-thread-id"] = env.SESZAT_PARENT_THREAD_ID;
+  return headers;
+}
+
+async function apiJson(endpoint, method, path, body, env = process.env) {
+  const headers = { ...commonHeaders(endpoint, env), accept: "application/json" };
+  let payload;
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(`${endpoint.origin}${path}`, { method, headers, body: payload, redirect: "manual" });
+  const text = await res.text();
+  let parsed;
+  try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { error: text || `HTTP ${res.status}` }; }
+  if (!res.ok) {
+    throw Object.assign(new Error(parsed?.error || `Request failed (${res.status})`), { status: res.status });
+  }
+  return parsed;
+}
+
+async function streamGet(endpoint, space, path, outFile, env = process.env) {
+  const qs = new URLSearchParams({ space, path });
+  const target = new URL(`${endpoint.origin}/files/content?${qs}`);
+  await new Promise((resolvePromise, reject) => {
+    const req = httpRequest(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: "GET",
+        headers: commonHeaders(endpoint, env),
+      },
+      res => {
+        if (res.statusCode !== 200) {
+          const chunks = [];
+          res.on("data", c => chunks.push(c));
+          res.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            let msg = `Download failed (${res.statusCode})`;
+            try { msg = JSON.parse(raw).error || msg; } catch {}
+            reject(Object.assign(new Error(msg), { status: res.statusCode }));
+          });
+          return;
+        }
+        const dest = outFile ? createWriteStream(outFile) : process.stdout;
+        pipeline(res, dest).then(resolvePromise, reject);
+      },
+    );
+    req.on("error", err => reject(Object.assign(new Error(`Bridge connection failed: ${err.message}`), { status: 503 })));
+    req.end();
+  });
+}
+
+async function streamPut(endpoint, space, path, src, baseRevisionId, env = process.env) {
+  const qs = new URLSearchParams({ space, path, baseRevisionId: baseRevisionId === null ? "null" : baseRevisionId });
+  const target = new URL(`${endpoint.origin}/files/content?${qs}`);
+  const headers = { ...commonHeaders(endpoint, env), "content-type": "application/octet-stream" };
+  let sourceStream;
+  if (!src || src === "-") {
+    sourceStream = process.stdin;
+  } else {
+    const st = lstatSync(src);
+    if (!st.isFile()) throw Object.assign(new Error("Source path must be a regular file."), { status: 400 });
+    headers["content-length"] = String(st.size);
+    sourceStream = createReadStream(src);
+  }
+  return new Promise((resolvePromise, reject) => {
+    let settled = false;
+    let gotResponse = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolvePromise(val);
+    };
+    const req = httpRequest(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: "PUT",
+        headers,
+      },
+      res => {
+        gotResponse = true;
+        if (sourceStream !== process.stdin && res.statusCode !== 200) sourceStream.destroy();
+        const chunks = [];
+        res.on("data", c => chunks.push(c));
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          let parsed;
+          try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { error: raw }; }
+          if (res.statusCode !== 200) {
+            return finish(Object.assign(new Error(parsed?.error || `Upload failed (${res.statusCode})`), { status: res.statusCode }));
+          }
+          finish(null, parsed);
+        });
+        res.on("error", err => finish(err));
+      },
+    );
+    req.on("error", err => {
+      if (gotResponse) return;
+      finish(Object.assign(new Error(`Bridge connection failed: ${err.message}`), { status: 503 }));
+    });
+    sourceStream.on("error", err => {
+      if (gotResponse) return;
+      req.destroy();
+      finish(err);
+    });
+    sourceStream.pipe(req);
+  });
+}
+
+async function runStdioMcp(env = process.env) {
+  const space = z.string().min(1).describe("Space ID, Tasks project name, or unique Space display name (e.g. 'personal', 'nostreka').");
+  const pathOpt = z.string().optional().describe("Optional subfolder path inside the Space.");
+  const name = z.string().min(1).describe("File path inside the Space (e.g. 'decisions.md' or 'notes/plan.md').");
+
+  async function callMcpTool(tool, args) {
+    const endpoint = resolveFilesBridgeEndpoint(env);
+    const body = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: tool, arguments: args },
+    };
+    const res = await fetch(`${endpoint.origin}/mcp`, {
+      method: "POST",
+      headers: {
+        ...commonHeaders(endpoint, env),
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(body),
+      redirect: "manual",
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = `Bridge error (${res.status})`;
+      try { msg = JSON.parse(text).error || msg; } catch {}
+      return { isError: true, content: [{ type: "text", text: msg }] };
+    }
+    const parsed = JSON.parse(text);
+    if (parsed.error) return { isError: true, content: [{ type: "text", text: parsed.error.message || "Document unavailable." }] };
+    return parsed.result;
+  }
+
+  const server = new McpServer({ name: "nostreka-documents", version: "2" });
+  server.registerTool(
+    "list_documents",
+    {
+      description: "List files and folders with current revision IDs in any permitted Space (excluding .partial and *-safeBackup-* files).",
+      inputSchema: z.strictObject({ space, path: pathOpt }),
+      annotations: { readOnlyHint: true },
+    },
+    args => callMcpTool("list_documents", args),
+  );
+  server.registerTool(
+    "read_document",
+    {
+      description: "Read a text or small file (<= 4 MiB) and its revision ID from any permitted Space. For larger files, use `nostreka-ai files get`.",
+      inputSchema: z.strictObject({ space, name }),
+      annotations: { readOnlyHint: true },
+    },
+    args => callMcpTool("read_document", args),
+  );
+  server.registerTool(
+    "write_document",
+    {
+      description: "Write a text or small file (<= 4 MiB) in any permitted Space with optimistic concurrency.",
+      inputSchema: z.strictObject({
+        space,
+        name,
+        text: z.string().optional(),
+        base64: z.string().optional(),
+        baseRevisionId: z.string().min(1).nullable().describe("Current revision ID, or null to create."),
+      }),
+      annotations: { readOnlyHint: false },
+    },
+    args => callMcpTool("write_document", args),
+  );
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+function parseFlags(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--json" || arg === "--create" || arg === "--recursive" || arg === "-r") {
+      flags[arg.replace(/^-+/, "")] = true;
+    } else if (arg === "-o" || arg === "--out") {
+      flags.out = argv[++i];
+    } else if (arg === "--base-revision") {
+      flags.baseRevision = argv[++i];
+    } else if (arg.startsWith("--base-revision=")) {
+      flags.baseRevision = arg.slice("--base-revision=".length);
+    } else if (arg.startsWith("--out=")) {
+      flags.out = arg.slice("--out=".length);
+    } else if (arg === "-h" || arg === "--help") {
+      flags.help = true;
+    } else {
+      pos.push(arg);
+    }
+  }
+  return { pos, flags };
+}
+
+export async function runFilesCli(argv, env = process.env) {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === "-h" || cmd === "--help") {
+    console.log(HELP);
+    return 0;
+  }
+  if (cmd === "mcp") {
+    await runStdioMcp(env);
+    return 0;
+  }
+  const { pos, flags } = parseFlags(rest);
+  if (flags.help) {
+    console.log(HELP);
+    return 0;
+  }
+  const endpoint = resolveFilesBridgeEndpoint(env);
+
+  if (cmd === "spaces") {
+    const res = await apiJson(endpoint, "GET", "/files/spaces", undefined, env);
+    if (flags.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      for (const s of res.spaces ?? []) {
+        console.log(`${s.kataProject || s.id}\t${s.name}\t${s.storageHostId}:${s.storageRootId}/${s.folderName ?? ""}`);
+      }
+    }
+    return 0;
+  }
+  if (cmd === "list") {
+    const [space, path = ""] = pos;
+    if (!space) throw Object.assign(new Error("Usage: nostreka-ai files list <space> [path] [--json]"), { status: 400 });
+    const qs = new URLSearchParams({ space, ...(path ? { path } : {}) });
+    const res = await apiJson(endpoint, "GET", `/files/list?${qs}`, undefined, env);
+    if (flags.json) console.log(JSON.stringify(res, null, 2));
+    else {
+      for (const e of res.entries ?? []) {
+        const type = e.kind === "dir" ? "dir" : `${e.size ?? 0}B`;
+        console.log(`${type}\t${e.revisionId ?? "-"}\t${e.path ?? e.name}`);
+      }
+    }
+    return 0;
+  }
+  if (cmd === "stat") {
+    const [space, path] = pos;
+    if (!space || !path) throw Object.assign(new Error("Usage: nostreka-ai files stat <space> <path> [--json]"), { status: 400 });
+    const qs = new URLSearchParams({ space, path });
+    const res = await apiJson(endpoint, "GET", `/files/stat?${qs}`, undefined, env);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (cmd === "get") {
+    const [space, path] = pos;
+    if (!space || !path) throw Object.assign(new Error("Usage: nostreka-ai files get <space> <path> [-o <dest>]"), { status: 400 });
+    await streamGet(endpoint, space, path, flags.out, env);
+    return 0;
+  }
+  if (cmd === "put") {
+    const [space, path, src] = pos;
+    if (!space || !path) throw Object.assign(new Error("Usage: nostreka-ai files put <space> <path> [src|-] (--base-revision <rev|null> | --create)"), { status: 400 });
+    let baseRevisionId;
+    if (flags.create) baseRevisionId = null;
+    else if (flags.baseRevision !== undefined) baseRevisionId = flags.baseRevision === "null" ? null : flags.baseRevision;
+    else throw Object.assign(new Error("--base-revision <rev|null> (or --create) is required."), { status: 400 });
+    const res = await streamPut(endpoint, space, path, src, baseRevisionId, env);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (cmd === "mkdir") {
+    const [space, path] = pos;
+    if (!space || !path) throw Object.assign(new Error("Usage: nostreka-ai files mkdir <space> <path>"), { status: 400 });
+    const res = await apiJson(endpoint, "POST", "/files/mkdir", { space, path }, env);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (cmd === "mv") {
+    const [space, from, to] = pos;
+    if (!space || !from || !to) throw Object.assign(new Error("Usage: nostreka-ai files mv <space> <from> <to> [--base-revision <rev>]"), { status: 400 });
+    const res = await apiJson(endpoint, "POST", "/files/move", {
+      space,
+      from,
+      to,
+      ...(flags.baseRevision ? { baseRevisionId: flags.baseRevision } : {}),
+    }, env);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (cmd === "rm") {
+    const [space, path] = pos;
+    if (!space || !path) throw Object.assign(new Error("Usage: nostreka-ai files rm <space> <path> [--base-revision <rev>] [--recursive]"), { status: 400 });
+    const qs = new URLSearchParams({
+      space,
+      path,
+      ...(flags.baseRevision ? { baseRevisionId: flags.baseRevision } : {}),
+      ...(flags.recursive || flags.r ? { recursive: "1" } : {}),
+    });
+    const res = await apiJson(endpoint, "DELETE", `/files/content?${qs}`, undefined, env);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  throw Object.assign(new Error(`Unknown files subcommand: ${cmd}\n\n${HELP}`), { status: 400 });
+}
+
+if (import.meta.main) {
+  runFilesCli(process.argv.slice(2)).then(
+    code => { if (code) process.exit(code); },
+    error => {
+      console.error(error?.message || "Space files command failed.");
+      process.exit(error?.status === 409 ? 2 : 1);
+    },
+  );
+}

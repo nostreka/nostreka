@@ -115,6 +115,10 @@ fn synced_cache_path(home: &Path) -> PathBuf {
     home.join("userdata/secrets/synced-library-cache.sqlite")
 }
 
+fn tasks_bridge_path(home: &Path) -> PathBuf {
+    home.join("userdata/secrets/tasks-bridge.json")
+}
+
 /// Check whether a valid, non-expired, non-retired opt-in offline cache exists on disk.
 fn has_valid_synced_cache(home: &Path) -> bool {
     let path = synced_cache_path(home);
@@ -336,8 +340,11 @@ impl Listener {
             })
             .filter_map(|r| r.guidance.as_ref()?.get("sourceId")?.as_str().map(String::from))
             .collect();
-        let has_cache_file = synced_cache_path(&self.home).is_file();
+        let has_cache_file = synced_cache_path(&self.home).is_file() || tasks_bridge_path(&self.home).is_file();
         self.worker.sync_routes(active_sync.clone(), active_import_sources, has_cache_file);
+        if active_sync.is_empty() {
+            let _ = std::fs::remove_file(tasks_bridge_path(&self.home));
+        }
         if active_sync.is_empty() && !has_local_repo_entries(&self.home) {
             self.detach_owner_library_host().await;
         } else {
@@ -556,6 +563,8 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         return Err(AppError::internal("lock"));
     }
     let lock = Arc::new(Mutex::new(lock));
+    // Clear any stale Tasks bridge descriptor left behind by a previous crashed listener.
+    let _ = std::fs::remove_file(tasks_bridge_path(home));
     let client = ConnectClient::restore(saved.get("credentials").unwrap_or(&Value::Null)).map_err(denied)?;
     let existing = if external {
         let existing = Existing::new(lock.clone(), saved.clone(), root, home.to_owned()).map_err(|e| AppError::msg(e.0))?;
@@ -667,6 +676,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     }
     .await;
     directory.close();
+    let _ = std::fs::remove_file(tasks_bridge_path(home));
     listener.detach_owner_library_host().await;
     if let Some(existing) = &existing {
         existing.reconcile(&[]).await;

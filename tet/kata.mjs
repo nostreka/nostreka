@@ -153,6 +153,25 @@ export function createKata(tasks) {
   }
 
   return {
+    async resolveIssue(uid, signal) {
+      if (typeof uid !== "string" || !/^[a-z0-9]{26}$/i.test(uid)) fail(400, "Invalid task reference.");
+      const res = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
+      if (res.status === 404 || !res.data?.issue) fail(404, "Task unavailable.");
+      const issue = res.data.issue;
+      const ref = issue.short_id ?? issue.ref;
+      if (!validRef(ref) || typeof issue.title !== "string") fail(502, "Invalid Tasks issue.");
+      let projectUid = typeof issue.project_uid === "string" && /^[a-z0-9]{26}$/i.test(issue.project_uid)
+        ? issue.project_uid
+        : null;
+      if (!projectUid) {
+        const active = await activeProjects(signal);
+        const match = active.find(p => p.id === issue.project_id || p.name === issue.project_name);
+        projectUid = match?.uid ?? null;
+      }
+      if (!projectUid) fail(404, "Task unavailable.");
+      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid };
+    },
+
     async projects(signal) {
       const active = await activeProjects(signal);
       const rows = active.map(({ uid, name }) => ({ id: spaceId(uid), name }));

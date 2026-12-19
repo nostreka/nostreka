@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MPL-2.0
+// Loopback Tasks HTTP bridge on a paired host, forwarding allowlisted /tasks/api/v1/*
+// requests over the owner-approved encrypted Connect guidance sync channel.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import {
+  ALLOWED_REQUEST_HEADERS,
+  ALLOWED_RESPONSE_HEADERS,
+  MAX_REQUEST_BYTES,
+  isAllowedTasksRoute,
+  parseTasksProxyPath,
+} from "../tet/tasks.mjs";
+
+const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
+// Leave headroom on the shared 16-slot guidance channel for Rules & Skills sync calls.
+const MAX_IN_FLIGHT = 12;
+
+function digestAuth(secret, header) {
+  return createHash("sha256").update(secret).update("\0").update(header).digest();
+}
+
+function writePrivateJsonAtomic(path, data) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
+  chmodSync(temp, 0o600);
+  renameSync(temp, path);
+}
+
+function sendJson(response, status, payload) {
+  if (response.writableEnded) return;
+  if (!response.headersSent) {
+    response.writeHead(status, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+  }
+  response.end(JSON.stringify(payload));
+}
+
+async function readBoundedBody(stream, limit, signal) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limit) throw Object.assign(new Error("Tasks request is too large."), { status: 413 });
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+export function createTasksBridge({ home, author = "seszat" }) {
+  const descriptorPath = join(home, "userdata/secrets/tasks-bridge.json");
+  const authSalt = randomBytes(32);
+  let server = null;
+  let token = null;
+  let expectedAuth = null;
+  let url = null;
+  const routes = new Map(); // routeId -> { routeId, guidance, request }
+  const knownRoutes = new Set();
+  let inFlight = 0;
+  let confirmedRoutes = null; // Set<string> | null
+  let revoked = false;
+  let closed = false;
+  let queue = Promise.resolve();
+
+  function pickRoute() {
+    let selected = null;
+    for (const route of routes.values()) selected = route;
+    return selected;
+  }
+
+  function enqueue(task) {
+    queue = queue.then(task).catch(() => {});
+    return queue;
+  }
+
+  function removeDescriptor() {
+    try {
+      rmSync(descriptorPath, { force: true });
+    } catch { /* ignore */ }
+  }
+
+  async function stopServer() {
+    removeDescriptor();
+    const current = server;
+    server = null;
+    token = null;
+    expectedAuth = null;
+    url = null;
+    if (!current) return;
+    await new Promise(resolve => {
+      current.close(() => resolve());
+      current.closeAllConnections?.();
+    });
+  }
+
+  async function handleRequest(request, response) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    response.on("close", () => controller.abort());
+    try {
+      const { authorization } = request.headers;
+      if (!authorization || request.headers.origin || request.headers["sec-fetch-site"] || !expectedAuth) {
+        return sendJson(response, 401, { error: "Tasks access denied." });
+      }
+      const provided = digestAuth(authSalt, authorization);
+      if (!timingSafeEqual(provided, expectedAuth)) {
+        return sendJson(response, 401, { error: "Tasks access denied." });
+      }
+      const method = request.method ?? "";
+      const parsed = parseTasksProxyPath(request.url ?? "", "/tasks");
+      if (!parsed || parsed.pathname === "/api/v1/events/stream" || !isAllowedTasksRoute(method, parsed.pathname)) {
+        return sendJson(response, 403, { error: "Tasks route not allowed." });
+      }
+      if (revoked || closed) {
+        return sendJson(response, 401, { error: "Tasks access ended." });
+      }
+      const route = pickRoute();
+      if (!route) {
+        return sendJson(response, 503, { error: "Tet home is offline." });
+      }
+      if (inFlight >= MAX_IN_FLIGHT) {
+        return sendJson(response, 429, { error: "Too many concurrent Tasks requests." });
+      }
+      let body = Buffer.alloc(0);
+      if (method !== "GET" && method !== "HEAD") {
+        body = await readBoundedBody(request, MAX_REQUEST_BYTES, signal);
+      }
+      const headers = {};
+      for (const name of ALLOWED_REQUEST_HEADERS) {
+        const value = request.headers[name];
+        if (typeof value === "string" && value.length <= 2048 && !/[\r\n\0]/.test(value)) {
+          headers[name] = value;
+        }
+      }
+      let reply;
+      inFlight++;
+      try {
+        reply = await route.request(
+          {
+            method: "tasksProxy",
+            spaceId: route.guidance?.spaceId ?? "personal",
+            params: {
+              method,
+              pathname: parsed.pathname,
+              search: parsed.search,
+              headers,
+              ...(body.length ? { bodyBase64: body.toString("base64") } : {}),
+            },
+          },
+          signal,
+        );
+      } catch {
+        if (signal.aborted) return;
+        return sendJson(response, revoked ? 401 : 503, {
+          error: revoked ? "Tasks access ended." : "Tet home is offline.",
+        });
+      } finally {
+        inFlight--;
+      }
+      if (signal.aborted) return;
+      if (!reply || typeof reply.status !== "number") {
+        return sendJson(response, revoked ? 401 : 503, {
+          error: revoked ? "Tasks access ended." : "Tet home is offline.",
+        });
+      }
+      if (reply.status === 403 && reply.data?.error === "Tasks route not allowed.") {
+        return sendJson(response, 403, { error: "Tasks route not allowed." });
+      }
+      if (reply.status === 401 || reply.status === 403) {
+        return sendJson(response, 401, { error: "Tasks access ended." });
+      }
+      if (reply.status !== 200) {
+        const safe = [400, 404, 409, 413, 429, 502, 503, 504].includes(reply.status) ? reply.status : 502;
+        return sendJson(response, safe, { error: reply.data?.error || "Tasks request failed." });
+      }
+      const value = reply.data?.value;
+      if (!value || !Number.isInteger(value.status) || value.status < 100 || value.status > 599) {
+        return sendJson(response, 502, { error: "Invalid Tasks bridge response." });
+      }
+      const outHeaders = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (value.headers && typeof value.headers === "object") {
+        for (const name of ALLOWED_RESPONSE_HEADERS) {
+          const v = value.headers[name];
+          if (typeof v === "string" && !/[\r\n\0]/.test(v)) outHeaders[name] = v;
+        }
+      }
+      const raw = typeof value.bodyBase64 === "string" && value.bodyBase64
+        ? Buffer.from(value.bodyBase64, "base64")
+        : Buffer.alloc(0);
+      response.writeHead(value.status, outHeaders);
+      if (method === "HEAD" || value.status === 204 || value.status === 304) {
+        response.end();
+      } else {
+        response.end(raw);
+      }
+    } catch (error) {
+      if (signal.aborted || response.writableEnded) return;
+      const status = [400, 401, 403, 413, 502, 503, 504].includes(error?.status) ? error.status : 502;
+      sendJson(response, status, { error: status === 413 ? error.message : "Tasks bridge request failed." });
+    }
+  }
+
+  async function ensureServer() {
+    if (closed || server) return;
+    token = randomBytes(32).toString("base64url");
+    expectedAuth = digestAuth(authSalt, "Bearer " + token);
+    const srv = createServer(
+      { maxHeaderSize: 4096, requestTimeout: BRIDGE_REQUEST_TIMEOUT_MS },
+      (req, res) => { void handleRequest(req, res); },
+    );
+    srv.listen({ host: "127.0.0.1", port: 0 });
+    await once(srv, "listening");
+    if (closed || revoked) {
+      srv.close();
+      srv.closeAllConnections?.();
+      return;
+    }
+    server = srv;
+    const addr = srv.address();
+    url = `http://127.0.0.1:${addr.port}/tasks`;
+    writePrivateJsonAtomic(descriptorPath, {
+      url,
+      token,
+      author,
+      pid: process.pid,
+    });
+  }
+
+  return {
+    descriptorPath,
+    setSyncRoute(routeId, grant) {
+      return enqueue(async () => {
+        if (closed) return;
+        if (!grant) {
+          routes.delete(routeId);
+          if (confirmedRoutes !== null && !confirmedRoutes.has(routeId)) {
+            knownRoutes.delete(routeId);
+          }
+          if (!routes.size && !knownRoutes.size) {
+            revoked = true;
+            await stopServer();
+          }
+          return;
+        }
+        revoked = false;
+        routes.delete(routeId);
+        routes.set(routeId, { routeId, ...grant });
+        knownRoutes.add(routeId);
+        if (confirmedRoutes) confirmedRoutes.add(routeId);
+        await ensureServer();
+      });
+    },
+    reconcileActiveRoutes(activeRouteIds) {
+      return enqueue(async () => {
+        if (closed) return;
+        const set = new Set(Array.isArray(activeRouteIds) ? activeRouteIds : []);
+        confirmedRoutes = set;
+        for (const id of [...routes.keys()]) {
+          if (!set.has(id)) routes.delete(id);
+        }
+        for (const id of [...knownRoutes]) {
+          if (!set.has(id)) knownRoutes.delete(id);
+        }
+        if (!set.size || (!routes.size && !knownRoutes.size)) {
+          revoked = true;
+          await stopServer();
+        }
+      });
+    },
+    close() {
+      closed = true;
+      routes.clear();
+      knownRoutes.clear();
+      removeDescriptor();
+      return enqueue(() => stopServer());
+    },
+    status() {
+      return {
+        listening: !!server,
+        online: routes.size > 0 && !revoked && !closed,
+        revoked,
+        url,
+        descriptorPath,
+      };
+    },
+  };
+}

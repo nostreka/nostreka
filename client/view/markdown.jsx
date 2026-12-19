@@ -50,8 +50,29 @@ export async function imageSource(position) {
   return "data:" + mime + ";base64," + base64;
 }
 
+export function taskLink(href) {
+  let uid = /^nostreka:\/\/task\/([a-z0-9]{26})$/i.exec(href)?.[1];
+  if (!uid && /^https:\/\//i.test(href) && URL.canParse(href)) {
+    const url = new URL(href);
+    if (url.host !== "work.nostreka.dev" || url.pathname !== "/kata" || url.username || url.password) return;
+    uid = url.searchParams.get("issue");
+  }
+  if (!uid || !/^[a-z0-9]{26}$/i.test(uid)) return;
+  return async () => {
+    try {
+      await request("openTask", { uid });
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      throw new Error(t("Task unavailable. Check your connection and try again.",
+        "Zadanie niedostępne. Sprawdź połączenie i spróbuj ponownie."));
+    }
+  };
+}
+
 function target(href, links) {
   if (!href || !links) return;
+  const task = taskLink(href);
+  if (task) return { action: task };
   if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
     const url = new URL(href);
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };

@@ -1493,6 +1493,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await transfer.write(bytes);
         return metadata;
       }
+      if (method === "resolveTask") return library(method, v.spaceId, { uid: params.uid }, v.cancel.signal);
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
       if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !space.kataProject || space.archived)
@@ -1506,7 +1507,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       fail(409, "Wait for the conversation to load.");
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
-    if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "threadMediaOpen",
+    if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
       "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "separateThreadTab"].includes(method))
       fail(403, "Use the conversation to perform this action.");
     const { signal } = v.cancel;
@@ -1621,6 +1622,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
+      case "resolveTask": return action(method, { uid: params.uid });
       case "spaceStorageBindings": return action(method, {});
       case "spaceStorageStatus": return storageCall(v, method, {});
       case "recreateSpaceFolder":

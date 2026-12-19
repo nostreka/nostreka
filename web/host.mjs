@@ -358,7 +358,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);
@@ -440,7 +440,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
-      case "resolveGuidanceProposal":
+      case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":

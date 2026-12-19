@@ -266,14 +266,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return { ...snapshot, remoteHosts: [...remotes.values()] };
   }
 
-  async function readBinding(home, view, spaceId, signal) {
-    // Work views and Tet views have unrelated IDs. Ask the home only for the binding.
+  async function callHome(home, view, spaceId, method, params, signal) {
+    // Work views and Tet views have unrelated IDs. Open a temporary home view for calls from a work host.
     const request = home.request;
     const temp = view.host !== home && await request("open", { mode: "spaces", spaceId }, signal);
     try {
-      const { space } = await request("call", { id: temp ? temp.id : view.id, method: "spaceStorageBindings", params: {} }, signal);
-      if (request !== home.request || space?.id !== spaceId) throw ended();
-      return space;
+      const value = await request("call", { id: temp ? temp.id : view.id, method, params }, signal);
+      if (request !== home.request) throw ended();
+      return value;
     } finally {
       if (temp) void request("close", { id: temp.id }).catch(() => {});
     }
@@ -288,7 +288,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const spaceId = currentSpace();
     if (!spaceId) throw ended();
     // Another session can rebind a Space before its next navigation update reaches this tab.
-    const space = await readBinding(home, view, spaceId, signal);
+    const { space } = await callHome(home, view, spaceId, "spaceStorageBindings", {}, signal);
+    if (space?.id !== spaceId) throw ended();
     function check() {
       signal?.throwIfAborted();
       if (views.get(id) !== view || !home.request || !home.nav?.homeId || currentSpace() !== spaceId) throw ended();
@@ -338,6 +339,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && body.method === "resolveTask" && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      if (other || !home?.request || !home.nav?.homeId) throw offline();
+      const value = await callHome(home, view, "personal", body.method, { uid: body.params.uid }, signal);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
     if (action === "call" && body.method?.startsWith("spaceFiles")) {
       return { value: await spaceFiles(data.id, body.method, body.params, signal) };
     }

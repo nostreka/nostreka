@@ -142,8 +142,8 @@ export function gitSources(state, spaceId) {
     const action = () => run(() => mutate(method, params, host));
     // Fleet prompts only for a new grant. An existing grant still needs owner confirmation here.
     if (host !== home && !grants.some(row => row.sourceId === params.sourceId)) return action();
-    const question = el("span", "", t("Sync rules and skills to all your computers?",
-      "Synchronizować zasady i umiejętności na wszystkich komputerach?"),
+    const question = el("span", "", t("Sync Rules and Skills from this repository to all your computers?",
+      "Synchronizować Zasady i Umiejętności z tego repozytorium na wszystkich komputerach?"),
     el("small", "", host.label, " · ", repositoryAddress(params.repoUrl).text));
     confirmAction(controls, question, t("Sync", "Synchronizuj"), action);
   }

@@ -19,7 +19,11 @@ export async function serveGuidance(channel, route, tet, current) {
   channel.onmessage = ({ id, call, abort }) => {
     if (!current() || !Number.isSafeInteger(id)) return channel.close();
     if (abort === true) return pending.get(id)?.abort();
-    if (pending.size >= 16 || pending.has(id)) return channel.close();
+    if (pending.has(id)) return channel.close();
+    if (pending.size >= 16) {
+      void channel.send({ id, status: 429, data: { error: "Too many concurrent requests." } }).catch(() => channel.close());
+      return;
+    }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, lifetime.signal, AbortSignal.timeout(30_000)]);
     pending.set(id, controller);

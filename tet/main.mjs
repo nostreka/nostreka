@@ -72,7 +72,7 @@ async function main(path) {
 
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -121,7 +121,7 @@ async function main(path) {
           const value = await call(method, spaceId, params, signal, ownerRequest);
           return { status: 200, data: { value, revision } };
         } catch (error) {
-          const safe = [400, 403, 404, 409, 413, 401, 502, 503].includes(error.status);
+          const safe = [400, 403, 404, 409, 413, 401, 429, 502, 503, 504].includes(error.status);
           return { status: safe ? error.status : 502, data: { error: safe ? error.message : "Tet could not complete this request." } };
         }
       }

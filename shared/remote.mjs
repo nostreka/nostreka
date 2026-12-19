@@ -163,7 +163,7 @@ export function receiveFiles(metadata, signal) {
 // sessions, work commands and the guidance editor have separate grants.
 const homeMethods = new Set([
   ...spaceFileMethods,
-  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal",
+  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask",
   "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",

@@ -5,7 +5,7 @@ import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileTex
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { documentLink } from "./space-path.js";
-import { attachmentPosition, Markdown } from "./markdown.jsx";
+import { attachmentPosition, Markdown, taskLink } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
 import { hostImageUrl } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
@@ -144,6 +144,8 @@ export function Page({ file, html, frame, resize, close, ready, offset, openDocu
       if (document.activeElement !== node || document.querySelector("dialog[open]")) return;
       if (escape) close?.();
       if (typeof link !== "string" || link.length > 8192) return;
+      const task = taskLink(link);
+      if (task) return run(node, task);
       if (openDocument) {
         const position = documentLink(link, file.path);
         if (position) return run(node, () => openDocument(position));

@@ -1035,7 +1035,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);
     if (method === "openSpace") return openSpace(win, spaceId, params.document);
-    if (method !== "openLink") throw new Error("Unavailable in project view");
+    if (method !== "openLink" && method !== "openTask") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
   if (view.threadTab) {
@@ -1059,7 +1059,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         await broker("update", { id });
         return true;
       }
-      case "openThreadTab": case "openLink": case "threadTabComment":
+      case "openThreadTab": case "openLink": case "openTask": case "threadTabComment":
       case "inspectThread": case "readThreadResource": case "previewFile": case "workDetail": break;
       case "openFile":
         if (!params.ref?.fileId) throw new Error("Missing file");
@@ -1196,6 +1196,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openSpace": return openSpace(win, params.spaceId);
     case "newThread": await openDraft(win, "", {}, params.spaceId); return;
     case "openTet": return openTet(win, spaceOf(view));
+    case "openTask": {
+      const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
+      if (current()) return openSpace(win, spaceId, { issue });
+      return;
+    }
     case "openLink": {
       const url = new URL(params.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) break;

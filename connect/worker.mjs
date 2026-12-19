@@ -22,10 +22,28 @@ let ownerLibrary;
 let ownerLibraryDb;
 let ownerLibraryClient;
 let ownerGitSources;
+let tasksBridge;
+let tasksBridgePromise;
+let lastConfirmedSyncRoutes = null;
 let pendingLocalHost = null;
 let ownerLibraryQueue = Promise.resolve();
 const syncRoutes = new Set();
 const importRouteSources = new Map(); // routeId -> sourceId
+
+async function ensureTasksBridge() {
+  if (tasksBridge || !init) return tasksBridge;
+  tasksBridgePromise ??= import("./tasks-bridge.mjs").then(({ createTasksBridge }) => {
+    tasksBridge = createTasksBridge({ home: init.home });
+    if (lastConfirmedSyncRoutes !== null) {
+      void tasksBridge.reconcileActiveRoutes(lastConfirmedSyncRoutes);
+    }
+    return tasksBridge;
+  }).catch(() => {
+    tasksBridgePromise = null;
+    return null;
+  });
+  return tasksBridgePromise;
+}
 
 function enqueueOwnerLibrary(task) {
   ownerLibraryQueue = ownerLibraryQueue.then(task).catch(() => {});
@@ -283,14 +301,18 @@ async function handle(message) {
     case "sync-routes": {
       const active = Array.isArray(message.active) ? message.active : [];
       const activeImportSources = Array.isArray(message.importSources) ? message.importSources : null;
+      lastConfirmedSyncRoutes = active;
+      if (tasksBridge || tasksBridgePromise) {
+        void Promise.resolve(tasksBridge ?? tasksBridgePromise).then(b => b?.reconcileActiveRoutes(active)).catch(() => {});
+      }
       void enqueueOwnerLibrary(async () => {
         const controller = await ensureOwnerLibrary({ createIfMissing: false });
-        if (!controller) return;
-        controller.reconcileActiveRoutes(active);
         const activeSet = new Set(active);
         for (const id of [...syncRoutes]) {
           if (!activeSet.has(id)) syncRoutes.delete(id);
         }
+        if (!controller) return;
+        controller.reconcileActiveRoutes(active);
         if (activeImportSources && ownerGitSources) {
           ownerGitSources.reconcileImportRoutes(activeImportSources);
           const sourceSet = new Set(activeImportSources);
@@ -308,6 +330,7 @@ async function handle(message) {
         const routeId = message.route;
         const grant = guidanceGrant(routeId, message.grant);
         syncRoutes.add(routeId);
+        void ensureTasksBridge().then(b => b?.setSyncRoute(routeId, grant)).catch(() => {});
         void enqueueOwnerLibrary(async () => {
           const controller = await ensureOwnerLibrary({ createIfMissing: true });
           if (!controller) return;
@@ -328,6 +351,9 @@ async function handle(message) {
       } else if (message.grant === null && syncRoutes.has(message.route)) {
         const routeId = message.route;
         syncRoutes.delete(routeId);
+        if (tasksBridge || tasksBridgePromise) {
+          void Promise.resolve(tasksBridge ?? tasksBridgePromise).then(b => b?.setSyncRoute(routeId, null)).catch(() => {});
+        }
         void enqueueOwnerLibrary(async () => {
           const controller = await ensureOwnerLibrary({ createIfMissing: false });
           controller?.setSyncRoute(routeId, null, { removed: false });
@@ -386,6 +412,7 @@ process.stdin.on("data", chunk => {
 // Without the listener nothing here is authorized any more.
 process.stdin.on("end", () => {
   for (const { finish } of [...channels.values()]) finish();
+  void tasksBridge?.close().catch(() => {});
   void ownerLibrary?.detach().catch(() => {});
   void ownerLibraryClient?.close().catch(() => {});
   try { ownerLibraryDb?.close(); } catch {}

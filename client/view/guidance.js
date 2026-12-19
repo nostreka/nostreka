@@ -339,7 +339,8 @@ async function guidance(state, settings, intent) {
     const available = syncHosts.filter(host => !syncGrants.some(row =>
       row.device === host.device && row.environmentId === host.environmentId));
     if (!available.length && !syncGrants.length) return;
-    const controls = details(t("Sync with computers", "Synchronizacja z komputerami"));
+    const controls = details(t("Sync Rules, Skills and Tasks with Tet home",
+      "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"));
     for (const { id, label } of syncGrants) {
       controls.append(el("section", "row wrap guidance-grant", el("strong", "", label),
         button(t("Stop syncing", "Zatrzymaj synchronizację"), async () => {
@@ -350,7 +351,8 @@ async function guidance(state, settings, intent) {
     for (const { device, environmentId, label } of available) {
       const cache = Object.assign(el("input"), { type: "checkbox" });
       controls.append(el("section", "stack", el("strong", "", label),
-        el("label", "row guidance-check", cache, t("Keep a dated offline copy", "Zachowaj kopię offline z datą")),
+        el("label", "row guidance-check", cache, t("Keep a dated offline copy of Rules and Skills only",
+        "Zachowaj datowaną kopię offline tylko Zasad i Umiejętności")),
         button(t("Start syncing", "Włącz synchronizację"), async () => {
           if (await request("syncGuidance", { spaceId, revision, target: { device, environmentId }, cache: cache.checked }))
             list(t("Sync requested.", "Wysłano prośbę o synchronizację."));

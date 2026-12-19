@@ -147,7 +147,8 @@ export function createKata(tasks) {
       const sid = byId.get(issue.project_id) ?? byName.get(issue.project_name);
       if (!sid) continue;
       const { ref, title, threadIds } = task(issue);
-      if (threadIds?.length) next.set(issue.uid, { revision: issue.revision, spaceId: sid, ref, title, threadIds });
+      if (threadIds?.length) next.set(issue.uid, { revision: issue.revision, spaceId: sid, ref, title, threadIds,
+        closed: issue.status === "closed" });
     }
     return next;
   }

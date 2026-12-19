@@ -403,13 +403,18 @@ function appendThreads(list, rows) {
       list.append(b);
       if (!waiting && b.ariaCurrent === "page" && (threadId || row.liveThreadId)) {
         const ids = [threadId || row.liveThreadId, ...(row.agents ?? []).map(agent => agent.threadId)];
+        // One row per Space opens the tasks this thread touched there, open ones counted.
+        const linked = new Map();
         for (const task of nav.taskLinks ?? []) {
           if (!ids.some(id => task.threadIds.includes(id)) ||
               (task.spaceId !== spaceId && !(space?.seesOthers && task.title))) continue;
-          const link = button(el("span", "truncate", task.title || "#" + task.issue),
-            () => open({ mode: "space", spaceId: task.spaceId, section: { issue: task.issue } }), "thread-task", "ready");
-          link.title = "#" + task.issue + (task.title ? " · " + task.title : "");
-          list.append(link);
+          linked.set(task.spaceId, (linked.get(task.spaceId) ?? 0) + (task.closed ? 0 : 1));
+        }
+        for (const [taskSpace, count] of linked) {
+          const label = [t("Tasks", "Zadania"), taskSpace !== spaceId && nav.spaces.find(s => s.id === taskSpace)?.name, count]
+            .filter(Boolean).join(" · ");
+          list.append(button(el("span", "truncate", label),
+            () => open({ mode: "space", spaceId: taskSpace, section: { threads: ids } }), "thread-task", "ready"));
         }
       }
     }

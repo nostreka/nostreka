@@ -68,9 +68,18 @@ function row(group, { title, ref, owner, message, links }, open) {
   return links?.length ? el("div", "linked-task", entry, ...links) : entry;
 }
 
-function section(group, tasks, open) {
-  return el("section", "", el("h2", "row", groups[group], el("small", "", tasks.length)),
+function section(group, tasks, open, heading = groups[group]) {
+  return el("section", "", el("h2", "row", heading, el("small", "", tasks.length)),
     ...tasks.map(task => row(group, task, open)));
+}
+
+// A conversation's Tasks tab lists only the tasks it and its subagents touched.
+function threadSections(tasks, open) {
+  const sections = [
+    ["ready", t("Open", "Otwarte"), tasks.filter(task => !task.closed)],
+    ["closed", t("Closed", "Zamknięte"), tasks.filter(task => task.closed)],
+  ].filter(([, , rows]) => rows.length).map(([group, heading, rows]) => section(group, rows, open, heading));
+  return sections.length ? sections : [el("p", "muted", t("No tasks to show.", "Brak zadań do wyświetlenia."))];
 }
 
 export function projectView(main) {
@@ -126,7 +135,8 @@ export function projectView(main) {
     update(state) {
       const space = currentSpace(state);
       const available = !!space && !state.offline;
-      const next = JSON.stringify([state.accessRevision, space, available, state.folder,
+      const linked = state.threadTasks;
+      const next = JSON.stringify([state.accessRevision, space, available, state.folder, linked,
         state.spaces.map(s => [s.id, s.visibleToOthers])]);
       if (revision === next) return storage.update(state);
       selection++;
@@ -134,16 +144,18 @@ export function projectView(main) {
       tasksAvailable = available && !!space.kataProject && !space.archived;
       content.hidden = available && !tasksAvailable;
       documents.replaceChildren();
-      files = available && spaceFiles(documents, space, state.folder);
+      files = available && !linked && spaceFiles(documents, space, state.folder);
       reset();
       storage.update(state);
+      storage.bar.hidden = !!linked;
       title.textContent = space?.name || "Space";
-      refresh.hidden = !available;
+      refresh.hidden = !available || !!linked;
       refresh.disabled = false;
       content.replaceChildren(el("p", "muted", available ? t("Loading…", "Wczytywanie…") :
         t("Space unavailable.", "Space jest niedostępny.")));
       if (available) {
-        void load();
+        if (!linked) void load();
+        else if (tasksAvailable) content.replaceChildren(...threadSections(linked, open));
         if (tasksAvailable && state.issue) void open(state.issue, null, page).catch(report);
       }
     },

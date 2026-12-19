@@ -148,26 +148,26 @@ test("a confirmed empty directory masks the retained host and clears its saved p
   assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
 });
 
-// A public parent must not keep an offline task title once Tet stops sharing the linked Space or its title.
-test("offline cross-Space task labels follow the current catalog", () => {
+// A public parent must not keep an offline Tasks row once Tet stops sharing the linked Space or its titles.
+test("offline cross-Space Tasks rows count open tasks and follow the current catalog", () => {
   const { catalog, parent, add, event, layout, api } = sidebar();
   catalog.spaces[0].seesOthers = true;
-  const work = { id: "work", visibleToOthers: true };
+  const work = { id: "work", name: "Team", visibleToOthers: true };
   catalog.spaces.push(work);
   const task = { spaceId: "work", issue: 10, title: "Review scope", threadIds: ["parent"] };
-  catalog.taskLinks = [task];
-  const tab = add({ parentThreadId: "parent", threadTab: { kind: "task", spaceId: "work", issue: 10 } });
+  catalog.taskLinks = [task, { spaceId: "work", issue: 11, title: "Ship", threadIds: ["parent"], closed: true }];
+  const tab = add({ parentThreadId: "parent", threadTab: { kind: "tasks", spaceId: "work" } });
   event("disconnected", false);
-  assert.equal(tab.label, "#10 · Review scope");
+  assert.equal(tab.label, "Tasks · Team · 1");
   work.visibleToOthers = false;
   layout();
   assert.equal(tab.label, "Unavailable");
   assert.equal(api.viewFor(tab).offlineLabel, undefined);
   work.visibleToOthers = true;
-  task.title = "Renamed";
+  task.closed = true;
   layout();
-  assert.equal(tab.label, "#10 · Renamed");
-  delete task.title;
+  assert.equal(tab.label, "Tasks · Team");
+  for (const link of catalog.taskLinks) delete link.title;
   layout();
   assert.equal(tab.label, "Unavailable");
   assert.equal(parent.label, "Work");
@@ -177,7 +177,7 @@ test("offline cross-Space task labels follow the current catalog", () => {
 test("a missing lookup masks briefly without invalidating the last verified offline labels", async () => {
   const s = sidebar();
   s.catalog.taskLinks = [{ spaceId: "personal", issue: 10, title: "Review", threadIds: ["parent"] }];
-  const original = s.add({ parentThreadId: "parent", threadTab: { kind: "task", spaceId: "personal", issue: 10 } });
+  const original = s.add({ parentThreadId: "parent", threadTab: { kind: "tasks", spaceId: "personal" } });
   s.restart();
   s.context.hostRoutes = new Set(["route"]);
   s.context.catalog = s.catalog;
@@ -191,7 +191,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
   assert.deepEqual([parent.label, child.label, parent.marker], ["Finished", "Unavailable", undefined]);
   s.owner.ready = false;
   s.layout();
-  assert.equal(task.label, "#10 · Review");
+  assert.equal(task.label, "Tasks · 1");
   assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
   s.catalog.threadSpaces[s.key] = null;
   s.layout();

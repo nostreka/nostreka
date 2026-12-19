@@ -14,7 +14,7 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet, people) {
+export function workHosts(file, home, changed, tet, people, onImportGrants) {
   const targets = new Map();
   // A personal installation has one credential for the host, contact and
   // outbound work. The local Tet supervisor already lives as long as that host.
@@ -55,16 +55,16 @@ export function workHosts(file, home, changed, tet, people) {
       return serveContact(channel, route, home, tet, current);
     }
     const request = workClient(channel);
-    const { environmentId, name, result, prepare, guidanceSync } = await request("hello");
+    const { environmentId, name, result, prepare, guidanceSync, gitSources } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
     const refresh = !target.ready || target.name !== name || target.result !== (result === 2) ||
-      target.guidanceSync !== (guidanceSync === true);
+      target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true);
     Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 2, prepare,
-      guidanceSync: guidanceSync === true });
+      guidanceSync: guidanceSync === true, gitSources: gitSources === true });
     targets.set(route.id, target);
     if (refresh) changed();
     idle(target);
@@ -133,6 +133,10 @@ export function workHosts(file, home, changed, tet, people) {
         });
       }
       await directory?.tick();
+      const confirmed = directory?.guidanceFor("personal");
+      if (confirmed && onImportGrants) {
+        onImportGrants(confirmed.importGrants ?? []);
+      }
     } catch (error) {
       if (!stat || [401, 403].includes(error.status)) directory?.close();
       else directory?.reset();
@@ -146,13 +150,13 @@ export function workHosts(file, home, changed, tet, people) {
   if (file) void refresh();
   function syncHosts() {
     return [...targets.values()].filter(t => t.ready && t.guidanceSync === true)
-      .map(({ device, environmentId }) => ({ device, environmentId }));
+      .map(({ device, environmentId, name, gitSources }) => ({ device, environmentId, name, gitSources: gitSources === true }));
   }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
     syncOptions() {
       const scope = directory?.guidanceFor("personal");
-      if (scope) return { host: scope.host, syncGrants: scope.syncGrants, syncHosts: syncHosts() };
+      if (scope) return { host: scope.host, syncGrants: scope.syncGrants, importGrants: scope.importGrants ?? [], syncHosts: syncHosts() };
     },
     async sharing(spaceId) {
       const current = directory;

@@ -59,6 +59,7 @@ struct State {
     guidance: HashMap<String, Guidance>,
     local_host: Option<Value>,
     confirmed_sync_routes: Option<Vec<String>>,
+    confirmed_import_sources: Option<Vec<String>>,
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
 }
@@ -68,6 +69,7 @@ struct Inner {
     script: PathBuf,
     init: Value,
     state: Mutex<State>,
+    on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
 }
 
 #[derive(Clone)]
@@ -87,12 +89,19 @@ fn json_frame(value: &Value) -> Vec<u8> {
 
 impl Worker {
     /// `root` is the installation directory with `node` and `connect/worker.mjs`.
-    pub fn new(root: &Path, home: &Path, saved: &Value, external: bool) -> Self {
+    pub fn new(
+        root: &Path,
+        home: &Path,
+        saved: &Value,
+        external: bool,
+        on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
+    ) -> Self {
         let worker = Self(Arc::new(Inner {
             node: root.join("node"),
             script: root.join("connect/worker.mjs"),
             init: json!({ "t": "init", "home": home, "saved": saved, "external": external }),
             state: Mutex::new(State::default()),
+            on_owner_library_need,
         }));
         let idle = worker.clone();
         tokio::spawn(async move { idle.retire_when_idle().await });
@@ -164,7 +173,11 @@ impl Worker {
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
         }
         if let Some(active) = &state.confirmed_sync_routes {
-            let message = json!({ "t": "sync-routes", "active": active });
+            let message = json!({
+                "t": "sync-routes",
+                "active": active,
+                "importSources": state.confirmed_import_sources.as_deref().unwrap_or(&[]),
+            });
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
         }
         for (route, guidance) in &state.guidance {
@@ -204,10 +217,10 @@ impl Worker {
             if state.process.is_none() {
                 continue;
             }
-            let has_sync = state.guidance.values().any(|g| {
-                g.grant.pointer("/guidance/access").and_then(Value::as_str) == Some("sync")
+            let has_persistent_guidance = state.guidance.values().any(|g| {
+                matches!(g.grant.pointer("/guidance/access").and_then(Value::as_str), Some("sync" | "import"))
             });
-            if !state.channels.is_empty() || !state.aborts.is_empty() || state.local_host.is_some() || has_sync {
+            if !state.channels.is_empty() || !state.aborts.is_empty() || state.local_host.is_some() || has_persistent_guidance {
                 state.idle_since = None;
                 continue;
             }
@@ -384,6 +397,13 @@ impl Worker {
                     stop.stop();
                 }
             }
+            "ownerLibraryNeed" => {
+                let needed = message.get("needed") == Some(&Value::Bool(true));
+                drop(state);
+                if let Some(tx) = &self.0.on_owner_library_need {
+                    let _ = tx.send(needed);
+                }
+            }
             _ => {}
         }
     }
@@ -430,29 +450,33 @@ impl Worker {
         self.post(&mut state, &json!({ "t": "local-host", "host": host }));
     }
 
-    /// Deliver the confirmed connected list of active `access: "sync"` route IDs so the
-    /// worker can retire revoked sync grants (including grants revoked while this host was off).
-    pub fn sync_routes(&self, active: Vec<String>, has_cache_file: bool) {
+    /// Deliver the confirmed connected list of active `access: "sync"` route IDs and
+    /// `access: "import"` source IDs so the worker can retire revoked grants.
+    pub fn sync_routes(&self, active: Vec<String>, import_sources: Vec<String>, has_cache_file: bool) {
         let mut state = self.0.state.lock().unwrap();
         state.confirmed_sync_routes = Some(active.clone());
+        state.confirmed_import_sources = Some(import_sources.clone());
         if state.process.is_none() && !has_cache_file {
             return;
         }
         if state.process.is_none() {
             let _ = self.ensure(&mut state);
         }
-        self.post(&mut state, &json!({ "t": "sync-routes", "active": active }));
+        self.post(&mut state, &json!({ "t": "sync-routes", "active": active, "importSources": import_sources }));
     }
 
     // ---- Tet guidance this host receives as a device ---------------------
 
-    /// Hold a confirmed device-side guidance channel for tools jobs or library sync.
+    /// Hold a confirmed device-side guidance channel for tools jobs, library sync, or repo import.
     pub fn add_guidance(&self, route: &Route, channel: Channel, mut events: mpsc::UnboundedReceiver<ChannelEvent>) {
-        let is_sync = route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync");
+        let is_persistent = matches!(
+            route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str),
+            Some("sync" | "import")
+        );
         let grant = json!({ "guidance": route.guidance, "peer": route.host });
         {
             let mut state = self.0.state.lock().unwrap();
-            if is_sync {
+            if is_persistent {
                 let _ = self.ensure(&mut state);
             }
             state.guidance.insert(route.id.clone(), Guidance { channel: channel.clone(), grant: grant.clone(), next: 0, waiting: HashMap::new() });

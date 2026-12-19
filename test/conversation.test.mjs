@@ -7,6 +7,53 @@ import { buildTimelineRows } from "../client/t3/timelineRows.js";
 import { summarizeToolGroup } from "../client/t3/presentation.js";
 import { linkedFile } from "../client/view/file-links.js";
 
+// Links and plain-text fallbacks must not expose credentials embedded in a repository URL.
+test("repository addresses hide credentials and link only clean HTTP(S) URLs", async () => {
+  const { repositoryAddress } = await import("../client/view/guidance-data.js");
+  for (const url of ["https://example.com/rules", "http://localhost:3000/skills"])
+    assert.equal(repositoryAddress(url).href, url);
+  for (const url of ["javascript:alert(1)", "git@host:rules.git", "file:///tmp", "/tmp/rules", "https://", "http:///x"])
+    assert.equal(repositoryAddress(url).href, undefined);
+  for (const scheme of ["http", "https", "ssh"])
+    assert.deepEqual(repositoryAddress(scheme + "://example:placeholder@host/rules"),
+      { text: scheme + "://host/rules", invalidCredentials: true });
+  assert.deepEqual(repositoryAddress("ssh://git@host/rules"), { text: "ssh://host/rules", invalidCredentials: false });
+  assert.equal(repositoryAddress("https://example@host/rules").invalidCredentials, true);
+});
+
+// Changing the recipient must not let a local-only entry leave its source computer.
+test("guidance sharing respects the selected agent’s host", async () => {
+  const { shareableWith } = await import("../client/view/guidance-data.js");
+  const entry = { sourceKind: "repo", repoScope: "local", sourceHostEnvironmentId: "home" };
+  const other = { environmentId: "work" };
+  assert.equal(shareableWith(entry, { environmentId: "home" }), true);
+  assert.equal(shareableWith(entry, other), false);
+  assert.equal(shareableWith({ ...entry, repoScope: "sync" }, other), true);
+  assert.equal(shareableWith({ sourceKind: "native" }, other), true);
+});
+
+// A local-only home override must not hide the lower layer active on another computer.
+test("work preview uses the effective entry and provenance of the work host", async () => {
+  const { activeEntries, previewEntries } = await import("../client/view/guidance-data.js");
+  const bundled = { id: "default", kind: "instruction", name: "Review", sourceKind: "bundled", instructions: "Review every diff." };
+  const home = { ...bundled, id: "home", sourceKind: "repo", repoScope: "local", instructions: "Home only." };
+  const why = { role: "work", deliveryMode: "always", sourceKind: "bundled" };
+  const data = { entries: [home], workPreview: { entries: [bundled], activeIds: [bundled.id], why: { [bundled.id]: why } } };
+  assert.deepEqual(previewEntries(data, false, activeEntries(data, false)), [{ ...bundled, why }]);
+  assert.deepEqual(activeEntries({ entries: [home], workPreview: { activeIds: [home.id] } }, false), [home]);
+});
+
+// A dual-role skill delivered as a rule must keep its explanation and text before unlock.
+test("guidance preview matches provenance by delivery mode", async () => {
+  const { contactSnapshot, previewEntries } = await import("../client/view/guidance-data.js");
+  const why = { role: "work", deliveryMode: "always", sourceKind: "repo", matchedHost: "work" };
+  const row = { name: "Review", instructions: "Review every diff." };
+  const data = contactSnapshot({ preview: JSON.stringify({ instructions: [row], skills: [] }),
+    entries: [{ kind: "skill", name: row.name, active: true, why }] });
+  assert.equal(data.entries[0].instructions, row.instructions);
+  assert.deepEqual(previewEntries(data, false, data.entries), [{ ...row, why }]);
+});
+
 // A later attachment or a namesake on another host must never replace a linked revision.
 test("a reply opens its own copy or an explicit earlier attachment in this thread", () => {
   const ref = { source: "seszat", environmentId: "host", threadId: "thread", messageId: "reply" };

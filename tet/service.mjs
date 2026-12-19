@@ -69,7 +69,14 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
-  const work = workHosts(config.connectFile, home, changed, config.connectTet, (...args) => assistant?.people.sync(...args));
+  const work = workHosts(
+    config.connectFile,
+    home,
+    changed,
+    config.connectTet,
+    (...args) => assistant?.people.sync(...args),
+    importGrants => assistant?.reconcileRemoteImportSources(importGrants.map(g => g.sourceId)),
+  );
   const lib = createLibrary(db, sourceThread.bind(null, hosts));
   // The local host checks this view on demand. A move changes access in the same transaction.
   db.exec(`
@@ -84,7 +91,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks });
+  assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
@@ -149,11 +156,27 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     const space = available(spaces.find(row => row.id === s));
-    if (["getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method)) {
+    if ([
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "undoGuidance", "resolveGuidanceProposal",
+      "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
+    ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
+      if ([
+        "importRepoSource", "removeRepoSource", "listGitSources",
+        "attachGitSource", "refreshGitSource", "updateGitSourceScope", "detachGitSource",
+      ].includes(method) && s !== "personal") {
+        fail(403, "Git repository sources are only available in Personal.");
+      }
+      if (method === "importRepoSource") return modified(assistant.importRepoSource(s, p));
+      if (method === "removeRepoSource") return modified(assistant.removeRepoSource(s, p?.sourceId, p?.environmentId));
+      if (method === "listGitSources") return assistant.listGitSources(s, signal);
+      if (method === "attachGitSource") return modified(await assistant.attachGitSource(s, p, signal));
+      if (method === "refreshGitSource") return modified(await assistant.refreshGitSource(s, p, signal));
+      if (method === "updateGitSourceScope") return modified(await assistant.updateGitSourceScope(s, p, signal));
+      if (method === "detachGitSource") return modified(await assistant.detachGitSource(s, p, signal));
       if (method === "agentEditGuidance") {
         const check = () => {
           signal.throwIfAborted();

@@ -348,12 +348,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (edit && (v.guidance?.editor !== editor || v.guidance.home !== home ||
         !Number.isSafeInteger(fields.baseRevision) || fields.baseRevision > v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
     const signal = AbortSignal.any([v.cancel.signal, editor.stop.signal]);
-    const passthrough = edit || method === "undoGuidance" || method === "resolveGuidanceProposal";
+    const passthrough = edit || method === "undoGuidance" || method === "resolveGuidanceProposal" ||
+      ["listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource"].includes(method);
     const { status, data } = await editor.request({ method, spaceId, params: passthrough ? fields :
       fields.sharing === true ? { sharing: true } : { context: fields.context } }, signal);
     check();
     if (status !== 200) fail(status, data.error);
-    v.guidance = { home, editor, revision: data.value.revision };
+    if (data.value?.revision !== undefined) {
+      v.guidance = { home, editor, revision: data.value.revision };
+    }
     return data.value;
   }
   function hasStandaloneLibrary(host) {
@@ -1486,6 +1489,32 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (homeConfig?.remote) return snapshot;
         v.guidance = { home, space: targetSpace, revision: snapshot.revision };
         return snapshot;
+      }
+      case "listGitSources":
+      case "attachGitSource":
+      case "updateGitSourceScope":
+      case "refreshGitSource":
+      case "detachGitSource": {
+        if (currentSpace(v) !== "personal" || (params?.spaceId !== undefined && params.spaceId !== "personal")) {
+          fail(403, "Git repository sources are only available in Personal.");
+        }
+        if (homeConfig?.remote) return remoteGuidance(v, method, params);
+        const host = hosts.get(v.environmentId);
+        if (readOnly(v) || !(guidanceHome(v) || guidanceTargets(v, host))) fail(403, "Guidance access unavailable.");
+        const { environmentId: _env, spaceId: _space, instanceId: _inst, ...fields } = params ?? {};
+        if (!home && hasStandaloneLibrary(host)) {
+          const result = await standaloneCall(method, fields, signal);
+          if (result?.revision !== undefined) {
+            v.guidance = { home: standaloneLibrary, space: "personal", revision: result.revision };
+          }
+          return result;
+        }
+        if (!home || homeOffline) fail(403, "Guidance access unavailable.");
+        const result = await library(method, "personal", fields, signal);
+        if (result?.revision !== undefined) {
+          v.guidance = { home, space: "personal", revision: result.revision };
+        }
+        return result;
       }
       case "getGuidance": case "editGuidance": {
         if (homeConfig?.remote) return remoteGuidance(v, method, params);

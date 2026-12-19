@@ -83,10 +83,37 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
     return { ...row, label: computer(device) };
   };
   const syncGrants = (sharing.syncGrants ?? []).map(syncTarget).filter(Boolean);
+  const importGrants = (sharing.importGrants ?? []).map(syncTarget).filter(Boolean);
   // Gate Rules & Skills sync minting strictly on hosts advertising guidanceSync: true.
   // Older listeners reject access: "sync" with 403 and exit their directory loop.
   const syncHosts = (sharing.syncHosts ?? []).map(syncTarget).filter(Boolean);
-  if (method === "guidanceOptions") return { recipients, grants, syncGrants, syncHosts };
+  if (method === "guidanceOptions") return { recipients, grants, syncGrants, importGrants, syncHosts };
+  if (method === "importGuidance" || method === "revokeImportGuidance") {
+    const revoking = method === "revokeImportGuidance";
+    const row = revoking
+      ? importGrants.find(g => g.id === params.id || (params.sourceId && g.sourceId === params.sourceId))
+      : syncHosts.find(h => h.device === params.target?.device && h.environmentId === params.target?.environmentId);
+    const sourceId = revoking ? row?.sourceId : params.sourceId;
+    if (!row || typeof sourceId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(sourceId)) {
+      denied();
+    }
+    if (!revoking && importGrants.some(g => g.device === row.device && g.environmentId === row.environmentId && g.sourceId === sourceId)) {
+      return true;
+    }
+    const repoLabel = label(params.repoUrl || sourceId);
+    const message = revoking
+      ? t("Stop syncing this Git repository across your computers? Other computers will remove its entries on reconnect.",
+          "Zatrzymać synchronizację tego repozytorium Git między komputerami? Pozostałe komputery usuną jego wpisy po połączeniu.")
+      : t("Allow this computer to publish validated rules and skills from this Git repository to your home and sync them to all your computers?",
+          "Zezwolić temu komputerowi na publikację zwalidowanych zasad i umiejętności z tego repozytorium Git do domu i synchronizację na wszystkie Twoje komputery?");
+    if (!confirm(t("Rules & Skills · Git source", "Zasady i umiejętności · Źródło Git"),
+      [message, "", repoLabel, row.label + " → " + computer(source)].join("\n"))) return false;
+    if (revoking) await sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id });
+    else await sync.importGuidance({ fleet, host: source.id, recipient: row.device, guidance: {
+      access: "import", homeEnvironmentId, spaceId: "personal", environmentId: row.environmentId, sourceId,
+    } });
+    return true;
+  }
   if (method === "syncGuidance" || method === "unsyncGuidance") {
     const unsync = method === "unsyncGuidance";
     const row = unsync
@@ -122,6 +149,10 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
   const names = entryIds.map(id => {
     const entry = entries.find(e => e.id === id);
     if (!entry && !removing) denied();
+    if (!removing && entry?.sourceKind === "repo" && entry.repoScope === "local" &&
+        entry.sourceHostEnvironmentId !== row.environmentId) {
+      denied();
+    }
     return entry ? (entry.kind === "skill" ? "Skill · " : t("Instruction · ", "Instrukcja · ")) + label(entry.name) :
       t("Removed entry", "Usunięty wpis");
   });

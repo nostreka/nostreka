@@ -5,15 +5,34 @@ import { fail } from "./seszat.mjs";
 const denied = { status: 403, data: { error: "Guidance access unavailable." } };
 const changed = { status: 409, data: { error: "Shared guidance changed. Refresh access before starting." } };
 
+const GIT_METHODS = [
+  "listGitSources",
+  "attachGitSource",
+  "updateGitSourceScope",
+  "refreshGitSource",
+  "detachGitSource",
+];
+const EDIT_METHODS = [
+  "getGuidance",
+  "editGuidance",
+  "undoGuidance",
+  "resolveGuidanceProposal",
+  ...GIT_METHODS,
+];
+const IMPORT_METHODS = ["importRepoSource", "removeRepoSource"];
+
 // Only the operator can supply a verified route. Neither the contact nor the request
 // supplies the trusted home, recipient, selected entries or grant lifetime.
 export function guidanceGrant(tet, { device, guidance, current, signal, permanent }) {
-  const { access, homeEnvironmentId, spaceId, environmentId, driver, instanceId, entryIds } = guidance ?? {};
+  const { access, homeEnvironmentId, spaceId, environmentId, sourceId, driver, instanceId, entryIds } = guidance ?? {};
   const post = tet.guidance ?? (tet.socket && tetRequest(tet));
   if (!device || !signal || typeof current !== "function" || !post || !homeEnvironmentId || tet.homeEnvironmentId !== homeEnvironmentId ||
-      !spaceId || !["edit", "use", "sync"].includes(access)) return async () => denied;
+      !spaceId || !["edit", "use", "sync", "import"].includes(access)) return async () => denied;
   const selected = new Set(Array.isArray(entryIds) ? entryIds : []);
   if (access === "sync" && !environmentId) return async () => denied;
+  if (access === "import" && (!environmentId || typeof sourceId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(sourceId))) {
+    return async () => denied;
+  }
   if (access === "use" && (!environmentId || !instanceId || !["codex", "claudeAgent"].includes(driver) ||
       !selected.size || selected.size > 80 || selected.size !== entryIds.length ||
       entryIds.some(id => typeof id !== "string" || !id))) return async () => denied;
@@ -24,7 +43,8 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     const active = () => !lifetime.aborted && current() && tet.homeEnvironmentId === homeEnvironmentId;
     if (!active() || call?.spaceId !== spaceId || !params || typeof params !== "object") return denied;
     if (access === "edit") {
-      if (!["getGuidance", "editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method)) return denied;
+      if (!EDIT_METHODS.includes(method)) return denied;
+      if (GIT_METHODS.includes(method) && spaceId !== "personal") return denied;
       if (method === "editGuidance" && !Number.isSafeInteger(params.baseRevision)) return changed;
     } else if (access === "sync") {
       // A sync route is held by a paired host operator, never an unlocked browser editor.
@@ -35,6 +55,12 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
       if (params.environmentId !== undefined && params.environmentId !== environmentId) {
         return denied;
       }
+    } else if (access === "import") {
+      // A daemon import route is strictly pinned to one repository sourceId and host environmentId.
+      // It cannot read/edit native entries, grants, recipients, or any other repository source.
+      if (!IMPORT_METHODS.includes(method)) return denied;
+      if (params.sourceId !== sourceId) return denied;
+      if (params.environmentId !== undefined && params.environmentId !== environmentId) return denied;
     } else {
       if (typeof params.threadId !== "string" || !params.threadId || params.environmentId !== environmentId ||
           params.driver !== driver || params.instanceId !== instanceId ||
@@ -42,22 +68,29 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     }
     // The local editor reads the same live rows as Tet. Never forward a home token,
     // a contact revision, a built-in procedure or the rest of the Space to a worker.
-    const passthrough = access === "sync" ||
-      ["editGuidance", "undoGuidance", "resolveGuidanceProposal"].includes(method);
+    const passthrough = access === "sync" || access === "import" ||
+      (access === "edit" && method !== "getGuidance");
     let response;
     try {
-      const syncParams = access === "sync"
+      const forwardedParams = access === "sync"
         ? {
             ...params,
             environmentId,
             hostName: typeof params.hostName === "string" ? params.hostName.slice(0, 160) : "",
           }
-        : params;
+        : access === "import"
+          ? {
+              ...params,
+              sourceId,
+              environmentId,
+              hostName: typeof params.hostName === "string" ? params.hostName.slice(0, 160) : "",
+            }
+          : params;
       const read = access === "use" ? { work: { source: "seszat", environmentId, threadId: params.threadId } } :
         permanent && params.sharing === true ? { sharing: true } :
         params.context ? { context: params.context } : {};
       response = await post(
-        { method: passthrough ? method : "getGuidance", spaceId, params: passthrough ? syncParams : read },
+        { method: passthrough ? method : "getGuidance", spaceId, params: passthrough ? forwardedParams : read },
         lifetime,
       );
     } catch {
@@ -66,8 +99,15 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     const { status, data } = response;
     if (!active()) return denied;
     if (status !== 200) return { status, data: { error: data.error } };
-    if (access === "edit" || access === "sync") return { status, data: { value: data.value } };
-    const rows = data.value.entries.filter(row => selected.has(row.id));
+    if (access === "edit" || access === "sync" || access === "import") return { status, data: { value: data.value } };
+    const rows = data.value.entries.filter(row => {
+      if (!selected.has(row.id)) return false;
+      // Local-only Git repo entries must never leave their owning host through a `use` grant.
+      if (row.sourceKind === "repo" && row.repoScope === "local" && row.sourceHostEnvironmentId !== environmentId) {
+        return false;
+      }
+      return true;
+    });
     if (rows.length !== selected.size) return changed;
     if (method === "readSkill") {
       const row = rows.find(row => row.id === params.entryId);
@@ -113,7 +153,7 @@ export function guidanceReceiver(environmentId) {
     if (expected.size) fail(409, changed.data.error);
     return { entries, async readSkill(entryId, stop) {
       const revision = skills.get(entryId);
-      if (!revision) fail(403, denied.data.error);
+      if (!Number.isSafeInteger(revision)) fail(403, denied.data.error);
       const row = await request("readSkill", { entryId, revision }, stop);
       if (row.entryId !== entryId || row.revision !== revision) fail(409, changed.data.error);
       return row.instructions;

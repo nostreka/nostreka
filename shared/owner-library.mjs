@@ -13,6 +13,34 @@ function rememberPinned(map, revision, compiled) {
   }
 }
 
+function mergeMemoryAndLocalEntries(syncedEntries, localRepoEntries) {
+  if (!localRepoEntries.length) return syncedEntries;
+  const stacks = new Map();
+  const push = entry => {
+    const key = `${entry.kind}\0${entry.name}`;
+    let list = stacks.get(key);
+    if (!list) {
+      list = [];
+      stacks.set(key, list);
+    }
+    list.push(entry);
+  };
+  const syncedBundled = [];
+  const syncedRepos = [];
+  const syncedNative = [];
+  for (const entry of syncedEntries) {
+    const kind = entry.sourceKind ?? (entry.source === "bundled" ? "bundled" : entry.source?.startsWith("repo:") ? "repo" : "native");
+    if (kind === "bundled") syncedBundled.push(entry);
+    else if (kind === "repo") syncedRepos.push(entry);
+    else syncedNative.push(entry);
+  }
+  for (const e of syncedBundled) push(e);
+  for (const e of syncedRepos) push(e);
+  for (const e of localRepoEntries) push(e);
+  for (const e of syncedNative) push(e);
+  return [...stacks.values()].map(list => list[list.length - 1]);
+}
+
 function compileFromEntries(entries, revision, { driver, host, environmentId }) {
   const candidates = [host, environmentId]
     .filter(v => typeof v === "string" && v.trim())
@@ -46,6 +74,8 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
       filesBySkill.set(entry.name, {
         main: entry.instructions,
         files: Object.freeze({ ...(entry.files ?? {}) }),
+        localOnly: entry.sourceKind === "bundled" ||
+          (entry.sourceKind === "repo" && entry.repoScope === "local" && entry.sourceHostEnvironmentId === environmentId),
       });
     }
   }
@@ -53,6 +83,9 @@ function compileFromEntries(entries, revision, { driver, host, environmentId }) 
     revision: String(revision),
     rules: ruleSections.join("\n\n"),
     skills,
+    isSkillLocalOnly(skillName) {
+      return filesBySkill.get(skillName)?.localOnly === true;
+    },
     readSkill(skillName, path) {
       const pinned = filesBySkill.get(skillName);
       if (!pinned) return undefined;
@@ -214,14 +247,12 @@ export function createOwnerLibraryController({
         fail(409, "Rejected stale Rules & Skills snapshot.");
       }
       if (guidance.cache) {
-        // Refresh cache timestamp on confirmed verification with Tet home.
-        store.applySyncedSnapshot({
+        // Refresh cache timestamp on confirmed verification with Tet home WITHOUT rewriting
+        // cached entries (so local-only Git repos are never copied into the remote cache table).
+        store.touchSyncedSnapshot({
           routeId,
           homeEnvironmentId: guidance.homeEnvironmentId,
-          spaceId: guidance.spaceId ?? DEFAULT_SPACE,
           revision: value.revision,
-          entries: store.list(guidance.spaceId ?? DEFAULT_SPACE),
-          cache: true,
           syncedAt: Date.now(),
         });
       }
@@ -337,7 +368,11 @@ export function createOwnerLibraryController({
       await ensureSynced(signal, hasFallback ? { timeoutMs: TURN_SYNC_TIMEOUT_MS } : { timeoutMs: 8_000 });
     }
     if (activeSync && !activeSync.guidance.cache && memorySnapshot) {
-      const compiled = compileFromEntries(memorySnapshot.entries, memorySnapshot.revision, {
+      const localRepos = store.list(DEFAULT_SPACE, { environmentId, excludeForeignLocal: true, includeSynced: false })
+        .filter(e => e.sourceKind === "repo");
+      const merged = mergeMemoryAndLocalEntries(memorySnapshot.entries, localRepos);
+      const rev = localRepos.length ? `${memorySnapshot.revision}+local:${store.revision(DEFAULT_SPACE)}` : memorySnapshot.revision;
+      const compiled = compileFromEntries(merged, rev, {
         driver,
         host: hostName,
         environmentId,
@@ -347,18 +382,22 @@ export function createOwnerLibraryController({
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
     const state = store.cacheState();
-    if (state.valid) {
+    const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
+    if (state.valid || hasLocalRepos) {
+      // Never resurrect expired remote cache rows when serving local-only Git repos offline.
+      const includeSynced = state.valid;
       const compiled = store.compileForWork({
         spaceId: DEFAULT_SPACE,
         driver,
         host: hostName,
         environmentId,
+        includeSynced,
       });
-      const pinKey = `${compiled.revision}:${driver}:${hostName}`;
+      const pinKey = `${compiled.revision}:${includeSynced ? "synced" : "local-only"}:${driver}:${hostName}`;
       rememberPinned(pinnedSnapshots, pinKey, compiled);
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
-    // If offline and the dated cache expired, detach so Seszat stops suppressing legacy instructions.
+    // If offline and the dated cache expired (with no local-only Git repos), detach so Seszat stops suppressing legacy instructions.
     if (!activeSync) {
       void detach();
       onChanged();
@@ -367,19 +406,23 @@ export function createOwnerLibraryController({
   }
 
   async function readSkill({ revision, skill, path }) {
+    let remoteAllowed = true;
     if (mode === "synced") {
       const state = store.cacheState();
-      if (!activeSync && !state.valid) {
+      const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
+      const syncLive = !!activeSync && !store.isRouteRetired(activeSync.routeId);
+      remoteAllowed = syncLive || state.valid;
+      if (!remoteAllowed && !hasLocalRepos) {
         void detach();
         onChanged();
-        fail(403, "Skill unavailable.");
-      }
-      if (activeSync && store.isRouteRetired(activeSync.routeId)) {
         fail(403, "Skill unavailable.");
       }
     }
     const pinned = pinnedSnapshots.get(revision);
     if (!pinned) fail(403, "Skill unavailable.");
+    if (!remoteAllowed && pinned.isSkillLocalOnly?.(skill) !== true) {
+      fail(403, "Skill unavailable.");
+    }
     const content = pinned.readSkill(skill, path);
     if (typeof content !== "string") fail(404, "Skill unavailable.");
     return content;
@@ -389,6 +432,26 @@ export function createOwnerLibraryController({
     if (mode === "local") {
       if (!onLocalEditGuidance) fail(403, "Guidance editing is unavailable on this host.");
       return onLocalEditGuidance(input);
+    }
+    // If the targeted entry is provided by a local-only Git repository on this host (and not
+    // shadowed by a native override), report read_only locally without forwarding to Tet home.
+    const kind = input?.kind;
+    const name = typeof input?.name === "string" ? input.name.trim() : "";
+    if (kind && name) {
+      const localOnly = store.list(DEFAULT_SPACE, { environmentId, excludeForeignLocal: true, includeSynced: false })
+        .find(e => e.sourceKind === "repo" && e.kind === kind && e.name === name);
+      if (localOnly) {
+        const remoteNative = memorySnapshot?.entries?.some(e => e.kind === kind && e.name === name && (!e.sourceKind || e.sourceKind === "native"))
+          || (store.cacheState().valid && store.list(DEFAULT_SPACE).some(e => e.kind === kind && e.name === name && e.sourceKind === "native"));
+        if (!remoteNative) {
+          return {
+            status: "read_only",
+            kind,
+            name,
+            message: "This entry comes from an attached Git repository on this computer. Edit it in Git instead.",
+          };
+        }
+      }
     }
     const sync = activeSync;
     if (!sync || store.isRouteRetired(sync.routeId)) {
@@ -469,7 +532,7 @@ export function createOwnerLibraryController({
     isSynced: () => !!activeSync && syncedBeforeTurn,
     hasActiveSync: () => !!activeSync,
     hasValidCache: () => store.cacheState().valid,
-    shouldRegister: () => mode === "local" || !!activeSync || store.cacheState().valid,
+    shouldRegister: () => mode === "local" || !!activeSync || store.cacheState().valid || store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true,
     status: () => ({
       mode,
       online: mode === "local" || !!activeSync,

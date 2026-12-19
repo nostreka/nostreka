@@ -164,6 +164,24 @@ fn guidance_scope(value: Option<&Value>, access: Option<&Value>) -> Result<Value
             "cache": cache.and_then(Value::as_bool).unwrap_or(false),
         }));
     }
+    if access == Some("import") {
+        let source_id = text("sourceId");
+        require(
+            valid(text("environmentId"))
+                && source_id.is_some_and(|s| {
+                    (1..=64).contains(&s.len())
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                }),
+            403,
+        )?;
+        return Ok(json!({
+            "access": "import",
+            "homeEnvironmentId": home,
+            "spaceId": space,
+            "environmentId": text("environmentId"),
+            "sourceId": source_id,
+        }));
+    }
     let entries = value.get("entryIds").and_then(Value::as_array);
     let mut seen = HashSet::new();
     require(
@@ -482,11 +500,12 @@ impl ConnectClient {
             if service == "guidance" {
                 let device_use = json!("use");
                 let device_sync = json!("sync");
+                let device_import = json!("import");
                 let access = if side == "device" {
-                    if field("guidance").and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync") {
-                        Some(&device_sync)
-                    } else {
-                        Some(&device_use)
+                    match field("guidance").and_then(|g| g.get("access")).and_then(Value::as_str) {
+                        Some("sync") => Some(&device_sync),
+                        Some("import") => Some(&device_import),
+                        _ => Some(&device_use),
                     }
                 } else {
                     field("guidance").and_then(|g| g.get("access"))
@@ -647,6 +666,39 @@ mod tests {
                 "environmentId": "worker-1", "cache": "yes",
             })),
             Some(&json!("sync")),
+        ).is_err());
+    }
+
+    // Catches drift between Rust and JS scoped `import` guidance envelope validation.
+    #[test]
+    fn guidance_scope_accepts_import_with_valid_source_id_and_rejects_malformed() {
+        let import = guidance_scope(
+            Some(&json!({
+                "access": "import",
+                "homeEnvironmentId": "home-1",
+                "spaceId": "personal",
+                "environmentId": "worker-1",
+                "sourceId": "repo_abc-123",
+            })),
+            Some(&json!("import")),
+        )
+        .unwrap();
+        assert_eq!(import["access"], "import");
+        assert_eq!(import["sourceId"], "repo_abc-123");
+
+        assert!(guidance_scope(
+            Some(&json!({
+                "access": "import", "homeEnvironmentId": "home-1", "spaceId": "personal",
+                "environmentId": "worker-1",
+            })),
+            Some(&json!("import")),
+        ).is_err());
+        assert!(guidance_scope(
+            Some(&json!({
+                "access": "import", "homeEnvironmentId": "home-1", "spaceId": "personal",
+                "environmentId": "worker-1", "sourceId": "../escape",
+            })),
+            Some(&json!("import")),
         ).is_err());
     }
 }

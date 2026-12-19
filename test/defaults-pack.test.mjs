@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { loadBundledLibrary } from "../build/seszat/shared/library-parser.mjs";
+import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULTS_DIR = path.join(ROOT, "defaults");
@@ -190,5 +193,36 @@ test("bundled defaults/ pack satisfies schema, budgets, links, and portability r
       const m = file.text.match(re);
       assert.equal(m, null, `Forbidden ${label} match (${m?.[0]}) in defaults/${file.rel}`);
     }
+  }
+});
+
+// Catches parser or packaging regressions when loading the real defaults/ pack into the unified store.
+test("bundled defaults/ pack loads cleanly through shared library-parser and library-store", () => {
+  const parsed = loadBundledLibrary(DEFAULTS_DIR);
+  assert.deepEqual(
+    parsed.filter(e => e.kind === "instruction").map(e => e.name),
+    EXPECTED_RULES,
+  );
+  assert.deepEqual(
+    parsed.filter(e => e.kind === "skill").map(e => e.name),
+    EXPECTED_SKILLS,
+  );
+  assert.equal(parsed.find(e => e.name === "prepare-repo")?.invocation, "explicit");
+  assert.ok(parsed.find(e => e.name === "planning")?.files["technical-design.md"]);
+  assert.ok(parsed.find(e => e.name === "planning")?.files["user-behavior.md"]);
+  assert.ok(parsed.find(e => e.name === "ui-design")?.files["references/exploration.md"]);
+
+  // Verify staged build/seszat/defaults/ loads automatically into createLibraryStore and stays work-only.
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = createLibraryStore(db);
+    assert.deepEqual(store.snapshot("personal").context.instructions, []);
+    assert.deepEqual(store.snapshot("personal").context.skills.map(s => s.name), ["compare", "check_evidence"]);
+    const work = store.compileForWork({ spaceId: "personal", driver: "codex" });
+    assert.equal(work.instructions.length, EXPECTED_RULES.length);
+    assert.equal(work.skills.length, EXPECTED_SKILLS.length);
+    assert.ok(work.readSkill("planning", "technical-design.md")?.length > 0);
+  } finally {
+    db.close();
   }
 });

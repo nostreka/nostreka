@@ -1111,6 +1111,7 @@ bind(async (method, params) => {
       if (params.spaceId === current.guidanceAccess?.spaceId) manageGuidance(active, params.grant);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance":
+    case "listGitSources": case "attachGitSource": case "updateGitSourceScope": case "refreshGitSource": case "detachGitSource":
       if (portal) return portal.guidance(active, current, method, params);
       if (!current.guidanceTargets) throw Object.assign(new Error("Editing access ended."), { status: 403 });
       return call(method, params);

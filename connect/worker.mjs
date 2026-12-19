@@ -21,9 +21,11 @@ let init;
 let ownerLibrary;
 let ownerLibraryDb;
 let ownerLibraryClient;
+let ownerGitSources;
 let pendingLocalHost = null;
 let ownerLibraryQueue = Promise.resolve();
 const syncRoutes = new Set();
+const importRouteSources = new Map(); // routeId -> sourceId
 
 function enqueueOwnerLibrary(task) {
   ownerLibraryQueue = ownerLibraryQueue.then(task).catch(() => {});
@@ -32,21 +34,30 @@ function enqueueOwnerLibrary(task) {
 
 async function ensureOwnerLibrary({ createIfMissing = false } = {}) {
   if (ownerLibrary || !init || init.external || init.saved?.person) return ownerLibrary;
-  const [{ existsSync, mkdirSync }, { join }, { DatabaseSync }, { createLibraryStore }, { createOwnerLibraryController }] =
-    await Promise.all([
-      import("node:fs"),
-      import("node:path"),
-      import("node:sqlite"),
-      import("../shared/library-store.mjs"),
-      import("../shared/owner-library.mjs"),
-    ]);
+  const [
+    { existsSync, mkdirSync },
+    { join },
+    { DatabaseSync },
+    { createLibraryStore },
+    { createOwnerLibraryController },
+    { createGitSourceManager },
+  ] = await Promise.all([
+    import("node:fs"),
+    import("node:path"),
+    import("node:sqlite"),
+    import("../shared/library-store.mjs"),
+    import("../shared/owner-library.mjs"),
+    import("../shared/git-sources.mjs"),
+  ]);
   const dir = join(init.home, "userdata/secrets");
   const dbPath = join(dir, "synced-library-cache.sqlite");
   if (!createIfMissing && !existsSync(dbPath)) return null;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   ownerLibraryDb = new DatabaseSync(dbPath);
   ownerLibraryDb.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;");
-  const store = createLibraryStore(ownerLibraryDb);
+  // Synced paired hosts receive resolved bundled+repo+native entries from Tet home,
+  // while supporting local-only Git repositories attached directly on this host.
+  const store = createLibraryStore(ownerLibraryDb, { defaultsDir: null });
   ownerLibrary = createOwnerLibraryController({
     store,
     environmentId: init.saved.environmentId,
@@ -56,6 +67,17 @@ async function ensureOwnerLibrary({ createIfMissing = false } = {}) {
       void enqueueOwnerLibrary(syncOwnerLibraryAttachment);
     },
   });
+  ownerGitSources = createGitSourceManager({
+    home: init.home,
+    store,
+    environmentId: init.saved.environmentId,
+    hostName: init.saved.credentials?.name ?? "",
+    isHome: false,
+    onChanged() {
+      void enqueueOwnerLibrary(syncOwnerLibraryAttachment);
+    },
+  });
+  ownerGitSources.start();
   return ownerLibrary;
 }
 
@@ -66,13 +88,16 @@ async function detachOwnerLibraryClient() {
 }
 
 async function syncOwnerLibraryAttachment() {
-  if (!pendingLocalHost) {
+  const controller = await ensureOwnerLibrary({ createIfMissing: false });
+  const needed = !!controller && controller.shouldRegister();
+  if (!needed) {
     await detachOwnerLibraryClient();
     return;
   }
-  const controller = await ensureOwnerLibrary({ createIfMissing: false });
-  if (!controller || !controller.shouldRegister()) {
-    await detachOwnerLibraryClient();
+  if (!pendingLocalHost) {
+    // Request the Rust listener to attach the local Seszat host immediately (e.g. when the
+    // first local-only Git repo is attached on a paired host without a sync route).
+    post({ t: "ownerLibraryNeed", needed: true });
     return;
   }
   if (ownerLibraryClient) return;
@@ -162,8 +187,21 @@ async function open({ ch, route, host, tet }) {
   const channel = shim(ch);
   const current = () => channel.active;
   try {
+    const gitSourcesProxy = !init.external && !init.saved?.person
+      ? async (params, signal) => {
+          await ensureOwnerLibrary({ createIfMissing: true });
+          if (!ownerGitSources) throw Object.assign(new Error("Git sources are unavailable on this host."), { status: 503 });
+          const op = params?.op;
+          if (op === "list") return ownerGitSources.list();
+          if (op === "attach") return ownerGitSources.attach({ ...params, signal });
+          if (op === "refresh") return ownerGitSources.refresh(params.sourceId, { force: true, signal });
+          if (op === "setScope") return ownerGitSources.setScope(params.sourceId, params.scope, { signal });
+          if (op === "detach") return ownerGitSources.detach(params.sourceId, { signal });
+          throw Object.assign(new Error("Unsupported gitSources operation."), { status: 400 });
+        }
+      : null;
     await serveHost({ home: init.home, saved: init.saved, route, channel, current, host, tet,
-      external: init.external, receiver });
+      external: init.external, receiver, gitSources: gitSourcesProxy });
     post({ t: "opened", ch, ok: current() });
   } catch {
     // Clean up here (abort the session's requests, close its Seszat socket),
@@ -231,6 +269,7 @@ async function handle(message) {
       break;
     case "sync-routes": {
       const active = Array.isArray(message.active) ? message.active : [];
+      const activeImportSources = Array.isArray(message.importSources) ? message.importSources : null;
       void enqueueOwnerLibrary(async () => {
         const controller = await ensureOwnerLibrary({ createIfMissing: false });
         if (!controller) return;
@@ -238,6 +277,13 @@ async function handle(message) {
         const activeSet = new Set(active);
         for (const id of [...syncRoutes]) {
           if (!activeSet.has(id)) syncRoutes.delete(id);
+        }
+        if (activeImportSources && ownerGitSources) {
+          ownerGitSources.reconcileImportRoutes(activeImportSources);
+          const sourceSet = new Set(activeImportSources);
+          for (const [routeId, srcId] of [...importRouteSources]) {
+            if (!sourceSet.has(srcId)) importRouteSources.delete(routeId);
+          }
         }
         await syncOwnerLibraryAttachment();
       });
@@ -255,6 +301,17 @@ async function handle(message) {
           controller.setSyncRoute(routeId, grant);
           await syncOwnerLibraryAttachment();
         });
+      } else if (access === "import") {
+        const routeId = message.route;
+        const sourceId = message.grant?.guidance?.sourceId;
+        const grant = guidanceGrant(routeId, message.grant);
+        if (sourceId) {
+          importRouteSources.set(routeId, sourceId);
+          void enqueueOwnerLibrary(async () => {
+            await ensureOwnerLibrary({ createIfMissing: true });
+            ownerGitSources?.setImportRoute(sourceId, routeId, grant);
+          });
+        }
       } else if (message.grant === null && syncRoutes.has(message.route)) {
         const routeId = message.route;
         syncRoutes.delete(routeId);
@@ -263,8 +320,15 @@ async function handle(message) {
           controller?.setSyncRoute(routeId, null, { removed: false });
           await syncOwnerLibraryAttachment();
         });
+      } else if (message.grant === null && importRouteSources.has(message.route)) {
+        const routeId = message.route;
+        const sourceId = importRouteSources.get(routeId);
+        importRouteSources.delete(routeId);
+        void enqueueOwnerLibrary(async () => {
+          ownerGitSources?.setImportRoute(sourceId, routeId, null);
+        });
       }
-      if (access !== "sync") {
+      if (access !== "sync" && access !== "import") {
         receiver?.setGuidance(message.route, message.grant ? guidanceGrant(message.route, message.grant) : null);
       }
       break;

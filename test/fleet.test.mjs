@@ -188,3 +188,25 @@ test("syncGuidance mints an operator-to-operator sync route decrypted by both Te
   assert.equal(workRoute.guidance.access, "sync");
   assert.equal(workRoute.guidance.cache, true);
 });
+
+// Catches regressions where Connect.importGuidance rejects operator-to-operator import routes or drops sourceId.
+test("importGuidance mints a source-scoped operator-to-operator route decrypted by both Tet home and work host", async t => {
+  const { origin, owner, host: homeOp, phrase, grant } = await fleet(t, ["host", "tet"]);
+  const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
+  await owner.unlockFleet(phrase);
+  await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
+  await owner.allowTools({ host: workOp.id, recipient: homeOp.id });
+  const routeId = await owner.importGuidance({
+    host: homeOp.id,
+    recipient: workOp.id,
+    guidance: { access: "import", homeEnvironmentId: "home-env", spaceId: "personal", environmentId: "work-env", sourceId: "repo-src-1" },
+  });
+  const [homeRoute] = await homeOp.routes({ ...await homeOp.status(), routes: [grant("host")] }, owner.id);
+  const [workRoute] = await workOp.routes({ ...await workOp.status(), routes: [grant("device")] }, owner.id);
+  assert.equal(homeRoute.id, routeId);
+  assert.equal(workRoute.id, routeId);
+  assert.equal(homeRoute.guidance.access, "import");
+  assert.equal(workRoute.guidance.access, "import");
+  assert.equal(homeRoute.guidance.sourceId, "repo-src-1");
+  assert.equal(workRoute.guidance.sourceId, "repo-src-1");
+});

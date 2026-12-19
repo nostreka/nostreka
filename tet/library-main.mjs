@@ -10,6 +10,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createSeszatClient } from "@seszat/sdk";
+import { createGitSourceManager } from "../shared/git-sources.mjs";
 import { createLibraryStore, DEFAULT_SPACE } from "../shared/library-store.mjs";
 import {
   createOwnerLibraryController,
@@ -19,7 +20,7 @@ import { evaluateAgentGuidanceEdit } from "./skills.mjs";
 import { attach } from "../web/host.mjs";
 
 function formatGuidanceResponse(store, environmentId, hostName, viewContext, lastEdit) {
-  const { entries, context, revision } = store.snapshot(DEFAULT_SPACE);
+  const { entries, context, whyById, revision } = store.snapshot(DEFAULT_SPACE);
   const workCompiled = store.compileForWork({
     spaceId: DEFAULT_SPACE,
     driver: viewContext?.driver,
@@ -30,11 +31,16 @@ function formatGuidanceResponse(store, environmentId, hostName, viewContext, las
     entries,
     revision,
     preview: JSON.stringify(context, null, 2),
+    tetWhy: whyById,
     workPreview: {
       rules: workCompiled.rules,
       skills: workCompiled.skills,
       activeIds: workCompiled.entries.map(e => e.id),
+      why: workCompiled.whyById,
     },
+    gitSources: store.listRepoSources(DEFAULT_SPACE),
+    hostEnvironmentId: environmentId,
+    hostName,
     lastChange: store.lastChange(DEFAULT_SPACE),
     writes: store.writes(DEFAULT_SPACE, { ...viewContext, environmentId }),
     proposals: store.listProposals(DEFAULT_SPACE, { ...viewContext, environmentId }),
@@ -81,6 +87,14 @@ async function main() {
   const store = createLibraryStore(db);
 
   const hostName = hostname();
+  const gitSources = createGitSourceManager({
+    home,
+    store,
+    environmentId,
+    hostName,
+    isHome: true,
+  });
+  gitSources.start();
   let shuttingDown = false;
   let client;
   let link;
@@ -156,6 +170,31 @@ async function main() {
           { environmentId, threadId: params.threadId });
         return reply(200, { value: { result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
       }
+      if (method === "listGitSources") {
+        return reply(200, { value: gitSources.list() });
+      }
+      if (method === "attachGitSource") {
+        const result = await gitSources.attach({
+          repoUrl: params.repoUrl,
+          branch: params.branch,
+          subpath: params.subpath,
+          scope: "local",
+          sourceId: params.sourceId,
+        });
+        return reply(200, { value: { ...result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
+      }
+      if (method === "refreshGitSource") {
+        const result = await gitSources.refresh(params.sourceId, { force: true });
+        return reply(200, { value: { ...result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
+      }
+      if (method === "updateGitSourceScope") {
+        const result = await gitSources.setScope(params.sourceId, "local");
+        return reply(200, { value: { ...result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
+      }
+      if (method === "detachGitSource") {
+        const result = await gitSources.detach(params.sourceId);
+        return reply(200, { value: { ...result, ...formatGuidanceResponse(store, environmentId, hostName, params.context) } });
+      }
       return reply(400, { error: "Unsupported standalone library method." });
     } catch (error) {
       const status = [400, 401, 403, 404, 409, 413].includes(error.status) ? error.status : 500;
@@ -166,6 +205,7 @@ async function main() {
   async function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
+    gitSources.stop();
     await controller.detach();
     await client?.close().catch(() => {});
     link?.close();

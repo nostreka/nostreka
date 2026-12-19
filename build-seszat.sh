@@ -235,7 +235,7 @@ else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
     echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
   }
-  rm -rf "$stage"/{client,connect,overlay,shared,tet,web}
+  rm -rf "$stage"/{client,connect,defaults,overlay,shared,tet,web}
   mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,tet,web/page}
   cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
   cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
@@ -243,6 +243,10 @@ else
   cp web/*.mjs "$stage/web/"
   cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
   cp connect/{*.mjs,OWNER.md,README.md} "$stage/connect/"
+  if [[ -d defaults ]]; then
+    mkdir -p "$stage/defaults"
+    cp -R defaults/. "$stage/defaults/"
+  fi
   cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
   cp shared/*.mjs "$stage/shared/"
   cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
@@ -303,7 +307,7 @@ else
   test -x "$stage/nostreka-ai"
   test -x "$stage/ntsk"
   for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
-      shared/{host-grant,library-store,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
+      shared/{host-grant,library-parser,library-store,git-sources,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done
 fi

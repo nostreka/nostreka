@@ -39,7 +39,7 @@ export async function serve(home, saved, existing, route, channel, current, onHo
 // Serves one confirmed channel with the session acquired for its grant. The
 // Rust listener runs this through connect/worker.mjs. A failure leaves the
 // channel open so the caller can release the session first.
-export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver }) {
+export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver, gitSources }) {
   const { environmentId } = saved;
   const access = new AbortController();
   let probe;
@@ -63,6 +63,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
     serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, {
       ...host, client: probe, ready: true,
       ...(!external && !saved.person && receiver && { guidance: receiver, peer: route.device }),
+      ...(!external && !saved.person && gitSources && { gitSources }),
     });
   } else {
     if (webSocketConstructor) {

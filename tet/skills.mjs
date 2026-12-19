@@ -160,13 +160,23 @@ export async function evaluateAgentGuidanceEdit(
     fail(403, "This Rules & Skills entry is not editable from this agent.");
   }
   const subject = visibleRow;
-  if (subject && subject.source !== "native") {
+  const subjectSourceKind = subject?.sourceKind ?? (subject?.source === "bundled" ? "bundled" : subject?.source?.startsWith("repo:") ? "repo" : "native");
+  if (subject && subjectSourceKind === "repo") {
     return {
       status: "read_only",
       kind,
       name,
       source: subject.source,
       message: "This entry comes from an attached Git repository. Edit it in the repository instead.",
+    };
+  }
+  if (subject && subjectSourceKind === "bundled" && action === "remove") {
+    return {
+      status: "read_only",
+      kind,
+      name,
+      source: "bundled",
+      message: "Bundled defaults cannot be removed. Disable it with action 'disable' or override it with action 'save'.",
     };
   }
   const allowed = await authorizeCheck(
@@ -234,8 +244,8 @@ const finding = z.strictObject({
   answer: text, sources: z.array(z.int().positive()).max(24), uncertainty: z.string().max(1200),
 });
 
-export function createSkills(db, home) {
-  const store = createLibraryStore(db);
+export function createSkills(db, home, options) {
+  const store = createLibraryStore(db, options);
   return {
     ...store,
     async run(skill, { question, evidence }, signal) {

@@ -516,7 +516,9 @@ export function createSpaceFiles(db, options = {}) {
     });
   }
 
-  function registerConfiguredRoot(spec) {
+  // Backup roots come from their own config list. A build that predates them
+  // ignores the list, so it can never expose a backup root as a Space root.
+  function registerConfiguredRoot(spec, approved = roots) {
     check(spec && typeof spec === "object", 400, "Invalid storage root entry.");
     const id = validateRootId(spec.id);
     check(id !== "spaces", 400, "Storage root ID 'spaces' is reserved for the default local root.");
@@ -535,9 +537,9 @@ export function createSpaceFiles(db, options = {}) {
       mountPath = resolve(spec.mountPath);
       check(isSameOrInside(resolved, mountPath), 400, "Mount path must contain the storage root.");
     }
-    check(spec.purpose === undefined || spec.purpose === "backup", 400, "Invalid storage root purpose.");
+    // Never treat a backup folder as a Space root because of a misplaced entry.
+    check(spec.purpose === undefined, 400, "Declare backup roots under backupRoots.");
     check(!roots.has(id) && !backupRoots.has(id), 400, "Duplicate storage root ID.");
-    const approved = spec.purpose === "backup" ? backupRoots : roots;
     approved.set(id, {
       id,
       label: typeof spec.label === "string" && spec.label.trim() ? spec.label.trim() : id,
@@ -553,6 +555,7 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   for (const spec of options.roots ?? []) registerConfiguredRoot(spec);
+  for (const spec of options.backupRoots ?? []) registerConfiguredRoot(spec, backupRoots);
   if (tetDir && options.loadRootsFile !== false) {
     const rootsFile = join(tetDir, "storage-roots.json");
     if (fs.existsSync(rootsFile)) {

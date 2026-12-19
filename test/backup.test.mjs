@@ -32,7 +32,8 @@ test("a paired home exports and restores visible history even when an attachment
   const root = join(dir, "Backup");
   const store = createStorageStore({ home: join(dir, "storage"), hostId: "nas", storageRoots: [
     { id: "data", path: join(dir, "Spaces") },
-    { id: "backup", purpose: "backup", path: root, stagingDir: join(dir, "staging") },
+  ], backupRoots: [
+    { id: "backup", path: root, stagingDir: join(dir, "staging") },
   ] });
   t.after(() => store.close());
   const storage = channel(t, server => serveStorage(server, store, { hostId: "nas", backupWriter: true }), storageClient);

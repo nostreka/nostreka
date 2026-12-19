@@ -11,6 +11,7 @@ const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsi
 const serviceNames = {
   host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
+  storage: t("Space files", "Pliki Spaces"),
   guidance: t("Rules & Skills", "Zasady i umiejętności"),
 };
 
@@ -306,13 +307,13 @@ window.addEventListener("DOMContentLoaded", () => {
       message("pendingId", id || "");
       if (fleet && fleet.recipient === id) {
         for (const { id: host, name, services } of fleet.hosts) {
-          for (const service of ["host", "tet"]) {
+          for (const service of ["host", "tet", "storage"]) {
             if (!services.includes(service) || routes.some(r => r.host === host && r.service === service)) continue;
             const check = element("input");
             check.type = "checkbox";
             const label = element("label");
             label.className = "choice";
-            const title = service === "tet" ? t("Tet and its allowed tools", "Tet i dozwolone narzędzia") : serviceNames.host;
+            const title = service === "tet" ? t("Tet and its allowed tools", "Tet i dozwolone narzędzia") : serviceNames[service];
             label.append(check, title + " · ", element("bdi", name), element("code", host));
             get("offers").append(label);
             scopes.push({ check, grant: service === "tet" ? { host, service, allowTools: true } : { host, service } });
@@ -698,13 +699,14 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     const routes = sync.services.filter(r => r.device === device.id ||
-      (device.operator && r.host === device.id && r.service === "tools"));
+      (device.operator && r.host === device.id && ["tools", "storage"].includes(r.service)));
     for (const route of routes) {
       const peer = deviceName(route.device === device.id ? route.host : route.device);
       const name = `${serviceNames[route.service]} · ${peer}`;
-      if (route.pending) row(name, "Revocation pending");
-      else row(name, "Revoke", () => {
-        if (window.confirm(`Revoke ${name} for ${target}? Independent pairings stay connected.`)) {
+      if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
+      else row(name, t("Revoke", "Cofnij"), () => {
+        if (window.confirm(t(`Revoke ${name} for ${target}? Independent pairings stay connected.`,
+          `Cofnąć dostęp do usługi ${name} dla ${target}? Pozostałe połączenia pozostaną aktywne.`))) {
           run(() => sync.revoke(route.id));
         }
       });
@@ -720,6 +722,20 @@ window.addEventListener("DOMContentLoaded", () => {
         row(`${serviceNames.tools} · ${peer}`, "Grant", () => {
           if (window.confirm(`Allow Tet on ${peer} to start and manage tasks on ${target}?`)) {
             run(() => sync.grant(home.id, selection));
+          }
+        });
+      }
+    }
+    if (device.operator && !device.blocked && fleetHost(device.id)?.services.includes("storage")) {
+      for (const peer of sync.fleet.hosts) {
+        if (peer.id === device.id || !peer.services.some(s => ["tet", "host", "tools"].includes(s)) ||
+            routes.some(r => r.service === "storage" && r.device === peer.id) ||
+            !sync.devices.some(d => d.id === peer.id && d.operator && !d.blocked && !d.pending)) continue;
+        const name = deviceName(peer.id);
+        row(`${serviceNames.storage} · ${name}`, t("Grant", "Nadaj dostęp"), () => {
+          if (window.confirm(t(`Allow ${name} to read and write files in approved Space roots on ${target}?`,
+            `Zezwolić komputerowi ${name} na odczyt i zapis plików w zatwierdzonych katalogach głównych Spaces na ${target}?`))) {
+            run(() => sync.grant(peer.id, { service: "storage", host: device.id, device: peer.id }));
           }
         });
       }

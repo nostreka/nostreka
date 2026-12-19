@@ -56,11 +56,11 @@ function chooseAccess(gate, client, signal) {
       const choices = [];
       for (const { id, name, services } of hosts) {
         for (const service of services) {
-          if (service !== "host" && service !== "tet") continue;
+          if (!["host", "tet", "storage"].includes(service)) continue;
           const check = Object.assign(el("input"), { type: "checkbox" });
           check.onchange = () => { error.textContent = ""; };
           const scope = service === "tet" ? t("Tet and its allowed tools", "Tet i jego dozwolone narzędzia")
-            : t("Conversations and agents", "Wątki i agenci");
+            : service === "storage" ? t("Space files", "Pliki Spaces") : t("Conversations and agents", "Wątki i agenci");
           choices.push({ node: el("label", "access", check, el("span", "", el("strong", "", name),
             el("small", "", scope)), el("code", "", id.slice(0, 12))),
             check, grant: { host: id, service, allowTools: service === "tet" } });
@@ -68,16 +68,16 @@ function chooseAccess(gate, client, signal) {
       }
       function allow(trusted) {
         const services = choices.filter(c => c.check.checked).map(c => c.grant);
-        if (!services.length) {
-          error.textContent = t("Choose at least one computer.", "Wybierz przynajmniej jeden komputer.");
+        if (!services.some(s => s.service === "host" || s.service === "tet")) {
+          error.textContent = t("Choose a conversation host or Tet.", "Wybierz hosta rozmów lub Teta.");
           return;
         }
         gate(t("Connecting…", "Łączenie…"), "");
         ready.resolve({ recipient, services, trusted, hosts });
       }
       gate(t("Choose access", "Wybierz dostęp"),
-        t("If you remember access, anyone using this browser profile can open these conversations. On a shared computer, choose just this tab.",
-          "Jeśli zapamiętasz dostęp, każdy, kto używa tego profilu, będzie mógł otworzyć te rozmowy. Na wspólnym komputerze wybierz „Tylko ta karta”."),
+        t("Anyone using this browser profile can use remembered access, including reading and writing Space files if selected. On a shared computer, choose just this tab.",
+          "Każdy, kto używa tego profilu, może korzystać z zapamiętanego dostępu, w tym czytać i zapisywać pliki Spaces, jeśli wybierzesz tę opcję. Na wspólnym komputerze wybierz „Tylko ta karta”."),
         ...choices.map(c => c.node), error,
         button(t("Allow and remember", "Zezwól i zapamiętaj"), () => allow(true), "primary"),
         button(t("Just this tab · 30 min", "Tylko ta karta · 30 min"), () => allow(false), "secondary"), cancel);

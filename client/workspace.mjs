@@ -1443,9 +1443,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       const spaceFileWriteMethods = ["spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove", "spaceFilesRemove",
         "spaceFilesUploadStart", "spaceFilesUploadStatus", "spaceFilesUploadChunk", "spaceFilesUploadBuffer",
         "spaceFilesUploadCommit", "spaceFilesUploadAbort", "spaceFilesUndoRestore"];
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageStatus", "recreateSpaceFolder", ...spaceFileReadMethods, ...spaceFileWriteMethods].includes(method) || homeOffline ||
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", ...spaceFileReadMethods, ...spaceFileWriteMethods].includes(method) || homeOffline ||
           !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
         fail(403, "Project unavailable.");
+      if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
       if (spaceFileReadMethods.includes(method) || spaceFileWriteMethods.includes(method)) {
         if (spaceFileWriteMethods.includes(method) && readOnly(v)) fail(403, "Read-only Space.");
@@ -1575,6 +1576,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
+      case "spaceStorageBindings": return action(method, {});
       case "spaceStorageStatus": return storageCall(v, method, {});
       case "recreateSpaceFolder":
         if (v.mode !== "spaces") fail(403, "Open Spaces to recreate the folder.");

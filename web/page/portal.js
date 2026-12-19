@@ -3,18 +3,22 @@ import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
 import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, guidanceSpace, portalNavigation, searchResults } from "./exchange.js";
+import { binaryExchange, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
 const ended = () => failure(410, "Reopen this conversation.");
+const navigable = route => route.service === "tet" || route.service === "host";
+const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
 export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
   const hosts = new Map();
   const views = new Map();
+  const revokedStorage = new Map();
+  const bindings = new Map();
   const controller = new AbortController();
   const { signal } = controller;
   let client, names, trusted, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
@@ -32,6 +36,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     waitForHome = opening = null;
     const previous = [...hosts.values()];
     hosts.clear();
+    bindings.clear();
+    revokedStorage.clear();
     views.clear();
     resetView();
     for (const host of previous) {
@@ -158,9 +164,191 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return ref.threadId;
   }
 
+  function storageOffline(host, id) {
+    return failure(503, `${host?.storageMeta?.name || names.get(host?.route.host) || host?.storageHostId || id} is offline`);
+  }
+
+  function storageService(host) {
+    return async function request(run, signal) {
+      signal?.throwIfAborted();
+      if (request !== host.request || host.invalid || host.blockedUntil > Date.now()) throw storageOffline(host);
+      clearTimeout(host.idle);
+      host.users++;
+      let released = false;
+      function release() {
+        if (released) return;
+        released = true;
+        host.users--;
+        park(host);
+      }
+      try {
+        const opening = connect(host, false);
+        const exchange = await opening;
+        signal?.throwIfAborted();
+        if (request !== host.request || host.opening !== opening) throw storageOffline(host);
+        const value = await run(exchange);
+        if (!value?.stream) {
+          release();
+          return value;
+        }
+        // Keep the channel leased until consumption, even if the caller abandons a stalled stream.
+        const reader = value.stream.getReader();
+        reader.closed.then(release, release);
+        const stream = new ReadableStream({
+          start(controller) {
+            reader.closed.catch(error => controller.error(revokedStorage.has(host.route.id) ? storageEnded() : error));
+          },
+          async pull(controller) {
+            const { done, value } = await reader.read();
+            if (done) controller.close();
+            else controller.enqueue(value);
+          },
+          cancel(reason) { release(); return reader.cancel(reason); },
+        }, { highWaterMark: 0 });
+        return { ...value, stream };
+      } catch (error) {
+        release();
+        if (revokedStorage.has(host.route.id)) throw storageEnded();
+        if (!host.channel && !signal?.aborted && error.status !== 403) throw storageOffline(host);
+        throw error;
+      }
+    };
+  }
+
+  async function storageHost(id, signal) {
+    const routes = grants("storage");
+    let host = routes.find(h => h.storageHostId === id);
+    if (!host) {
+      // Connect routes identify operators. Only the authenticated hello identifies their storage.
+      const unknown = routes.filter(h => !h.storageHostId && !h.invalid && h.request);
+      try {
+        host = await Promise.any(unknown.map(async h => {
+          await h.request(() => {}, signal);
+          if (h.storageHostId !== id) throw storageOffline(null, id);
+          return h;
+        }));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error.errors.some(e => e.status === 401) || [...revokedStorage.values()].some(m => m?.hostId === id)) {
+          throw storageEnded();
+        }
+      }
+    }
+    if (!host?.request) throw storageOffline(host, id);
+    return host;
+  }
+
+  async function storageStatus(snapshot, signal) {
+    const remotes = new Map();
+    function unavailable({ hostId, name = hostId }, revoked, retryAt) {
+      const limited = retryAt > Date.now();
+      remotes.set(hostId, { ...remotes.get(hostId), hostId, name, online: false, revoked,
+        error: revoked ? "Storage access ended." : `${name} is offline`,
+        transport: { mode: "offline", relayLimited: limited, retryAt: limited ? retryAt : null } });
+    }
+    // The home's connection to storage does not prove that this browser has a live route.
+    for (const row of snapshot.remoteHosts ?? []) {
+      remotes.set(row.hostId, row);
+      unavailable(row, false);
+    }
+    for (const meta of revokedStorage.values()) if (meta) unavailable(meta, true);
+    for (const row of snapshot.spaces ?? []) {
+      const cached = bindings.get(row.spaceId)?.space;
+      if (cached?.storageHostId !== row.storageHostId || cached?.storageRootId !== row.storageRootId ||
+          cached?.folderName !== row.folderName) bindings.delete(row.spaceId);
+    }
+    await Promise.all(grants("storage").map(async host => {
+      if (host.invalid) return;
+      try {
+        const transport = await host.request?.(exchange => exchange.transport(), signal);
+        if (transport) {
+          const { hostId, name, roots } = host.storageMeta;
+          remotes.set(hostId, { ...remotes.get(hostId), hostId, name, roots, transport,
+            online: true, revoked: false, error: undefined });
+          return;
+        }
+      } catch { /* Missing storage must not block other Spaces. */ }
+      if (host.storageMeta) unavailable(host.storageMeta, revokedStorage.has(host.route.id), host.blockedUntil);
+    }));
+    signal?.throwIfAborted();
+    return { ...snapshot, remoteHosts: [...remotes.values()] };
+  }
+
+  async function readBinding(home, view, spaceId, signal) {
+    // Work views and Tet views have unrelated IDs. Ask the home only for the binding.
+    const request = home.request;
+    const temp = view.host !== home && await request("open", { mode: "spaces", spaceId }, signal);
+    try {
+      const { space } = await request("call", { id: temp ? temp.id : view.id, method: "spaceStorageBindings", params: {} }, signal);
+      if (request !== home.request || space?.id !== spaceId) throw ended();
+      return space;
+    } finally {
+      if (temp) void request("close", { id: temp.id }).catch(() => {});
+    }
+  }
+
+  async function spaceFiles(id, method, params = {}, signal) {
+    const view = views.get(id);
+    if (!view) throw ended();
+    const [home, other] = grants("tet");
+    if (other || !home?.request || !home.nav?.homeId) throw offline();
+    const spaceId = view.host === home ? view.spaceId : guidanceSpace(navigation(), { ...view, mode: "thread" })?.id;
+    if (!spaceId) throw ended();
+    let binding = bindings.get(spaceId);
+    if (!binding) {
+      binding = { pending: readBinding(home, view, spaceId, signal) };
+      bindings.set(spaceId, binding);
+      binding.pending.catch(() => { if (bindings.get(spaceId) === binding) bindings.delete(spaceId); });
+    }
+    const space = await binding.pending;
+    binding.space = space;
+    function check() {
+      signal?.throwIfAborted();
+      if (views.get(id) !== view || bindings.get(spaceId) !== binding || !home.nav?.homeId ||
+          view.host === home && view.spaceId !== spaceId) throw ended();
+    }
+    check();
+    if (!space.storageHostId || space.storageHostId === home.nav.homeId) {
+      if (view.host !== home || ["spaceFilesUploadChunk", "spaceFilesReadStream", "spaceFilesUploadBuffer"].includes(method)) {
+        throw failure(400, "A remote storage host is required.");
+      }
+      return home.request("call", { id: view.id, method, params }, signal);
+    }
+    const host = await storageHost(space.storageHostId, signal);
+    return host.request(exchange => {
+      check();
+      const { path, uploadId, revisionId } = params;
+      switch (method) {
+        case "spaceFilesList": return exchange.list(space, params, signal);
+        case "spaceFilesStat": return exchange.stat(space, path, signal);
+        case "spaceFilesRead": return exchange.read(space, path, params, signal);
+        case "spaceFilesReadStream": return exchange.readStream(space, path, { ...params, signal });
+        case "spaceFilesUndoList": return exchange.undoList(space, path, signal);
+        case "spaceFilesUndoRead": return exchange.undoRead(space, path, revisionId, signal);
+      }
+      if (view.readOnly) throw failure(403, "Read-only Space.");
+      switch (method) {
+        case "spaceFilesWrite": return exchange.write(space, path, params, signal);
+        case "spaceFilesMkdir": return exchange.mkdir(space, path, signal);
+        case "spaceFilesMove": return exchange.move(space, params.from, params.to, params, signal);
+        case "spaceFilesRemove": return exchange.remove(space, path, params, signal);
+        case "spaceFilesUploadStart": return exchange.uploadStart(space, params, signal);
+        case "spaceFilesUploadStatus": return exchange.uploadStatus(space, uploadId, signal);
+        case "spaceFilesUploadChunk": return exchange.uploadChunk(space, uploadId, params.offset, params.bytes, { signal });
+        case "spaceFilesUploadCommit": return exchange.uploadCommit(space, uploadId, params.sha256, signal);
+        case "spaceFilesUploadAbort": return exchange.uploadAbort(space, uploadId, signal);
+        case "spaceFilesUndoRestore": return exchange.undoRestore(space, path, revisionId, params, signal);
+        default: throw failure(400, "Unknown Space file operation.");
+      }
+    }, signal);
+  }
+
   async function post(action, data, signal) {
     const { operator, contact, grant, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && body.method?.startsWith("spaceFiles")) {
+      return { value: await spaceFiles(data.id, body.method, body.params, signal) };
+    }
     if (action === "call" && body.method === "stopListedThread") {
       const { environmentId, threadId, spaceId } = body.params;
       const nav = navigation();
@@ -223,13 +411,24 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (link && views.get(data.id) !== view) throw ended();
     if (host.request !== request) throw ended();
+    if (action === "call" && body.method === "setSpaceStorage") bindings.clear();
+    if (action === "call" && body.method === "spaceStorageStatus") {
+      value = await storageStatus(value, signal);
+      if (views.get(data.id) !== view) throw ended();
+    }
     if (action === "open") {
       const id = crypto.randomUUID();
-      views.set(id, { host, id: value.id });
+      views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal" });
       value.id = id;
     }
     if (action === "open" || action === "poll") {
       const fields = value.state ?? value.delta?.set;
+      const current = action === "open" ? views.get(value.id) : view;
+      if (fields?.spaceId) current.spaceId = fields.spaceId;
+      if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
+      if (fields?.threadId) current.threadId = fields.threadId;
+      if (fields?.environmentId) current.environmentId = fields.environmentId;
+      if (host.route.service === "tet" && (value.navigation || value.delta?.set?.spaces)) bindings.clear();
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
       if (value.navigation) host.nav = { ...value.navigation, revision: value.revision };
       if (action === "open" || value.navigation) value.navigation = navigation();
@@ -308,6 +507,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
     hosts.delete(host.route.id);
+    if (host.route.service === "storage") {
+      revokedStorage.set(host.route.id, host.storageMeta);
+    }
+    if (host.route.service === "tet") bindings.clear();
     forget(host.route.grant);
     if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
@@ -333,7 +536,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function readNavigation(host) {
-    if (!host?.request || host.blockedUntil > Date.now()) return;
+    if (!host?.request || !navigable(host.route) || host.blockedUntil > Date.now()) return;
     if (host.reading) { host.changed = true; return; }
     host.reading = true;
     const request = host.request;
@@ -341,6 +544,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (request !== host.request || signal.aborted) return;
       const nav = await request("navigation", {}, AbortSignal.timeout(20000));
       if (request !== host.request) return;
+      if (host.route.service === "tet") bindings.clear();
       host.nav = nav;
       host.delay = 500;
       refresh();
@@ -383,7 +587,24 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       onopen(c) {
         if (hosts.get(host.route.id) !== host || host.channel !== c) return c.close();
         host.blockedUntil = 0;
-        if (host.route.service === "guidance") {
+        if (host.route.service === "storage") {
+          const exchange = storageExchange(c);
+          ready.resolve(exchange.hello().then(meta => {
+            if (host.channel !== c || hosts.get(host.route.id) !== host) throw storageEnded();
+            if (meta?.storage !== 1 || typeof meta.hostId !== "string" || !meta.hostId ||
+                host.storageHostId && host.storageHostId !== meta.hostId ||
+                grants("storage").some(h => h !== host && h.storageHostId === meta.hostId)) {
+              host.invalid = true;
+              throw failure(403, "Storage host could not be verified.");
+            }
+            host.storageHostId = meta.hostId;
+            host.storageMeta = { ...meta, name: meta.name || names.get(host.route.host) || meta.hostId };
+            return exchange;
+          }).catch(error => {
+            c.close();
+            throw error;
+          }));
+        } else if (host.route.service === "guidance") {
           const grant = guidanceSession(c, host.route, () => hosts.get(host.route.id) === host &&
             host.channel === c && !!host.request && !document.hidden && client.unlocked);
           ready.resolve((action, call, signal) => {
@@ -393,7 +614,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         } else ready.resolve(binaryExchange(c));
       },
       onclose(code, reason, retryAt) {
-        ready.reject(code === 4003 ? failure(403, "Editing access ended.") : offline());
+        const storage = host.route.service === "storage";
+        const revoked = storage ? storageEnded() : failure(403, "Editing access ended.");
+        ready.reject(code === 4003 ? revoked : offline());
         if (channel !== host.channel) return;
         // Intentional idle parking clears channel before close and keeps completed replies valid.
         host.session = null;
@@ -401,13 +624,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         for (const [id, view] of views) if (view.host === host) views.delete(id);
         if (signal.aborted || hosts.get(host.route.id) !== host || !host.request) return;
         if (code === 4003) return revoke(host);
+        if (reason === "relay_limited") host.blockedUntil = retryAt || Date.now() + 30000;
+        if (storage) return;
         if (selected(host, active()?.route ?? saved)) {
           saved = active()?.route ?? saved;
           host.nav = null;
           opening = null;
           resetView();
         }
-        if (reason === "relay_limited") host.blockedUntil = retryAt || Date.now() + 30000;
         if (reason === "upgrade_required") host.blockedUntil = Infinity;
         if (reason === "upgrade_required" && !active()) {
           gate(t("Update required", "Wymagana aktualizacja"),
@@ -456,7 +680,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function sync(routes, refreshAll) {
-    const granted = routes.filter(r => r.service === "host" || r.service === "tet" ||
+    const granted = routes.filter(r => navigable(r) || (r.service === "storage" && !revokedStorage.has(r.id)) ||
       (r.service === "guidance" && r.guidance?.access === "edit"))
       .map(route => ({ ...route, grant: route.id }));
     for (const host of hosts.values()) {
@@ -476,10 +700,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       const connected = !!host.request;
       if (!connected) host.blockedUntil = 0;
-      host.request ??= service(host);
-      if (route.service !== "guidance" && (!connected || !host.nav || refreshAll && !selected(host))) readNavigation(host);
+      host.request ??= route.service === "storage" ? storageService(host) : service(host);
+      if (navigable(route) && (!connected || !host.nav || refreshAll && !selected(host))) readNavigation(host);
     }
-    control?.subscribe(document.hidden ? [] : granted.filter(r => r.service !== "guidance").map(r => r.id));
+    control?.subscribe(document.hidden ? [] : granted.filter(navigable).map(r => r.id));
     refresh();
   }
 
@@ -504,7 +728,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (signal.aborted || current !== revision) return;
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
-      if (!routes.some(r => r.service !== "guidance") || routes.some(r => !r.web ||
+      if (!routes.some(navigable) || routes.some(r => !r.web ||
           r.expires <= Date.now() || (!trusted || r.service === "guidance") && !r.expires)) return end();
       // Status requests can be stalled. Never extend the local deadline.
       if (!trusted) expiry ??= setTimeout(end, Math.min(...routes.map(r => r.expires)) - Date.now());
@@ -515,7 +739,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         const endpoint = await attachControl(location.origin, info, {
           signal, web: trusted, onchange: changed,
           onhint(id, source) {
-            if (source === control && !document.hidden && !selected(hosts.get(id) ?? { route: {} })) readNavigation(hosts.get(id));
+            const host = hosts.get(id);
+            if (source === control && !document.hidden && host && navigable(host.route) && !selected(host)) readNavigation(host);
           },
           onlost(code, source) {
             if (source !== control || signal.aborted) return;
@@ -689,5 +914,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, reconnect, navigation, hostLoad, guidance,
+    readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
+    uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
     guidanceAccess, changeGuidance, contactGuidance };
 }

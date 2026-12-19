@@ -1244,6 +1244,7 @@ bind(async (method, params) => {
       return;
     }
     case "openTask": {
+      // The portal resolves the UID at Tet home even when the thread runs on another host.
       const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
       return open({ mode: "space", spaceId, section: { issue } });
     }

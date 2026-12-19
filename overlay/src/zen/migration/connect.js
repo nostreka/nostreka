@@ -231,10 +231,12 @@ window.addEventListener("DOMContentLoaded", () => {
       cache.type = "checkbox";
       const label = element("label");
       label.className = "choice";
-      label.append(cache, t("Keep a dated offline copy", "Zachowaj kopię offline z datą"));
+      label.append(cache, t("Keep a dated offline copy of Rules and Skills only",
+        "Zachowaj datowaną kopię offline tylko Zasad i Umiejętności"));
       const start = button(t("Start syncing", "Włącz synchronizację"), () => {
         const keep = cache.checked;
-        const question = keep ? t("Sync and keep a dated offline copy?", "Synchronizować i zachować kopię offline z datą?") :
+        const question = keep ? t("Sync and keep a dated offline copy of Rules and Skills only?",
+          "Synchronizować i zachować datowaną kopię offline tylko Zasad i Umiejętności?") :
           t("Sync while Tet is online?", "Synchronizować, gdy Tet jest dostępny?");
         if (!window.confirm([serviceNames.guidance, source.name + " → " + computer.name, question].join("\n"))) return;
         run(async () => {

@@ -351,7 +351,8 @@ async function guidance(state, settings, intent) {
     for (const { device, environmentId, label } of available) {
       const cache = Object.assign(el("input"), { type: "checkbox" });
       controls.append(el("section", "stack", el("strong", "", label),
-        el("label", "row guidance-check", cache, t("Keep a dated offline copy", "Zachowaj kopię offline z datą")),
+        el("label", "row guidance-check", cache, t("Keep a dated offline copy of Rules and Skills only",
+        "Zachowaj datowaną kopię offline tylko Zasad i Umiejętności")),
         button(t("Start syncing", "Włącz synchronizację"), async () => {
           if (await request("syncGuidance", { spaceId, revision, target: { device, environmentId }, cache: cache.checked }))
             list(t("Sync requested.", "Wysłano prośbę o synchronizację."));

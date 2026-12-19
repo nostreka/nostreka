@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { portalNavigation } from "../build/seszat/web/page/exchange.js";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const markdown = source("client/view/markdown.jsx").match(/^export (function taskLink\([\s\S]*?^function target\([\s\S]*?^})/m)[1];
@@ -23,12 +24,27 @@ test("task links resolve and open the task in its Space on desktop and web", asy
     broker: (_, data) => resolve(data),
     openSpace: (_, spaceId, { issue }) => opened.push([spaceId, issue]),
   });
-  const web = runInNewContext(source("web/page/web.js").match(/^bind\(async [\s\S]*?^}, sessionStorage\);/m)[0], {
-    bind: callback => callback, sessionStorage: {}, view: { controller: {} },
-    post: (_, data) => ({ value: resolve(data) }),
+  // Supply connected channels without starting the browser login and discovery loop.
+  const calls = [];
+  const hosts = new Map(["host", "tet"].map(service => [service, {
+    route: { host: service, service },
+    nav: service === "tet" ? { home: true, homeId: "home" } : { environments: [], threads: [] },
+    async request(action, data) {
+      calls.push([service, action, data.id]);
+      if (action === "open") return { id: service + "-view" };
+      if (action === "call") return resolve(data);
+    },
+  }]));
+  const portal = runInNewContext(source("web/page/portal.js").replace(/^import .*$/gm, "")
+    .replace("export function", "function").replace("const hosts = new Map();", "") + "\nconnectPortal({})",
+    { hosts, portalNavigation, AbortController, crypto });
+  const { value: thread } = await portal.post("open", { mode: "thread", operator: "host", threadId: "thread" });
+  const web = (post, id) => runInNewContext(source("web/page/web.js").match(/^bind\(async [\s\S]*?^}, sessionStorage\);/m)[0], {
+    bind: callback => callback, sessionStorage: {}, view: { id, controller: {} }, post,
     open: ({ mode, spaceId, section }) => { assert.equal(mode, "space"); opened.push([spaceId, section.issue]); },
   });
-  for (const request of [web, ...[{}, { mode: "tet" }, { mode: "space" }, { threadTab: { kind: "file" } }]
+  const local = web((_, data) => ({ value: resolve(data) }), "local");
+  for (const request of [local, web(portal.post, thread.id), ...[{}, { mode: "tet" }, { mode: "space" }, { threadTab: { kind: "file" } }]
     .map(view => (method, params) => handle({ view }, method, params, () => true))]) {
     const target = runInNewContext(markdown + "\ntarget", { URL, request });
     for (const href of ["nostreka://task/" + uid, legacy]) {
@@ -36,6 +52,10 @@ test("task links resolve and open the task in its Space on desktop and web", asy
       assert.deepEqual(opened.pop(), ["target", "r1sb"]);
     }
   }
+  const lookup = [["tet", "open", undefined], ["tet", "call", "tet-view"], ["tet", "close", "tet-view"]];
+  assert.deepEqual(calls, [["host", "open", undefined], ...lookup, ...lookup]);
+  hosts.delete("tet");
+  await assert.rejects(web(portal.post, thread.id)("openTask", { uid }), { status: 503 });
 });
 
 // Catches unrelated or credential-bearing URLs being mistaken for internal task links.

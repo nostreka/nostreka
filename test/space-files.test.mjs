@@ -758,13 +758,13 @@ test("built-in spaces root works when SESZAT_HOME equals NOSTREKA_HOME while cus
   assert.equal(fs.readFileSync(join(tetDir, "spaces", "Personal", "note.md"), "utf8"), "ok");
   assert.ok(saved.revisionId);
 
-  // Custom roots overlapping SESZAT_HOME/NOSTREKA_HOME must still be refused.
+  // Custom roots overlapping SESZAT_HOME must still be refused even when NOSTREKA_HOME is separate.
   using badCustomDb = new DatabaseSync(":memory:");
   assert.throws(() => createLibrary(badCustomDb, ref => ref, {
     storage: {
       tetDir,
       localHostId: "home",
-      nostrekaHome: homeDir,
+      nostrekaHome: join(rootTmp, "other-nostreka"),
       seszatHome: homeDir,
       roots: [{ id: "bad", path: join(homeDir, "custom") }],
     },

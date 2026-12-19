@@ -452,10 +452,10 @@ export function createSpaceFiles(db, options = {}) {
     // Local and --tet-only homes run Seszat with SESZAT_HOME=NOSTREKA_HOME and place
     // tetDir at $NOSTREKA_HOME/userdata/secrets/tet; the built-in spaces/ child is
     // intentionally inside that home while custom roots must never overlap it.
-    const tetInsideSeszat = tetDir && seszatHome && (
-      (resolve(tetDir) !== resolve(seszatHome) && isSameOrInside(resolve(tetDir), resolve(seszatHome))) ||
-      (canonicalPath(tetDir) !== canonicalPath(seszatHome) && isSameOrInside(canonicalPath(tetDir), canonicalPath(seszatHome)))
-    );
+    const tetCanon = tetDir && canonicalPath(tetDir);
+    const seszatCanon = seszatHome && canonicalPath(seszatHome);
+    const tetInsideSeszat = tetCanon && seszatCanon &&
+      tetCanon !== seszatCanon && isSameOrInside(tetCanon, seszatCanon);
     if (seszatHome && (!builtIn || !tetInsideSeszat)) {
       raw.push(resolve(seszatHome));
     }

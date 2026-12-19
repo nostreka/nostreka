@@ -158,6 +158,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   const stop = new AbortController();
   let timer, watcher, directory, key, guidanceKey = null;
   function syncGuidanceState() {
+    if (stop.signal.aborted) return;
     const confirmed = directory?.guidanceFor("personal");
     if (confirmed && onImportGrants) {
       onImportGrants(confirmed.importGrants ?? []);

@@ -70,10 +70,14 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         const source = file.eventId && hosts.has(environmentId)
           ? conversation.jobFile(threadId, file.eventId, file.id)
           : await read("backupFile", { threadId: file.threadId, messageId: message.id, fileId: file.id });
-        const bytes = Buffer.from(source.base64, "base64");
-        file.sha256 = digest(bytes);
         delete file.eventId;
         delete file.threadId;
+        if (source === null) {
+          file.missing = true;
+          continue;
+        }
+        const bytes = Buffer.from(source.base64, "base64");
+        file.sha256 = digest(bytes);
         if (!files.has(file.sha256) && !last?.files.includes(file.sha256)) {
           await store.writeBackup(rootId, "files/" + file.sha256, [bytes], { size: bytes.length, signal });
         }

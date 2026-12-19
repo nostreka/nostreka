@@ -25,6 +25,7 @@ function restoreThreads(root, dir) {
       throw new Error("Thread identity mismatch.");
     for (const message of messages) {
       for (const file of message.files) {
+        if (file.missing === true && file.sha256 === undefined) continue;
         if (!/^[a-f0-9]{64}$/.test(file.sha256) || !lstatSync(files).isDirectory())
           throw new Error("Invalid attachment reference.");
         const path = join(files, file.sha256);

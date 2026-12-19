@@ -17,7 +17,7 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
   const tables = name === "tet.sqlite" ? [
     "tet_devices", "tet_installation", "tet_search", "tet_vectors", "tet_delegations",
     "tet_session", "tet_runs", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
-    "lib_space_uploads", "lib_storage_roots", "lib_storage_cursors", "lib_space_files",
+    "lib_space_uploads", "lib_space_undo", "lib_storage_roots", "lib_storage_cursors", "lib_space_files",
   ] : ["api_tokens", "federation_enrollments"];
   const exists = copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
   for (const table of tables) if (exists.get(table)) copy.exec(`DELETE FROM ${table}`);

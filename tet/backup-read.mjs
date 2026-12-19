@@ -20,7 +20,7 @@ export async function readBackup(host, action, { threadId, messageId, fileId }, 
     const { thread } = projection;
     if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread)) fail(403, "Conversation unavailable.");
     if (action === "backupFile") {
-      result = await readAttachment(host, { ...liveRef(environmentId, threadId), messageId, fileId }, { signal });
+      result = await readAttachment(host, { ...liveRef(environmentId, threadId), messageId, fileId }, { signal, allowMissing: true });
     } else {
       if (projection.visibleTurnItems.some(row => row.sourceThreadId !== threadId)) {
         await listThreads(host);

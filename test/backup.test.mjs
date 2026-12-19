@@ -24,8 +24,8 @@ function channel(t, serve, connect) {
   return connect(b);
 }
 
-// Catch leaks of foreign threads, tool output and credentials and loss of files or context on a fresh restore.
-test("a paired home exports only visible history and restores searchable archives alongside closed databases", async t => {
+// A removed attachment must not block a host's export forever. Transient failures still require a retry.
+test("a paired home exports and restores visible history even when an attachment was removed", async t => {
   const dir = fs.mkdtempSync(join(tmpdir(), "home-backup-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const name of ["tasks", "Backup", "Spaces", "fresh/tasks"]) fs.mkdirSync(join(dir, name), { recursive: true });
@@ -55,6 +55,8 @@ test("a paired home exports only visible history and restores searchable archive
   db.prepare("INSERT INTO tet_watches VALUES (?, ?, 'active')").run(origin, JSON.stringify({ destination: "old", feedKey: "feed" }));
   const createdAt = new Date().toISOString();
   const fileId = "old-" + randomUUID();
+  const removedId = "pending-" + randomUUID();
+  let assetStatus = 503;
   function source(environmentId, id) {
     const url = "https://synthetic.invalid";
     const thread = { id, title: id, createdAt, updatedAt: createdAt, modelSelection: {}, archivedAt: id === "old" ? createdAt : null };
@@ -64,10 +66,13 @@ test("a paired home exports only visible history and restores searchable archive
     const projection = { thread, turnItems, runs: [], runtimeRequests: [], providerSessions: [{ id: secret }],
       visibleTurnItems: turnItems.map(item => ({ item, sourceThreadId: id, sourceItemId: item.id, visibility: "local" })),
       messages: [{ id: "question", threadId: id, role: "user", text: "Magnolia", createdAt, attachments: [
-        { id: "pending-" + randomUUID(), name: "notes.txt", mimeType: "text/plain" }] },
+        { id: "pending-" + randomUUID(), name: "notes.txt", mimeType: "text/plain" },
+        { id: removedId, name: "removed.png", mimeType: "image/png" }] },
       { id: "reply", threadId: id, role: "assistant", text: "In bloom", createdAt, attachments: [] },
       { id: "error", threadId: id, role: "system", text: secret, createdAt, attachments: [] }] };
-    return { environmentId, ready: true, name: environmentId, url, fetch: async () => new Response("bytes"),
+    return { environmentId, ready: true, name: environmentId, url,
+      fetch: async path => path.includes(removedId)
+        ? new Response("missing", { status: id === "old" ? assetStatus : 410 }) : new Response("bytes"),
       client: { httpBaseUrl: url, getState: () => ({ phase: "connected", environmentId, generation: 1 }),
         getSessionState: () => ({ authenticated: true, scopes: ["orchestration:read"] }), getDescriptor: () => ({ environmentId }),
         rpc: (_, { resource }) => ({ relativeUrl: "/api/assets/a.b/" + resource.attachmentId + ".bin" }),
@@ -86,6 +91,10 @@ test("a paired home exports only visible history and restores searchable archive
     return backup.status();
   };
   await assert.rejects(call("backupMessages", { threadId: "foreign" }), { status: 403 });
+  const failed = (await run()).hosts.find(h => h.environmentId === "work");
+  assert.ok(failed.failed);
+  assert.equal(failed.at, undefined);
+  assetStatus = 404;
   const first = await run();
   assert.equal(first.error, null);
   assert.ok(first.snapshotAt && first.hosts.every(row => row.at));
@@ -128,8 +137,12 @@ test("a paired home exports only visible history and restores searchable archive
   const [{ ref }] = history.search(space.id, "Magnolia").filter(hit => hit.ref.threadId === "old");
   const page = history.page(space.id, ref);
   assert.equal(page.archived, true);
-  assert.deepEqual(page.messages.flatMap(m => m.files.map(f => f.name)).sort(), ["chart.pdf", "notes.txt"]);
-  for (const f of page.messages.flatMap(m => m.files)) assert.equal(history.file(space.id, f.ref).base64, "Ynl0ZXM=");
+  const files = page.messages.flatMap(m => m.files);
+  assert.deepEqual(files.map(f => f.name).sort(), ["chart.pdf", "notes.txt", "removed.png"]);
+  const removed = files.find(f => f.id === removedId);
+  assert.ok(removed.missing && !removed.sha256);
+  assert.equal(removed.mime, "image/png");
+  for (const f of files.filter(f => !f.missing)) assert.equal(history.file(space.id, f.ref).base64, "Ynl0ZXM=");
   const provider = { instanceId: "codex", driver: "codex", enabled: true, installed: true, status: "ready",
     auth: { status: "authenticated" }, models: [{ slug: "example" }] };
   home.client.getConfig = () => ({ settings: { defaultRuntimeMode: "auto", providerInstances: { codex: provider } }, providers: [provider] });

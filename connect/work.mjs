@@ -163,7 +163,7 @@ export function serveWork(channel, path, grant, host) {
     if (action === "syncRouting" && routing) return syncRouting(rest);
     if (["backupThreads", "backupMessages", "backupFile"].includes(action)) {
       const value = await readBackup(host, action, { threadId, messageId, fileId }, signal);
-      return action === "backupFile" ? sendFile(channel, id, value, signal) : value;
+      return action === "backupFile" && value !== null ? sendFile(channel, id, value, signal) : value;
     }
     if (action === "gitSources") {
       if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");

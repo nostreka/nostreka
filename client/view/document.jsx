@@ -89,7 +89,9 @@ function ProjectDocument({ state }) {
     document.addEventListener("visibilitychange", load);
     return () => { active = false; document.removeEventListener("visibilitychange", load); };
   }, [available, name, revisionId, attempt]);
-  const canEdit = available && file && !revisionId && !state.readOnly && !space.readOnly && !space.archived && editable(file);
+  const writable = available && file && !revisionId && !state.readOnly && !space.readOnly && !space.archived;
+  const canEdit = writable && editable(file);
+  const reload = () => { setFile(undefined); retry(attempt + 1); };
   const heading = (controls, busy) =>
     <header className="top row document-heading">
       <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder }))}>
@@ -106,12 +108,17 @@ function ProjectDocument({ state }) {
         </button>}
       {available && file && !revisionId && !file.separate &&
         <Tool icon={Download} label={t("Download", "Pobierz")} action={() => download(file)} />}
-      {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={() => { setFile(undefined); retry(attempt + 1); }} />}
+      {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={reload} />}
     </header>;
   const preview = (text, current = file) => <Preview file={current} text={text} source={source} position={position} openDocument={openDocument} />;
-  if (canEdit) return <SpaceEditor key={file.revisionId + attempt} initial={file} heading={heading} preview={preview} hold={hold} />;
+  if (canEdit) return <SpaceEditor key={file.revisionId + attempt} initial={file} heading={heading} preview={preview}
+    hold={hold} reload={reload} draftKey={JSON.stringify([state.draftScope, state.environmentId, spaceId, name])}
+    grant={state.fileDraftGrant} />;
   return <>
     {heading()}
+    {writable && file.renameRequired && typeof file.text === "string" && <p className="draft-bar">
+      {t("Rename this file to edit", "Zmień nazwę pliku, żeby go edytować")}
+    </p>}
     {!available || file === null ? <p className="empty">{t("Document unavailable.", "Dokument niedostępny.")}</p> :
       !file ? <p className="empty">{t("Loading…", "Wczytywanie…")}</p> :
       file.separate ? <div className="empty stack">

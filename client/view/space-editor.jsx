@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { History, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { sizeLabel } from "./space-files.js";
+import { readDraft, saveShortcut, writeDraft } from "./space-edit-session.js";
 import { date, report, request, t } from "./ui.js";
 
 const CodeEditor = lazy(() => import("./code-editor.jsx"));
@@ -64,18 +65,20 @@ function Versions({ file, dirty, close, restore, saving }) {
             <small>{sizeLabel(row.size)}{row.revisionId === file.revisionId && t(" · Current", " · Aktualna")}</small>
           </button>)}
         </div>
-        {ready ? <div className="version-diff">
+        {!ready ? loading : version.binary ? <p className="empty">
+          {t("No preview available for this binary version.", "Podgląd tej wersji binarnej jest niedostępny.")}
+        </p> : <div className="version-diff">
           <div className="diff-labels"><span>{date(version.createdAt)}</span><span>{t("Current file", "Bieżący plik")}</span></div>
           <Suspense fallback={loading}>
             <CodeEditor key={selected} path={path} text={version.text} other={file.text}
               left={date(version.createdAt)} right={t("Current file", "Bieżący plik")} />
           </Suspense>
-        </div> : loading}
+        </div>}
       </div>}
   </section>;
 }
 
-export function SpaceEditor({ initial, heading, preview, hold }) {
+export function SpaceEditor({ initial, heading, preview, hold, reload, draftKey, grant }) {
   const [file, setFile] = useState(initial);
   const [draft, setDraft] = useState();
   // Keep the mounted editor and its selection when switching back to Preview.
@@ -89,6 +92,7 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
   const pending = useRef();
   const current = useRef();
   const { path } = file;
+  const rendered = file.mime === "text/markdown" || file.mime === "text/html";
   const conflict = draft && draft.baseRevisionId !== file.revisionId;
   const dirty = !!draft;
   const busy = editing || dirty || versions || saving;
@@ -100,15 +104,17 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
   function persist(value) {
     current.current = value;
     setDraft(value);
-    const write = pending.current = request("spaceFileDraft", { value });
+    const write = pending.current = writeDraft(draftKey, grant, value, () => request("spaceFileDraft", { value }));
     write.then(() => {
       if (pending.current === write) { pending.current = null; setStorageError(false); }
-    }, () => setStorageError(true));
+    }, () => { if (pending.current === write) setStorageError(true); });
   }
   useEffect(() => {
     let active = true;
-    request("spaceFileDraft").then(saved => {
+    readDraft(draftKey, () => request("spaceFileDraft")).then(({ value: saved, temporary }) => {
       if (!active) return;
+      setStorageError(temporary);
+      if (!rendered) edit(true);
       if (saved && saved.text !== file.text) {
         current.current = saved;
         setDraft(saved);
@@ -116,8 +122,6 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
         setRestored(true);
       } else if (saved) persist(null);
       else setDraft(null);
-    }, () => {
-      if (active) { setStorageError(true); setDraft(null); }
     });
     return () => { active = false; };
   }, []);
@@ -135,27 +139,23 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
   }
   async function save(version) {
     if (saving || (!version && !draft)) return;
-    const text = version ? version.text : draft.text;
-    if (text.includes("\0")) return report(new Error(t("Remove null characters before saving.", "Usuń znaki NUL przed zapisem.")));
-    if (new TextEncoder().encode(text).length > limit)
-      return report(new Error(t("Text files can be up to 10 MiB.", "Plik tekstowy może mieć do 10 MiB.")));
     setSaving(true);
     try {
       const baseRevisionId = file.revisionId;
-      const result = version
-        ? await request("spaceFilesUndoRestore", { path, revisionId: version.revisionId, baseRevisionId })
-        : await request("spaceFilesWrite", { path, text, baseRevisionId });
+      if (version) {
+        await request("spaceFilesUndoRestore", { path, revisionId: version.revisionId, baseRevisionId });
+        return reload();
+      }
+      const { text } = draft;
+      if (text.includes("\0")) return report(new Error(t("Remove null characters before saving.", "Usuń znaki NUL przed zapisem.")));
+      if (new TextEncoder().encode(text).length > limit)
+        return report(new Error(t("Text files can be up to 10 MiB.", "Plik tekstowy może mieć do 10 MiB.")));
+      const result = await request("spaceFilesWrite", { path, text, baseRevisionId });
       setFile({ ...result, text });
       setRestored(false);
-      if (version) {
-        setReset(reset + 1);
-        showVersions(false);
-        edit(null);
-      } else {
-        // Typing can continue while the storage host acknowledges the previous edit.
-        const next = current.current;
-        persist(next && next.text !== text ? { ...next, baseRevisionId: result.revisionId } : null);
-      }
+      // Typing can continue while the storage host acknowledges the previous edit.
+      const next = current.current;
+      persist(next && next.text !== text ? { ...next, baseRevisionId: result.revisionId } : null);
     } catch (error) {
       if (error.status !== 409) return report(error);
       const latest = await request("spaceFilesRead", { path });
@@ -167,30 +167,17 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
   }
   useEffect(() => {
     function key(event) {
-      if (!versions && (editing || dirty) && (event.ctrlKey || event.metaKey) && !event.altKey &&
-          event.key.toLowerCase() === "s" && !event.isComposing) {
-        event.preventDefault();
-        void save().catch(report);
-      }
-    }
-    function leaving(event) {
-      if (!dirty || (!pending.current && !storageError)) return;
-      event.preventDefault();
-      event.returnValue = true;
+      if (!versions && (editing || dirty) && saveShortcut(event, conflict)) void save().catch(report);
     }
     document.addEventListener("keydown", key);
-    window.addEventListener("beforeunload", leaving);
-    return () => {
-      document.removeEventListener("keydown", key);
-      window.removeEventListener("beforeunload", leaving);
-    };
+    return () => document.removeEventListener("keydown", key);
   });
 
   const text = draft?.text ?? file.text;
   const hidden = editing || versions;
   return <>
     {heading(<>
-      {!versions && !conflict && <div className="views">
+      {rendered && !versions && !conflict && <div className="views">
         <button aria-pressed={!editing} onClick={() => editing && edit(false)}>{t("Preview", "Podgląd")}</button>
         <button aria-pressed={!!editing} disabled={draft === undefined} onClick={() => edit(true)}>{t("Edit", "Edytuj")}</button>
       </div>}
@@ -203,7 +190,8 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
         action={() => { setRestoreConflict(false); showVersions(true); }} />}
     </>, busy)}
     {storageError && <p className="draft-bar warning" role="alert">
-      {t("Local drafts unavailable. Save before leaving.", "Lokalne szkice są niedostępne. Zapisz plik przed wyjściem.")}
+      {t("Drafts stay in this tab only. Save before closing or reloading.",
+        "Szkice są tylko w tej karcie. Zapisz plik przed jej zamknięciem lub odświeżeniem.")}
     </p>}
     {conflict ? <div className="draft-bar row">
       <strong className="grow">{t("Compare · File changed on disk", "Porównaj · Plik zmienił się na dysku")}</strong>
@@ -224,6 +212,6 @@ export function SpaceEditor({ initial, heading, preview, hold }) {
       <CodeEditor key={reset} path={path} text={text} hidden={!editing || versions} onChange={change}
         other={conflict ? file.text : undefined} left={conflict ? yours : path} right={latestLabel} />
     </Suspense>}
-    <div className="file-preview" hidden={hidden}>{preview(hidden ? file.text : text, file)}</div>
+    {rendered ? <div className="file-preview" hidden={hidden}>{preview(hidden ? file.text : text, file)}</div> : draft === undefined && loading}
   </>;
 }

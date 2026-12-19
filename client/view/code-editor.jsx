@@ -60,6 +60,14 @@ const colors = syntaxHighlighting(HighlightStyle.define([
   { tag: [tags.string, tags.url], color: "light-dark(#12714c, #90d9bc)" },
   { tag: [tags.number, tags.atom, tags.bool, tags.typeName], color: "light-dark(#8543a5, #dda8ff)" },
 ]));
+const phrases = document.documentElement.lang === "pl" ? EditorState.phrases.of({
+  Find: "Znajdź", Replace: "Zamień na", next: "Dalej", previous: "Wstecz", all: "Wszystkie",
+  "match case": "Wielkość liter", regexp: "Wyrażenie regularne", "by word": "Całe słowa",
+  replace: "Zamień", "replace all": "Zamień wszystko", close: "Zamknij",
+  "current match": "Bieżący wynik", "on line": "w wierszu",
+  "replaced match on line $": "Zamieniono wynik w wierszu $", "replaced $ matches": "Liczba zamian: $",
+  "Go to line": "Przejdź do wiersza", go: "Przejdź",
+}) : [];
 const theme = EditorView.theme({
   "&": { height: "100%", color: "var(--ink)", fontSize: "14px" },
   "&.cm-focused": { outline: "none" },
@@ -69,8 +77,11 @@ const theme = EditorView.theme({
   ".cm-gutters": { background: "transparent", color: "var(--muted)", border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { paddingLeft: "12px", fontSize: "12px" },
   ".cm-panels": { background: "var(--fog)", color: "var(--ink)", borderColor: "var(--line)" },
-  ".cm-panel.cm-search": { padding: "8px 36px 8px 12px", font: "13px/1.5 system-ui" },
+  ".cm-panel.cm-search": { padding: "8px 24px 8px 12px", font: "13px/1.5 system-ui" },
   ".cm-panel.cm-search input, .cm-panel.cm-search button": { color: "inherit", font: "inherit" },
+  ".cm-panel.cm-search .cm-textfield, .cm-panel.cm-search .cm-button, .cm-panel.cm-search label": {
+    display: "inline-block", boxSizing: "border-box", minWidth: 0, maxWidth: "calc(100% - .6em)", whiteSpace: "normal",
+  },
   ".cm-textfield, .cm-button": { background: "var(--raised)", border: "1px solid var(--edge)", borderRadius: "6px", padding: "4px 8px" },
   ".cm-button": { cursor: "pointer", textTransform: "none" },
   ".cm-searchMatch": { backgroundColor: "var(--tint)" },
@@ -86,7 +97,7 @@ function side(doc, label, syntax, change) {
     EditorState.lineSeparator.of(separator), theme, colors, syntax,
     doc.length <= 1024 * 1024 ? EditorView.lineWrapping : [],
     EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false" }),
-    search({ top: true }), keymap.of(searchKeymap),
+    phrases, search({ top: true }), keymap.of(searchKeymap),
     change ? [history(), keymap.of([...defaultKeymap, ...historyKeymap]),
       EditorView.updateListener.of(update => {
         if (update.docChanged) change(update.state.sliceDoc());

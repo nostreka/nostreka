@@ -87,6 +87,10 @@ export function isTextMime(mime) {
   return /^(text\/|application\/(json|xml|javascript)\b)/i.test(mime ?? "");
 }
 
+function isText(bytes, mime) {
+  return isTextMime(mime) && isUtf8(bytes) && !bytes.includes(0);
+}
+
 export function isSearchableText(relPath, mime = mimeForPath(relPath)) {
   return isTextMime(mime);
 }
@@ -1403,6 +1407,7 @@ export function createSpaceFiles(db, options = {}) {
     if (!fs.existsSync(blobPath)) return null;
     const bytes = fs.readFileSync(blobPath);
     check(sha256Buffer(bytes) === row.sha256, 500, "Undo snapshot integrity check failed.");
+    const binary = !isText(bytes, row.mime);
     return {
       spaceId: row.spaceId,
       path: row.relPath,
@@ -1413,7 +1418,8 @@ export function createSpaceFiles(db, options = {}) {
       mime: row.mime,
       createdAt: row.createdAt,
       bytes,
-      text: bytes.toString("utf8"),
+      binary,
+      text: binary ? null : bytes.toString("utf8"),
     };
   }
 
@@ -1589,11 +1595,14 @@ export function createSpaceFiles(db, options = {}) {
     return `dir-${st.dev}-${st.ino}-${st.mtimeNs}`;
   }
 
-  function canUndoDelete(relPath, size, dataless) {
-    if (!undoDir || dataless || size > MAX_TEXT_BYTES || !isTextMime(mimeForPath(relPath))) return false;
+  function writablePath(relPath) {
     try { normalizeRelPath(relPath, { forWrite: true }); }
     catch { return false; }
     return true;
+  }
+
+  function canUndoDelete(relPath, size, dataless) {
+    return !!undoDir && !dataless && size <= MAX_TEXT_BYTES && isTextMime(mimeForPath(relPath)) && writablePath(relPath);
   }
 
   function list(space, rawDir = "") {
@@ -1698,7 +1707,7 @@ export function createSpaceFiles(db, options = {}) {
       const undo = readUndoByRevision(space.id, revisionId, relPath);
       if (undo) {
         const mime = undo.mime;
-        return isTextMime(mime) && !asBase64
+        return !undo.binary && !asBase64
           ? { path: relPath, name: basename(relPath), revisionId: undo.revisionId, mime, size: undo.size, sha256: undo.sha256, text: undo.text }
           : { path: relPath, name: basename(relPath), revisionId: undo.revisionId, mime, size: undo.size, sha256: undo.sha256, base64: undo.bytes.toString("base64") };
       }
@@ -1739,7 +1748,11 @@ export function createSpaceFiles(db, options = {}) {
     if (revisionId && revisionId !== currentRevisionId) throw fail(404, "Revision not found.");
     const base = { path: relPath, name, revisionId: currentRevisionId, mime, size: bytes.length, sha256 };
     if (root.readOnly || isConflictName(name)) base.readOnly = true;
-    return isTextMime(mime) && !asBase64 && isUtf8(bytes) && !bytes.includes(0)
+    else if (!writablePath(relPath)) {
+      base.readOnly = true;
+      base.renameRequired = true;
+    }
+    return !asBase64 && isText(bytes, mime)
       ? { ...base, text: bytes.toString("utf8") }
       : { ...base, base64: bytes.toString("base64") };
   }

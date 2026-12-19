@@ -272,6 +272,34 @@ test("cloud-only dataless files trigger zero opens on list/reconcile/search and 
   assert.equal(lib.spaceFiles.read(personal, "cloud-notes.md", { allowHydrate: true }).text, "hidden-cloud-text-token");
 });
 
+// Undo must preserve the bytes of invalid UTF-8 and NUL-containing files without exposing lossy editable text.
+test("binary undo snapshots restore byte-for-byte and invalid names stay read-only", async t => {
+  const tetDir = makeTempDir(t);
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db, ref => ref, { storage: { tetDir, localHostId: "home" } });
+  const files = lib.spaceFiles;
+  t.after(() => files.close());
+  const space = lib.space("personal");
+  const folder = join(tetDir, "spaces", space.folderName);
+  for (const bytes of [Buffer.from([0xff, 97, 98]), Buffer.from([0, 97, 98])]) {
+    const path = bytes[0] + ".md";
+    const { revisionId } = await files.write(space, path, { bytes });
+    const next = await files.write(space, path, { text: "Zażółć\r\n", baseRevisionId: revisionId });
+    assert.equal(files.readUndo(space, path, next.revisionId).text, "Zażółć\r\n");
+    const undo = files.readUndo(space, path, revisionId);
+    assert.equal(undo.binary, true);
+    assert.equal(undo.text, null);
+    assert.equal(files.read(space, path, { revisionId }).base64, bytes.toString("base64"));
+    await files.restoreUndo(space, path, revisionId, { baseRevisionId: next.revisionId });
+    assert.deepEqual(fs.readFileSync(join(folder, path)), bytes);
+    assert.equal(files.read(space, path).text, undefined);
+  }
+  fs.writeFileSync(join(folder, "aa?.md"), "Preview only");
+  const invalid = files.read(space, "aa?.md");
+  assert.equal(invalid.text, "Preview only");
+  assert.ok(invalid.readOnly && invalid.renameRequired);
+});
+
 // Catches regressions where external disk edits are overwritten, leave stale search or embedding hits, or lose after-image text undo history.
 test("external edit triggers 409, invalidates search and embeddings, and restores previous after-image from text undo", async t => {
   const rootTmp = makeTempDir(t);

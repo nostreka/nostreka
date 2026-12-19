@@ -75,32 +75,40 @@ export async function loadDevice(id, trusted) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-// A file can exceed Web Storage's quota. Scope records to this login and
-// home grant. On Connect the device key also seals the path and contents.
-export async function fileDraftKey(device) {
-  if (!device) return null;
+// Connect uses its trusted device key. Standalone drafts can only be
+// decrypted while this tab still has the random 256-bit session credential.
+export async function fileDraftKey(device, credential) {
+  if (credential) {
+    const raw = await crypto.subtle.digest("SHA-256", utf8.encode("nostreka.file-draft\0" + credential));
+    return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  }
   const row = await access(store => store.get(browserSlot + device));
   if (!row) throw new Error("Temporary device");
   return row.key;
 }
 
-export async function fileDraft(key, scope, path, value, resume) {
+export function forgetSessionDrafts(session) {
+  const prefix = "session." + session + ".";
+  return access(store => store.delete(IDBKeyRange.bound(prefix, prefix + "\uffff")));
+}
+
+export async function fileDraft(key, scope, path, value, { resume, session, expires } = {}) {
   const id = resume ?? "file." + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
     utf8.encode(JSON.stringify([scope, path])))), byte => byte.toString(16).padStart(2, "0")).join("");
   if (typeof id !== "string" || !/^file\.[a-f0-9]{64}$/.test(id)) return;
+  const record = session ? "session." + session + "." + id : id;
   const additionalData = utf8.encode(JSON.stringify([scope, id]));
   if (value === undefined) {
-    const row = await access(store => store.get(id));
-    if (!row) return null;
-    if (!key) return { ...row.value, id };
+    const row = await access(store => store.get(record));
+    if (!row || row.expires <= Date.now()) return null;
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData }, key, row.box);
     return { ...JSON.parse(new TextDecoder().decode(plain)), id };
   }
-  if (value === null) return access(store => store.delete(id));
+  if (value === null) return access(store => store.delete(record));
   value = { ...value, path };
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const box = key && await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
+  const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
     key, utf8.encode(JSON.stringify(value)));
-  await access(store => store.put(key ? { iv, box } : { value }, id));
+  await access(store => store.put({ iv, box, expires }, record));
   return id;
 }

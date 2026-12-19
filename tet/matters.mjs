@@ -261,11 +261,17 @@ export function createMatters(db, {
     if (data.state === "cancelled") fail(409, "This matter was stopped. Start a new matter.");
     const card = JSON.parse(row.checkpoint)?.card;
     if (answers && card?.kind !== "question") fail(409, "The helper is not waiting for an answer.");
-    if (card?.kind === "question") {
+    if (card?.kind === "question" && !card.dismissible) {
       const ids = card.questions.map(question => question.id);
       if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
       await respond({ requestId: card.id, answers: answers ?? { [ids[0]]: text } }, signal);
       return { answered: true };
+    }
+    if (card?.kind === "question") {
+      // The asking turn has ended. Seszat would answer it in a turn that owes no report,
+      // so the answer becomes an ordinary write that starts a run with the report schema.
+      await respond({ requestId: card.id, dismiss: true }, signal);
+      row = get(row.id);
     }
     const revision = changes.length + 2;
     changes.push({ revision, commandId, origin, text, acknowledged: false });

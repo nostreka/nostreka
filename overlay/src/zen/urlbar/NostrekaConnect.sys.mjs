@@ -954,10 +954,11 @@ export class Connect {
       const side = host === this.id ? "host" : "device";
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
-        ["tet", "tools", "host", "guidance", "storage"].includes(service) &&
-        (operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
-          side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
-          fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
+        typeof service === "string" && /^[a-z0-9-]{1,32}$/.test(service), 403);
+      if (!["tet", "tools", "host", "guidance", "storage"].includes(service)) continue;
+      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
+        side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
+        fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service)), 403);
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;
       const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;

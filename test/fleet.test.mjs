@@ -103,6 +103,11 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
   await assert.rejects(open({ device: other.id }));
   await assert.rejects(open({ service: "tet" }));
   await assert.rejects(open({ sender: other.credentials().publicKey, issuer: other.id }));
+  // Catches older Connect clients crashing when the owner issues a valid route for a newer service (e.g. `manage`).
+  const futureRoute = { ...setup.grant("host"), id: "m".repeat(43), service: "manage" };
+  const [keptWithFuture] = await host.routes({ ...directory, routes: [setup.grant("host"), futureRoute] }, owner.id);
+  assert.equal(keptWithFuture.id, served.id);
+  await assert.rejects(host.routes({ ...directory, routes: [{ ...futureRoute, issuer: other.id }] }, owner.id), { status: 403 });
   await assert.rejects(tab.routes({ ...status, routes: [{ ...offered, host: other.id }] }));
   tab.lock();
   assert.deepEqual(await tab.routes({ ...status, routes: [offered] }), []);

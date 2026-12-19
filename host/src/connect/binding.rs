@@ -12,7 +12,7 @@ use super::api::{ApiError, id_value, is_number, same};
 use super::truthy;
 
 fn error(status: Option<u16>, message: &str) -> ApiError {
-    ApiError { status, message: message.into() }
+    ApiError { status, message: message.into(), revoked: matches!(status, Some(401 | 403)) }
 }
 
 /// `bindingPath(home, external)`.

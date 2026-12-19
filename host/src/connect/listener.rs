@@ -681,7 +681,9 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     if let Err(error) = tick
                         && matches!(error.status, Some(401 | 403))
                     {
-                        listener.reconcile_sync_routes(&[]).await;
+                        if error.revoked {
+                            listener.reconcile_sync_routes(&[]).await;
+                        }
                         return Ok(());
                     }
                 }

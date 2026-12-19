@@ -189,7 +189,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   let current = encoder(directory, provider, key);
   let timer, resident, switching, ready = false, failed = false;
   const stamps = new Map();
-  // A large thread's full snapshot can time out on every try. Rebuilding it each pass loads its host.
+  // A thread's history read can time out on every try. Retrying it each pass loads its host.
   const snapshotRetries = new Map();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
   const sameModel = saved?.model === current.model && saved.provider === provider;
@@ -375,41 +375,67 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         threads.add(thread);
         continue;
       }
-      const snapshot = await client.threads.getSnapshot(shell.id).catch(error => skip(engine, pass, "snapshot", error));
+      // A very large thread's full snapshot does not fit in memory, so read its newest window, then older pages.
+      const read = request => request.catch(error => skip(engine, pass, "snapshot", error));
+      const snapshot = await read(client.threads.getSnapshot(shell.id, { bounded: true }));
       engine.signal.throwIfAborted();
       if (!snapshot) {
         snapshotRetries.set(thread, Date.now() + 3_600_000);
         threads.add(thread);
         continue;
       }
-      snapshotRetries.delete(thread);
       const { projection } = snapshot;
       if (!active(ref) || projection.thread.id !== shell.id || projection.thread.deletedAt || !ownsThread(host, projection.thread)) continue;
       threads.add(thread);
       const users = new Map(projection.runs.map(run => [run.id, run.userMessageId]));
-      const messages = new Map(projection.messages.filter(row => row.threadId === shell.id).map(row => [row.id, row]));
       const previous = new Map(sql.all`SELECT messageId,digest FROM tet_vectors WHERE thread=${thread}`
         .map(row => [row.messageId, row.digest]));
-      const rows = [];
-      for (const { sourceThreadId, item } of projection.visibleTurnItems) {
-        if (sourceThreadId !== shell.id || !["user_message", "assistant_message"].includes(item.type)) continue;
-        const id = item.messageId;
-        const message = messages.get(id);
-        if (message && !["user", "assistant"].includes(message.role)) continue;
-        const text = message?.text ?? item.text;
-        if ((message?.streaming ?? item.streaming) || !text?.trim()) continue;
-        const post = tet ? (item.type === "user_message" ? id : users.get(item.runId)) : null;
-        if (tet && (!post || !sql.get`SELECT 1 FROM tet_posts WHERE threadId=${shell.id}
-          AND messageId=${post} AND kind='tet'`)) continue;
-        const digest = hash("sha256", JSON.stringify([post, text]));
-        if (previous.get(id) !== digest) rows.push({ thread, id, post, text, digest });
-        previous.delete(id);
+      const seen = new Set();
+      let page = { items: projection.visibleTurnItems, messages: projection.messages,
+        nextCursor: snapshot.historyCursor, hasMoreHistory: snapshot.hasMoreHistory };
+      let indexed = true, streaming = false, waiting = [];
+      while (page) {
+        const records = page.messages ?? [];
+        const messages = new Map(records.filter(row => row.threadId === shell.id).map(row => [row.id, row]));
+        streaming ||= records.some(row => row.streaming) || page.items.some(row => row.item.streaming);
+        const rows = [], candidates = waiting;
+        waiting = [];
+        for (const { sourceThreadId, item } of page.items) {
+          if (sourceThreadId !== shell.id || !["user_message", "assistant_message"].includes(item.type)) continue;
+          const message = messages.get(item.messageId);
+          if (message && !["user", "assistant"].includes(message.role)) continue;
+          // The snapshot has only its window's runs. An older run starts with its one non-steer user message.
+          if (item.type === "user_message" && item.runId && !item.inputIntent?.includes("steer") &&
+              !users.has(item.runId)) users.set(item.runId, item.messageId);
+          candidates.push({ item, text: message?.text ?? item.text, streaming: message?.streaming ?? item.streaming });
+        }
+        for (const candidate of candidates) {
+          const { item, text } = candidate;
+          const id = item.messageId;
+          if (candidate.streaming || !text?.trim()) continue;
+          const post = tet ? (item.type === "user_message" ? id : users.get(item.runId)) : null;
+          // A reply can come pages before the post that started its run.
+          if (tet && !post && page.hasMoreHistory) { waiting.push(candidate); continue; }
+          if (tet && (!post || !sql.get`SELECT 1 FROM tet_posts WHERE threadId=${shell.id}
+            AND messageId=${post} AND kind='tet'`)) continue;
+          const digest = hash("sha256", JSON.stringify([post, text]));
+          if (!seen.has(id) && previous.get(id) !== digest) rows.push({ thread, id, post, text, digest });
+          seen.add(id);
+        }
+        indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass) && indexed;
+        engine.signal.throwIfAborted();
+        if (!page.hasMoreHistory || !page.nextCursor) break;
+        page = await read(client.threads.getHistoryPage(shell.id, { cursor: page.nextCursor, view: "conversation" }));
+        engine.signal.throwIfAborted();
       }
-      for (const id of previous.keys()) sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId=${id}`;
-      const indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass);
-      engine.signal.throwIfAborted();
-      if (indexed && active(ref) && !projection.messages.some(row => row.streaming) &&
-          !projection.visibleTurnItems.some(row => row.item.streaming)) stamps.set(thread, stamp);
+      if (!page) snapshotRetries.set(thread, Date.now() + 3_600_000);
+      else {
+        snapshotRetries.delete(thread);
+        for (const id of previous.keys()) {
+          if (!seen.has(id)) sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId=${id}`;
+        }
+      }
+      if (page && indexed && active(ref) && !streaming) stamps.set(thread, stamp);
       else stamps.delete(thread);
     }
     if (host.config !== config || !granted(host) || !host.ready) return false;

@@ -23,6 +23,8 @@ pub const HOST: &str = "127.0.0.1";
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
+pub(crate) const MANAGE_SCOPES: [&str; 2] = [SCOPES[0], "providers:manage"];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedConfig {
     pub home: String,
@@ -647,7 +649,9 @@ impl LocalHost {
             && session_id.is_some();
         let exp_ok = expires_from_value(&grant)?
             == expires_from_value(expires_at.ok_or_else(|| AppError::msg("Invalid local Tet authorization"))?)?;
-        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), scopes) || !exp_ok {
+        if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), scopes) || !exp_ok
+            || (scopes == MANAGE_SCOPES && !scopes_match(grant.get("permissions"), scopes))
+        {
             return Err(AppError::msg("Invalid local Tet authorization"));
         }
         Ok(())
@@ -702,6 +706,7 @@ impl LocalHost {
         native: bool,
         owner_library: bool,
         owner_session: bool,
+        manage: bool,
     ) -> AppResult<()> {
         let mut watched = vec![pidfd];
         if let Some(fd) = tet_fd {
@@ -714,7 +719,7 @@ impl LocalHost {
         // Internal --owner-library attaches (daemon/listener only) use SCOPES + owner subject.
         // Owner conversation sessions (native browser, approved local web, or Connect `host`
         // routes — never Connect `tools` routes) carry VIEW_SCOPES + matching owner subject.
-        let expected_scopes: &[&str] = if owner_library { &SCOPES } else { &VIEW_SCOPES };
+        let expected_scopes: &[&str] = if manage { &MANAGE_SCOPES } else if owner_library { &SCOPES } else { &VIEW_SCOPES };
         let mut args: Vec<_> = expected_scopes.iter().flat_map(|s| ["--scope", *s]).collect();
         let owner_subject = if self.scoped_guidance {
             "local-home-owner"
@@ -741,6 +746,9 @@ impl LocalHost {
         drop(launch_lock);
 
         let result = (|| -> AppResult<()> {
+            if manage {
+                self.check_grant(Some(&session_id), Some(&session), Some(token), expected_scopes)?;
+            }
             if !scopes_match(session.get("scopes"), expected_scopes)
                 || sys::is_stopping()
                 || sys::any_ready(&watched)?
@@ -763,7 +771,7 @@ impl LocalHost {
             frame.insert("access".to_string(), json!(token));
             frame.insert("expiresAt".to_string(), json!(expires_at));
             frame.insert("tet".to_string(), tet_json);
-            if !owner_library
+            if !manage && !owner_library
                 && tet.is_none()
                 && self.host_only
                 && let Some(standalone) = self.probe_standalone_library(host)
@@ -1400,7 +1408,11 @@ pub fn run_session(
     if owner_session {
         args.remove(0);
     }
-    let tet_only = headless && !host_only && args.first().copied() == Some("--tet-only");
+    let manage = mode == SessionMode::Attach && !owner_library && !owner_session && args.first().copied() == Some("--manage");
+    if manage {
+        args.remove(0);
+    }
+    let tet_only = (headless || manage) && !host_only && args.first().copied() == Some("--tet-only");
     if tet_only {
         args.remove(0);
     }
@@ -1590,6 +1602,8 @@ pub fn run_session(
     } else {
         mode
     };
+    // Management attaches to the existing role without attaching a Tet contact or starting a worker.
+    let tet_only = tet_only || (manage && read_json_file(&service.state)?.get("tetOnly") == Some(&Value::Bool(true)));
     let host = service.ensure(effective_mode, host_only, tet_only)?;
 
     if let Some(ref mut cfg) = managed {
@@ -1660,11 +1674,11 @@ pub fn run_session(
         let _cl = service.client_lock()?;
         service.reap_clients()?;
     }
-    if service.host_only && mode == SessionMode::Attach && !host_only {
+    if service.host_only && mode == SessionMode::Attach && !host_only && !manage {
         return Err(AppError::msg("The running host has no Tet home"));
     }
     let native = mode != SessionMode::Attach;
-    if host_only || service.host_only {
+    if manage || host_only || service.host_only {
         return service.attach(
             &host,
             launch_lock,
@@ -1674,6 +1688,7 @@ pub fn run_session(
             native,
             owner_library,
             owner_session,
+            manage,
         );
     }
     let (device, tet_pid) = LocalTet::new(&service, &host, attach_only)?.connect()?;
@@ -1687,6 +1702,7 @@ pub fn run_session(
         native,
         owner_library,
         owner_session,
+        false,
     )
 }
 

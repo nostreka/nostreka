@@ -99,6 +99,11 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   const update = connectRoutes(async (route, channel, current) => {
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current);
+      if (route.service === "manage") {
+        // A --tet-only launch stores its operator one directory below the combined binding.
+        if (!home.tetOnly || home.person || !tet?.operatorHome) return channel.close();
+        return serve(tet.operatorHome, saved, null, route, channel, current);
+      }
       return serveContact(channel, route, home, tet, current);
     }
     if (route.service === "storage") {
@@ -247,7 +252,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
             }
           },
           select: r => r.side === "device" ? (r.service === "tools" || r.service === "storage")
-            : ["tet", "guidance"].includes(r.service) || (local && r.service === "host"),
+            : ["tet", "guidance", "manage"].includes(r.service) || (local && r.service === "host"),
           onHint(routeId) {
             const target = storageTargets.get(routeId);
             if (target) onStorageEvent?.({ type: "hint", hostId: target.hostId, name: target.name, routeId });

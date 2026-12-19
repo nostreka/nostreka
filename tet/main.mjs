@@ -128,6 +128,7 @@ async function main(path) {
         }
       }
       config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
+        operatorHome: socket && config.tetOnly ? resolve(tetDir, "../../..") : undefined,
         // The native contact also manages Fleet routing. Web contacts cannot forward these calls.
         request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "contactMemory",
           "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"].includes(input.method)),
@@ -265,7 +266,7 @@ async function main(path) {
         }
         const body = JSON.parse(Buffer.concat(chunks).toString());
         if (revoked()) return;
-        if (documents) return await serveDocuments(request, response, body, home);
+        if (documents) return await serveDocuments(request, response, body, home, signal);
         const { method, spaceId = "personal", params = {} } = body;
         if (method === "spaceFilesDownloadChunk" || method === "spaceFilesUploadChunk")
           fail(400, "Use the binary files route.");

@@ -49,17 +49,14 @@ async fn attach_with_flags(
     root: &Path,
     home: &Path,
     environment_id: &str,
-    owner_library: bool,
-    owner_session: bool,
+    flag: Option<&str>,
     timeout: Duration,
     ended: impl FnOnce() + Send + 'static,
 ) -> Result<Arc<Attached>, ()> {
     let mut cmd = Command::new(root.join("nostreka-ai"));
     cmd.args(["session", "--attach", "--host-only"]);
-    if owner_library {
-        cmd.arg("--owner-library");
-    } else if owner_session {
-        cmd.arg("--owner-session");
+    if let Some(flag) = flag {
+        cmd.arg(flag);
     }
     let mut child = cmd
         .arg(home)
@@ -107,8 +104,8 @@ async fn attach_with_flags(
     Ok(Arc::new(Attached { frame, stdin: Mutex::new(Some(stdin)) }))
 }
 
-async fn attach(root: &Path, home: &Path, environment_id: &str, owner_session: bool, ended: impl FnOnce() + Send + 'static) -> Result<Arc<Attached>, ()> {
-    attach_with_flags(root, home, environment_id, false, owner_session, Duration::from_secs(35), ended).await
+async fn attach(root: &Path, home: &Path, environment_id: &str, flag: Option<&str>, ended: impl FnOnce() + Send + 'static) -> Result<Arc<Attached>, ()> {
+    attach_with_flags(root, home, environment_id, flag, Duration::from_secs(35), ended).await
 }
 
 fn synced_cache_path(home: &Path) -> PathBuf {
@@ -283,7 +280,7 @@ impl Listener {
             return;
         }
         let listener = self.clone();
-        let Ok(link) = attach_with_flags(&self.root, &self.home, self.environment_id(), true, false, timeout, move || {
+        let Ok(link) = attach_with_flags(&self.root, &self.home, self.environment_id(), Some("--owner-library"), timeout, move || {
             listener.owner_library_link.lock().unwrap().take();
             listener.worker.set_local_host(None);
         })
@@ -357,7 +354,7 @@ impl Listener {
     }
 
     async fn serve(self: Arc<Self>, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> bool {
-        if !current.get() || route.side != "host" || !["host", "tools"].contains(&route.service.as_str()) {
+        if !current.get() || route.side != "host" || !["host", "tools", "manage"].contains(&route.service.as_str()) {
             channel.close();
             return false;
         }
@@ -378,8 +375,12 @@ impl Listener {
                 // coding agents can invoke edit_guidance on the owner's direct turns.
                 // Work delegation routes (`tools`) never get an owner subject so Tet's briefs
                 // cannot count as the owner's own words.
-                let owner_session = route.service == "host";
-                let Ok(link) = attach(&self.root, &self.home, self.environment_id(), owner_session, move || closing.close()).await else {
+                let flag = match route.service.as_str() {
+                    "host" => Some("--owner-session"),
+                    "manage" => Some("--manage"),
+                    _ => None,
+                };
+                let Ok(link) = attach(&self.root, &self.home, self.environment_id(), flag, move || closing.close()).await else {
                     channel.close();
                     return false;
                 };
@@ -470,7 +471,7 @@ impl Service for ListenerService {
             // Never treat transient disconnects or directory reset() as permanent sync revocation.
             // Confirmed connected listings retire sync routes through reconcile_sync_routes().
             self.0.worker.remove_guidance(&route.id, None);
-        } else if removed && let Some(existing) = self.0.existing.clone() {
+        } else if (removed || route.service == "manage") && let Some(existing) = self.0.existing.clone() {
             let id = route.id.clone();
             tokio::spawn(async move { existing.release(&id).await });
         }
@@ -490,7 +491,7 @@ impl Observer for ListenerObserver {
                 Some(_) => None,
                 None => {
                     let ended = lifetime.clone();
-                    match attach(&listener.root, &listener.home, listener.environment_id(), false, move || ended.stop()).await {
+                    match attach(&listener.root, &listener.home, listener.environment_id(), None, move || ended.stop()).await {
                         Ok(link) => Some(link),
                         Err(()) => return,
                     }
@@ -619,7 +620,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         let (listener, services) = (listener.clone(), services.clone());
         Arc::new(move |r: &Route| {
             if r.side == "host" {
-                services.contains(&r.service)
+                r.service == "manage" || services.contains(&r.service)
             } else {
                 listener.receives_guidance(r) || listener.receives_storage(r)
             }

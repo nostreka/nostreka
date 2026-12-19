@@ -583,9 +583,9 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   const remoteHosts = options.remoteHosts ?? null;
-  // Transient in-memory small-text cache for remote Space embeddings (never persisted on Tet home disk).
+  // Transient in-memory small-text cache for remote Space search/embeddings (never persisted on Tet home disk).
   const remoteTextCache = new Map();
-  const MAX_REMOTE_TEXT_CACHE = 64;
+  const MAX_REMOTE_TEXT_CACHE = 1024;
 
   function cacheRemoteText(itemId, revisionId, text) {
     if (typeof text !== "string" || !itemId || !revisionId) return;
@@ -684,7 +684,11 @@ export function createSpaceFiles(db, options = {}) {
     }
     const key = `${row.itemId}:${row.revisionId}`;
     const cached = remoteTextCache.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      remoteTextCache.delete(key);
+      remoteTextCache.set(key, cached);
+      return cached;
+    }
     return typeof row.words === "string" && row.words.trim() ? row.words : null;
   }
 
@@ -713,19 +717,24 @@ export function createSpaceFiles(db, options = {}) {
     }
 
     const pinnedIds = [];
-    const changed = nextHostId !== prevRawHostId || nextRootId !== prevRootId;
+    const prevEffectiveHostId = prevRawHostId ?? localHostId ?? null;
+    const nextEffectiveHostId = nextHostId ?? localHostId ?? null;
+    const pinAllRemote = Number(!isLocalHost(prevEffectiveHostId));
+    const changed = nextEffectiveHostId !== prevEffectiveHostId || nextRootId !== prevRootId;
     if (changed) {
       db.exec("SAVEPOINT set_default_storage");
       try {
-        // Pin each inherited column separately on materialized Spaces so changing the default never orphans files.
+        // Pin each inherited column separately on materialized Spaces (and any remote-inheriting Space) so changing the default never orphans files.
         for (const row of sql.all`SELECT id FROM lib_spaces
-          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`) {
+          WHERE (folderCreated=1 OR ${pinAllRemote}=1)
+            AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevEffectiveHostId} IS NOT NULL))`) {
           pinnedIds.push(row.id);
         }
         sql.run`UPDATE lib_spaces
-          SET storageHostId = coalesce(storageHostId, ${prevRawHostId}),
+          SET storageHostId = coalesce(storageHostId, ${prevEffectiveHostId}),
               storageRootId = coalesce(storageRootId, ${prevRootId})
-          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`;
+          WHERE (folderCreated=1 OR ${pinAllRemote}=1)
+            AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevEffectiveHostId} IS NOT NULL))`;
         sql.run`UPDATE lib_storage_defaults SET hostId=${nextHostId ?? null}, rootId=${nextRootId} WHERE id=1`;
         db.exec("RELEASE set_default_storage");
       } catch (err) {

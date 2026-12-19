@@ -500,7 +500,7 @@ impl ConnectClient {
             )?;
             // Skip owner-issued routes for newer services this binary does not implement yet,
             // so adding a Connect service does not knock older hosts offline or retire sync grants.
-            if !["tet", "tools", "host", "guidance", "storage"].contains(&service) {
+            if !["tet", "tools", "host", "guidance", "storage", "manage"].contains(&service) {
                 continue;
             }
             require(
@@ -519,6 +519,15 @@ impl ConnectClient {
                 403,
             )?;
             require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
+            if service == "manage" {
+                require(
+                    side == "host" && web.is_none() && expires.is_none() && field("tetRouteId").is_none()
+                        && !truthy(route.get("web")) && route.get("expires").is_none() && route.get("tetRouteId").is_none()
+                        && own.get("services").and_then(Value::as_array).is_some_and(|services|
+                            services.iter().any(|s| s == "host" || s == "tet")),
+                    403,
+                )?;
+            }
             let expires = safe_integer(expires);
             if expires.is_some_and(|expires| expires <= now_ms()) {
                 continue;
@@ -650,10 +659,10 @@ mod tests {
         assert_eq!(routes.len(), 1);
         assert_eq!((routes[0].side.as_str(), routes[0].token.as_str()), ("host", "t".repeat(43).as_str()));
 
-        // Catches an older operator crashing or retiring sync grants when the owner issues a newer service (e.g. `manage`).
+        // Catches an older operator crashing or retiring sync grants when the owner issues a newer service.
         let mut with_future = status(&sealed);
         with_future["routes"].as_array_mut().unwrap().push(json!({
-            "id": "m".repeat(43), "host": operator_id, "device": device, "service": "manage",
+            "id": "m".repeat(43), "host": operator_id, "device": device, "service": "future-service",
             "issuer": owner_id, "sender": owner_public, "mode": "control", "box": encode(&sealed),
         }));
         let kept = client.routes(&with_future, &owner_id).await.unwrap();
@@ -663,11 +672,19 @@ mod tests {
         // Spoofed issuer or malformed service still fails closed with a non-revocation 403.
         let mut spoofed = status(&sealed);
         spoofed["routes"].as_array_mut().unwrap().push(json!({
-            "id": "x".repeat(43), "host": operator_id, "device": device, "service": "manage",
+            "id": "x".repeat(43), "host": operator_id, "device": device, "service": "future-service",
             "issuer": device, "sender": owner_public, "mode": "control", "box": encode(&sealed),
         }));
         let spoof_err = client.routes(&spoofed, &owner_id).await.unwrap_err();
         assert_eq!((spoof_err.status, spoof_err.revoked), (Some(403), false));
+
+        let mut malformed_svc = status(&sealed);
+        malformed_svc["routes"].as_array_mut().unwrap().push(json!({
+            "id": "y".repeat(43), "host": operator_id, "device": device, "service": "Bad_Service",
+            "issuer": owner_id, "sender": owner_public, "mode": "control", "box": encode(&sealed),
+        }));
+        let malformed_err = client.routes(&malformed_svc, &owner_id).await.unwrap_err();
+        assert_eq!((malformed_err.status, malformed_err.revoked), (Some(403), false));
 
         // Blocked own operator device still reports revoked=true so sync grants are retired.
         let blocked_err = client

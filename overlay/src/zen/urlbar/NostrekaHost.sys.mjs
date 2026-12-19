@@ -451,6 +451,24 @@ function catalogChanged() {
   Services.obs.notifyObservers(null, catalogTopic);
 }
 
+const providerPanels = new Map();
+
+export function providerPanel(routeId, onState, onClose) {
+  const panel = Services.uuid.generateUUID().toString();
+  providerPanels.set(panel, { onState, onClose });
+  const ready = broker("openProviders", { panel, routeId });
+  return {
+    async request(method, input) {
+      await ready;
+      if (!providerPanels.has(panel)) throw new Error("Provider panel closed.");
+      return broker("providerRequest", { panel, method, input });
+    },
+    close() {
+      if (providerPanels.delete(panel)) broker("closeProviders", { panel }).catch(() => {});
+    },
+  };
+}
+
 function receive(frame) {
   if (frame.request && frame.action) {
     const current = processHandle;
@@ -466,6 +484,14 @@ function receive(frame) {
     return;
   }
   const { event, environmentId, routeId } = frame;
+  if (event === "providerAuth") {
+    const listener = providerPanels.get(frame.panel);
+    if (frame.closed) {
+      providerPanels.delete(frame.panel);
+      listener?.onClose();
+    } else listener?.onState(frame.state);
+    return;
+  }
   if (event === "directory") return callbacks.directory(frame.lost);
   let owner = hostFor(environmentId);
   if (routeId && (managed || (owner && owner.routeId !== routeId))) return;
@@ -728,6 +754,8 @@ async function start(ready) {
     monitor?.stdin.close().catch(() => {});
     for (const request of pending.values()) request.reject(new Error("Client disconnected"));
     pending.clear();
+    for (const listener of providerPanels.values()) listener.onClose();
+    providerPanels.clear();
     for (const owner of allHosts()) disconnected(owner);
     callbacks.browserStopped();
   }

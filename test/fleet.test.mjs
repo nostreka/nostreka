@@ -48,19 +48,34 @@ async function fleet(t, services = ["host"]) {
       }
       case "/v1/status":
         return Response.json({ ...info, status: here.pending ? "pending" : "connected",
-          manager: here.manager, devices: devices.map(({ auth, ...d }) => d), routes });
+          manager: here.manager, devices: devices.map(({ auth, ...d }) => d),
+          routes: routes.map(r => ({ ...r, issuer: devices[0].id, sender: devices[0].publicKey,
+            box: r.host === here.id ? r.hostBox : r.deviceBox, mode: "control" })) });
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
         box = body.box;
         break;
       case "/v1/approve":
-        devices.find(d => d.id === body.id).pending = false;
-        route = body.routes?.[0];
-        if (route) routes.push(route);
+      case "/v1/grant": {
+        const approve = url.endsWith("/approve");
+        const grants = approve ? body.routes ?? [] : [body];
+        for (const grant of grants.filter(r => r.service === "manage")) {
+          const device = devices.find(d => d.id === grant.device);
+          if (!here.manager || !device || device.operator || device.temporary || body.temporary || grant.tetRouteId ||
+              !devices.some(d => d.id === grant.host && d.operator && d.services.some(s => s === "host" || s === "tet"))) {
+            return new Response(null, { status: 403 });
+          }
+          if ([...routes, ...grants].some(r => r !== grant && r.service === grant.service &&
+              r.host === grant.host && r.device === grant.device)) return new Response(null, { status: 409 });
+        }
+        if (approve) Object.assign(devices.find(d => d.id === body.id), { pending: false, temporary: body.temporary });
+        route = grants[0];
+        routes.push(...grants);
         break;
-      case "/v1/grant":
-        route = body;
-        routes.push(body);
+      }
+      case "/v1/revoke":
+        assert.ok(here.manager);
+        routes.splice(routes.findIndex(r => r.id === body.id), 1);
         break;
       default: assert.fail("Unexpected directory request");
     }
@@ -68,7 +83,7 @@ async function fleet(t, services = ["host"]) {
   });
   const first = await Connect.begin(origin, "Owner");
   const owner = await Connect.restore(first.credentials(), { originalOwner: true });
-  const host = await Connect.begin(origin, "Host", undefined, { operator: true, services: ["host", "tet"] });
+  const host = await Connect.begin(origin, "Host", undefined, { operator: true, services });
   await owner.trustOperator(host.id);
   const phrase = randomBytes(32).toString("base64url");
   await owner.createFleetVault(phrase, [{ id: host.id, name: "One", services }]);
@@ -78,6 +93,41 @@ async function fleet(t, services = ["host"]) {
   return { origin, owner, host, phrase, devices, grant, get route() { return route; },
     get box() { return box; }, setBox(next) { box = next; } };
 }
+
+// A locked, temporary, web or mobile client must not inherit management from conversation access.
+test("only an unlocked native Fleet manager can grant and use provider management", async t => {
+  const { owner, host, phrase, origin } = await fleet(t, ["tet"]);
+  const grant = (options = {}, fields = {}) => owner.allowFleet({ recipient: owner.id,
+    services: [{ host: host.id, service: "manage", ...fields }], ...options });
+  await assert.rejects(grant(), { status: 403 });
+  await owner.unlockFleet(phrase);
+  for (const options of [{ temporary: true }, { web: true }, { mobile: true }]) {
+    await assert.rejects(grant(options), { status: 403 });
+  }
+  for (const fields of [{ web: true }, { expires: Date.now() + 10000 }, { tetRouteId: "other" }]) {
+    await assert.rejects(grant({}, fields), { status: 403 });
+  }
+  const web = await Connect.restore({ ...(await Connect.begin(origin, "Web")).credentials(), web: true });
+  await web.unlockFleet(phrase);
+  await assert.rejects(web.allowFleet({ recipient: web.id, services: [{ host: host.id, service: "manage" }] }), { status: 403 });
+  const storage = await Connect.begin(origin, "Files", undefined, { operator: true, services: ["storage"] });
+  await owner.addFleetHost({ id: storage.id, name: "Files", services: ["storage"] });
+  await assert.rejects(grant({}, { host: storage.id }), { status: 403 });
+  await owner.allowFleet({ recipient: owner.id, services: [{ host: host.id, service: "tet", allowTools: true }] });
+  const granted = await grant();
+  const [tet, manage] = await owner.routes(granted);
+  const served = await host.routes(await host.status(), owner.id);
+  assert.equal(manage.service, "manage");
+  assert.notEqual(manage.id, tet.id);
+  assert.ok(manage.secret !== tet.secret && served[1].secret === manage.secret);
+  owner.lock();
+  assert.deepEqual(await owner.routes(granted), []);
+  await assert.rejects(owner.revokeManagement(manage.id), { status: 403 });
+  await owner.unlockFleet(phrase);
+  await assert.rejects(owner.revokeManagement(tet.id), { status: 403 });
+  await owner.revokeManagement(manage.id);
+  assert.deepEqual((await owner.routes(await owner.status())).map(r => r.id), [tet.id]);
+});
 
 // A directory that controls all responses must not substitute a recipient, scope, host or issuer.
 test("only the chosen local key can receive a Fleet grant for the verified host", async t => {
@@ -103,8 +153,8 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
   await assert.rejects(open({ device: other.id }));
   await assert.rejects(open({ service: "tet" }));
   await assert.rejects(open({ sender: other.credentials().publicKey, issuer: other.id }));
-  // Catches older Connect clients crashing when the owner issues a valid route for a newer service (e.g. `manage`).
-  const futureRoute = { ...setup.grant("host"), id: "m".repeat(43), service: "manage" };
+  // Catches older Connect clients crashing when the owner issues a valid route for a newer service.
+  const futureRoute = { ...setup.grant("host"), id: "m".repeat(43), service: "future-service" };
   const [keptWithFuture] = await host.routes({ ...directory, routes: [setup.grant("host"), futureRoute] }, owner.id);
   assert.equal(keptWithFuture.id, served.id);
   await assert.rejects(host.routes({ ...directory, routes: [{ ...futureRoute, issuer: other.id }] }, owner.id), { status: 403 });

@@ -136,12 +136,14 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
 
 async function singleOwner(home, local, environmentId) {
   const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "15s");
-  await using client = createSeszatClient({
-    url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token: probe.token },
-    reconnect: { enabled: false },
-  });
-  await client.connect();
-  await requirePersonal(client);
+  try {
+    await using client = createSeszatClient({
+      url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token: probe.token },
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    await requirePersonal(client);
+  } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
 export async function issue({ home, origin, name, tag }) {

@@ -19,8 +19,8 @@ use tokio::process::Command;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{Route, now_ms};
-use crate::session::{SCOPES, VIEW_SCOPES, scopes_match};
-use crate::seszat::SeszatClient;
+use crate::session::{MANAGE_SCOPES, SCOPES, VIEW_SCOPES, scopes_match};
+use crate::seszat::{SeszatClient, SeszatError, require_personal};
 
 const RENEW_MARGIN: i64 = 60_000;
 
@@ -248,6 +248,7 @@ fn person_session(session: &Value, tag: &str) -> bool {
 enum AttachMode {
     Tools,
     Host,
+    Manage,
     OwnerLibrary,
 }
 
@@ -451,6 +452,8 @@ impl Existing {
         };
         let mode = if id == ":owner-library" {
             AttachMode::OwnerLibrary
+        } else if service == Some("manage") {
+            AttachMode::Manage
         } else if service == Some("host") {
             AttachMode::Host
         } else {
@@ -517,12 +520,12 @@ impl Existing {
         self.cli.auth(&self.home, "session", "issue", &args).await
     }
 
-    // Check the running server's roster before issuing a person any preview authority.
-    async fn is_owner(
+    // Check the live roster before granting owner privileges, including an unmapped personal host.
+    async fn probe_owner<T>(
         &self,
         installation: &Installation,
-        subject: &str,
-    ) -> Result<bool, SessionError> {
+        check: impl AsyncFnOnce(&SeszatClient) -> Result<T, SeszatError>,
+    ) -> Result<T, SessionError> {
         let probe = self
             .cli
             .auth(
@@ -532,22 +535,20 @@ impl Existing {
                 &["--scope", SCOPES[0], "--ttl", "30s"],
             )
             .await?;
-        let people = async {
+        let owner = async {
             let client = SeszatClient::connect(
                 &installation.local,
                 str_of(&probe, "token"),
                 &installation.environment_id,
             )
             .await?;
-            let result = client.rpc("people.get", json!({})).await;
+            let result = check(&client).await;
             client.close().await;
             result
         }
         .await;
         self.revoke_session(str_of(&probe, "sessionId")).await?;
-        let people =
-            people.map_err(|_| SessionError("Could not verify the Seszat owner.".into()))?;
-        Ok(str_of(&people, "environmentOwnerSubject") == subject)
+        owner.map_err(|_| SessionError("Could not verify the Seszat owner.".into()))
     }
 
     /// `attachSeszat(saved, tag)`.
@@ -570,6 +571,10 @@ impl Existing {
         // A namespaced subject denotes a person even on a single-user server.
         // An owner-library attachment uses `local-owner` so Seszat authorizes owner-scoped registration.
         let (subject, scopes): (Option<&str>, &[&str]) = match mode {
+            AttachMode::Manage => {
+                self.probe_owner(&installation, require_personal).await?;
+                (None, &MANAGE_SCOPES)
+            }
             AttachMode::Host => (None, &VIEW_SCOPES),
             AttachMode::Tools => (None, &SCOPES),
             AttachMode::OwnerLibrary => (Some("local-owner"), &SCOPES),
@@ -622,9 +627,17 @@ impl Existing {
         if self.saved.pointer("/credentials/name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
             return fail("Missing host name.");
         }
-        let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary)
-            && self.is_owner(installation, subject).await?;
-        let scopes: &[&str] = if mode == AttachMode::Host && is_env_owner {
+        let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary | AttachMode::Manage)
+            && self.probe_owner(installation, async |client| {
+                let people = client.rpc("people.get", json!({})).await?;
+                Ok(str_of(&people, "environmentOwnerSubject") == subject)
+            }).await?;
+        let scopes: &[&str] = if mode == AttachMode::Manage {
+            if !is_env_owner {
+                return fail("Only the environment owner can manage providers.");
+            }
+            &MANAGE_SCOPES
+        } else if mode == AttachMode::Host && is_env_owner {
             &VIEW_SCOPES
         } else {
             &SCOPES

@@ -14,10 +14,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 // Attach to an existing personal service. No raw RPC endpoint, native browser
 // proof or host credential is ever exposed by the web listener.
-export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false } = {}) {
+export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false, manage = false } = {}) {
   const child = spawn(root + "nostreka-ai", ["session", "--attach",
     ...(hostOnly ? ["--host-only"] : []),
-    ...(ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
+    ...(manage ? ["--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
     home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
   const result = Promise.withResolvers();
   let payload = Buffer.alloc(0);

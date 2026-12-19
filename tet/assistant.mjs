@@ -455,7 +455,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       const { name } = wanted[index];
       if (!found.length) fail(404, "No attachment named " + name + " in a message readable here.");
       if (found.length > 1) fail(409, "Several attachments are named " + name + ". Pass the messageId of one: " + found.map(({ message }) =>
-        message.messageId + " (" + new Date(message.createdAt).toISOString().slice(0, 16) + " " + JSON.stringify(message.text.slice(0, 60)) + ")").join(", ") + ".");
+        message.messageId + " (" + String(message.createdAt?.toJSON?.() ?? message.createdAt).slice(0, 16) + " " + JSON.stringify(message.text.slice(0, 60)) + ")").join(", ") + ".");
       const [{ message, file }] = found;
       files.push(await readAttachment(home, { ...ref, messageId: message.messageId, fileId: file.id }, { signal }));
       check(s, ref, signal);

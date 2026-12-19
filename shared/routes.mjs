@@ -28,7 +28,7 @@ export function routes(open, down) {
       clearTimeout(entry.expiry);
       active.delete(entry.route.id);
     }
-    if (!entry.parked || removed) down(entry.route, removed);
+    if (!entry.parked || removed) down(entry.route, removed, error);
   }
 
   function outgoing(entry) {

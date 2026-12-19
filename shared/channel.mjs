@@ -92,6 +92,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   const channel = {
     binary: true, onmessage: null, onbinary: null, onclose: null,
     get path() { return path; },
+    get limitedUntil() { return limitedUntil; },
     get active() { return live(); },
     set expires(value) { localExpiry = value; },
     close: () => link.stop(),

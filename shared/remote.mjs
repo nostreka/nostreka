@@ -165,6 +165,7 @@ const homeMethods = new Set([
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal",
   "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
@@ -587,7 +588,20 @@ export async function remote(channel) {
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
     }
-    return { tet: { owner, homeEnvironmentId, remote: true, request } };
+    function transport() {
+      const now = Date.now();
+      const limited = (channel.limitedUntil ?? 0) > now;
+      const mode = !channel.active ? "offline"
+        : channel.path === "direct" ? "direct"
+        : channel.path === "relay" ? "relay"
+        : "connecting";
+      return {
+        mode,
+        relayLimited: limited,
+        retryAt: limited ? channel.limitedUntil : null,
+      };
+    }
+    return { tet: { owner, homeEnvironmentId, remote: true, request, transport } };
   }
 
   async function fetch(input, init) {

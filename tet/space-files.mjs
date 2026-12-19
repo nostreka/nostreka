@@ -559,6 +559,358 @@ export function createSpaceFiles(db, options = {}) {
     };
   }
 
+  function setDefaultBinding({ storageHostId, storageRootId } = {}) {
+    check(movingSpaces.size === 0, 409, "Wait for Space storage moves to finish before changing the default root.");
+    const raw = sql.get`SELECT hostId, rootId FROM lib_storage_defaults WHERE id=1`;
+    const prevRawHostId = raw?.hostId ?? null;
+    const prevRootId = raw?.rootId ?? "spaces";
+    const nextHostId = storageHostId === undefined ? prevRawHostId : storageHostId;
+    const nextRootId = storageRootId === undefined ? prevRootId : validateRootId(storageRootId);
+    check(nextHostId === null || (typeof nextHostId === "string" && nextHostId.trim().length > 0 && !nextHostId.includes("\0")),
+      400, "Invalid storage host ID.");
+    check(isLocalHost(nextHostId), 400, "Remote storage hosts are not connected yet.");
+    check(roots.has(nextRootId), 404, "Storage root not found.");
+    verifyRoot(nextRootId, { requireWritable: true, createBuiltIn: true });
+
+    const pinnedIds = [];
+    const changed = nextHostId !== prevRawHostId || nextRootId !== prevRootId;
+    if (changed) {
+      db.exec("SAVEPOINT set_default_storage");
+      try {
+        // Pin each inherited column separately on materialized Spaces so changing the default never orphans files.
+        for (const row of sql.all`SELECT id FROM lib_spaces
+          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`) {
+          pinnedIds.push(row.id);
+        }
+        sql.run`UPDATE lib_spaces
+          SET storageHostId = coalesce(storageHostId, ${prevRawHostId}),
+              storageRootId = coalesce(storageRootId, ${prevRootId})
+          WHERE folderCreated=1 AND (storageRootId IS NULL OR (storageHostId IS NULL AND ${prevRawHostId} IS NOT NULL))`;
+        sql.run`UPDATE lib_storage_defaults SET hostId=${nextHostId ?? null}, rootId=${nextRootId} WHERE id=1`;
+        db.exec("RELEASE set_default_storage");
+      } catch (err) {
+        db.exec("ROLLBACK TO set_default_storage; RELEASE set_default_storage");
+        throw err;
+      }
+      for (const id of pinnedIds) {
+        if (!watchers.has(id)) continue;
+        unwatchSpace(id);
+        const fresh = sql.get`SELECT * FROM lib_spaces WHERE id=${id}`;
+        if (fresh) watchSpace(fresh);
+      }
+    }
+    return getDefaultBinding();
+  }
+
+  function snapshotDirectoryManifest(rootDir) {
+    const manifest = new Map();
+    function walk(dir, prefix) {
+      for (const name of fs.readdirSync(dir)) {
+        if (isIgnoredName(name)) continue;
+        const full = join(dir, name);
+        const rel = (prefix ? `${prefix}/${name}` : name).normalize("NFC");
+        const st = fs.lstatSync(full, { bigint: true });
+        check(!st.isSymbolicLink(), 403, "Cannot move Space containing symlinks.");
+        if (st.isDirectory()) {
+          manifest.set(rel, { kind: "dir", ino: st.ino });
+          walk(full, rel);
+        } else if (st.isFile()) {
+          check(!isDataless(full, st), 409, "Cannot move Space containing cloud-only placeholder files across volumes.");
+          manifest.set(rel, { kind: "file", size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: st.ino });
+        } else {
+          throw fail(403, "Cannot move Space containing special filesystem entries.");
+        }
+      }
+    }
+    walk(rootDir, "");
+    return manifest;
+  }
+
+  function manifestsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    for (const [key, av] of a) {
+      const bv = b.get(key);
+      if (!bv || av.kind !== bv.kind || av.ino !== bv.ino) return false;
+      if (av.kind === "file" && (av.size !== bv.size || av.mtimeNs !== bv.mtimeNs || av.ctimeNs !== bv.ctimeNs)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function copyDirectoryAsync(srcDir, dstDir) {
+    await fs.promises.mkdir(dstDir, { recursive: true, mode: 0o700 });
+    for (const name of await fs.promises.readdir(srcDir)) {
+      if (isIgnoredName(name)) continue;
+      const srcPath = join(srcDir, name);
+      const dstPath = join(dstDir, name);
+      const st = await fs.promises.lstat(srcPath, { bigint: true });
+      check(!st.isSymbolicLink(), 403, "Cannot move Space containing symlinks.");
+      if (st.isDirectory()) {
+        await copyDirectoryAsync(srcPath, dstPath);
+      } else if (st.isFile()) {
+        check(!isDataless(srcPath, st), 409, "Cannot move Space containing cloud-only placeholder files across volumes.");
+        await fs.promises.copyFile(srcPath, dstPath);
+      }
+    }
+  }
+
+  function refreshMovedStamps(spaceId, targetSpaceDir, beforeManifest) {
+    // Preserve existing revisionId and sha256 across cross-volume copies only when the source file
+    // still matched the indexed stamp; externally modified files must reconcile to a fresh revisionId.
+    for (const row of sql.all`SELECT relPath, diskMtimeNs, diskSize FROM lib_space_files WHERE spaceId=${spaceId} AND deleted=0`) {
+      const before = beforeManifest.get(row.relPath);
+      if (!before || before.kind !== "file") continue;
+      if (row.diskMtimeNs !== `${before.mtimeNs}:${before.ctimeNs}:${before.ino}` || row.diskSize !== Number(before.size)) {
+        continue;
+      }
+      try {
+        const { stat } = resolveTargetPath(targetSpaceDir, row.relPath, { mustExist: true });
+        if (stat?.isFile()) {
+          sql.run`UPDATE lib_space_files SET diskMtimeNs=${diskStamp(stat)}, diskSize=${Number(stat.size)}
+            WHERE spaceId=${spaceId} AND relPath=${row.relPath}`;
+        }
+      } catch { /* reconciled below */ }
+    }
+  }
+
+  function unwatchSpace(spaceId) {
+    clearTimeout(timers.get(spaceId));
+    timers.delete(spaceId);
+    const watcher = watchers.get(spaceId);
+    if (watcher) {
+      watchers.delete(spaceId);
+      try { watcher.close(); } catch { /* ignore */ }
+    }
+  }
+
+  const movingSpaces = new Set();
+
+  async function moveSpaceToBinding(space, { storageHostId = null, storageRootId = null } = {}) {
+    check(storageHostId === null || (typeof storageHostId === "string" && storageHostId.trim().length > 0 && !storageHostId.includes("\0")),
+      400, "Invalid storage host ID.");
+    check(isLocalHost(storageHostId), 400, "Remote storage hosts are not connected yet.");
+    const normalizedRoot = storageRootId === null ? null : validateRootId(storageRootId);
+    const defaults = getDefaultBinding();
+    const cur = effectiveBinding(space);
+    const targetHostId = storageHostId ?? defaults.storageHostId;
+    const targetRootId = normalizedRoot ?? defaults.storageRootId;
+    check(isLocalHost(targetHostId), 400, "Remote storage hosts are not connected yet.");
+
+    if (targetHostId === cur.storageHostId && targetRootId === cur.storageRootId) {
+      sql.run`UPDATE lib_spaces SET storageHostId=${storageHostId}, storageRootId=${normalizedRoot} WHERE id=${space.id}`;
+      return { storageHostId: targetHostId, storageRootId: targetRootId, moved: false };
+    }
+
+    check(!movingSpaces.has(space.id), 409, "This Space is already moving to another storage root.");
+    // Prune abandoned open uploads (idle >15m) so stalled uploads never wedge Space moves for 24h.
+    const abandonedCutoff = new Date(now() - 15 * 60 * 1000).toISOString();
+    for (const stale of sql.all`SELECT uploadId, tempPath FROM lib_space_uploads WHERE spaceId=${space.id} AND status='open' AND updatedAt < ${abandonedCutoff}`) {
+      fs.rmSync(stale.tempPath, { force: true });
+      sql.run`DELETE FROM lib_space_uploads WHERE uploadId=${stale.uploadId}`;
+    }
+    check(!sql.get`SELECT 1 FROM lib_space_uploads WHERE spaceId=${space.id} AND status='open' LIMIT 1`,
+      409, "Wait for active uploads to finish before moving this Space.");
+
+    check(roots.has(targetRootId), 404, "Storage root not found.");
+    const targetVerified = verifyRoot(targetRootId, { requireWritable: true, createBuiltIn: true });
+    const folderName = validateSegment(space.folderName, { forWrite: false });
+    const targetSpaceDir = join(targetVerified.realPath, folderName);
+    check(!fs.existsSync(targetSpaceDir), 409, "A folder with this name already exists in the target root.");
+
+    // Verify source root strictly first: an unplugged/missing/unmounted source root must never be treated as empty.
+    check(isLocalHost(cur.storageHostId), 409, "Source storage host is not local.");
+    const sourceVerified = verifyRoot(cur.storageRootId, { requireWritable: true, createBuiltIn: false });
+    const candidateSourceDir = join(sourceVerified.realPath, folderName);
+    let sourceDir = null;
+    try {
+      const srcStat = fs.lstatSync(candidateSourceDir, { bigint: true });
+      check(!srcStat.isSymbolicLink() && srcStat.isDirectory(), 403, "Space folder must be a real directory.");
+      sourceDir = fs.realpathSync(candidateSourceDir);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+      check(!sql.get`SELECT 1 FROM lib_space_files WHERE spaceId=${space.id} AND deleted=0 LIMIT 1`,
+        409, "Source Space folder is missing; restore or reconnect it before moving storage.");
+    }
+
+    movingSpaces.add(space.id);
+    const wasWatching = watchers.has(space.id);
+    unwatchSpace(space.id);
+    let completed = false;
+    try {
+      if (sourceDir) {
+        let renamed = false;
+        if (sourceVerified.dev === targetVerified.dev) {
+          try {
+            fs.renameSync(sourceDir, targetSpaceDir);
+            renamed = true;
+          } catch (err) {
+            if (err?.code !== "EXDEV") throw err;
+          }
+        }
+        if (!renamed) {
+          const beforeManifest = snapshotDirectoryManifest(sourceDir);
+          const stagedDir = join(targetVerified.stagingDir, `move-space-${process.pid}-${randomBytes(6).toString("hex")}`);
+          try {
+            await copyDirectoryAsync(sourceDir, stagedDir);
+            const afterManifest = snapshotDirectoryManifest(sourceDir);
+            check(manifestsEqual(beforeManifest, afterManifest), 409,
+              "Space files changed while moving. Retry once edits finish.");
+            fs.renameSync(stagedDir, targetSpaceDir);
+          } catch (err) {
+            fs.rmSync(stagedDir, { recursive: true, force: true });
+            throw err;
+          }
+          sql.run`UPDATE lib_spaces SET storageHostId=${storageHostId}, storageRootId=${normalizedRoot}, folderCreated=1 WHERE id=${space.id}`;
+          refreshMovedStamps(space.id, targetSpaceDir, beforeManifest);
+          completed = true;
+          try {
+            fs.rmSync(sourceDir, { recursive: true, force: true });
+          } catch (err) {
+            console.warn("Failed to remove old Space folder after move:", err?.message ?? err);
+          }
+        }
+      } else {
+        fs.mkdirSync(targetSpaceDir, { mode: 0o700 });
+      }
+      if (!completed) {
+        sql.run`UPDATE lib_spaces SET storageHostId=${storageHostId}, storageRootId=${normalizedRoot}, folderCreated=1 WHERE id=${space.id}`;
+        completed = true;
+      }
+      const updatedSpace = { ...space, storageHostId, storageRootId: normalizedRoot };
+      reconcileSpace(updatedSpace);
+      return { storageHostId: targetHostId, storageRootId: targetRootId, moved: Boolean(sourceDir) };
+    } finally {
+      movingSpaces.delete(space.id);
+      if (wasWatching || completed) {
+        const currentRow = sql.get`SELECT * FROM lib_spaces WHERE id=${space.id}`;
+        if (currentRow) watchSpace(currentRow);
+      }
+    }
+  }
+
+  function rootCapacity(rootId) {
+    const root = roots.get(rootId);
+    check(root, 404, "Storage root not found.");
+    try {
+      const verified = verifyRoot(rootId, { requireWritable: false, createBuiltIn: root.builtIn });
+      const stfs = fs.statfsSync(verified.realPath);
+      const bsize = Number(stfs.bsize);
+      const totalBytes = bsize * Number(stfs.blocks);
+      const freeBytes = bsize * Number(stfs.bfree);
+      const availableBytes = bsize * Number(stfs.bavail);
+      const usedBytes = Math.max(0, totalBytes - freeBytes);
+      return {
+        id: root.id,
+        label: root.label,
+        readOnly: root.readOnly,
+        builtIn: root.builtIn,
+        online: true,
+        totalBytes,
+        freeBytes,
+        availableBytes,
+        usedBytes,
+      };
+    } catch (err) {
+      return {
+        id: root.id,
+        label: root.label,
+        readOnly: root.readOnly,
+        builtIn: root.builtIn,
+        online: false,
+        error: err?.status ? err.message : "Storage root unavailable.",
+        totalBytes: null,
+        freeBytes: null,
+        availableBytes: null,
+        usedBytes: null,
+      };
+    }
+  }
+
+  function spaceStorageSummary(space) {
+    const binding = effectiveBinding(space);
+    const isOverride = space.storageHostId !== null || space.storageRootId !== null;
+    if (!isLocalHost(binding.storageHostId)) {
+      return {
+        spaceId: space.id,
+        name: space.name,
+        folderName: space.folderName,
+        storageHostId: binding.storageHostId,
+        storageRootId: binding.storageRootId,
+        isOverride,
+        moving: movingSpaces.has(space.id),
+        online: false,
+        remote: true,
+        error: "Remote storage host status requires connecting to that host.",
+        logicalBytes: null,
+        allocatedBytes: null,
+        fileCount: null,
+        datalessCount: 0,
+        conflictCount: 0,
+        hasDataless: false,
+        hasConflicts: false,
+      };
+    }
+    try {
+      const stats = measureSpace(space);
+      return {
+        spaceId: space.id,
+        name: space.name,
+        folderName: space.folderName,
+        storageHostId: binding.storageHostId,
+        storageRootId: binding.storageRootId,
+        isOverride,
+        moving: movingSpaces.has(space.id),
+        online: true,
+        remote: false,
+        logicalBytes: stats.logicalBytes,
+        allocatedBytes: stats.allocatedBytes,
+        fileCount: stats.fileCount,
+        datalessCount: stats.datalessCount,
+        conflictCount: stats.conflictCount,
+        hasDataless: stats.datalessCount > 0,
+        hasConflicts: stats.conflictCount > 0,
+      };
+    } catch (err) {
+      return {
+        spaceId: space.id,
+        name: space.name,
+        folderName: space.folderName,
+        storageHostId: binding.storageHostId,
+        storageRootId: binding.storageRootId,
+        isOverride,
+        moving: movingSpaces.has(space.id),
+        online: false,
+        remote: false,
+        error: err?.status ? err.message : "Space folder unavailable.",
+        logicalBytes: null,
+        allocatedBytes: null,
+        fileCount: null,
+        datalessCount: 0,
+        conflictCount: 0,
+        hasDataless: false,
+        hasConflicts: false,
+      };
+    }
+  }
+
+  function storageStatusSnapshot(spaces, { transport } = {}) {
+    return {
+      hostId: localHostId,
+      defaults: getDefaultBinding(),
+      roots: [...roots.keys()].map(id => rootCapacity(id)),
+      spaces: spaces.map(sp => spaceStorageSummary(sp)),
+      limits: {
+        maxTextBytes: MAX_TEXT_BYTES,
+        maxInlineReadBytes: MAX_INLINE_READ_BYTES,
+        maxPatchChunkBytes: MAX_PATCH_CHUNK_BYTES,
+        maxFilenameBytes: 255,
+        filenameRules: "Cross-platform OneDrive-safe (no <>:\"/\\|?*, trailing dot/space, or Windows reserved names)",
+      },
+      transport: transport ?? { mode: "local", relayLimited: false, retryAt: null },
+    };
+  }
+
   function effectiveBinding(space) {
     const defaults = getDefaultBinding();
     return {
@@ -651,6 +1003,7 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   function resolveSpaceDir(space, { requireWritable = false } = {}) {
+    if (requireWritable) check(!movingSpaces.has(space.id), 409, "This Space is moving to another storage root.");
     const binding = effectiveBinding(space);
     if (!isLocalHost(binding.storageHostId)) {
       throw fail(503, "Space files live on a remote storage host.");
@@ -1550,6 +1903,7 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   async function appendUploadChunk(space, uploadId, offset, data, { signal, maxChunkBytes = MAX_PATCH_CHUNK_BYTES } = {}) {
+    check(!movingSpaces.has(space.id), 409, "This Space is moving to another storage root.");
     check(Number.isSafeInteger(offset) && offset >= 0, 400, "Invalid upload offset.");
     return withUploadLock(uploadId, async () => {
       const row = sql.get`SELECT * FROM lib_space_uploads WHERE uploadId=${uploadId} AND spaceId=${space.id}`;
@@ -1720,7 +2074,9 @@ export function createSpaceFiles(db, options = {}) {
           if (!name.startsWith("write-") && !name.startsWith("move-")) continue;
           const full = join(dir, name);
           const st = fs.lstatSync(full);
-          if (st.isFile() && st.mtimeMs < cutoffMs) fs.rmSync(full, { force: true });
+          if ((st.isFile() || (st.isDirectory() && name.startsWith("move-space-"))) && st.mtimeMs < cutoffMs) {
+            fs.rmSync(full, { recursive: true, force: true });
+          }
         }
       } catch { /* staging dir may not exist yet */ }
     }
@@ -2095,7 +2451,8 @@ export function createSpaceFiles(db, options = {}) {
         const timer = setTimeout(() => {
           timers.delete(space.id);
           if (closed) return;
-          if (reconcileSpace(space)) onChange();
+          const fresh = sql.get`SELECT * FROM lib_spaces WHERE id=${space.id}`;
+          if (fresh && reconcileSpace(fresh)) onChange();
         }, 150);
         timer.unref?.();
         timers.set(space.id, timer);
@@ -2150,6 +2507,11 @@ export function createSpaceFiles(db, options = {}) {
     hasRoot: rootId => roots.has(rootId),
     isLocalHost,
     getDefaultBinding,
+    setDefaultBinding,
+    moveSpaceToBinding,
+    rootCapacity,
+    spaceStorageSummary,
+    storageStatusSnapshot,
     effectiveBinding,
     verifyRoot,
     resolveSpaceDir,

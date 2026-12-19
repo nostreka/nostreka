@@ -260,7 +260,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     check(storageRootId === null || valid(storageRootId));
     const id = randomUUID();
     const trimmed = name.trim();
-    if (spaceFiles?.enabled && spaceFiles.isLocalHost(storageHostId)) {
+    if (spaceFiles?.enabled) {
+      check(spaceFiles.isLocalHost(storageHostId), 400, 'Remote storage hosts are not connected yet.');
       const targetRoot = storageRootId ?? spaceFiles.getDefaultBinding().storageRootId;
       check(spaceFiles.hasRoot(targetRoot), 404, 'Storage root not found.');
     }
@@ -1082,8 +1083,31 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     };
   }
 
+  function storageStatus(s, { all = false, transport } = {}) {
+    const sp = space(s);
+    check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
+    const list = all
+      ? spaces()
+      : spaces().filter(row => row.id === sp.id || allowed(sp.id, row.id));
+    return spaceFiles.storageStatusSnapshot(list, { transport });
+  }
+
+  function setDefaultStorage({ storageHostId, storageRootId } = {}) {
+    check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
+    spaceFiles.setDefaultBinding({ storageHostId, storageRootId });
+    return storageStatus('personal', { all: true });
+  }
+
+  async function setSpaceStorage(id, { storageHostId = null, storageRootId = null } = {}) {
+    check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
+    const sp = space(id);
+    check(!sp.archived, 409, 'Restore this Space to make changes.');
+    await spaceFiles.moveSpaceToBinding(sp, { storageHostId, storageRootId });
+    return { space: space(id), status: storageStatus(id, { all: true }) };
+  }
+
   return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
-    spaceFiles, reconcileSpaceFiles, storageBindings };
+    spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage };
 }

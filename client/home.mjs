@@ -67,6 +67,7 @@ export function connectHome(spec, onChange) {
       });
       return data.value;
     },
+    transport: () => spec.transport?.() ?? { mode: "local", relayLimited: false, retryAt: null },
     close: () => stopped.abort(),
   };
 }

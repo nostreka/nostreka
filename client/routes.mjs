@@ -103,6 +103,16 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       return await run();
     } finally { service.users--; idle(service); }
   }
+  function routeTransport(service) {
+    const active = service.tet?.transport?.();
+    const now = Date.now();
+    const retryAt = Math.max(active?.retryAt ?? 0, service.retryAt ?? 0);
+    const limited = retryAt > now;
+    if (active && active.mode !== "offline") {
+      return { ...active, relayLimited: active.relayLimited || limited, retryAt: limited ? retryAt : null };
+    }
+    return { mode: "offline", relayLimited: limited, retryAt: limited ? retryAt : null };
+  }
   function contact(service) {
     const { owner, homeEnvironmentId } = service.tet;
     // The local observer needs only a change indication. Open an encrypted
@@ -110,6 +120,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
     return { owner, homeEnvironmentId, remote: true,
+      transport: () => routeTransport(service),
       async request(call, signal) {
         signal.throwIfAborted();
         if (call.method !== "changes") return use(service, () => service.tet.request(call, signal));
@@ -149,6 +160,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     if (previous && previous.identity !== identity(service)) return channel.close();
     const entry = previous ?? { id: route.id, identity: identity(service), users: 0 };
     entry.lazy = route.mode === "control";
+    entry.retryAt = 0;
     services.set(route.id, entry);
     if (route.service === "tet" && tet) {
       if ((!selected && assignedHome()) || (home && home !== route.id)) return;
@@ -159,7 +171,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         entry.contact ??= contact(entry);
         app.setHome(entry.contact);
         idle(entry);
-      } else app.setHome(tet);
+      } else app.setHome({ ...tet, transport: () => routeTransport(entry) });
     } else if (route.service === "host" && host) {
       const { environmentId } = host;
       const existing = pool.hosts.get(environmentId);
@@ -196,10 +208,13 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         });
       }
     } else channel.close();
-  }, (route, removed) => {
+  }, (route, removed, error) => {
     if (route.service === "guidance") return app.setGuidance(route.id, null, !removed);
     const entry = services.get(route.id);
-    if (entry) clearTimeout(entry.idle);
+    if (entry) {
+      clearTimeout(entry.idle);
+      if (error?.reason === "relay_limited" && error.retryAt) entry.retryAt = error.retryAt;
+    }
     if (removed) services.delete(route.id);
     const id = owners.get(route.id);
     if (removed) owners.delete(route.id);

@@ -84,7 +84,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, lib, catalog, conversation, memory, work, config, changed, call, control, tasks });
+  assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
@@ -368,13 +368,18 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
       case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
-      case "moveSaved": return modified(catalog.moveSaved(s, p, true));
+      case "moveSaved": {
+        const moved = catalog.moveSaved(s, p, true);
+        assistant.invalidateSession();
+        return modified(moved);
+      }
       case "move": case "previewMove": {
         if (method === "previewMove" && p.id !== undefined) return catalog.moveSaved(s, p, false);
         if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
           fail(409, "A Tet conversation cannot be moved between Spaces.");
         }
         const plan = await catalog.move(s, p, method === "move");
+        if (method === "move") assistant.invalidateSession();
         return method === "move" ? modified(plan) : plan;
       }
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,

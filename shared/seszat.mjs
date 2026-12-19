@@ -349,7 +349,7 @@ async function automaticModel(host, projectId, signal) {
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
-  applicationAgentId,
+  applicationAgentId, freshContext = false,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
@@ -396,6 +396,7 @@ export async function send(host, ref, message, {
     check();
   }
   return threads.send(threadId, {
-    ...message, ...(modelSelection && { modelSelection }), commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
+    ...message, ...(modelSelection && { modelSelection }), ...(freshContext && { freshContext: true }),
+    commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
   });
 }

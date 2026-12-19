@@ -175,6 +175,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
       threads: {
         list: async () => [...threads.values()],
         get: async threadId => ({ thread: threads.get(threadId), runs: [] }),
+        getSnapshot: async threadId => ({ projection: { thread: threads.get(threadId), messages: [], runs: [], runtimeRequests: [] } }),
         async create({ threadId, title, initialMessage }) {
           threads.set(threadId, { id: threadId, title, modelSelection: { model: "test" } });
           if (initialMessage) {
@@ -204,13 +205,13 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   const catalog = createCatalog(lib, hosts);
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
   const starts = [];
-  const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {},
+  const assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory: {},
     work: { list: () => [{ environmentId: "laptop", ready: true, result: true }] },
     config: {}, changed() {}, call(method, space, params) {
       starts.push({ method, space, params });
       return { ref: { source: "seszat", environmentId: "laptop", threadId: "job" }, messageId: "work" };
     } });
-  assistant.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+  assistant.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(() => assistant.close());
   const read = createContactReader({ home, lib, conversation, assistant });
 
@@ -222,7 +223,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   const second = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Przypomnij mi jutro o 8" }, signal, assistant);
   // A queued correction must stop the earlier action, without blocking the next turn.
   await assert.rejects(tool(first.messageId, "remind", { title: "Too early", at: new Date().toISOString() }), /newer message/);
-  assert.match(JSON.parse(await tool(second.messageId, "seszat_turn_context")).followUp, /both/);
+  assert.match(JSON.parse((await tool(second.messageId, "seszat_turn_context")).context).followUp, /both/);
   assert.equal(second.ref.threadId, first.ref.threadId);
   assert.equal(conversation.history(workshop.id, {}).live.threadId, first.ref.threadId);
   assert.equal((await read("contact", workshop, {}, signal)).ref.threadId, first.ref.threadId);
@@ -259,7 +260,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   // Answering a choice from another Space starts work in the question's original Space.
   const threadId = first.ref.threadId;
   const requestId = "choose";
-  home.client.threads.getSnapshot = () => ({ projection: { thread: threads.get(threadId),
+  home.client.threads.getSnapshot = () => ({ projection: { thread: threads.get(threadId), runs: [],
     messages: [...messages.values()].map(row => ({ ...row, id: row.messageId })),
     runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", responseCapability: { type: "message" } }],
     turnItems: [{ type: "user_input_request", requestId, threadId, runId: reply.messageId,
@@ -331,9 +332,9 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   const catalog = createCatalog(lib, hosts);
   const start = () => {
     const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
-    const assistant = createAssistant(db, { home, lib, catalog, conversation, memory: {}, work: { list: () => [] },
+    const assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory: {}, work: { list: () => [] },
       config: {}, changed() {}, call: () => {}, control: () => {} });
-    assistant.attach({ feeds: [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+    assistant.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
     return { conversation, assistant };
   };
   const first = start();

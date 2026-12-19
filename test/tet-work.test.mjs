@@ -281,11 +281,11 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   await check();
   assert.equal(matters.read(space, id).state, "working");
 
-  // A correction while the run works steers it without a schema; its report acknowledges the revision.
+  // A correction while the run works steers it, carrying the schema for a late arrival; its report acknowledges the revision.
   assert.deepEqual(await matters.write(space, { id, text: "Zmień adres" }, { ...origin, messageId: "fix" }, signal),
     { accepted: true, revision: 2, runId: first.id });
   assert.equal(sent[1].delivery, "steer");
-  assert.equal(sent[1].outputSchema, undefined);
+  assert.ok(sent[1].outputSchema.required.includes("revision"));
   finish(first, 2);
   await check();
   assert.equal(matters.read(space, id).state, "done");

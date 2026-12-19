@@ -161,13 +161,13 @@ export async function writtenMessage(host, threadId, commandId, signal) {
 }
 
 // Steer the running run. Otherwise start a new run, which owes the report when the
-// thread is a matter: a steer cannot carry a schema, so it relies on the run it joins.
-// Seszat binds a steer to the run active at dispatch, or starts a new run when the steer
-// comes too late, so only the message read back afterwards says where the write went.
+// thread is a matter. A steer carries the schema too: Seszat ignores it when the steer
+// joins the active run and applies it when the steer comes too late and starts a new run.
+// Only the message read back afterwards says where the write went.
 export async function writeWork(host, threadId, { text, attachments, commandId, report, signal }) {
   const { runs } = await interruptible(host.client.threads.get(threadId), signal);
   const ref = liveRef(host.environmentId, threadId);
-  const deliver = running => send(host, ref, { text, attachments, ...(!running && report && { outputSchema: reportSchema }) },
+  const deliver = running => send(host, ref, { text, attachments, ...(report && { outputSchema: reportSchema }) },
     { delivery: running ? "steer" : "auto", targetRunId: running?.id, commandId, messageId: commandId, signal });
   const running = runs.findLast(run => run.threadId === threadId && run.status === "running");
   try { await deliver(running); }

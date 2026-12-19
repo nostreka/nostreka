@@ -198,9 +198,14 @@ jobs:
           )
           assets=(build/archives/SHA256SUMS)
           for f in "${files[@]}"; do assets+=("build/archives/$f" "build/archives/$f.sha256"); done
+          # Browser and AI tags share this repository, so list changes since the previous AI tag.
+          prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName \
+            --jq '[.[].tagName | select(startswith("ai-v"))][0] // ""')
+          notes_from=()
+          [ -z "$prev" ] || notes_from=(--notes-start-tag "$prev")
           for attempt in 1 2 3; do
             if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "Nostreka AI $TAG" \
+              --title "Nostreka AI $TAG" --generate-notes "${notes_from[@]}" \
               --notes "Official Nostreka AI prerelease $TAG from verified commit $GITHUB_SHA (CI build $NOSTREKA_AI_BUILD). AI 0.1a5 and 0.1a6 require a one-time terminal upgrade to the Rust launcher. Follow the [upgrade instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/HOST.md#keep-an-existing-installation) before switching. For Ubuntu components in the OCI image, download system-packages.tsv and system-sources.tar from this release. See RELEASING.md for extraction and rebuild instructions." \
               "${assets[@]}"; then
               break

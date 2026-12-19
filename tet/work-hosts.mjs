@@ -156,7 +156,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     changed();
   });
   const stop = new AbortController();
-  let timer, watcher, directory, key;
+  let timer, watcher, directory, key, guidanceKey = null;
+  function syncGuidanceState() {
+    const confirmed = directory?.guidanceFor("personal");
+    if (confirmed && onImportGrants) {
+      onImportGrants(confirmed.importGrants ?? []);
+    }
+    const next = confirmed
+      ? JSON.stringify({ host: confirmed.host, syncGrants: confirmed.syncGrants, importGrants: confirmed.importGrants ?? [] })
+      : null;
+    if (next !== guidanceKey) {
+      guidanceKey = next;
+      changed();
+    }
+  }
   function waitForBinding() {
     timer = setTimeout(refresh, 30_000);
     try {
@@ -182,6 +195,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       if (!stat || current !== key) {
         directory?.close();
         directory = key = null;
+        syncGuidanceState();
         if (!stat) return;
         saved = binding(file);
         if (!saved || saved.hostOnly || saved.person || saved.home || saved.environmentId !== home.environmentId ||
@@ -215,13 +229,11 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         });
       }
       await directory?.tick();
-      const confirmed = directory?.guidanceFor("personal");
-      if (confirmed && onImportGrants) {
-        onImportGrants(confirmed.importGrants ?? []);
-      }
+      syncGuidanceState();
     } catch (error) {
       if (!stat || [401, 403].includes(error.status)) directory?.close();
       else directory?.reset();
+      syncGuidanceState();
     } finally {
       if (!stop.signal.aborted) {
         if (!stat) waitForBinding();

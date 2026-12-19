@@ -739,3 +739,45 @@ test("resumable chunked upload commits with verified SHA-256 and HTTP Range retu
   assert.equal(badRange.status, 416);
   assert.equal(badRange.headers.get("content-range"), `bytes */${payload.length}`);
 });
+
+// Catches regressions where local or --tet-only homes fail startup because session.rs sets SESZAT_HOME=NOSTREKA_HOME and places tetDir inside it.
+test("built-in spaces root works when SESZAT_HOME equals NOSTREKA_HOME while custom roots inside it stay forbidden", async t => {
+  const rootTmp = makeTempDir(t);
+  const homeDir = join(rootTmp, "tet-home", "host");
+  const tetDir = join(homeDir, "userdata", "secrets", "tet");
+  fs.mkdirSync(tetDir, { recursive: true, mode: 0o700 });
+
+  using db = new DatabaseSync(join(tetDir, "tet.sqlite"));
+  const lib = createLibrary(db, ref => ref, {
+    storage: { tetDir, localHostId: "home", nostrekaHome: homeDir, seszatHome: homeDir },
+  });
+  t.after(() => lib.spaceFiles.close());
+
+  const saved = lib.note("personal", { name: "note.md", text: "ok" });
+  assert.equal(lib.item("personal", saved.id).text, "ok");
+  assert.equal(fs.readFileSync(join(tetDir, "spaces", "Personal", "note.md"), "utf8"), "ok");
+  assert.ok(saved.revisionId);
+
+  // Custom roots overlapping SESZAT_HOME/NOSTREKA_HOME must still be refused.
+  using badCustomDb = new DatabaseSync(":memory:");
+  assert.throws(() => createLibrary(badCustomDb, ref => ref, {
+    storage: {
+      tetDir,
+      localHostId: "home",
+      nostrekaHome: homeDir,
+      seszatHome: homeDir,
+      roots: [{ id: "bad", path: join(homeDir, "custom") }],
+    },
+  }), { status: 403 });
+
+  // A separate SESZAT_HOME placed inside the built-in spaces/ folder must still be refused.
+  using badBuiltInDb = new DatabaseSync(":memory:");
+  assert.throws(() => createLibrary(badBuiltInDb, ref => ref, {
+    storage: {
+      tetDir,
+      localHostId: "home",
+      nostrekaHome: homeDir,
+      seszatHome: join(tetDir, "spaces", "nested-seszat"),
+    },
+  }), { status: 403 });
+});

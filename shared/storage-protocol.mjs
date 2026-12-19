@@ -586,8 +586,10 @@ export function serveStorage(channel, store, {
           // (subsequent pages rely on live fs.watch updates rather than re-walking every page).
           if (msg.reconcile === true || since === 0 || !alreadyWatched) {
             try {
-              spaceFiles.reconcileSpace(sp);
+              // Confirm the folder exists and register its FK row in storage.sqlite before reconcileSpace inserts files.
+              spaceFiles.resolveSpaceDir(sp, { requireWritable: false });
               if (store?.registerSpace ? store.registerSpace(sp) : true) {
+                spaceFiles.reconcileSpace(sp);
                 spaceFiles.watchSpace(sp);
               }
             } catch {

@@ -752,3 +752,33 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
     assert.ok(res.hits.some(hit => hit.title.startsWith("decisions.md:") && hit.text.includes("Zażółć")));
   });
 });
+
+// Catches regressions where storage changes reconciliation runs reconcileSpace before registerSpace and hits the lib_space_files FK on pre-existing non-empty Space folders.
+test("storage changes registers pre-existing non-empty Space folders before reconciling files", async t => {
+  const dir = makeTempDir(t);
+  const root = join(dir, "Spaces");
+  const stagingDir = join(dir, "staging");
+  fs.mkdirSync(join(root, "Migrated"), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(join(root, "Migrated", "notes.md"), "# Migrated\n\nExisting note on disk.\n", { mode: 0o600 });
+
+  const store = createStorageStore({
+    home: join(dir, "host"),
+    hostId: "demeter",
+    name: "Demeter",
+    storageRoots: [{ id: "onedrive", label: "OneDrive", path: root, stagingDir }],
+  });
+  t.after(() => store.close());
+
+  const { client } = await pairStorageChannel(t, store);
+  const spRef = { id: "space-migrated", name: "Migrated", folderName: "Migrated", storageRootId: "onedrive" };
+  const feed = await client.changes({ since: 0, reconcile: true, spaces: [spRef], includeText: true });
+
+  assert.ok(feed.cursor > 0);
+  assert.equal(feed.changes.length, 1);
+  assert.equal(feed.changes[0].spaceId, spRef.id);
+  assert.equal(feed.changes[0].path, "notes.md");
+  assert.equal(feed.changes[0].text, "# Migrated\n\nExisting note on disk.\n");
+  assert.equal(store.isWatched(spRef.id), true);
+  assert.ok(store.db.prepare("SELECT id FROM lib_spaces WHERE id=?").get(spRef.id));
+});

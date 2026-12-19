@@ -183,13 +183,17 @@ const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
 
 function guidanceScope(value, access) {
   requireValid(value?.access === access, 403);
-  const { homeEnvironmentId, spaceId, environmentId, driver, instanceId, entryIds, cache } = value;
+  const { homeEnvironmentId, spaceId, environmentId, sourceId, driver, instanceId, entryIds, cache } = value;
   const valid = id => typeof id === "string" && id.length > 0 && id.length <= 256 && id.trim() === id;
   requireValid(valid(homeEnvironmentId) && valid(spaceId), 403);
   if (access === "edit") return { access, homeEnvironmentId, spaceId };
   if (access === "sync") {
     requireValid(valid(environmentId) && (cache === undefined || typeof cache === "boolean"), 403);
     return { access, homeEnvironmentId, spaceId, environmentId, cache: cache === true };
+  }
+  if (access === "import") {
+    requireValid(valid(environmentId) && typeof sourceId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(sourceId), 403);
+    return { access, homeEnvironmentId, spaceId, environmentId, sourceId };
   }
   requireValid(access === "use" && valid(environmentId) && valid(instanceId) &&
     ["codex", "claudeAgent"].includes(driver) && Array.isArray(entryIds) &&
@@ -726,6 +730,20 @@ export class Connect {
     return route.id;
   }
 
+  async importGuidance({ host, recipient, guidance }) {
+    const fleet = this.#fleet;
+    requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tet")) &&
+      fleet.hosts.some(h => h.id === recipient && h.services.includes("tools")), 403);
+    const scope = guidanceScope({ spaceId: "personal", ...guidance, access: "import" }, "import");
+    const { manager } = fleet;
+    const { devices, routes } = await manager.status();
+    requireValid(routes.some(r => !r.pending && r.service === "tools" && r.host === recipient && r.device === host), 403);
+    const route = await manager.#route(devices, null, { host, service: "guidance", device: recipient, guidance: scope });
+    requireValid(fleet === this.#fleet, 403);
+    await manager.#request("grant", route);
+    return route.id;
+  }
+
   async revokeSharedGuidance({ id, host, device }) {
     const fleet = this.#fleet;
     requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tet")) &&
@@ -776,7 +794,7 @@ export class Connect {
   async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
-    const peerService = service === "tools" ? "tet" : ["use", "sync"].includes(guidance?.access) ? "tools" : null;
+    const peerService = service === "tools" ? "tet" : ["use", "sync", "import"].includes(guidance?.access) ? "tools" : null;
     const target = peerService ? devices.find(d => d.id === device && !d.blocked && !d.pending &&
       d.operator && d.id !== host && d.approvedBy === this.id && d.services.includes(peerService)) : recipient;
     requireValid(target && (peerService || !target.operator), 403);
@@ -825,7 +843,7 @@ export class Connect {
       let scope;
       if (service === "guidance") {
         const access = side === "device"
-          ? (operatorPin ? (guidance?.access === "sync" ? "sync" : "use") : "edit")
+          ? (operatorPin ? (["sync", "import"].includes(guidance?.access) ? guidance.access : "use") : "edit")
           : guidance?.access;
         scope = guidanceScope(guidance, access);
         if (expires !== undefined) requireValid(access === "edit" && validId(tetRouteId), 403);

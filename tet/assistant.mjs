@@ -13,6 +13,7 @@ import { ownsThread } from "./lineage.mjs";
 import { createPeople } from "./people.mjs";
 import { createMatters } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
+import { createGitSourceManager } from "../shared/git-sources.mjs";
 import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
@@ -63,12 +64,24 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null }) {
+export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const sessionTokenThreshold = config.sessionTokenThreshold ?? DEFAULT_SESSION_TOKEN_THRESHOLD;
-  const skills = createSkills(db, home);
+  const skills = createSkills(db, home, config.libraryOptions);
+  const gitSources = homeDir
+    ? createGitSourceManager({
+        home: homeDir,
+        store: skills,
+        environmentId: home.environmentId,
+        hostName: home.name ?? "",
+        isHome: true,
+        ...(config.gitPollIntervalMs !== undefined ? { pollIntervalMs: config.gitPollIntervalMs } : {}),
+        onChanged: () => changed?.(),
+      })
+    : null;
+  gitSources?.start();
   const integrations = createIntegrations(config.integrations);
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
@@ -1009,20 +1022,32 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         changed();
       }
       const work = viewContext?.workPreview;
-      const { entries, context, activeIds, revision } = skills.snapshot(s);
+      const { entries, context, activeIds, whyById, revision } = skills.snapshot(s);
       const compiled = work && skills.compileForWork({
         spaceId: s, driver: work.driver, host: work.host, environmentId: viewContext.environmentId,
       });
       const active = new Set(compiled ? compiled.entries.map(row => row.id) : activeIds);
+      const activeWhy = compiled ? compiled.whyById : whyById;
       const last = skills.lastChange(s);
       return {
         preview: JSON.stringify(compiled ? { instructions: compiled.instructions, skills: compiled.skills } : context),
-        entries: entries.map(({ id, kind, name, enabled, source }) =>
-          ({ kind, name, enabled, active: active.has(id), editable: source === "native" })),
+        entries: entries.map(({ id, kind, name, enabled, source, sourceKind, overridesBundled, repoUrl, branch, subpath, commitSha, repoScope, sourceHostName }) => ({
+          kind,
+          name,
+          enabled,
+          active: active.has(id),
+          editable: sourceKind !== "repo",
+          source,
+          sourceKind,
+          ...(overridesBundled ? { overridesBundled: true } : {}),
+          ...(repoUrl ? { repoUrl, branch, subpath, commitSha, repoScope, sourceHostName } : {}),
+          ...(activeWhy?.[id] ? { why: activeWhy[id] } : {}),
+        })),
         revision,
         change: last && { kind: last.kind, name: last.name, action: last.action, revision: last.revision },
         writes: skills.writes(s, viewContext),
         proposals: skills.listProposals(s, viewContext),
+        gitSources: skills.listRepoSources(s),
       };
     },
     guidance(s, edit, viewContext) {
@@ -1031,7 +1056,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         const { baseRevision, context: _ctx, ...fields } = edit;
         lastEdit = skills.edit(s, null, fields, baseRevision);
       }
-      const { entries, context, revision } = skills.snapshot(s);
+      const { entries, context, whyById, revision } = skills.snapshot(s);
       const workCompiled = skills.compileForWork({
         spaceId: s,
         driver: viewContext?.driver,
@@ -1042,16 +1067,136 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         entries,
         revision,
         preview: JSON.stringify(context, null, 2),
+        tetWhy: whyById,
         workPreview: {
           rules: workCompiled.rules,
           skills: workCompiled.skills,
           activeIds: workCompiled.entries.map(e => e.id),
+          why: workCompiled.whyById,
         },
+        gitSources: skills.listRepoSources(s),
+        hostEnvironmentId: home.environmentId,
+        hostName: home.name ?? "",
         lastChange: skills.lastChange(s),
         writes: skills.writes(s, viewContext),
         proposals: skills.listProposals(s, viewContext),
         ...(lastEdit ? { change: lastEdit } : {}),
       };
+    },
+    importRepoSource(s, params) {
+      const reconciled = skills.reconcileRepoSource(params.sourceId, {
+        spaceId: s,
+        repoUrl: params.repoUrl,
+        branch: params.branch,
+        subpath: params.subpath ?? "",
+        scope: "sync",
+        hostEnvironmentId: params.environmentId,
+        hostName: params.hostName ?? "",
+        commitSha: params.commitSha,
+        entries: params.entries ?? [],
+        fetchedAt: params.fetchedAt ?? Date.now(),
+      });
+      changed?.();
+      return reconciled;
+    },
+    removeRepoSource(s, sourceId) {
+      const removed = skills.removeRepoSource(sourceId, s);
+      if (removed.existed) changed?.();
+      return removed;
+    },
+    reconcileRemoteImportSources(activeSourceIds) {
+      const { removed } = skills.removeRemoteSyncedSourcesNotIn(activeSourceIds, {
+        localHostEnvironmentId: home.environmentId,
+        spaceId: "personal",
+      });
+      if (removed.length) changed?.();
+      return { removed };
+    },
+    async listGitSources(s, signal) {
+      const homeSources = skills.listRepoSources(s);
+      const byId = new Map(homeSources.map(src => [src.sourceId, src]));
+      const remoteHosts = (work?.syncOptions?.()?.syncHosts ?? []).filter(h => h.gitSources);
+      for (const remote of remoteHosts) {
+        const list = await work.call(remote.environmentId, "gitSources", { op: "list" }, signal).catch(() => []);
+        for (const src of Array.isArray(list) ? list : []) {
+          const existing = byId.get(src.sourceId);
+          // Merge remote host status/errors onto any synced record on home, or include local-only remote sources.
+          byId.set(src.sourceId, existing ? { ...existing, ...src, entryCount: existing.entryCount || src.entryCount } : src);
+        }
+      }
+      return [...byId.values()].sort((a, b) => (a.attachOrder ?? 0) - (b.attachOrder ?? 0));
+    },
+    async attachGitSource(s, params, signal) {
+      const targetEnv = params?.hostEnvironmentId;
+      if (targetEnv && targetEnv !== home.environmentId) {
+        const result = await work.call(targetEnv, "gitSources", {
+          op: "attach",
+          repoUrl: params.repoUrl,
+          branch: params.branch,
+          subpath: params.subpath,
+          scope: params.scope,
+          sourceId: params.sourceId,
+        }, signal);
+        changed?.();
+        return result;
+      }
+      if (!gitSources) fail(503, "Git sources are unavailable on this host.");
+      return gitSources.attach({
+        repoUrl: params?.repoUrl,
+        branch: params?.branch,
+        subpath: params?.subpath,
+        scope: params?.scope,
+        sourceId: params?.sourceId,
+        signal,
+      });
+    },
+    async refreshGitSource(s, params, signal) {
+      const targetEnv = params?.hostEnvironmentId;
+      if (targetEnv && targetEnv !== home.environmentId) {
+        const result = await work.call(targetEnv, "gitSources", {
+          op: "refresh",
+          sourceId: params.sourceId,
+        }, signal);
+        changed?.();
+        return result;
+      }
+      if (!gitSources) fail(503, "Git sources are unavailable on this host.");
+      return gitSources.refresh(params?.sourceId, { force: true, signal });
+    },
+    async updateGitSourceScope(s, params, signal) {
+      const targetEnv = params?.hostEnvironmentId;
+      if (targetEnv && targetEnv !== home.environmentId) {
+        const result = await work.call(targetEnv, "gitSources", {
+          op: "setScope",
+          sourceId: params.sourceId,
+          scope: params.scope,
+        }, signal);
+        if (params.scope === "local") {
+          skills.removeRepoSource(params.sourceId, s);
+        }
+        changed?.();
+        return result;
+      }
+      if (!gitSources) fail(503, "Git sources are unavailable on this host.");
+      return gitSources.setScope(params?.sourceId, params?.scope, { signal });
+    },
+    async detachGitSource(s, params, signal) {
+      const targetEnv = params?.hostEnvironmentId;
+      if (targetEnv && targetEnv !== home.environmentId) {
+        await work.call(targetEnv, "gitSources", {
+          op: "detach",
+          sourceId: params.sourceId,
+        }, signal).catch(() => {});
+        const removed = skills.removeRepoSource(params.sourceId, s);
+        changed?.();
+        return removed;
+      }
+      if (!gitSources) {
+        const removed = skills.removeRepoSource(params?.sourceId, s);
+        if (removed.existed) changed?.();
+        return removed;
+      }
+      return gitSources.detach(params?.sourceId, { signal });
     },
     syncSnapshot(s, { afterRevision, environmentId, hostName } = {}) {
       const currentRev = skills.revision(s);
@@ -1171,6 +1316,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       }
     },
     async close() {
+      gitSources?.stop();
       await people.close();
       await ownerLibrary.detach();
       await ownerLibraryClient?.close().catch(() => {});

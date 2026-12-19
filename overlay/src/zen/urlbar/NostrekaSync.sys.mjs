@@ -805,6 +805,15 @@ class SidebarSync {
     });
   }
 
+  importGuidance(selection) {
+    return this.#run(async () => {
+      if (selection.fleet !== this.fleet) throw new Error("Access changed.");
+      const id = await this.#client.importGuidance(selection);
+      await this.#members(await this.#client.status());
+      return id;
+    });
+  }
+
   #editorRevoked(id) {
     this.#verified = null;
     this.#routes = this.#routes.filter(route => route.id !== id);

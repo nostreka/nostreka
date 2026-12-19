@@ -14,10 +14,17 @@ if [[ ${1-} == --client ]]; then
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json} tasks/SHA256SUMS
 if [[ ${1-} != --engine ]]; then
+  defaults_files=()
+  if [[ -d defaults ]]; then
+    while IFS= read -r file; do
+      defaults_files+=("$file")
+    done < <(find defaults -type f | LC_ALL=C sort)
+  fi
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \
     client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
     connect/{*.mjs,OWNER.md,README.md} \
-    overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE}
+    overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE} \
+    "${defaults_files[@]}"
 fi

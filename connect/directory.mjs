@@ -299,10 +299,14 @@ export function operator(saved, client, update, { file, services, select, reconc
       const syncs = allowed.filter(r => r.side === "host" && r.service === "guidance" &&
         r.guidance?.access === "sync" && r.guidance.spaceId === "personal" &&
         r.guidance.homeEnvironmentId === saved.environmentId);
+      const imports = allowed.filter(r => r.side === "host" && r.service === "guidance" &&
+        r.guidance?.access === "import" && r.guidance.spaceId === "personal" &&
+        r.guidance.homeEnvironmentId === saved.environmentId);
       return {
         host: client.id,
         grants: shares.map(({ id, device, guidance }) => ({ id, device, ...guidance })),
         syncGrants: syncs.map(({ id, device, guidance }) => ({ id, device, ...guidance })),
+        importGrants: imports.map(({ id, device, guidance }) => ({ id, device, ...guidance })),
       };
     },
     close() {

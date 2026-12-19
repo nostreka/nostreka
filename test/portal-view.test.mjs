@@ -368,7 +368,8 @@ test("pre-conversation Settings is read-only and bound to the selected Space", a
   const { id } = await request("open", { mode: "tet", spaceId: "personal" });
   const call = (method, params = {}) => request("call", { id, method, params });
   const snapshot = await call("contactMemory");
-  assert.deepEqual(snapshot.entries.map(row => row.name), ["plan"]);
+  assert.deepEqual(snapshot.entries.filter(row => row.sourceKind === "native").map(row => row.name), ["plan"]);
+  assert.ok(snapshot.entries.some(row => row.sourceKind === "bundled" && row.name === "craft-standards"));
   assert.doesNotMatch(JSON.stringify(snapshot), /Private|hidden/);
   await assert.rejects(call("getGuidance"), { status: 403 });
   await assert.rejects(call("contactMemory", { undoRevision: snapshot.revision }), { status: 403 });

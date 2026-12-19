@@ -88,9 +88,13 @@ export function serveWork(channel, path, grant, host) {
     close();
   };
   const uploads = new Map();
-  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response }) {
+  async function handle({ id, action, space, text, commandId, threadId, messageId, runId, requireResult, files, fileId, response, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    if (action === "hello") return { name, environmentId, result: 2, prepare: true, guidanceSync: true };
+    if (action === "hello") return { name, environmentId, result: 2, prepare: true, guidanceSync: true, gitSources: typeof host.gitSources === "function" };
+    if (action === "gitSources") {
+      if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");
+      return host.gitSources(rest, signal);
+    }
     if (action === "guidanceProviders" && host.guidance) {
       const config = await client.getConfig();
       if (signal.aborted || typeof config.environment.capabilities.scopedGuidance !== "boolean") return [];

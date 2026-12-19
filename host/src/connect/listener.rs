@@ -152,6 +152,23 @@ fn has_valid_synced_cache(home: &Path) -> bool {
     synced_at > 0 && age_ms <= max_age_ms
 }
 
+/// Check whether this host has local-only Git repository entries stored on disk.
+fn has_local_repo_entries(home: &Path) -> bool {
+    let path = synced_cache_path(home);
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(db) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = db.busy_timeout(Duration::from_millis(500));
+    db.query_row("SELECT 1 FROM tet_guide_repo_entries LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 struct Listener {
     root: PathBuf,
     home: PathBuf,
@@ -173,7 +190,7 @@ impl Listener {
             && route.service == "guidance"
             && matches!(
                 route.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str),
-                Some("use" | "sync")
+                Some("use" | "sync" | "import")
             )
             && route.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == Some(self.environment_id())
     }
@@ -230,9 +247,17 @@ impl Listener {
             })
             .map(|r| r.id.clone())
             .collect();
+        let active_import_sources: Vec<String> = wanted
+            .iter()
+            .filter(|r| {
+                self.receives_guidance(r)
+                    && r.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("import")
+            })
+            .filter_map(|r| r.guidance.as_ref()?.get("sourceId")?.as_str().map(String::from))
+            .collect();
         let has_cache_file = synced_cache_path(&self.home).is_file();
-        self.worker.sync_routes(active_sync.clone(), has_cache_file);
-        if active_sync.is_empty() {
+        self.worker.sync_routes(active_sync.clone(), active_import_sources, has_cache_file);
+        if active_sync.is_empty() && !has_local_repo_entries(&self.home) {
             self.detach_owner_library_host();
         }
     }
@@ -458,7 +483,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     });
     // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache exists on disk,
     // attach local Seszat immediately so worker turns continue while Tet home or Connect is offline.
-    if !external && !truthy(saved.get("person")) && has_valid_synced_cache(home) {
+    if !external && !truthy(saved.get("person")) && (has_valid_synced_cache(home) || has_local_repo_entries(home)) {
         listener.ensure_owner_library_host(Duration::from_secs(10)).await;
     }
     let routes = Routes::new(Arc::new(ListenerService(listener.clone())));

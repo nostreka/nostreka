@@ -13,6 +13,34 @@ function rememberPinned(map, revision, compiled) {
   }
 }
 
+function mergeMemoryAndLocalEntries(syncedEntries, localRepoEntries) {
+  if (!localRepoEntries.length) return syncedEntries;
+  const stacks = new Map();
+  const push = entry => {
+    const key = `${entry.kind}\0${entry.name}`;
+    let list = stacks.get(key);
+    if (!list) {
+      list = [];
+      stacks.set(key, list);
+    }
+    list.push(entry);
+  };
+  const syncedBundled = [];
+  const syncedRepos = [];
+  const syncedNative = [];
+  for (const entry of syncedEntries) {
+    const kind = entry.sourceKind ?? (entry.source === "bundled" ? "bundled" : entry.source?.startsWith("repo:") ? "repo" : "native");
+    if (kind === "bundled") syncedBundled.push(entry);
+    else if (kind === "repo") syncedRepos.push(entry);
+    else syncedNative.push(entry);
+  }
+  for (const e of syncedBundled) push(e);
+  for (const e of syncedRepos) push(e);
+  for (const e of localRepoEntries) push(e);
+  for (const e of syncedNative) push(e);
+  return [...stacks.values()].map(list => list[list.length - 1]);
+}
+
 function compileFromEntries(entries, revision, { driver, host, environmentId }) {
   const candidates = [host, environmentId]
     .filter(v => typeof v === "string" && v.trim())
@@ -337,7 +365,10 @@ export function createOwnerLibraryController({
       await ensureSynced(signal, hasFallback ? { timeoutMs: TURN_SYNC_TIMEOUT_MS } : { timeoutMs: 8_000 });
     }
     if (activeSync && !activeSync.guidance.cache && memorySnapshot) {
-      const compiled = compileFromEntries(memorySnapshot.entries, memorySnapshot.revision, {
+      const localRepos = store.list(DEFAULT_SPACE).filter(e => e.sourceKind === "repo");
+      const merged = mergeMemoryAndLocalEntries(memorySnapshot.entries, localRepos);
+      const rev = localRepos.length ? `${memorySnapshot.revision}+local:${store.revision(DEFAULT_SPACE)}` : memorySnapshot.revision;
+      const compiled = compileFromEntries(merged, rev, {
         driver,
         host: hostName,
         environmentId,
@@ -347,7 +378,8 @@ export function createOwnerLibraryController({
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
     const state = store.cacheState();
-    if (state.valid) {
+    const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
+    if (state.valid || hasLocalRepos) {
       const compiled = store.compileForWork({
         spaceId: DEFAULT_SPACE,
         driver,
@@ -358,7 +390,7 @@ export function createOwnerLibraryController({
       rememberPinned(pinnedSnapshots, pinKey, compiled);
       return { revision: pinKey, rules: compiled.rules, skills: compiled.skills };
     }
-    // If offline and the dated cache expired, detach so Seszat stops suppressing legacy instructions.
+    // If offline and the dated cache expired (with no local-only Git repos), detach so Seszat stops suppressing legacy instructions.
     if (!activeSync) {
       void detach();
       onChanged();
@@ -369,12 +401,13 @@ export function createOwnerLibraryController({
   async function readSkill({ revision, skill, path }) {
     if (mode === "synced") {
       const state = store.cacheState();
-      if (!activeSync && !state.valid) {
+      const hasLocalRepos = store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true;
+      if (!activeSync && !state.valid && !hasLocalRepos) {
         void detach();
         onChanged();
         fail(403, "Skill unavailable.");
       }
-      if (activeSync && store.isRouteRetired(activeSync.routeId)) {
+      if (activeSync && store.isRouteRetired(activeSync.routeId) && !hasLocalRepos) {
         fail(403, "Skill unavailable.");
       }
     }
@@ -469,7 +502,7 @@ export function createOwnerLibraryController({
     isSynced: () => !!activeSync && syncedBeforeTurn,
     hasActiveSync: () => !!activeSync,
     hasValidCache: () => store.cacheState().valid,
-    shouldRegister: () => mode === "local" || !!activeSync || store.cacheState().valid,
+    shouldRegister: () => mode === "local" || !!activeSync || store.cacheState().valid || store.hasLocalRepoEntries?.(DEFAULT_SPACE) === true,
     status: () => ({
       mode,
       online: mode === "local" || !!activeSync,

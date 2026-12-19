@@ -56,7 +56,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   edit({ action: "save", kind: "instruction", name: "unit", instructions: "Use EUR" });
   const { preview } = edit(skill);
   assert.ok(!preview.includes("Check VAT"));
-  assert.ok(!JSON.stringify(agent.guidance("personal")).includes("offer"));
+  assert.equal(agent.guidance("personal").entries.some(row => row.name === "offer"), false);
   const { skills, instructions } = await send("first");
   assert.deepEqual({ skills, instructions }, JSON.parse(preview));
   assert.deepEqual(instructions, [{ name: "unit", instructions: "Use EUR" }]);
@@ -104,7 +104,7 @@ test("Tet edits conflict per entry and only a live recipient can read shared ste
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE tet_guides(spaceId,kind,name,purpose,body,messageId,PRIMARY KEY(spaceId,kind,name));
     INSERT INTO tet_guides VALUES ('work','instruction','unit','','Use EUR',NULL)`);
-  const agent = createAssistant(db, { home: {}, lib: {}, config: {}, work: { list: () => [] } });
+  const agent = createAssistant(db, { home: {}, lib: {}, config: { libraryOptions: { defaultsDir: null } }, work: { list: () => [] } });
   t.after(async () => { await agent.close(); db.close(); });
   const homeEnvironmentId = "home", spaceId = "work";
   const tet = { homeEnvironmentId, owner: "owner", async guidance({ method, spaceId, params }) {
@@ -179,7 +179,7 @@ test("unified store compiles 75+ multi-file skills and migrates legacy rows with
   db.exec(`CREATE TABLE tet_guides(spaceId TEXT, kind TEXT, name TEXT, purpose TEXT, body TEXT, messageId TEXT, id TEXT, revision INTEGER, PRIMARY KEY(spaceId, kind, name));
     INSERT INTO tet_guides VALUES ('personal', 'instruction', 'legacy-tet-rule', '', 'Only Tet had this.', NULL, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1);
     INSERT INTO tet_guides VALUES ('work', 'instruction', 'legacy-work-space', '', 'Work Space only.', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 2)`);
-  const store = createLibraryStore(db);
+  const store = createLibraryStore(db, { defaultsDir: null });
   // Pre-Stage-1 Tet rows must stay scoped to Tet and never silently leak into coding workers.
   assert.equal(store.compileForWork({ driver: "codex", environmentId: "home" }).rules, "");
   assert.equal(store.snapshot("personal").context.instructions.length, 1);
@@ -275,8 +275,8 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
       },
     },
   };
-  const agent = createAssistant(homeDb, { home, lib: {}, config: {}, changed() {}, work: { list: () => [] } });
-  const workerStore = createLibraryStore(workerDb);
+  const agent = createAssistant(homeDb, { home, lib: {}, config: { libraryOptions: { defaultsDir: null } }, changed() {}, work: { list: () => [] } });
+  const workerStore = createLibraryStore(workerDb, { defaultsDir: null });
   t.after(async () => { await agent.close(); homeDb.close(); workerDb.close(); });
 
   // Seed work-eligible rule, multi-file skill, Tet-only rule, disabled rule, and other-host rule on Tet home.
@@ -527,7 +527,7 @@ test("work previews require a confirmed machine and thread in the requested Spac
 // Read-only Settings needs the whole list without disclosing disabled bodies, sibling files or private undo data.
 test("the contact lists inactive metadata and previews only applicable content", async t => {
   const db = new DatabaseSync(":memory:");
-  const agent = createAssistant(db, { home: {}, lib: {}, config: {}, work: { list: () => [] } });
+  const agent = createAssistant(db, { home: {}, lib: {}, config: { libraryOptions: { defaultsDir: null } }, work: { list: () => [] } });
   t.after(async () => { await agent.close(); db.close(); });
   const edit = changes => agent.guidance("personal", { action: "save", kind: "instruction",
     baseRevision: agent.guidance("personal").revision, ...changes });

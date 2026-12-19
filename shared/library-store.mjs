@@ -1,17 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import {
+  isValidRelativeSkillPath,
+  loadBundledLibrary,
+  MAX_ENTRIES,
+  MAX_FILE_BYTES,
+  MAX_FILES_PER_SKILL,
+  MAX_NAME_CHARS,
+  MAX_PURPOSE_CHARS,
+  normalizeSubpath,
+} from "./library-parser.mjs";
 import { fail } from "./seszat.mjs";
 
+export {
+  isValidRelativeSkillPath,
+  MAX_ENTRIES,
+  MAX_FILE_BYTES,
+  MAX_FILES_PER_SKILL,
+  MAX_NAME_CHARS,
+  MAX_PURPOSE_CHARS,
+};
+
 export const DEFAULT_SPACE = "personal";
-export const MAX_ENTRIES = 500;
-export const MAX_NAME_CHARS = 160;
-export const MAX_PURPOSE_CHARS = 1024;
-export const MAX_FILE_BYTES = 64 * 1024;
-export const MAX_FILES_PER_SKILL = 256;
 export const MAX_TOTAL_RULES_BYTES = 96 * 1024;
 export const MAX_TOTAL_CATALOG_BYTES = 28 * 1024;
 export const MAX_TET_CONTEXT_BYTES = 60 * 1024;
 export const DEFAULT_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_DEFAULTS_DIR = fileURLToPath(new URL("../defaults", import.meta.url));
 
 export const BUILT_IN_PROCEDURES = [
   {
@@ -28,12 +44,10 @@ export const BUILT_IN_PROCEDURES = [
   },
 ];
 
-export function isValidRelativeSkillPath(path) {
-  if (typeof path !== "string" || path.length === 0 || path.length > 512) return false;
-  if (path === "SKILL.md" || path.includes("\0") || path.includes("\\") || path.startsWith("/")) {
-    return false;
-  }
-  return path.split("/").every(seg => seg.length > 0 && seg !== "." && seg !== "..");
+export function classifySource(source) {
+  if (source === "bundled") return "bundled";
+  if (typeof source === "string" && source.startsWith("repo:")) return "repo";
+  return "native";
 }
 
 export function normalizeFiles(raw) {
@@ -103,7 +117,7 @@ function normalizeInvocation(value) {
   fail(400, "Invalid skill invocation mode.");
 }
 
-function effectiveRoleMode(entry, role) {
+export function effectiveRoleMode(entry, role) {
   const f = entry.forRoles ?? "all";
   if (typeof f === "string") {
     if (f !== "all" && f !== role) return false;
@@ -112,22 +126,65 @@ function effectiveRoleMode(entry, role) {
   return f[role] ?? false;
 }
 
+function findMatchedHost(entry, { host, environmentId } = {}) {
+  if (!entry.hosts?.length) return null;
+  const candidates = [host, environmentId]
+    .filter(v => typeof v === "string" && v.trim())
+    .map(v => v.trim());
+  if (!candidates.length) return undefined;
+  const allowed = new Map(entry.hosts.map(h => [h.trim().toLowerCase(), h.trim()]));
+  for (const c of candidates) {
+    const match = allowed.get(c.toLowerCase());
+    if (match) return match;
+  }
+  return undefined;
+}
+
 function matchesWorkFilters(entry, { driver, host, environmentId } = {}) {
   if (entry.harnesses?.length) {
     if (!driver || !entry.harnesses.includes(driver)) return false;
   }
   if (entry.hosts?.length) {
-    const candidates = [host, environmentId]
-      .filter(v => typeof v === "string" && v.trim())
-      .map(v => v.trim().toLowerCase());
-    if (!candidates.length) return false;
-    const allowed = new Set(entry.hosts.map(h => h.trim().toLowerCase()));
-    if (!candidates.some(c => allowed.has(c))) return false;
+    if (findMatchedHost(entry, { host, environmentId }) === undefined) return false;
   }
   return true;
 }
 
-function formatEntry(row) {
+export function describeWhy(entry, { role = "work", driver = null, host = null, environmentId = null } = {}) {
+  const deliveryMode = effectiveRoleMode(entry, role) || null;
+  const matchedHost = role === "work" && entry.hosts?.length
+    ? (findMatchedHost(entry, { host, environmentId }) ?? null)
+    : null;
+  const matchedHarness = role === "work" && entry.harnesses?.length && driver && entry.harnesses.includes(driver)
+    ? driver
+    : null;
+  return {
+    sourceKind: entry.sourceKind ?? classifySource(entry.source),
+    source: entry.source || "native",
+    ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
+    ...(entry.repoUrl ? { repoUrl: entry.repoUrl } : {}),
+    ...(entry.branch ? { branch: entry.branch } : {}),
+    ...(entry.subpath ? { subpath: entry.subpath } : {}),
+    ...(entry.commitSha ? { commitSha: entry.commitSha } : {}),
+    ...(entry.repoScope ? { repoScope: entry.repoScope } : {}),
+    ...(entry.sourceHostName ? { sourceHostName: entry.sourceHostName } : {}),
+    role,
+    deliveryMode,
+    invocation: entry.invocation === "explicit" ? "explicit" : "auto",
+    hosts: entry.hosts ?? null,
+    matchedHost,
+    harnesses: entry.harnesses ?? null,
+    matchedHarness,
+    overridesBundled: entry.overridesBundled === true,
+    repoCollision: entry.repoCollision === true,
+    shadowed: Array.isArray(entry.shadowed) ? entry.shadowed : [],
+  };
+}
+
+function formatNativeOrCachedRow(row) {
+  const source = row.source || "native";
+  const sourceKind = classifySource(source);
+  const meta = parseJsonOr(row.source_meta_json, null);
   return {
     id: row.id,
     revision: row.revision,
@@ -137,13 +194,54 @@ function formatEntry(row) {
     instructions: row.body,
     files: parseJsonOr(row.files_json, {}),
     enabled: row.enabled !== 0,
-    source: row.source || "native",
+    source,
+    sourceKind,
+    sourceId: meta?.sourceId ?? (sourceKind === "bundled" ? "bundled" : null),
+    ...(meta?.repoUrl ? { repoUrl: meta.repoUrl } : {}),
+    ...(meta?.branch ? { branch: meta.branch } : {}),
+    ...(meta?.subpath ? { subpath: meta.subpath } : {}),
+    ...(meta?.commitSha ? { commitSha: meta.commitSha } : {}),
+    ...(meta?.repoScope ? { repoScope: meta.repoScope } : {}),
+    ...(meta?.sourceHostEnvironmentId ? { sourceHostEnvironmentId: meta.sourceHostEnvironmentId } : {}),
+    ...(meta?.sourceHostName ? { sourceHostName: meta.sourceHostName } : {}),
+    ...(meta?.overridesBundled ? { overridesBundled: true } : {}),
+    ...(meta?.repoCollision ? { repoCollision: true } : {}),
+    ...(Array.isArray(meta?.shadowed) ? { shadowed: meta.shadowed } : {}),
     forRoles: parseForRoles(row.for_roles),
     hosts: parseJsonOr(row.hosts_json, null),
     harnesses: parseJsonOr(row.harnesses_json, null),
     invocation: row.invocation === "explicit" ? "explicit" : "auto",
     updatedAt: row.updated_at ?? null,
   };
+}
+
+function formatRepoSourceRow(row, entryCount = 0) {
+  return {
+    sourceId: row.source_id,
+    spaceId: row.spaceId,
+    repoUrl: row.repo_url,
+    branch: row.branch,
+    subpath: row.subpath || "",
+    scope: row.scope === "sync" ? "sync" : "local",
+    hostEnvironmentId: row.host_environment_id ?? null,
+    hostName: row.host_name ?? null,
+    commitSha: row.commit_sha ?? null,
+    lastFetchedAt: row.last_fetched_at ?? null,
+    lastError: row.last_error ?? null,
+    lastErrorSha: row.last_error_sha ?? null,
+    lastErrorFile: row.last_error_file ?? null,
+    attachOrder: row.attach_order,
+    entryCount,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function validateSourceId(sourceId) {
+  if (typeof sourceId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(sourceId)) {
+    fail(400, "Invalid repository source ID.");
+  }
+  return sourceId;
 }
 
 export function initLibraryTables(db) {
@@ -158,6 +256,7 @@ export function initLibraryTables(db) {
     harnesses_json TEXT,
     invocation TEXT NOT NULL DEFAULT 'auto',
     updated_at INTEGER,
+    source_meta_json TEXT,
     PRIMARY KEY(spaceId, kind, name)
   );
   CREATE TABLE IF NOT EXISTS tet_guide_undo (spaceId TEXT PRIMARY KEY, revision INTEGER, change TEXT);
@@ -192,6 +291,51 @@ export function initLibraryTables(db) {
     status TEXT NOT NULL DEFAULT 'queued',
     conflict_json TEXT,
     created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tet_guide_disabled_sources (
+    spaceId TEXT NOT NULL,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated_at INTEGER,
+    PRIMARY KEY(spaceId, source, kind, name)
+  );
+  CREATE TABLE IF NOT EXISTS tet_guide_repo_sources (
+    source_id TEXT PRIMARY KEY,
+    spaceId TEXT NOT NULL DEFAULT 'personal',
+    repo_url TEXT NOT NULL,
+    branch TEXT NOT NULL DEFAULT 'main',
+    subpath TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'local',
+    host_environment_id TEXT,
+    host_name TEXT,
+    commit_sha TEXT,
+    last_fetched_at INTEGER,
+    last_error TEXT,
+    last_error_sha TEXT,
+    last_error_file TEXT,
+    attach_order INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tet_guide_repo_entries (
+    source_id TEXT NOT NULL,
+    spaceId TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    purpose TEXT,
+    body TEXT NOT NULL,
+    files_json TEXT,
+    for_roles TEXT NOT NULL DEFAULT 'work',
+    hosts_json TEXT,
+    harnesses_json TEXT,
+    invocation TEXT NOT NULL DEFAULT 'auto',
+    commit_sha TEXT,
+    updated_at INTEGER,
+    PRIMARY KEY(source_id, spaceId, kind, name)
   )`);
 
   const cols = new Set(
@@ -218,45 +362,38 @@ export function initLibraryTables(db) {
       ALTER TABLE tet_guides ADD COLUMN updated_at INTEGER;
       COMMIT`);
   }
+  if (!cols.has("source_meta_json")) {
+    db.exec("ALTER TABLE tet_guides ADD COLUMN source_meta_json TEXT");
+  }
 }
 
-export function createLibraryStore(db) {
-  initLibraryTables(db);
-  const sql = db.createTagStore();
-
-  const revision = (s = DEFAULT_SPACE) =>
-    s == null
-      ? sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guides`.value
-      : sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guides WHERE spaceId=${s}`.value;
-
-  function rawRows(s) {
-    return sql.all`SELECT id, revision, kind, name, purpose, body, files_json, enabled, source,
-      for_roles, hosts_json, harnesses_json, invocation, updated_at
-      FROM tet_guides WHERE spaceId=${s} AND body IS NOT NULL ORDER BY kind, name`;
-  }
-
-  function listEntries(s = DEFAULT_SPACE) {
-    return rawRows(s).map(formatEntry);
-  }
-
-  function listProposals(s = DEFAULT_SPACE, context) {
-    if (!context?.environmentId || !context.threadId) return [];
-    return sql.all`SELECT id, spaceId, threadId, runId, kind, name, action, payload_json, reason, base_revision, created_at
-      FROM tet_guide_proposals WHERE spaceId=${s} AND threadId=${context.threadId}
-        AND payload_json->>'environmentId'=${context.environmentId} ORDER BY created_at DESC`.map(row => ({
-      id: row.id,
-      spaceId: row.spaceId,
-      threadId: row.threadId,
-      runId: row.runId,
-      kind: row.kind,
-      name: row.name,
-      action: row.action,
-      ...parseJsonOr(row.payload_json, {}),
-      reason: row.reason ?? undefined,
-      baseRevision: row.base_revision,
-      createdAt: row.created_at,
+function loadInitialBundled({ bundledEntries, defaultsDir }) {
+  if (Array.isArray(bundledEntries)) {
+    return bundledEntries.map(entry => ({
+      ...entry,
+      files: { ...(entry.files ?? {}) },
+      enabled: true,
+      source: "bundled",
+      sourceKind: "bundled",
+      sourceId: "bundled",
+      revision: 0,
     }));
   }
+  if (defaultsDir === null) return [];
+  return loadBundledLibrary(defaultsDir ?? DEFAULT_DEFAULTS_DIR).map(entry => ({
+    ...entry,
+    source: "bundled",
+    sourceKind: "bundled",
+    sourceId: "bundled",
+    revision: 0,
+  }));
+}
+
+export function createLibraryStore(db, options = {}) {
+  initLibraryTables(db);
+  const sql = db.createTagStore();
+  const bundledList = loadInitialBundled(options);
+  const bundledByKey = new Map(bundledList.map(entry => [`${entry.kind}\0${entry.name}`, entry]));
 
   function getMeta(key) {
     return sql.get`SELECT value FROM tet_guide_meta WHERE key=${key}`?.value;
@@ -280,20 +417,207 @@ export function createLibraryStore(db) {
     }
   }
 
+  function revision(s = DEFAULT_SPACE) {
+    if (s == null) {
+      const a = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guides`.value;
+      const b = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guide_disabled_sources`.value;
+      const c = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guide_repo_entries`.value;
+      const metaRows = sql.all`SELECT value FROM tet_guide_meta WHERE key LIKE 'rev:%'`;
+      const m = metaRows.reduce((max, r) => Math.max(max, Number(r.value) || 0), 0);
+      return Math.max(a, b, c, m);
+    }
+    const a = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guides WHERE spaceId=${s}`.value;
+    const b = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guide_disabled_sources WHERE spaceId=${s}`.value;
+    const c = sql.get`SELECT coalesce(max(revision), 0) AS value FROM tet_guide_repo_entries WHERE spaceId=${s}`.value;
+    const m = Number(getMeta(`rev:${s}`) ?? 0);
+    return Math.max(a, b, c, m);
+  }
+
+  function bumpRevision(s = DEFAULT_SPACE) {
+    const next = revision(s) + 1;
+    setMeta(`rev:${s}`, next);
+    return next;
+  }
+
+  function rawNativeOrCachedRows(s) {
+    return sql.all`SELECT id, revision, kind, name, purpose, body, files_json, enabled, source,
+      for_roles, hosts_json, harnesses_json, invocation, updated_at, source_meta_json
+      FROM tet_guides WHERE spaceId=${s} AND body IS NOT NULL ORDER BY kind, name`;
+  }
+
+  function rawDisabledBundledMap(s) {
+    const rows = sql.all`SELECT kind, name, revision, updated_at FROM tet_guide_disabled_sources
+      WHERE spaceId=${s} AND source='bundled'`;
+    return new Map(rows.map(r => [`${r.kind}\0${r.name}`, r]));
+  }
+
+  function rawRepoLayers(s) {
+    const sources = sql.all`SELECT * FROM tet_guide_repo_sources WHERE spaceId=${s}
+      ORDER BY attach_order ASC, source_id ASC`;
+    if (!sources.length) return [];
+    const sourceMap = new Map(sources.map(src => [src.source_id, src]));
+    const rows = sql.all`SELECT e.source_id, e.id, e.revision, e.kind, e.name, e.purpose, e.body,
+      e.files_json, e.for_roles, e.hosts_json, e.harnesses_json, e.invocation, e.commit_sha, e.updated_at
+      FROM tet_guide_repo_entries e
+      JOIN tet_guide_repo_sources s ON s.source_id = e.source_id
+      WHERE e.spaceId=${s}
+      ORDER BY s.attach_order ASC, e.source_id ASC, e.kind ASC, e.name ASC`;
+    return rows.map(row => {
+      const src = sourceMap.get(row.source_id);
+      const sha = row.commit_sha || src?.commit_sha || null;
+      const sourceLabel = sha ? `repo:${row.source_id}@${sha.slice(0, 7)}` : `repo:${row.source_id}`;
+      return {
+        id: row.id,
+        revision: row.revision,
+        kind: row.kind,
+        name: row.name,
+        purpose: row.purpose ?? "",
+        instructions: row.body,
+        files: parseJsonOr(row.files_json, {}),
+        enabled: true,
+        source: sourceLabel,
+        sourceKind: "repo",
+        sourceId: row.source_id,
+        repoUrl: src?.repo_url ?? null,
+        branch: src?.branch ?? "main",
+        subpath: src?.subpath ?? "",
+        commitSha: sha,
+        repoScope: src?.scope === "sync" ? "sync" : "local",
+        sourceHostEnvironmentId: src?.host_environment_id ?? null,
+        sourceHostName: src?.host_name ?? null,
+        forRoles: parseForRoles(row.for_roles),
+        hosts: parseJsonOr(row.hosts_json, null),
+        harnesses: parseJsonOr(row.harnesses_json, null),
+        invocation: row.invocation === "explicit" ? "explicit" : "auto",
+        updatedAt: row.updated_at ?? null,
+      };
+    });
+  }
+
+  /**
+   * Resolve effective entries with strict precedence:
+   *   bundled < synced repo:* < local repo:* < native
+   * Disabling a bundled entry applies strictly to the `bundled` layer so it
+   * never disables a later `repo:*` or `native` entry of the same `(kind, name)`.
+   */
+  function listEntries(s = DEFAULT_SPACE) {
+    const stacks = new Map();
+    const pushLayer = entry => {
+      const key = `${entry.kind}\0${entry.name}`;
+      let list = stacks.get(key);
+      if (!list) {
+        list = [];
+        stacks.set(key, list);
+      }
+      list.push(entry);
+    };
+
+    // 1. Disk bundled defaults (personal Space only)
+    if (s === DEFAULT_SPACE && bundledList.length) {
+      const disabledBundled = rawDisabledBundledMap(s);
+      for (const item of bundledList) {
+        const disabled = disabledBundled.get(`${item.kind}\0${item.name}`);
+        pushLayer({
+          ...item,
+          files: { ...item.files },
+          enabled: !disabled,
+          revision: disabled?.revision ?? 0,
+          updatedAt: disabled?.updated_at ?? null,
+        });
+      }
+    }
+
+    // Partition `tet_guides` rows: on authoritative/local stores these are all `native`;
+    // on paired-host synced caches (`applySyncedSnapshot`), synced bundled & synced repo:* rows
+    // also live here and must sit below local-only repo:* and below synced native rows.
+    const guideRows = rawNativeOrCachedRows(s).map(formatNativeOrCachedRow);
+    const syncedBundled = [];
+    const syncedRepos = [];
+    const nativeRows = [];
+    for (const row of guideRows) {
+      if (row.sourceKind === "bundled") syncedBundled.push(row);
+      else if (row.sourceKind === "repo") syncedRepos.push(row);
+      else nativeRows.push(row);
+    }
+
+    for (const row of syncedBundled) pushLayer(row);
+    for (const row of syncedRepos) pushLayer(row);
+
+    // 2. Attached Git repository layers in deterministic attach_order ASC
+    for (const row of rawRepoLayers(s)) pushLayer(row);
+
+    // 3. Native layer (highest precedence)
+    for (const row of nativeRows) pushLayer(row);
+
+    const resolved = [];
+    for (const layers of stacks.values()) {
+      const winner = layers[layers.length - 1];
+      const lower = layers.slice(0, -1);
+      const lowerSummary = lower
+        .slice()
+        .reverse()
+        .map(item => ({
+          source: item.source,
+          sourceKind: item.sourceKind,
+          ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+          ...(item.repoUrl ? { repoUrl: item.repoUrl } : {}),
+          ...(item.sourceHostName ? { sourceHostName: item.sourceHostName } : {}),
+        }));
+      const mergedShadowed = lowerSummary.length
+        ? lowerSummary
+        : (Array.isArray(winner.shadowed) ? winner.shadowed : []);
+      const overridesBundled = winner.sourceKind === "native" &&
+        (lower.some(item => item.sourceKind === "bundled") || winner.overridesBundled === true);
+      const repoCollision = winner.sourceKind === "repo" &&
+        (lower.some(item => item.sourceKind === "repo") || winner.repoCollision === true);
+      resolved.push({
+        ...winner,
+        overridesBundled,
+        repoCollision,
+        shadowed: mergedShadowed,
+      });
+    }
+
+    resolved.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+    return resolved;
+  }
+
+  function listProposals(s = DEFAULT_SPACE, context) {
+    if (!context?.environmentId || !context.threadId) return [];
+    return sql.all`SELECT id, spaceId, threadId, runId, kind, name, action, payload_json, reason, base_revision, created_at
+      FROM tet_guide_proposals WHERE spaceId=${s} AND threadId=${context.threadId}
+        AND payload_json->>'environmentId'=${context.environmentId} ORDER BY created_at DESC`.map(row => ({
+      id: row.id,
+      spaceId: row.spaceId,
+      threadId: row.threadId,
+      runId: row.runId,
+      kind: row.kind,
+      name: row.name,
+      action: row.action,
+      ...parseJsonOr(row.payload_json, {}),
+      reason: row.reason ?? undefined,
+      baseRevision: row.base_revision,
+      createdAt: row.created_at,
+    }));
+  }
+
   function snapshot(s = DEFAULT_SPACE) {
     const all = listEntries(s);
     const active = all.filter(e => e.enabled);
     const instructions = [];
     const personalSkills = [];
+    const whyById = {};
     for (const entry of active) {
       const mode = effectiveRoleMode(entry, "tet");
       if (mode === "always") {
         instructions.push(entry);
+        whyById[entry.id] = describeWhy(entry, { role: "tet" });
       } else if (mode === "skill") {
         personalSkills.push({
           ...entry,
           purpose: entry.purpose || entry.name,
         });
+        whyById[entry.id] = describeWhy(entry, { role: "tet" });
       }
     }
     const skills = BUILT_IN_PROCEDURES.map(p => ({ ...p, files: {} })).concat(personalSkills);
@@ -302,6 +626,7 @@ export function createLibraryStore(db) {
       revision: revision(s),
       entries: all,
       activeIds: active.filter(row => effectiveRoleMode(row, "tet")).map(row => row.id),
+      whyById,
       context: {
         skills: skills.map(({ name, purpose }) => ({ name, purpose })),
         instructions: instructions.map(({ name, instructions }) => ({ name, instructions })),
@@ -327,6 +652,12 @@ export function createLibraryStore(db) {
     return listEntries(spaceId).filter(entry => {
       if (!entry.enabled) return false;
       if (!effectiveRoleMode(entry, "work")) return false;
+      // Local-only Git sources never leave their owning host.
+      if (entry.sourceKind === "repo" && entry.repoScope === "local") {
+        if (!entry.sourceHostEnvironmentId || entry.sourceHostEnvironmentId !== environmentId) {
+          return false;
+        }
+      }
       if (entry.hosts?.length) {
         if (!candidates.length) return false;
         const allowed = new Set(entry.hosts.map(h => h.trim().toLowerCase()));
@@ -341,12 +672,7 @@ export function createLibraryStore(db) {
       if (!effectiveRoleMode(entry, role)) return false;
       if (role === "work") {
         if (entry.hosts?.length) {
-          const candidates = [hostName, environmentId]
-            .filter(v => typeof v === "string" && v.trim())
-            .map(v => v.trim().toLowerCase());
-          if (!candidates.length) return false;
-          const allowed = new Set(entry.hosts.map(h => h.trim().toLowerCase()));
-          if (!candidates.some(c => allowed.has(c))) return false;
+          if (findMatchedHost(entry, { host: hostName, environmentId }) === undefined) return false;
         }
         if (driver && entry.harnesses?.length && !entry.harnesses.includes(driver)) return false;
       }
@@ -355,7 +681,11 @@ export function createLibraryStore(db) {
   }
 
   function checkBudgets(spaceId) {
-    const enabledEntries = listEntries(spaceId).filter(e => e.enabled);
+    const all = listEntries(spaceId);
+    if (all.length > MAX_ENTRIES) {
+      fail(409, "Maximum Rules & Skills entry limit reached.");
+    }
+    const enabledEntries = all.filter(e => e.enabled);
     let workRulesBytes = 0;
     let workCatalogBytes = 0;
     const tetInstructions = [];
@@ -395,10 +725,13 @@ export function createLibraryStore(db) {
     const skillSummaries = [];
     const pinnedFiles = new Map();
     const activeEntries = [];
+    const whyById = {};
     for (const entry of active) {
       const mode = effectiveRoleMode(entry, "work");
       if (!mode) continue;
-      activeEntries.push(entry);
+      const why = describeWhy(entry, { role: "work", driver, host, environmentId });
+      whyById[entry.id] = why;
+      activeEntries.push({ ...entry, why });
       if (mode === "always") {
         ruleSections.push(`## ${entry.name}\n${entry.instructions}`);
       } else if (mode === "skill") {
@@ -422,6 +755,7 @@ export function createLibraryStore(db) {
         .map(({ name, instructions }) => ({ name, instructions })),
       skills: skillSummaries,
       entries: activeEntries,
+      whyById,
       readSkill(skillName, path) {
         const pinned = pinnedFiles.get(skillName);
         if (!pinned) return undefined;
@@ -467,27 +801,88 @@ export function createLibraryStore(db) {
     const old = sql.get`SELECT id, revision, purpose, body, files_json, enabled, source,
       for_roles, hosts_json, harnesses_json, invocation
       FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
-    if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now || old?.revision > baseRevision) {
+    const disabledBundled = s === DEFAULT_SPACE
+      ? sql.get`SELECT revision FROM tet_guide_disabled_sources
+          WHERE spaceId=${s} AND source='bundled' AND kind=${kind} AND name=${name}`
+      : null;
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > now ||
+        (old?.revision ?? 0) > baseRevision || (disabledBundled?.revision ?? 0) > baseRevision) {
       fail(409, "This entry changed. Reload it before applying your draft.");
     }
     if (old?.body != null && old.source && old.source !== "native") {
       fail(403, "This entry comes from an attached Git repository. Edit it there instead.");
     }
+
+    const effective = listEntries(s).find(row => row.kind === kind && row.name === name);
+    const bundledItem = s === DEFAULT_SPACE ? bundledByKey.get(`${kind}\0${name}`) : null;
     const ts = Date.now();
+
+    if (!old?.body && effective?.sourceKind === "repo") {
+      fail(403, "This entry comes from an attached Git repository. Edit it there instead.");
+    }
+
+    // Operations targeting a bundled entry (no active native override exists).
+    if (!old?.body && effective?.sourceKind === "bundled") {
+      if (action === "remove") {
+        fail(403, "Bundled defaults cannot be removed. Disable it or override it instead.");
+      }
+      if (action === "disable" || action === "enable") {
+        const nextEnabled = action === "enable";
+        const nextRev = bumpRevision(s);
+        db.exec("SAVEPOINT write_toggle_bundled");
+        try {
+          if (nextEnabled) {
+            sql.run`DELETE FROM tet_guide_disabled_sources
+              WHERE spaceId=${s} AND source='bundled' AND kind=${kind} AND name=${name}`;
+            if (!restoring) checkBudgets(s);
+          } else {
+            sql.run`INSERT INTO tet_guide_disabled_sources(spaceId, source, kind, name, revision, updated_at)
+              VALUES (${s}, 'bundled', ${kind}, ${name}, ${nextRev}, ${ts})
+              ON CONFLICT(spaceId, source, kind, name) DO UPDATE SET
+                revision=excluded.revision, updated_at=excluded.updated_at`;
+          }
+          db.exec("RELEASE write_toggle_bundled");
+        } catch (error) {
+          db.exec("ROLLBACK TO write_toggle_bundled; RELEASE write_toggle_bundled");
+          throw error;
+        }
+        return {
+          [nextEnabled ? "enabled" : "disabled"]: name,
+          kind,
+          name,
+          enabled: nextEnabled,
+          source: "bundled",
+          sourceKind: "bundled",
+          targetLayer: "bundled",
+          revision: nextRev,
+        };
+      }
+      // action === "save" on a bundled entry creates a native override inheriting bundled filters.
+    }
+
     if (action === "remove") {
       if (!old?.body) fail(404, "Guidance entry unavailable.");
+      const nextRev = bumpRevision(s);
       // Keep a tombstone for offline drafts. Recreating the name cannot restore an old grant.
       sql.run`UPDATE tet_guides SET purpose=NULL, body=NULL, files_json=NULL, messageId=NULL,
-        enabled=1, revision=${now + 1}, updated_at=${ts}
+        enabled=1, revision=${nextRev}, updated_at=${ts}
         WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
-      return { removed: name, kind, name, revision: now + 1 };
+      return {
+        removed: name,
+        kind,
+        name,
+        revision: nextRev,
+        ...(bundledItem ? { restoredBundled: true } : {}),
+      };
     }
+
     if (action === "enable" || action === "disable") {
       if (!old?.body) fail(404, "Guidance entry unavailable.");
       const nextEnabled = action === "enable" ? 1 : 0;
+      const nextRev = bumpRevision(s);
       db.exec("SAVEPOINT write_toggle_guidance");
       try {
-        sql.run`UPDATE tet_guides SET enabled=${nextEnabled}, revision=${now + 1}, updated_at=${ts}
+        sql.run`UPDATE tet_guides SET enabled=${nextEnabled}, revision=${nextRev}, updated_at=${ts}
           WHERE spaceId=${s} AND kind=${kind} AND name=${name}`;
         if (!restoring && nextEnabled === 1) checkBudgets(s);
         db.exec("RELEASE write_toggle_guidance");
@@ -500,9 +895,10 @@ export function createLibraryStore(db) {
         kind,
         name,
         enabled: nextEnabled === 1,
-        revision: now + 1,
+        revision: nextRev,
       };
     }
+
     const instructions = typeof rawInstructions === "string" ? rawInstructions.trim() : "";
     const purpose = typeof rawPurpose === "string" ? rawPurpose.trim() : "";
     if (!instructions || Buffer.byteLength(instructions, "utf8") > MAX_FILE_BYTES) {
@@ -514,42 +910,62 @@ export function createLibraryStore(db) {
     if (purpose.length > MAX_PURPOSE_CHARS) {
       fail(400, "Purpose exceeds 1,024 characters.");
     }
+    const seededFromBundled = !old?.body && effective?.sourceKind === "bundled" ? bundledItem : null;
     const files = kind === "skill"
-      ? (rawFiles !== undefined ? normalizeFiles(rawFiles) : parseJsonOr(old?.files_json, {}))
+      ? (rawFiles !== undefined
+          ? normalizeFiles(rawFiles)
+          : old?.body
+            ? parseJsonOr(old.files_json, {})
+            : seededFromBundled
+              ? { ...seededFromBundled.files }
+              : {})
       : {};
     const filesJson = Object.keys(files).length ? JSON.stringify(files) : null;
-    if (!restoring && !old?.body) {
-      const count = sql.get`SELECT count(*) AS value FROM tet_guides WHERE spaceId=${s} AND body IS NOT NULL`.value;
-      if (count >= MAX_ENTRIES) fail(409, "Maximum Rules & Skills entry limit reached.");
-    }
     const id = old?.body ? old.id : randomBytes(16).toString("hex");
     const forRoles = rawForRoles !== undefined
       ? serializeForRoles(normalizeForRoles(rawForRoles))
-      : (old?.body ? old.for_roles : "all");
+      : old?.body
+        ? old.for_roles
+        : seededFromBundled
+          ? serializeForRoles(seededFromBundled.forRoles)
+          : "all";
     const hosts = rawHosts !== undefined
       ? normalizeStringList(rawHosts)
-      : (old?.body ? parseJsonOr(old.hosts_json, null) : null);
+      : old?.body
+        ? parseJsonOr(old.hosts_json, null)
+        : seededFromBundled
+          ? seededFromBundled.hosts
+          : null;
     const harnesses = rawHarnesses !== undefined
       ? normalizeStringList(rawHarnesses)
-      : (old?.body ? parseJsonOr(old.harnesses_json, null) : null);
+      : old?.body
+        ? parseJsonOr(old.harnesses_json, null)
+        : seededFromBundled
+          ? seededFromBundled.harnesses
+          : null;
     const invocation = rawInvocation !== undefined
       ? normalizeInvocation(rawInvocation)
-      : (old?.body ? (old.invocation || "auto") : "auto");
+      : old?.body
+        ? (old.invocation || "auto")
+        : seededFromBundled
+          ? (seededFromBundled.invocation || "auto")
+          : "auto";
     if (rawEnabled !== undefined && typeof rawEnabled !== "boolean") {
       fail(400, "Invalid enabled flag.");
     }
     const enabled = rawEnabled !== undefined
       ? (rawEnabled ? 1 : 0)
       : (old?.body ? old.enabled : 1);
+    const nextRev = bumpRevision(s);
     db.exec("SAVEPOINT write_save_guidance");
     try {
       sql.run`INSERT INTO tet_guides(spaceId, kind, name, purpose, body, messageId, id, revision,
-        files_json, enabled, source, for_roles, hosts_json, harnesses_json, invocation, updated_at)
-        VALUES (${s}, ${kind}, ${name}, ${purpose}, ${instructions}, ${messageId}, ${id}, ${now + 1},
+        files_json, enabled, source, for_roles, hosts_json, harnesses_json, invocation, updated_at, source_meta_json)
+        VALUES (${s}, ${kind}, ${name}, ${purpose}, ${instructions}, ${messageId}, ${id}, ${nextRev},
           ${filesJson}, ${enabled}, 'native', ${forRoles},
           ${hosts ? JSON.stringify(hosts) : null},
           ${harnesses ? JSON.stringify(harnesses) : null},
-          ${invocation}, ${ts})
+          ${invocation}, ${ts}, NULL)
         ON CONFLICT(spaceId, kind, name) DO UPDATE SET
           purpose=excluded.purpose,
           body=excluded.body,
@@ -563,14 +979,21 @@ export function createLibraryStore(db) {
           hosts_json=excluded.hosts_json,
           harnesses_json=excluded.harnesses_json,
           invocation=excluded.invocation,
-          updated_at=excluded.updated_at`;
+          updated_at=excluded.updated_at,
+          source_meta_json=NULL`;
       if (!restoring) checkBudgets(s);
       db.exec("RELEASE write_save_guidance");
     } catch (error) {
       db.exec("ROLLBACK TO write_save_guidance; RELEASE write_save_guidance");
       throw error;
     }
-    return { saved: name, kind, name, revision: now + 1 };
+    return {
+      saved: name,
+      kind,
+      name,
+      revision: nextRev,
+      ...(seededFromBundled ? { overridesBundled: true } : {}),
+    };
   }
 
   // Private Tet tools deliberately omit output in SDK history. Keep confirmed writes
@@ -593,34 +1016,61 @@ export function createLibraryStore(db) {
     const { kind, name, action } = args ?? {};
     db.exec("SAVEPOINT edit_guidance");
     try {
-      const beforeRow = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
+      const beforeNative = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
         FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
-      const before = beforeRow
+      const beforeEffective = listEntries(s).find(row => row.kind === kind && row.name === name);
+      const before = beforeNative
         ? {
-            purpose: beforeRow.purpose ?? "",
-            instructions: beforeRow.body,
-            files: parseJsonOr(beforeRow.files_json, {}),
-            enabled: beforeRow.enabled !== 0,
-            forRoles: parseForRoles(beforeRow.for_roles),
-            hosts: parseJsonOr(beforeRow.hosts_json, null),
-            harnesses: parseJsonOr(beforeRow.harnesses_json, null),
-            invocation: beforeRow.invocation === "explicit" ? "explicit" : "auto",
+            purpose: beforeNative.purpose ?? "",
+            instructions: beforeNative.body,
+            files: parseJsonOr(beforeNative.files_json, {}),
+            enabled: beforeNative.enabled !== 0,
+            forRoles: parseForRoles(beforeNative.for_roles),
+            hosts: parseJsonOr(beforeNative.hosts_json, null),
+            harnesses: parseJsonOr(beforeNative.harnesses_json, null),
+            invocation: beforeNative.invocation === "explicit" ? "explicit" : "auto",
           }
-        : undefined;
+        : beforeEffective?.sourceKind === "bundled"
+          ? {
+              purpose: beforeEffective.purpose ?? "",
+              instructions: beforeEffective.instructions,
+              files: beforeEffective.files ?? {},
+              enabled: beforeEffective.enabled !== false,
+            }
+          : undefined;
+      const restoreToBundled = !beforeNative && beforeEffective?.sourceKind === "bundled" && action === "save";
       const result = write(s, messageId, args, baseRevision, restoring);
-      const afterRow = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
+      const afterNative = sql.get`SELECT purpose, body, files_json, enabled, for_roles, hosts_json, harnesses_json, invocation
         FROM tet_guides WHERE spaceId=${s} AND kind=${kind} AND name=${name} AND body IS NOT NULL`;
-      const after = afterRow
+      const afterEffective = listEntries(s).find(row => row.kind === kind && row.name === name);
+      const after = afterNative
         ? {
-            purpose: afterRow.purpose ?? "",
-            instructions: afterRow.body,
-            files: parseJsonOr(afterRow.files_json, {}),
-            enabled: afterRow.enabled !== 0,
+            purpose: afterNative.purpose ?? "",
+            instructions: afterNative.body,
+            files: parseJsonOr(afterNative.files_json, {}),
+            enabled: afterNative.enabled !== 0,
           }
-        : undefined;
+        : afterEffective?.sourceKind === "bundled" && (action === "enable" || action === "disable")
+          ? {
+              purpose: afterEffective.purpose ?? "",
+              instructions: afterEffective.instructions,
+              files: afterEffective.files ?? {},
+              enabled: afterEffective.enabled !== false,
+            }
+          : undefined;
       sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;
       if (!restoring) {
-        const change = JSON.stringify({ kind, name, action, before, after });
+        const change = JSON.stringify({
+          kind,
+          name,
+          action,
+          before,
+          after,
+          ...(result.targetLayer === "bundled"
+            ? { targetLayer: "bundled", beforeEnabled: beforeEffective?.enabled !== false }
+            : {}),
+          ...(restoreToBundled ? { restoreToBundled: true } : {}),
+        });
         sql.run`INSERT INTO tet_guide_undo VALUES (${s}, ${revision(s)}, ${change})`;
       }
       const status = { save: "saved", remove: "removed", enable: "enabled", disable: "disabled" }[action];
@@ -643,11 +1093,20 @@ export function createLibraryStore(db) {
     if (!row || row.revision !== expected || expected !== revision(s)) {
       fail(409, "Rules & Skills changed. Check it again.");
     }
-    const { kind, name, before } = JSON.parse(row.change);
+    const { kind, name, before, targetLayer, beforeEnabled, restoreToBundled } = JSON.parse(row.change);
+    if (targetLayer === "bundled") {
+      return edit(
+        s,
+        null,
+        { kind, name, action: beforeEnabled ? "enable" : "disable" },
+        expected,
+        { restoring: true },
+      );
+    }
     return edit(
       s,
       null,
-      before
+      before && !restoreToBundled
         ? {
             kind,
             name,
@@ -714,6 +1173,200 @@ export function createLibraryStore(db) {
     return result;
   }
 
+  // ---- Git repository source management (isolated per source_id namespace) ----
+
+  function listRepoSources(spaceId = DEFAULT_SPACE) {
+    const rows = sql.all`SELECT s.*, (SELECT count(*) FROM tet_guide_repo_entries e
+      WHERE e.source_id = s.source_id AND e.spaceId = s.spaceId) AS entry_count
+      FROM tet_guide_repo_sources s WHERE s.spaceId=${spaceId}
+      ORDER BY s.attach_order ASC, s.source_id ASC`;
+    return rows.map(row => formatRepoSourceRow(row, row.entry_count ?? 0));
+  }
+
+  function getRepoSource(sourceId) {
+    validateSourceId(sourceId);
+    const row = sql.get`SELECT s.*, (SELECT count(*) FROM tet_guide_repo_entries e
+      WHERE e.source_id = s.source_id AND e.spaceId = s.spaceId) AS entry_count
+      FROM tet_guide_repo_sources s WHERE s.source_id=${sourceId}`;
+    return row ? formatRepoSourceRow(row, row.entry_count ?? 0) : null;
+  }
+
+  function upsertRepoSource({
+    sourceId,
+    spaceId = DEFAULT_SPACE,
+    repoUrl,
+    branch = "main",
+    subpath = "",
+    scope = "local",
+    hostEnvironmentId = null,
+    hostName = null,
+  }) {
+    validateSourceId(sourceId);
+    if (typeof repoUrl !== "string" || !repoUrl.trim() || repoUrl.length > 1024) {
+      fail(400, "Enter a valid Git repository URL.");
+    }
+    if (typeof branch !== "string" || !branch.trim() || branch.length > 256) {
+      fail(400, "Enter a valid Git branch name.");
+    }
+    if (!["local", "sync"].includes(scope)) fail(400, "Invalid Git source scope.");
+    const cleanSubpath = normalizeSubpath(subpath);
+    const ts = Date.now();
+    const existing = sql.get`SELECT attach_order, scope FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+    const nextOrder = existing
+      ? existing.attach_order
+      : (sql.get`SELECT coalesce(max(attach_order), 0) AS value FROM tet_guide_repo_sources`.value + 1);
+    sql.run`INSERT INTO tet_guide_repo_sources(source_id, spaceId, repo_url, branch, subpath, scope,
+      host_environment_id, host_name, attach_order, created_at, updated_at)
+      VALUES (${sourceId}, ${spaceId}, ${repoUrl.trim()}, ${branch.trim()}, ${cleanSubpath}, ${scope},
+        ${hostEnvironmentId}, ${hostName}, ${nextOrder}, ${ts}, ${ts})
+      ON CONFLICT(source_id) DO UPDATE SET
+        repo_url=excluded.repo_url,
+        branch=excluded.branch,
+        subpath=excluded.subpath,
+        scope=excluded.scope,
+        host_environment_id=coalesce(excluded.host_environment_id, tet_guide_repo_sources.host_environment_id),
+        host_name=coalesce(excluded.host_name, tet_guide_repo_sources.host_name),
+        updated_at=excluded.updated_at`;
+    if (existing && existing.scope !== scope) {
+      bumpRevision(spaceId);
+    }
+    return getRepoSource(sourceId);
+  }
+
+  function reconcileRepoSource(
+    sourceId,
+    {
+      spaceId = DEFAULT_SPACE,
+      repoUrl,
+      branch = "main",
+      subpath = "",
+      scope = "local",
+      hostEnvironmentId = null,
+      hostName = null,
+      commitSha,
+      entries = [],
+      fetchedAt = Date.now(),
+    },
+  ) {
+    validateSourceId(sourceId);
+    if (typeof commitSha !== "string" || !/^[0-9a-f]{7,64}$/i.test(commitSha)) {
+      fail(400, "Invalid commit SHA.");
+    }
+    if (!Array.isArray(entries) || entries.length > MAX_ENTRIES) {
+      fail(400, "Invalid repository entries payload.");
+    }
+    db.exec("SAVEPOINT reconcile_repo_source");
+    try {
+      upsertRepoSource({
+        sourceId,
+        spaceId,
+        repoUrl,
+        branch,
+        subpath,
+        scope,
+        hostEnvironmentId,
+        hostName,
+      });
+      const nextRev = bumpRevision(spaceId);
+      sql.run`DELETE FROM tet_guide_repo_entries WHERE source_id=${sourceId} AND spaceId=${spaceId}`;
+      const seen = new Set();
+      for (const entry of entries) {
+        const kind = entry?.kind;
+        const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+        const instructions = typeof entry?.instructions === "string" ? entry.instructions.trim() : "";
+        const purpose = typeof entry?.purpose === "string" ? entry.purpose.trim() : "";
+        if (!["instruction", "skill"].includes(kind) || !name || name.length > MAX_NAME_CHARS) {
+          fail(400, `Invalid entry name in repository ${sourceId}.`);
+        }
+        if (kind === "skill" && BUILT_IN_PROCEDURES.some(p => p.name === name)) {
+          fail(409, `Repository skill '${name}' conflicts with a built-in Tet procedure.`);
+        }
+        if (!instructions || Buffer.byteLength(instructions, "utf8") > MAX_FILE_BYTES) {
+          fail(400, `Entry '${name}' exceeds the 64 KiB text limit.`);
+        }
+        if (kind === "skill" && (!purpose || purpose.length > MAX_PURPOSE_CHARS)) {
+          fail(400, `Skill '${name}' requires a purpose within ${MAX_PURPOSE_CHARS} characters.`);
+        }
+        const key = `${kind}\0${name}`;
+        if (seen.has(key)) fail(400, `Duplicate entry '${name}' in repository ${sourceId}.`);
+        seen.add(key);
+        const files = kind === "skill" ? normalizeFiles(entry.files) : {};
+        const filesJson = Object.keys(files).length ? JSON.stringify(files) : null;
+        const forRoles = serializeForRoles(normalizeForRoles(entry.forRoles, kind === "skill" ? "work" : "all"));
+        const hosts = normalizeStringList(entry.hosts);
+        const harnesses = normalizeStringList(entry.harnesses);
+        const invocation = kind === "skill" ? normalizeInvocation(entry.invocation) : "auto";
+        const id = typeof entry.id === "string" && /^[a-f0-9]{32}$/.test(entry.id)
+          ? entry.id
+          : randomBytes(16).toString("hex");
+        sql.run`INSERT INTO tet_guide_repo_entries(source_id, spaceId, kind, name, id, revision,
+          purpose, body, files_json, for_roles, hosts_json, harnesses_json, invocation, commit_sha, updated_at)
+          VALUES (${sourceId}, ${spaceId}, ${kind}, ${name}, ${id}, ${nextRev}, ${purpose}, ${instructions},
+            ${filesJson}, ${forRoles}, ${hosts ? JSON.stringify(hosts) : null},
+            ${harnesses ? JSON.stringify(harnesses) : null}, ${invocation}, ${commitSha}, ${fetchedAt})`;
+      }
+      sql.run`UPDATE tet_guide_repo_sources SET commit_sha=${commitSha}, last_fetched_at=${fetchedAt},
+        last_error=NULL, last_error_sha=NULL, last_error_file=NULL, updated_at=${fetchedAt}
+        WHERE source_id=${sourceId}`;
+      checkBudgets(spaceId);
+      db.exec("RELEASE reconcile_repo_source");
+      return {
+        source: getRepoSource(sourceId),
+        entryCount: entries.length,
+        revision: revision(spaceId),
+      };
+    } catch (error) {
+      db.exec("ROLLBACK TO reconcile_repo_source; RELEASE reconcile_repo_source");
+      throw error;
+    }
+  }
+
+  function recordRepoSourceError(sourceId, { error, commitSha = null, filePath = null, fetchedAt = Date.now() }) {
+    validateSourceId(sourceId);
+    const message = String(error?.message ?? error ?? "Repository validation failed.").slice(0, 1024);
+    sql.run`UPDATE tet_guide_repo_sources SET last_error=${message},
+      last_error_sha=${commitSha}, last_error_file=${filePath},
+      last_fetched_at=${fetchedAt}, updated_at=${fetchedAt}
+      WHERE source_id=${sourceId}`;
+    return getRepoSource(sourceId);
+  }
+
+  function removeRepoSource(sourceId, spaceId = DEFAULT_SPACE) {
+    validateSourceId(sourceId);
+    db.exec("SAVEPOINT remove_repo_source");
+    try {
+      const existed = !!sql.get`SELECT 1 FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+      const hadEntries = !!sql.get`SELECT 1 FROM tet_guide_repo_entries WHERE source_id=${sourceId} LIMIT 1`;
+      sql.run`DELETE FROM tet_guide_repo_entries WHERE source_id=${sourceId}`;
+      sql.run`DELETE FROM tet_guide_repo_sources WHERE source_id=${sourceId}`;
+      const rev = existed || hadEntries ? bumpRevision(spaceId) : revision(spaceId);
+      db.exec("RELEASE remove_repo_source");
+      return { removed: sourceId, existed: existed || hadEntries, revision: rev };
+    } catch (error) {
+      db.exec("ROLLBACK TO remove_repo_source; RELEASE remove_repo_source");
+      throw error;
+    }
+  }
+
+  function removeRemoteSyncedSourcesNotIn(activeSourceIds, { localHostEnvironmentId = null, spaceId = DEFAULT_SPACE } = {}) {
+    const keep = new Set(Array.isArray(activeSourceIds) ? activeSourceIds : []);
+    const rows = sql.all`SELECT source_id, host_environment_id FROM tet_guide_repo_sources
+      WHERE spaceId=${spaceId} AND scope='sync'`;
+    const removed = [];
+    for (const row of rows) {
+      if (localHostEnvironmentId && row.host_environment_id === localHostEnvironmentId) continue;
+      if (!keep.has(row.source_id)) {
+        removeRepoSource(row.source_id, spaceId);
+        removed.push(row.source_id);
+      }
+    }
+    return { removed };
+  }
+
+  function hasLocalRepoEntries(spaceId = DEFAULT_SPACE) {
+    return !!sql.get`SELECT 1 FROM tet_guide_repo_entries WHERE spaceId=${spaceId} LIMIT 1`;
+  }
+
   function isInstanceMigrated(environmentId, instanceId) {
     return getMeta(`migrated_local_guidance:${environmentId}:${instanceId}`) === "1";
   }
@@ -755,8 +1408,8 @@ export function createLibraryStore(db) {
             ) {
               if (!harnesses.includes(driver)) {
                 harnesses.push(driver);
-                const now = revision(DEFAULT_SPACE);
-                sql.run`UPDATE tet_guides SET harnesses_json=${JSON.stringify(harnesses)}, revision=${now + 1}, updated_at=${Date.now()}
+                const nextRev = bumpRevision(DEFAULT_SPACE);
+                sql.run`UPDATE tet_guides SET harnesses_json=${JSON.stringify(harnesses)}, revision=${nextRev}, updated_at=${Date.now()}
                   WHERE spaceId=${DEFAULT_SPACE} AND kind=${kind} AND name=${baseName}`;
               }
               continue;
@@ -902,8 +1555,22 @@ export function createLibraryStore(db) {
           const filesJson = entry.files && Object.keys(entry.files).length
             ? JSON.stringify(normalizeFiles(entry.files))
             : null;
+          const sourceMeta = {
+            ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
+            ...(entry.repoUrl ? { repoUrl: entry.repoUrl } : {}),
+            ...(entry.branch ? { branch: entry.branch } : {}),
+            ...(entry.subpath ? { subpath: entry.subpath } : {}),
+            ...(entry.commitSha ? { commitSha: entry.commitSha } : {}),
+            ...(entry.repoScope ? { repoScope: entry.repoScope } : {}),
+            ...(entry.sourceHostEnvironmentId ? { sourceHostEnvironmentId: entry.sourceHostEnvironmentId } : {}),
+            ...(entry.sourceHostName ? { sourceHostName: entry.sourceHostName } : {}),
+            ...(entry.overridesBundled ? { overridesBundled: true } : {}),
+            ...(entry.repoCollision ? { repoCollision: true } : {}),
+            ...(Array.isArray(entry.shadowed) && entry.shadowed.length ? { shadowed: entry.shadowed } : {}),
+          };
+          const sourceMetaJson = Object.keys(sourceMeta).length ? JSON.stringify(sourceMeta) : null;
           sql.run`INSERT INTO tet_guides(spaceId, kind, name, purpose, body, messageId, id, revision,
-            files_json, enabled, source, for_roles, hosts_json, harnesses_json, invocation, updated_at)
+            files_json, enabled, source, for_roles, hosts_json, harnesses_json, invocation, updated_at, source_meta_json)
             VALUES (${spaceId}, ${entry.kind}, ${entry.name}, ${entry.purpose ?? ""}, ${entry.instructions},
               NULL, ${entry.id}, ${entry.revision ?? remoteRevision}, ${filesJson},
               ${entry.enabled === false ? 0 : 1}, ${entry.source || "native"},
@@ -911,7 +1578,7 @@ export function createLibraryStore(db) {
               ${entry.hosts ? JSON.stringify(entry.hosts) : null},
               ${entry.harnesses ? JSON.stringify(entry.harnesses) : null},
               ${entry.invocation === "explicit" ? "explicit" : "auto"},
-              ${entry.updatedAt ?? syncedAt})`;
+              ${entry.updatedAt ?? syncedAt}, ${sourceMetaJson})`;
         }
       }
       db.exec("RELEASE apply_sync_snapshot");
@@ -998,8 +1665,18 @@ export function createLibraryStore(db) {
     edit,
     undo,
     createProposal,
-    listProposals, writes, wroteAnotherEntry,
+    listProposals,
+    writes,
+    wroteAnotherEntry,
     resolveProposal,
+    listRepoSources,
+    getRepoSource,
+    upsertRepoSource,
+    reconcileRepoSource,
+    recordRepoSourceError,
+    removeRepoSource,
+    removeRemoteSyncedSourcesNotIn,
+    hasLocalRepoEntries,
     isInstanceMigrated,
     importLegacyLocalGuidance,
     isRouteRetired,

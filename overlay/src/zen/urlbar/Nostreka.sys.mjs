@@ -1038,6 +1038,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
+    case "listGitSources": case "attachGitSource": case "updateGitSourceScope": case "refreshGitSource": case "detachGitSource":
       if (managed || (owner !== host || !host.ready) &&
           !(owner && (homeHost() === host && host.ready || method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
       if (params.sharing) break;
@@ -1050,7 +1051,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       return manageGuidance(entry, method, params, call, current);
     case "revokeGuidance": case "guidanceOptions": case "shareGuidance": case "unshareGuidance":
-    case "syncGuidance": case "unsyncGuidance":
+    case "syncGuidance": case "unsyncGuidance": case "importGuidance": case "revokeImportGuidance":
       return manageGuidance(entry, method, params, call, current);
     case "localProviders":
       if (managed || owner !== host || !host.ready || !tab || view.mode === "tet") break;

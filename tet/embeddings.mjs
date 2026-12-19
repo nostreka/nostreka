@@ -3,6 +3,7 @@ import { hash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { listed, listThreads, loadThreads, ownsThread } from "./lineage.mjs";
+import { eventPrefix } from "../client/transcript.mjs";
 
 const openai = "text-embedding-3-large";
 const dimensions = { local: 384, openai: 1024 };
@@ -412,7 +413,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         for (const candidate of candidates) {
           const { item, text } = candidate;
           const id = item.messageId;
-          if (candidate.streaming || !text?.trim()) continue;
+          // A matter check from the home is never shown, so it is never indexed. Tet's reply to it is.
+          if (candidate.streaming || !text?.trim() || id.startsWith(eventPrefix)) continue;
           const post = tet ? (item.type === "user_message" ? id : users.get(item.runId)) : null;
           // A reply can come pages before the post that started its run.
           if (tet && !post && page.hasMoreHistory) { waiting.push(candidate); continue; }

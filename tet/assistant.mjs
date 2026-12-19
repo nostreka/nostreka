@@ -8,11 +8,11 @@ import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
-import { readAttachment } from "../client/transcript.mjs";
+import { eventPrefix, readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createPeople } from "./people.mjs";
-import { createMatters } from "./matters.mjs";
+import { createMatters, resultPrefix } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
 import { createGitSourceManager, validateRepoUrl } from "../shared/git-sources.mjs";
 import {
@@ -302,10 +302,10 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   }
 
   // Seszat has no event turn yet, so the home starts Tet's turn with a message only Tet reads.
-  // Its command ID comes from the event, so a retry never wakes Tet twice.
-  function wake(s, id, text, signal) {
-    return conversation.submit(s, "tet", { commandId: command(id), text, event: true }, signal,
-      { prepare, shouldStartFresh, recordReadThreads });
+  // Its command ID comes from the event, so a retry never wakes Tet twice. The turn may write only to this matter.
+  function wake(s, id, text, signal, matterId) {
+    return conversation.submit(s, "tet", { commandId: command(id), text }, signal,
+      { prepare, shouldStartFresh, recordReadThreads }, false, matterId);
   }
 
   async function ensureReleaseDestination(spaceId, signal) {
@@ -501,6 +501,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, wake, allowed, jobResult, recent, quietHours: config.quietHours,
+    forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };
@@ -515,6 +516,14 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
   });
+  // Result copies go with their source: the Tet conversation, or the matter's thread, as the library forgets it.
+  if (sql.get`SELECT 1 FROM sqlite_master WHERE type='table' AND name='lib_removed'`) db.exec(`CREATE TRIGGER IF NOT EXISTS tet_forget_results AFTER INSERT ON lib_removed
+    WHEN new.key->>'source'='seszat' AND new.key->>'messageId' IS NULL BEGIN
+      DELETE FROM tet_job_files WHERE threadId=new.key->>'threadId' OR EXISTS (SELECT 1 FROM tet_matters m
+        WHERE m.kind='job' AND m.data->'$.work.ref'->>'environmentId'=new.key->>'environmentId'
+          AND m.data->'$.work.ref'->>'threadId'=new.key->>'threadId'
+          AND substr(tet_job_files.eventId,1,length(m.id)+8)='matter/' || m.id || '/');
+    END`);
 
   async function snapshotState(s) {
     const space = lib.spaces().find(space => space.id === s);
@@ -534,6 +543,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     };
   }
 
+  // Each context builder returns its text and the matters it told Tet about. A matter change left
+  // out to fit the budget stays unknown, so the next warm turn carries it.
   function buildFreshContext(guidance, state, replay, messageTail, followUp) {
     const budget = Math.max(0, FRESH_CONTEXT_MAX_BYTES - utf8Bytes(messageTail));
     // Stable prefix fields first; dynamic snapshot and bounded replay follow.
@@ -555,28 +566,30 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       openPromises: state.openPromises,
       ...(replay.length ? { recentConversation: [...replay] } : {}),
     };
+    const sent = text => ({ text, matters: payload.matters.map(slimMatter) });
     let encoded = JSON.stringify(payload);
-    if (utf8Bytes(encoded) <= budget) return encoded;
+    if (utf8Bytes(encoded) <= budget) return sent(encoded);
     if (payload.recentConversation) {
       while (payload.recentConversation.length > 0 && utf8Bytes(encoded) > budget) {
         payload.recentConversation.shift();
         if (!payload.recentConversation.length) delete payload.recentConversation;
         encoded = JSON.stringify(payload);
       }
-      if (utf8Bytes(encoded) <= budget) return encoded;
+      if (utf8Bytes(encoded) <= budget) return sent(encoded);
     }
     payload.matters = payload.matters.slice(0, 20).map(({ title, ...matter }) => ({ ...slimMatter(matter), title: title.slice(0, 200) }));
     payload.openPromises = payload.openPromises.slice(0, 20).map(({ id, feedId, status, risk }) =>
       ({ id, feedId, status, risk }));
     encoded = JSON.stringify(payload);
-    if (utf8Bytes(encoded) <= budget) return encoded;
-    return JSON.stringify({ ...prefix, ...(followUp && { followUp }), note: "Call home for this Space's sources." });
+    if (utf8Bytes(encoded) <= budget) return sent(encoded);
+    return { text: JSON.stringify({ ...prefix, ...(followUp && { followUp }), note: "Call home for this Space's sources." }), matters: [] };
   }
 
   function buildWarmDelta(prev, next, newEvents, messageTail, followUp) {
     const delta = {};
+    const matters = next.matters.map(slimMatter);
     if (prev?.space !== next.space) delta.space = next.space;
-    const mattersDelta = diffById(prev?.matters, next.matters.map(slimMatter));
+    const mattersDelta = diffById(prev?.matters, matters);
     if (mattersDelta) delta.matters = mattersDelta;
     const promisesDelta = diffById(prev?.openPromises, next.openPromises);
     if (promisesDelta) delta.openPromises = promisesDelta;
@@ -586,18 +599,26 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       }
     }
     if (newEvents.length) delta.newEvents = newEvents;
-    if (!Object.keys(delta).length) return followUp ? JSON.stringify({ followUp }) : "";
+    if (!Object.keys(delta).length) return { text: followUp ? JSON.stringify({ followUp }) : "", matters };
     const payload = followUp ? { followUp, ...delta } : delta;
     const budget = Math.max(0, WARM_TAIL_MAX_BYTES - utf8Bytes(messageTail));
-    const encoded = JSON.stringify(payload);
-    if (utf8Bytes(encoded) <= budget) return encoded;
+    const fits = () => utf8Bytes(JSON.stringify(payload)) <= budget;
+    // Leave out matter changes, newest last, until the rest fits. Those left out come again next turn.
+    const omitted = new Set();
+    if (mattersDelta && !fits()) mattersDelta.more = "Further matter changes follow on your next turn; read_matter has them now.";
+    for (const list of [mattersDelta?.changed, mattersDelta?.added]) {
+      while (list?.length && !fits()) omitted.add(list.pop().id);
+    }
+    const known = (prev?.matters ?? []).filter(matter => omitted.has(matter.id))
+      .concat(matters.filter(matter => !omitted.has(matter.id)));
+    if (fits()) return { text: JSON.stringify(payload), matters: known };
     const summary = JSON.stringify({
       ...(followUp && { followUp }),
       changed: Object.keys(delta),
       note: "Call home for updated state.",
     });
-    if (utf8Bytes(summary) <= budget) return summary;
-    return followUp ? JSON.stringify({ followUp }) : "";
+    if (utf8Bytes(summary) <= budget) return { text: summary, matters: prev?.matters ?? [] };
+    return { text: followUp ? JSON.stringify({ followUp }) : "", matters: prev?.matters ?? [] };
   }
 
   function configuredCatalog() {
@@ -833,8 +854,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       current.runId = runId;
       turns.set(messageId, current);
       if (turns.size > 32) turns.delete(turns.keys().next().value);
-      const previous = sql.get`SELECT deferred FROM tet_runs r JOIN tet_posts p USING(messageId)
-        WHERE p.threadId=${threadId} AND r.runId IS NOT NULL AND r.rowid <
+      // Only the next person turn handles a deferred person message; a matter check never takes that over.
+      const previous = post.kind === "event" ? undefined : sql.get`SELECT deferred FROM tet_runs r JOIN tet_posts p USING(messageId)
+        WHERE p.threadId=${threadId} AND r.runId IS NOT NULL AND r.kind!='event' AND r.rowid <
           (SELECT rowid FROM tet_runs WHERE messageId=${messageId}) ORDER BY r.rowid DESC LIMIT 1`;
       const followUp = previous?.deferred
         ? "The previous action waited for this message. Handle both requests together, applying any correction."
@@ -873,7 +895,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
           : (before.lastNotificationId ? notifications.slice(-5) : notifications);
         newEvents = unseen.slice(-5);
       }
-      const contextText = fresh
+      const { text: contextText, matters: told } = fresh
         ? buildFreshContext(current.guidance.context, currentSnapshot, replay, messageTail, followUp)
         : buildWarmDelta(before.lastSnapshot, currentSnapshot, newEvents, messageTail, followUp);
       const latest = readSession();
@@ -883,15 +905,16 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         readThreads: fresh
           ? mergeThreadMaps({}, current.readThreads)
           : mergeThreadMaps(latest.readThreads, current.readThreads),
-        lastSnapshot: { ...currentSnapshot, matters: currentSnapshot.matters.map(slimMatter) },
+        lastSnapshot: { ...currentSnapshot, matters: told },
         lastNotificationId,
         forceFresh: fresh ? (latest.forceFresh === before.forceFresh ? 0 : latest.forceFresh) : latest.forceFresh,
       });
       return { context: contextText, messageTail };
     }
     const { args, change } = parseCall(name, input);
-    // A matter check is not the person's request. It may write to the matter, never take on anything new.
-    if (post.kind === "event" && change && name !== "write_to_matter") {
+    // A matter check is not the person's request. It may write to its own matter, never take on anything new.
+    if (post.kind === "event" && change && (name !== "write_to_matter" ||
+        args.id !== messageId.slice(eventPrefix.length).split(":")[0])) {
       fail(403, "The person has not asked for this. Tell them and wait for their answer.");
     }
     if (name === "model_routing") {

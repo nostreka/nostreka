@@ -726,9 +726,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
         const work = assistant.background.contactWork(visibleMatter);
-        // A card's result files are kept at home under its result ID.
-        const results = work.matters.flatMap(matter => matter.result ?? []);
-        return { ...work, files: conversation.jobFiles(targetThreadId, [...eventIds, ...results]) };
+        // Only older notifications name their files here. A card's result files come with the card,
+        // which carries a result only in a Space visible here.
+        const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
+        return { ...work, files: conversation.jobFiles(targetThreadId, legacy),
+          matters: work.matters.map(matter => matter.result
+            ? { ...matter, files: conversation.jobFiles(targetThreadId, [matter.result]) } : matter) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {

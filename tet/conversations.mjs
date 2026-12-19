@@ -90,6 +90,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}
       AND eventId IN (SELECT value FROM json_each(${JSON.stringify(eventIds)})) ORDER BY rowid`;
   }
+  // A matter's result copies go with the matter.
+  function forgetFiles(prefix) {
+    sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
+  }
   function jobFile(threadId, eventId, fileId) {
     const { id, name, mime, bytes } = available(sql.get`SELECT * FROM tet_job_files
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
@@ -164,7 +168,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       lib.assign(ref, s);
     }
     // A matter check has its own message ID prefix, so clients never show it as the person's message.
-    post = { commandId, threadId: ref.threadId, messageId: (event ? eventPrefix : "") + randomUUID() };
+    // It names the one matter the check is about.
+    post = { commandId, threadId: ref.threadId, messageId: (event ? eventPrefix + event + ":" : "") + randomUUID() };
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
       VALUES (${commandId},${s},${kind},${ref.threadId},${post.messageId})`;
     return post;
@@ -219,9 +224,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, ownerRequest) {
+  async function post(s, kind, params, signal, assistant, ownerRequest, event) {
     online(hosts, home.environmentId);
-    const { commandId, origin, quote, source, preview, files = [], event } = params;
+    const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
     if (params.reply != null && !reply) fail(400, "Select a message to reply to.");
     let { text = "" } = params;
@@ -324,8 +329,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  function submit(s, kind, params, signal, assistant, ownerRequest = false) {
-    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest));
+  // A matter check from the home passes its matter ID as event. Client requests never set it.
+  function submit(s, kind, params, signal, assistant, ownerRequest = false, event = undefined) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest, event));
   }
 
   // A message-mode choice is dispatched by Seszat, with a deterministic message ID.
@@ -425,9 +431,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
       WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work'`);
     const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);
-    available(["working", "waiting"].includes(current.status) && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
+    available(lib.spaceOf(ref) === s);
+    if (current.status === "unknown") fail(503, "Could not confirm work on this host.");
+    // The same answer as a work host: a question that outlived its run is closed by the home instead.
+    if (!["working", "waiting"].includes(current.status) || !current.runId || (runId && current.runId !== runId)) {
+      fail(409, "This job is no longer running.");
+    }
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

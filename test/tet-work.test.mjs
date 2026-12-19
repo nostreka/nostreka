@@ -6,45 +6,65 @@ import test from "node:test";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
-// Tet must be woken only by a deterministic trigger, once per run, and never hear about a matter through a post in its voice.
-test("a matter wakes Tet for a stale revision or a requested notice, once per run, and never posts", async () => {
+// Tet must be woken once per run by each deterministic trigger, even for a run that ended before the home read it or
+// while a write's acknowledgement was late, never for a question on the way to a requested result, and never through a post.
+test("a matter wakes Tet for a stale revision, an earlier failed run or a requested result, once each, and never posts", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const space = "personal", wakes = [], report = revision => ({ summary: "Pismo gotowe.", verified: [], notVerified: [], files: [], revision });
-  let now = 0, result = { runId: "one", status: "working" }, next = 1, posts = 0;
+  let now = 0, result = { runId: "one", status: "working" }, posts = 0, hold;
+  const runs = {}, sent = [];
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles() {},
     deliver() { posts++; },
     wake(s, id, text) { wakes.push({ id, text }); },
-    jobResult: () => result,
-    control: (_, action) => action === "write" ? { runId: ["two", "three"][next++ - 1] } : null,
+    jobResult: (_, __, ___, at) => at?.runId ? runs[at.runId] : result,
+    control: (_, action, params) => action === "write" ? (sent.push(params.commandId), hold ?? { runId: "run-" + sent.length }) : null,
   });
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
   const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Wypowiedzenie" }, signal,
     () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
-  const check = async () => { now += 60_000; await matters.check(signal, true); };
+  const check = async () => { now += 60_000; await matters.check(signal, true); await matters.check(signal, true); };
+  const tet = (text, more) => matters.write(space, { id, text, commandId: crypto.randomUUID(), ...more }, { ...origin, messageId: text }, signal);
   // An ordinary result reaches Tet only in its next turn's context.
   result = { runId: "one", status: "completed", userMessageId: "brief", report: report(1) };
   await check();
-  await check();
   assert.equal(wakes.length, 0);
   assert.deepEqual(matters.list(space)[0].report, { summary: "Pismo gotowe.", revision: 1 });
-  // A follow-up whose report acknowledges an older revision wakes Tet once, however often the home checks.
-  await matters.write(space, { id, text: "Adres: Lipowa 8" }, { ...origin, messageId: "fix" }, signal);
-  result = { runId: "two", status: "completed", userMessageId: "x", report: report(1) };
+  // A report read while a write may still concern it waits for that write: revision 2 started run-1, which reports revision 1.
+  let release;
+  hold = new Promise(resolve => release = resolve);
+  const late = tet("Adres: Lipowa 8");
+  result = { runId: "run-1", status: "completed", userMessageId: sent[0], report: report(1) };
   await check();
+  assert.equal(wakes.length, 0);
+  hold = undefined;
+  release({ runId: "run-1" });
+  await late;
   await check();
   assert.equal(wakes.length, 1);
   assert.match(wakes[0].text, /acknowledges revision 1, but revision 2/);
-  // The person asked to be told, which wakes Tet when the next result arrives.
-  await matters.write(space, { id, text: "Dodaj datę", tell: true }, { ...origin, messageId: "date" }, signal);
-  result = { runId: "three", status: "completed", userMessageId: "y", report: report(3) };
+  // A run that failed before the home read it, with a newer turn already running, still wakes Tet once.
+  await tet("Dodaj podpis");
+  runs["run-2"] = { runId: "run-2", status: "failed", userMessageId: sent[1] };
+  result = { runId: "person", status: "working", userMessageId: "person", runs: ["run-2", "person"] };
   await check();
+  result = { ...result, status: "completed" };
   await check();
   assert.equal(wakes.length, 2);
-  assert.match(wakes[1].text, /asked to be told/);
-  assert.notEqual(wakes[0].id, wakes[1].id);
+  assert.match(wakes[1].text, /turn failed/);
+  // The person asked to be told: a question on the way does not spend that, the final result does.
+  await tet("Dodaj datę", { tell: true });
+  result = { runId: "run-3", status: "completed", userMessageId: sent[2], report: { ...report(4), question: "Która data?" } };
+  await check();
+  assert.equal(wakes.length, 2);
+  await tet("20 grudnia");
+  result = { runId: "run-4", status: "completed", userMessageId: sent[3], report: report(5) };
+  await check();
+  assert.equal(wakes.length, 3);
+  assert.match(wakes[2].text, /asked to be told/);
+  assert.equal(new Set(wakes.map(wake => wake.id)).size, 3);
   assert.equal(posts, 0);
 });
 
@@ -90,7 +110,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, recent: () => ({}),
     jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
-    respondJob: (_, __, response) => call("answer", { ...target, response }),
+    respondJob: (_, __, response) => call("answer", { ...target, response }), wake() {},
     storeFiles(_, eventId, delivery) { events.push({ eventId, ...delivery }); },
   });
   const text = "Compare and edit";
@@ -322,14 +342,14 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
 
-  // Stopping a run whose question waits in message mode also dismisses that question.
+  // Stopping a run whose question waits in message mode closes that question first, then interrupts the run.
   const asked = projection.runs.at(-1);
   projection.runtimeRequests = [{ id: "date", kind: "user_input", status: "pending", responseCapability: { type: "message" } }];
   projection.turnItems.push({ threadId: asked.threadId, runId: asked.id, requestId: "date", type: "user_input_request",
     questions: [{ id: "date", question: "Data?" }] });
   await check();
   assert.deepEqual(await matters.stop(space, { id }, origin, signal), { accepted: true });
-  assert.deepEqual(stops, [asked.id, "date"]);
+  assert.deepEqual(stops, ["date", asked.id]);
 });
 
 // An ended question must start a reported write, and a missing acknowledgement must never replay it or grant approval.

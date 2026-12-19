@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
 import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
-import { expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
+import { eventPrefix, expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -132,7 +132,8 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       let hits = [], partial = false;
       if (ref) {
         check();
-        try { hits = await searchThreads(home, [ref.threadId], query); }
+        // A matter check from the home is never shown, so it is never found either.
+        try { hits = (await searchThreads(home, [ref.threadId], query)).filter(hit => !hit.ref.messageId.startsWith(eventPrefix)); }
         catch { partial = true; }
         check();
       }

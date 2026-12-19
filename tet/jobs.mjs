@@ -133,10 +133,14 @@ function pendingRequest(projection, run) {
 // Interrupt the run, then dismiss its question asked in message mode. Such a question outlives
 // the run and would keep the stopped work waiting for the person. A refused stop never gets here.
 export async function stopWork(host, threadId, result, commandId) {
-  await host.client.threads.interruptRun(threadId, result.runId, commandId != null ? { commandId } : undefined);
-  if (result.request?.kind === "question" && result.request.dismissible) {
-    await host.client.threads.dismissUserInput(threadId, result.request.id).catch(() => {});
-  }
+  const { client } = host;
+  const question = result.request?.kind === "question" && result.request.dismissible && result.request;
+  // Close the question first. If that fails while it still waits, nothing is interrupted and Stop can be retried.
+  if (question) await client.threads.dismissUserInput(threadId, question.id).catch(async error => {
+    const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+    if (projection.runtimeRequests.some(request => request.id === question.id && request.status === "pending")) throw error;
+  });
+  await client.threads.interruptRun(threadId, result.runId, commandId != null ? { commandId } : undefined);
 }
 
 export function requestKey(result) {
@@ -338,6 +342,10 @@ export async function workResult(host, target = {}, signal) {
     const { client } = host;
     const snapshot = await interruptible(client.threads.getSnapshot(threadId, { bounded: true }), signal);
     const projection = snapshot?.projection;
+    // A deleted matter thread takes its result copies and card with it.
+    if (projection?.thread?.id === threadId && projection.thread.deletedAt != null && ownsThread(host, projection.thread)) {
+      return { runId: null, status: "deleted" };
+    }
     if (!projection || projection.thread?.id !== threadId || projection.thread.deletedAt != null ||
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
@@ -363,7 +371,11 @@ export async function workResult(host, target = {}, signal) {
     const report = owner?.id === run.id && workReport(asked.output.value);
     // The home learns every run after the last one it knows, so none is skipped between checks.
     const known = runs.findIndex(candidate => candidate.id === target.after);
+    // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
+    const previous = runs[runs.indexOf(run) - 1];
+    const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     const identity = { runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+      ...(continues && { continues }),
       ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.

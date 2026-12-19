@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MPL-2.0
+// Keep compaction of large private copies off the home service's event loop.
+import { join } from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
+import { workerData } from "node:worker_threads";
+
+const { dir, stage } = workerData;
+for (const name of ["tet.sqlite", "tasks.db"]) {
+  const source = name === "tet.sqlite" ? join(dir, name) : join(dir, "tasks", name);
+  const target = join(stage, name);
+  using live = new DatabaseSync(source, { readOnly: true, timeout: 5000 });
+  await backup(live, target);
+  using copy = new DatabaseSync(target);
+  copy.exec("PRAGMA journal_mode=DELETE");
+  // Discard grants, installation secrets, provider configuration, engine state
+  // and rebuildable caches. Never edit the original or publish its free pages.
+  const tables = name === "tet.sqlite" ? [
+    "tet_devices", "tet_installation", "tet_search", "tet_vectors", "tet_delegations",
+    "tet_session", "tet_runs", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
+    "lib_space_uploads", "lib_storage_roots", "lib_storage_cursors", "lib_space_files",
+  ] : ["api_tokens", "federation_enrollments"];
+  const exists = copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  for (const table of tables) if (exists.get(table)) copy.exec(`DELETE FROM ${table}`);
+  if (name === "tet.sqlite") {
+    copy.exec("UPDATE lib_threads SET continuation=NULL");
+  } else if (exists.get("external_root_bindings")) {
+    copy.exec("UPDATE external_root_bindings SET claim_token='', claim_started_at=NULL");
+  }
+  copy.exec("VACUUM");
+}

@@ -6,6 +6,7 @@ import { publishRouting, routingCatalog, routingDocument } from "../client/model
 import { outgoing } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, liveRef, send } from "../shared/seszat.mjs";
+import { readBackup } from "../tet/backup-read.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
 import {
   answerWork, jobRows, jobSummary, reportSchema, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
@@ -68,7 +69,8 @@ function normalizeResult(value, threadId) {
   return result;
 }
 
-// A tools grant carries its own matters and Fleet model routing, never a general SDK socket.
+// A tools grant carries its own matters, Fleet model routing and read-only exports
+// of the owner's visible history for the paired home. It exposes no general SDK socket.
 export function serveWork(channel, path, grant, host) {
   host.fetch ??= globalThis.fetch;
   const db = new DatabaseSync(path);
@@ -159,6 +161,10 @@ export function serveWork(channel, path, grant, host) {
         override: !!current && current.revision !== last };
     }
     if (action === "syncRouting" && routing) return syncRouting(rest);
+    if (["backupThreads", "backupMessages", "backupFile"].includes(action)) {
+      const value = await readBackup(host, action, { threadId, messageId, fileId }, signal);
+      return action === "backupFile" ? sendFile(channel, id, value, signal) : value;
+    }
     if (action === "gitSources") {
       if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");
       return host.gitSources(rest, signal);
@@ -301,14 +307,15 @@ export function workClient(channel) {
     const id = ++next;
     const parts = [];
     let size = 0;
-    const timer = setTimeout(finish, 35_000);
+    const download = action === "file" || action === "backupFile";
+    const timer = setTimeout(finish, action.startsWith("backup") ? 120_000 : 35_000);
     const abort = () => finish();
     signal?.addEventListener("abort", abort, { once: true });
     function finish(reply) {
       if (!waiting.delete(id)) return;
       signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
-      if (action === "file" && reply?.value) {
+      if (download && reply?.value) {
         if (reply.value.size !== size || reply.value.id !== fields.fileId) return reject(new Error("Incomplete file."));
         reply.value.base64 = Buffer.concat(parts).toString("base64");
       }
@@ -316,7 +323,7 @@ export function workClient(channel) {
         { status: reply?.status ?? 503 }));
       else resolve(action === "result" ? normalizeResult(reply.value, fields?.threadId) : reply.value);
     }
-    if (action === "file") finish.write = bytes => {
+    if (download) finish.write = bytes => {
       if ((size += bytes.length) > maxFile) return finish();
       parts.push(bytes);
     };

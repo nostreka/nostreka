@@ -122,7 +122,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     }
   }
   for (const row of history) {
-    if (row.ref.source !== "chatgpt" || row.isDocument) continue;
+    if (!["chatgpt", "backup"].includes(row.ref.source) || row.isDocument) continue;
     const environmentId = row.live?.environmentId ?? primary;
     const host = hosts.get(environmentId);
     if (!host || host.denied) continue;
@@ -251,7 +251,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
     focusId, section, projectId, choice, chatModes, autoTiers, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
-        (mode === "thread" && originRef?.source !== "chatgpt") || (["spaces", "space"].includes(mode) && originRef) ||
+        (mode === "thread" && !["chatgpt", "backup"].includes(originRef?.source)) || (["spaces", "space"].includes(mode) && originRef) ||
         (mode === "tet" && originRef && originRef.source !== "tet"))) fail(403, "Host access is unavailable.");
     if (mode !== "thread" || originRef) environmentId = primary;
     environmentId ??= primary;
@@ -261,7 +261,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
     if (!["thread", "tet", "spaces", "space"].includes(mode) ||
         (threadId && !host.threads.has(threadId)) ||
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
-        (originRef && !["tet", "chatgpt"].includes(originRef.source))) fail(404, "Conversation unavailable.");
+        (originRef && !["tet", "chatgpt", "backup"].includes(originRef.source))) fail(404, "Conversation unavailable.");
     if (mode === "thread" && threadId) {
       if (environmentId === catalog?.contact?.environmentId && threadId === catalog.contact.threadId) {
         mode = "tet";

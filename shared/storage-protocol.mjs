@@ -189,6 +189,7 @@ export function serveStorage(channel, store, {
   hostId,
   name = hostId,
   current = () => channel.active,
+  backupWriter = false,
   readHostLoad = sampleLocalHostLoad,
   activityTimeoutMs = DEFAULT_ACTIVITY_TIMEOUT_MS,
   writeTimeoutMs = STREAM_WRITE_TIMEOUT_MS,
@@ -234,14 +235,14 @@ export function serveStorage(channel, store, {
     const entry = active.get(id);
     if (!entry?.stream || entry.stream.closed) return;
     if (!bytes?.length || bytes.length > BINARY_PIECE) {
-      const err = fail(400, "Invalid binary frame size.");
+      const err = Object.assign(new Error("Invalid binary frame size."), { status: 400 });
       entry.controller.abort(err);
       entry.stream.abort(err);
       return;
     }
     entry.received += bytes.length;
     if (entry.received > entry.expected) {
-      const err = fail(413, "Upload chunk exceeded declared size.");
+      const err = Object.assign(new Error("Upload chunk exceeded declared size."), { status: 413 });
       entry.controller.abort(err);
       entry.stream.abort(err);
       return;
@@ -266,7 +267,7 @@ export function serveStorage(channel, store, {
       const entry = active.get(id);
       if (entry?.stream) {
         if (entry.received !== entry.expected) {
-          const err = fail(400, "Upload chunk ended before declared size.");
+          const err = Object.assign(new Error("Upload chunk ended before declared size."), { status: 400 });
           entry.controller.abort(err);
           entry.stream.abort(err);
         } else {
@@ -447,21 +448,31 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value });
         return;
       }
-      if (action === "uploadChunk") {
-        const sp = resolveRef(msg.space);
+      if (action === "backupRoot") {
+        if (!backupWriter || !spaceFiles.hasBackupRoot(msg.rootId)) fail(404, "Backup root not configured.");
+        await sendJson({ id, ok: true });
+        return;
+      }
+      if (action === "uploadChunk" || action === "backup") {
+        const backup = action === "backup";
+        if (backup && !backupWriter) fail(403, "Only the Tet home can export backups.");
         const { uploadId, offset, size } = msg;
-        if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid upload offset.");
-        if (!Number.isSafeInteger(size) || size < 0 || size > MAX_UPLOAD_CHUNK_BYTES) {
+        let sp;
+        if (!Number.isSafeInteger(size) || size < 0 || (!backup && size > MAX_UPLOAD_CHUNK_BYTES)) {
           fail(413, "Upload chunk size out of bounds.");
         }
-        const st = spaceFiles.uploadStatus(sp, uploadId);
-        if (st.status !== "open") fail(409, "Upload is no longer open.");
-        if (st.offset !== offset) {
-          throw Object.assign(new Error("Upload offset mismatch."), { status: 409, offset: st.offset });
-        }
-        if (size === 0) {
-          await sendJson({ id, ok: true, value: { uploadId, offset: st.offset, expectedSize: st.expectedSize } });
-          return;
+        if (!backup) {
+          sp = resolveRef(msg.space);
+          if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid upload offset.");
+          const st = spaceFiles.uploadStatus(sp, uploadId);
+          if (st.status !== "open") fail(409, "Upload is no longer open.");
+          if (st.offset !== offset) {
+            throw Object.assign(new Error("Upload offset mismatch."), { status: 409, offset: st.offset });
+          }
+          if (size === 0) {
+            await sendJson({ id, ok: true, value: { uploadId, offset: st.offset, expectedSize: st.expectedSize } });
+            return;
+          }
         }
         let idleTimer;
         const touch = () => {
@@ -482,10 +493,9 @@ export function serveStorage(channel, store, {
         entry.touch = touch;
         touch();
         try {
-          const appendPromise = spaceFiles.appendUploadChunk(sp, uploadId, offset, stream.readable, {
-            signal,
-            maxChunkBytes: MAX_UPLOAD_CHUNK_BYTES,
-          });
+          const appendPromise = backup
+            ? spaceFiles.writeBackup(msg.rootId, msg.path, stream.readable, { signal, size })
+            : spaceFiles.appendUploadChunk(sp, uploadId, offset, stream.readable, { signal, maxChunkBytes: MAX_UPLOAD_CHUNK_BYTES });
           appendPromise.catch(() => {});
           await sendJson({ id, ready: true });
           const value = await appendPromise;
@@ -808,11 +818,13 @@ export function storageClient(channel, {
   // Upload one chunk over lane-1 binary frames with per-chunk activity timeout and flow control.
   async function uploadChunk(space, uploadId, offset, data, { signal } = {}) {
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    if (signal?.aborted) throw signal.reason;
+    if (!buf.length) return call("uploadChunk", { space, uploadId, offset, size: 0 }, signal);
+    return upload({ action: "uploadChunk", space, uploadId, offset, size: buf.length }, [buf], signal);
+  }
+
+  async function upload(request, chunks, signal) {
+    signal?.throwIfAborted();
     if (!channel.active) throw disconnectedError();
-    if (buf.length === 0) {
-      return call("uploadChunk", { space, uploadId, offset, size: 0 }, signal);
-    }
     const id = ++nextId;
     const ready = Promise.withResolvers();
     const done = Promise.withResolvers();
@@ -868,20 +880,18 @@ export function storageClient(channel, {
     resetTimer();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      await channel.send({ id, action: "uploadChunk", space, uploadId, offset, size: buf.length })
-        .catch(() => { throw disconnectedError(); });
+      await channel.send({ id, ...request }).catch(() => { throw disconnectedError(); });
       await ready.promise;
-      for (let i = 0; i < buf.length; i += BINARY_PIECE) {
-        if (settled) {
+      for await (const buf of chunks) {
+        for (let i = 0; i < buf.length; i += BINARY_PIECE) {
           if (settledError) throw settledError;
-          break;
+          signal?.throwIfAborted();
+          if (!channel.active) throw disconnectedError();
+          resetTimer();
+          await channel.sendBinary(id, buf.subarray(i, i + BINARY_PIECE))
+            .catch(() => { throw settledError ?? disconnectedError(); });
+          resetTimer();
         }
-        signal?.throwIfAborted();
-        if (!channel.active) throw disconnectedError();
-        resetTimer();
-        await channel.sendBinary(id, buf.subarray(i, i + BINARY_PIECE))
-          .catch(() => { throw settledError ?? disconnectedError(); });
-        resetTimer();
       }
       if (settled) {
         if (settledError) throw settledError;
@@ -891,6 +901,7 @@ export function storageClient(channel, {
       return await done.promise;
     } catch (err) {
       abortAll(err);
+      void channel.send({ id, abort: true }).catch(() => {});
       throw err;
     }
   }
@@ -934,6 +945,8 @@ export function storageClient(channel, {
     readStream,
     uploadChunk,
     uploadBuffer,
+    backupRoot: (rootId, signal) => call("backupRoot", { rootId }, signal),
+    writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
     transport,
     hello: signal => call("hello", {}, signal),
     hostLoad: async signal => {

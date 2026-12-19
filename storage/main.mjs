@@ -55,6 +55,7 @@ export function startStorageHost({
     serveStorage(channel, store, {
       hostId: store.hostId,
       name: store.name,
+      backupWriter: route.backupWriter,
       current,
     });
   }, () => {});
@@ -111,7 +112,12 @@ export function startStorageHost({
               unsubscribe();
             }
           },
-          select: r => r.side === "host" && r.service === "storage",
+          select(route, status) {
+            if (route.side !== "host" || route.service !== "storage") return false;
+            route.backupWriter = status.devices.some(d => d.id === route.device && d.operator &&
+              d.approvedBy === saved.managerId && !d.pending && !d.blocked && d.services?.includes("tet"));
+            return true;
+          },
         });
       }
       await directory?.tick();

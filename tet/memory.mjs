@@ -73,7 +73,7 @@ function score(hit, terms) {
 function localHit(row, terms) {
   if (!row) return null;
   if (row.item) return saved(row.item, row.project, terms);
-  const label = row.ref.source === 'tet' ? 'Tet' : 'ChatGPT';
+  const label = row.ref.source === 'tet' ? 'Tet' : row.ref.source === 'backup' ? 'Nostreka' : 'ChatGPT';
   return passage(row.title, `${label} · ${row.ref.environmentId}`, row.message, row.before, row.after);
 }
 

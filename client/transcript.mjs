@@ -156,7 +156,7 @@ const contextKinds = new Set(["selection", "memory", "tet", "archive"]);
 
 function citation(hit) {
   const { source, environmentId, threadId, messageId, fileId } = hit?.ref ?? {};
-  if (!["seszat", "tet", "chatgpt", "library"].includes(source) ||
+  if (!["seszat", "tet", "chatgpt", "backup", "library"].includes(source) ||
       ![environmentId, threadId, messageId].every(value => typeof value === "string" && value)) return;
   const ref = { source, environmentId, threadId, messageId };
   if (typeof fileId === "string") ref.fileId = fileId;

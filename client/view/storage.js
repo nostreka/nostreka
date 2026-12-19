@@ -98,6 +98,17 @@ function settings(snapshot, state, save, restore, refresh) {
       el("small", root.online ? "" : "warning", details.join(" · "))),
       root.online && root.totalBytes != null && el("small", "", free(root) + t(" of ", " z ") + size(root.totalBytes))));
   }
+  if (owner && snapshot.backup) {
+    const { error, hosts, snapshotAt } = snapshot.backup;
+    list.append(el("h3", "", t("Last successful backup", "Ostatnia udana kopia zapasowa")));
+    if (error) list.append(el("small", "warning", error === "Backup root not configured."
+      ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.") : t(error, "Kopia zapasowa niedostępna.")));
+    for (const { name, at, failed } of [{ name: t("Home databases", "Bazy danych domu"), at: snapshotAt }, ...hosts]) {
+      list.append(el("div", "storage-row", el("strong", "", name), el("small", failed ? "warning" : "",
+        (at ? new Date(at).toLocaleString(t("en", "pl")) : t("Never", "Nigdy")) +
+        (failed ? t(" · Last attempt failed", " · Ostatnia próba nieudana") : ""))));
+    }
+  }
   const defaults = snapshot.defaults;
   list.append(el("div", "storage-row", el("div", "", el("h3", "", t("Default storage root", "Domyślna lokalizacja")),
     el("small", "", t("New Spaces use this location. Existing Spaces stay where they are.",

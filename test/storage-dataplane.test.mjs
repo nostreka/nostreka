@@ -24,7 +24,7 @@ function makeTempDir(t, prefix = "nostreka-x7wr-") {
 }
 
 // Pair two real AES-GCM Connect channels over a controllable forced-relay link for service="storage".
-async function pairStorageChannel(t, store, clientOpts = {}) {
+async function pairStorageChannel(t, store, clientOpts = {}, backupWriter = false) {
   const grant = { id: randomToken(), host: randomToken(), device: randomToken(), service: "storage", secret: randomToken() };
   const host = {}, device = {};
   function start(link, peer, side) {
@@ -49,10 +49,39 @@ async function pairStorageChannel(t, store, clientOpts = {}) {
   await both;
   host.relayed(true);
   device.relayed(true);
-  serveStorage(host.channel, store, { hostId: store.hostId, name: store.name });
+  serveStorage(host.channel, store, { hostId: store.hostId, name: store.name, backupWriter });
   const client = storageClient(device.channel, clientOpts);
   return { host, device, client };
 }
+
+// A broken backup transfer must never replace a good snapshot or expose staging through a Space.
+test("only a home can atomically replace a backup over Connect", async t => {
+  const dir = makeTempDir(t);
+  const root = join(dir, "Backup"), stagingDir = join(dir, "staging");
+  fs.mkdirSync(root);
+  const store = createStorageStore({ home: join(dir, "host"), storageRoots: [
+    { id: "vault", purpose: "backup", path: root, stagingDir },
+  ] });
+  t.after(() => store.close());
+  const ordinary = await pairStorageChannel(t, store);
+  const path = "home/tet.sqlite";
+  const bytes = randomBytes(130000);
+  await assert.rejects(ordinary.client.writeBackup("vault", path, [bytes], { size: bytes.length }), { status: 403 });
+  const { client } = await pairStorageChannel(t, store, {}, true);
+  await assert.rejects(client.backupRoot("absent"), { status: 404 });
+  await client.writeBackup("vault", path, [bytes], { size: bytes.length });
+  await assert.rejects(client.writeBackup("vault", path, [bytes], { size: bytes.length + 1 }), { status: 400 });
+  const stop = new AbortController();
+  async function* interrupted() {
+    yield bytes;
+    assert.deepEqual(fs.readdirSync(join(root, "home")), ["tet.sqlite"]);
+    assert.equal(fs.readdirSync(stagingDir).length, 1);
+    stop.abort();
+    yield bytes;
+  }
+  await assert.rejects(client.writeBackup("vault", path, interrupted(), { size: 2 * bytes.length, signal: stop.signal }));
+  assert.deepEqual(fs.readFileSync(join(root, path)), bytes);
+});
 
 // Catches regressions in 1-hop forced-relay >50 MiB chunked transfer, uploadId resume across disconnects, idempotent SHA-256 commit, Range reads, mid-transfer revocation, and zero Tet-home byte proxying.
 test("1-hop storage channel transfers >50 MiB over forced relay with interruption, resume, Range reads and revocation without proxying through Tet home", { timeout: 30000 }, async t => {
@@ -444,9 +473,8 @@ test("storage protocol isolates stalled downloads, avoids unhandled uploadChunk 
     null, null,
     { origin: "https://connect.example", instance: "i1", device: "d1", version: 1, info: {} },
   );
-  await delay(100);
+  await t.waitFor(() => assert.equal(parkedCount, 1));
   assert.ok(registered.has("demeter"));
-  assert.equal(parkedCount, 1);
 
   const handle = registered.get("demeter");
   const dl = await handle.readStream(sp, "big.bin");
@@ -458,8 +486,7 @@ test("storage protocol isolates stalled downloads, avoids unhandled uploadChunk 
   for await (const chunk of dl.stream) totalRead += chunk.length;
   assert.equal(totalRead, data.length);
   // Once the download finishes, idle timer parks the lazy route cleanly.
-  await delay(100);
-  assert.equal(parkedCount, 2);
+  await t.waitFor(() => assert.equal(parkedCount, 2));
 
   // 4) Abandoned stalled download on lazy route releases its hold via reader.closed without another pull().
   const dlStalled = await handle.readStream(sp, "big.bin");

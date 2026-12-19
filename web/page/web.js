@@ -384,7 +384,7 @@ function appendThreads(list, rows) {
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
       b.append(title);
       if (row.unread) {
@@ -481,7 +481,7 @@ function showSearch(query) {
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
-    const source = tet ? "Tet" : ref.source === "chatgpt" ? "ChatGPT" : hosts.get(ref.environmentId);
+    const source = tet ? "Tet" : ref.source === "backup" ? "Nostreka" : ref.source === "chatgpt" ? "ChatGPT" : hosts.get(ref.environmentId);
     const info = [row?.archived && t("Archived", "Archiwum"), source].filter(Boolean).join(" · ");
     const b = button("", action, "search-hit");
     b.title = title || row?.title || source || untitled;
@@ -1112,7 +1112,7 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
   if (contact || ref.source === "tet") {
     return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
   }
-  if (ref.source === "chatgpt") return open({ spaceId, originRef: ref, focusId });
+  if (["chatgpt", "backup"].includes(ref.source)) return open({ spaceId, originRef: ref, focusId });
   return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId });
 }
 

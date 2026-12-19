@@ -364,7 +364,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       let value;
       if (action === "search") value = await search(body, signal);
       else {
-        const source = contact || body.ref.source === "chatgpt"
+        const source = contact || ["chatgpt", "backup"].includes(body.ref.source)
           ? grants("tet").find(h => h.route.host === navigation().split) : executor(body.ref.environmentId);
         if (!source?.request) throw ended();
         const request = source.request;

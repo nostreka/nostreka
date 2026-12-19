@@ -12,7 +12,7 @@ if [[ ${1-} == --client ]]; then
     overlay/src/zen/images/tet*.svg shared/{seszat,answer,remote,media,routes,transport,control,channel}.mjs
   exit 0
 fi
-"${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json}
+"${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json} tasks/SHA256SUMS
 if [[ ${1-} != --engine ]]; then
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \

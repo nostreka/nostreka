@@ -228,6 +228,10 @@ impl LocalHost {
         .args(["--bootstrap-fd", "0"])
         .arg(&self.project)
         .env_remove("NOSTREKA_TET_OPENAI_KEY")
+        .env_remove("NTSK_SERVER")
+        .env_remove("NTSK_AUTH_TOKEN")
+        .env_remove("NTSK_AUTHOR")
+        .env_remove("NOSTREKA_LOCAL_TASKS_FILE")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
@@ -240,6 +244,12 @@ impl LocalHost {
                 "SESZAT_PERSONAL_THREADS_DB",
                 self.tet_folder.join("tet.sqlite"),
             );
+            if !self.tet_only {
+                cmd.env(
+                    "NOSTREKA_LOCAL_TASKS_FILE",
+                    self.tet_folder.join("tasks-local.json"),
+                );
+            }
         }
         unsafe {
             cmd.pre_exec(|| {
@@ -1460,11 +1470,13 @@ pub fn run_session(
         .join(".local/bin")
         .to_string_lossy()
         .into_owned();
-    for extra in [
-        local_bin,
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-    ] {
+    let mut extras = vec![local_bin];
+    if let Some(root) = binary.parent() {
+        extras.push(root.to_string_lossy().into_owned());
+    }
+    extras.push("/opt/homebrew/bin".to_string());
+    extras.push("/usr/local/bin".to_string());
+    for extra in extras {
         if !search.contains(&extra) {
             search.push(extra);
         }

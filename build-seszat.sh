@@ -7,7 +7,8 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.15
+release=1.2.16
+tasks_release=0.1.0
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
@@ -104,23 +105,39 @@ input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
 if [[ $mode == --upstream ]]; then
-  if [[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
-     (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1); then
-    exit 0
+  temp=''
+  tasks_temp=''
+  trap 'rm -rf -- "${temp:-}" "${tasks_temp:-}"' EXIT
+  if ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
+     (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1)); then
+    url=https://github.com/nostreka/seszat/releases/download/v$release
+    temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
+    (
+      cd "$temp"
+      while read -r _ archive; do
+        curl --fail --location --retry 2 -o "$archive" "$url/$archive"
+      done < "$root/seszat/SHA256SUMS"
+      "${sha[@]}" -c "$root/seszat/SHA256SUMS"
+    )
+    mkdir -p "$input_dir"
+    rm -f "$input_dir"/seszat-*.tgz "$input_dir"/seszat-*-source.tar.gz "$input_dir"/SHA256SUMS
+    cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
   fi
-  url=https://github.com/nostreka/seszat/releases/download/v$release
-  temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
-  trap 'rm -rf -- "$temp"' EXIT
-  (
-    cd "$temp"
-    while read -r _ archive; do
-      curl --fail --location --retry 2 -o "$archive" "$url/$archive"
-    done < "$root/seszat/SHA256SUMS"
-    "${sha[@]}" -c "$root/seszat/SHA256SUMS"
-  )
-  mkdir -p "$input_dir"
-  rm -f "$input_dir"/seszat-*.tgz "$input_dir"/seszat-*-source.tar.gz "$input_dir"/SHA256SUMS
-  cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
+  if ! ([[ -f "$input_dir/tasks/SHA256SUMS" ]] && cmp -s tasks/SHA256SUMS "$input_dir/tasks/SHA256SUMS" &&
+     (cd "$input_dir/tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS" >/dev/null 2>&1)); then
+    tasks_url=https://github.com/nostreka/tasks/releases/download/v$tasks_release
+    tasks_temp=$(mktemp -d "$lab/.tasks-upstream.XXXXXXXX")
+    (
+      cd "$tasks_temp"
+      while read -r _ archive; do
+        curl --fail --location --retry 2 -o "$archive" "$tasks_url/$archive"
+      done < "$root/tasks/SHA256SUMS"
+      "${sha[@]}" -c "$root/tasks/SHA256SUMS"
+    )
+    mkdir -p "$input_dir/tasks"
+    rm -f "$input_dir/tasks"/ntsk-*.tar.gz "$input_dir/tasks"/tasks-source.tar.gz "$input_dir/tasks"/SHA256SUMS
+    cp "$tasks_temp"/* tasks/SHA256SUMS "$input_dir/tasks/"
+  fi
   exit 0
 fi
 if [[ $mode == --client ]]; then
@@ -132,6 +149,8 @@ elif [[ $mode != --restage ]]; then
   inputs=$(cd "$input_dir" && pwd -P)
   cmp seszat/SHA256SUMS "$inputs/SHA256SUMS"
   (cd "$inputs" && "${sha[@]}" -c "$root/seszat/SHA256SUMS")
+  cmp tasks/SHA256SUMS "$inputs/tasks/SHA256SUMS"
+  (cd "$inputs/tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS")
   if [[ $mode == --smoke ]]; then
     # Exercise the unchanged release in isolation, including its own provider dependencies.
     cd "$lab"
@@ -174,7 +193,16 @@ if [[ $mode != --restage ]]; then
   npm ci --prefix "$runtime" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
     --include=optional --no-fund --no-audit --prefer-offline
   python3 seszat/stage.py "$key" "$release" "$runtime" "$archives" "$mode"
-  if [[ $mode != --client ]]; then cp "$target/engine.sha256" "$runtime/"; fi
+  if [[ $mode != --client ]]; then
+    tasks_stage=$(mktemp -d "$target/.tasks-stage.XXXXXXXX")
+    tar -xzf "$inputs/tasks/ntsk-$key.tar.gz" -C "$tasks_stage"
+    mkdir -p "$runtime/tasks"
+    cp "$tasks_stage/ntsk" "$runtime/ntsk"
+    chmod 755 "$runtime/ntsk"
+    cp "$tasks_stage/LICENSE" "$tasks_stage/NOTICE" "$runtime/tasks/"
+    rm -rf "$tasks_stage"
+    cp "$target/engine.sha256" "$runtime/"
+  fi
   rm -rf "$stage"; mv "$runtime" "$stage"
 fi
 if [[ $mode == --client ]]; then
@@ -229,8 +257,12 @@ See COPYING and COPYING.LESSER. To use a modified, compatible build, replace
 the compiled files in node_modules/@breezystack/lamejs/ and restart the host.
 The library source is in upstream/lamejs-1.2.7.tar.gz in the source archive.
 
+Nostreka AI bundles Nostreka Tasks (ntsk) under the MIT License.
+See tasks/LICENSE and tasks/NOTICE. The source archive is in
+upstream/tasks-source.tar.gz in the source archive.
+
 See LICENSE, T3-LICENSE, LICENSE-Node, rust-notices/, client/NOTICES, tet/NOTICE,
-tet/LICENSE-Nod and the licenses in each package.
+tet/LICENSE-Nod, tasks/LICENSE, tasks/NOTICE and the licenses in each package.
 EOF
   bash seszat/inputs.sh > "$stage/inputs.sha256"
 fi
@@ -269,8 +301,9 @@ if [[ $mode == --client ]]; then
   test -s "$stage/nostreka-ai.pub.pem"
 else
   test -x "$stage/nostreka-ai"
-  for file in web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
-      shared/{host-grant,library-store,owner-library}.mjs tet/{main,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
+  test -x "$stage/ntsk"
+  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+      shared/{host-grant,library-store,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done
 fi

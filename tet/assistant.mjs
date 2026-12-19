@@ -5,6 +5,7 @@ import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
+import { createKata } from "./kata.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -61,14 +62,15 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control }) {
+export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const sessionTokenThreshold = config.sessionTokenThreshold ?? DEFAULT_SESSION_TOKEN_THRESHOLD;
   const skills = createSkills(db, home);
   const integrations = createIntegrations(config.integrations);
-  const taskReviews = integrations.kata && createTaskReviews(db, { home, kata: integrations.kata, spaces: lib.spaces, changed });
+  const kata = tasks ? createKata(tasks) : null;
+  const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const localTimeMinute = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "short" });
@@ -840,7 +842,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     }
   }
   return {
-    kata: integrations.kata, taskReviews,
+    kata, taskReviews,
     memoryRevision: skills.revision,
     contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {

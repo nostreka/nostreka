@@ -51,6 +51,23 @@ def build(ai):
             raise SystemExit(f"Unexpected Seszat release archive {filename}")
         sources.append(archive)
 
+    if ai:
+        tasks_sums = inputs / "tasks" / "SHA256SUMS"
+        tasks_pinned = git("show", revision + ":tasks/SHA256SUMS")
+        if not tasks_sums.is_file() or tasks_sums.read_bytes() != (tasks_pinned + "\n").encode():
+            raise SystemExit("Unexpected Tasks release manifest")
+        tasks_source = None
+        for line in tasks_pinned.splitlines():
+            checksum, filename = line.split()
+            if filename == "tasks-source.tar.gz":
+                archive = inputs / "tasks" / filename
+                if not archive.is_file() or digest(archive) != checksum:
+                    raise SystemExit(f"Unexpected Tasks source archive {filename}")
+                tasks_source = archive
+        if tasks_source is None:
+            raise SystemExit("Missing tasks-source.tar.gz in tasks/SHA256SUMS")
+        sources.append(tasks_source)
+
     out = BUILD / "archives"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:

@@ -70,12 +70,20 @@ changing the host archive.
 1. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (if the
    `CI` `push` run for current `main` is still running, the workflow waits for
    it automatically).
-2. The workflow checks remote `main` HEAD and that the latest `push` CI run for
-   that exact SHA completed with `success`, downloads `nostreka-ai-linux` and
-   `nostreka-ai-darwin` via `gh run download`, signs `nostreka-ai.json`
-   (covering both `.tar.gz` archives) in one secret-bearing step via
-   `ai-release.mjs sign`, verifies it without the private key via
-   `ai-release.mjs verify`, publishes both `.tar.gz` archives,
+2. In the `sign-darwin` job (`macos-15`, `environment: release`), the workflow
+   checks remote `main` HEAD and that the latest `push` CI run for that exact
+   SHA completed with `success`, downloads `nostreka-ai-darwin` via
+   `gh run download`, runs [`updates/sign-ai-macos.py`](updates/sign-ai-macos.py)
+   in a throwaway keychain to sign every Mach-O binary (`nostreka-ai`, `node`,
+   `spawn-helper`, `.node`, `.dylib`) with Developer ID Application, hardened
+   runtime and secure timestamps, notarizes them via Apple `notarytool`,
+   repacks `nostreka-ai-darwin-arm64.tar.gz` deterministically, and smoke-tests
+   the repacked binaries and native addons under `com.apple.quarantine`.
+3. In the `publish` job (`ubuntu-latest`, `environment: release`), the workflow
+   downloads the signed `nostreka-ai-darwin-signed` artifact and `nostreka-ai-linux`,
+   signs `nostreka-ai.json` (covering both `.tar.gz` archives) in one
+   secret-bearing step via `ai-release.mjs sign`, verifies it without the
+   private key via `ai-release.mjs verify`, publishes both `.tar.gz` archives,
    `nostreka-ai-linux-amd64.oci.tar.gz`, `system-packages.tsv`,
    `system-sources.tar`, matching application sources, `nostreka-ai.json`, and
    checksums pinned to `GITHUB_SHA`, reads back every asset against the locally

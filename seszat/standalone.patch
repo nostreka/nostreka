@@ -1,55 +1,5 @@
---- a/apps/server/src/provider/builtInDrivers.ts
-+++ b/apps/server/src/provider/builtInDrivers.ts
-@@ -3,9 +3,9 @@
-   type AcpRegistryDriverEnv,
- } from "@seszat/provider-acp-registry/server";
- import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
-+import { hasClaudeSdk } from "./claudeSdk.ts";
- import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
- import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
--import { CursorDriver, type CursorDriverEnv } from "@seszat/provider-cursor/server";
- import { FxDriver, type FxDriverEnv } from "@seszat/provider-fx/server";
- import { OpenCodeDriver, type OpenCodeDriverEnv } from "@seszat/provider-opencode/server";
- import { MuseDriver, type MuseDriverEnv } from "@seszat/provider-muse/server";
-@@ -21,7 +21,6 @@
-   | AntigravityDriverEnv
-   | ClaudeDriverEnv
-   | CodexDriverEnv
--  | CursorDriverEnv
-   | FxDriverEnv
-   | KiroDriverEnv
-   | OpenCodeDriverEnv
-@@ -30,8 +29,7 @@
- 
- export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
-   CodexDriver,
--  ClaudeDriver,
--  CursorDriver,
-+  ...(hasClaudeSdk ? [ClaudeDriver] : []),
-   FxDriver,
-   OpenCodeDriver,
-   AntigravityDriver,
-@@ -46,7 +44,6 @@
-   | ProviderUsageReaderEnv<typeof CodexDriver>
-   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
-   | ProviderUsageReaderEnv<typeof AntigravityDriver>
--  | ProviderUsageReaderEnv<typeof CursorDriver>
-   | ProviderUsageReaderEnv<typeof PiDriver>
-   | ProviderUsageReaderEnv<typeof MuseDriver>;
- 
-@@ -54,11 +51,10 @@
- export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
-   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
- > = [
--  ClaudeDriver,
-+  ...(hasClaudeSdk ? [ClaudeDriver] : []),
-   CodexDriver,
-   PiDriver,
-   OpenCodeDriver,
-   MuseDriver,
-   AntigravityDriver,
--  CursorDriver,
- ];
+diff --git a/apps/server/src/claudeHistoryWorker.ts b/apps/server/src/claudeHistoryWorker.ts
+index 86e8451..709d191 100644
 --- a/apps/server/src/claudeHistoryWorker.ts
 +++ b/apps/server/src/claudeHistoryWorker.ts
 @@ -1,4 +1,4 @@
@@ -58,7 +8,7 @@
  import * as Schema from "effect/Schema";
  
  // Bundled import.meta.main is always true; imports must have no side effects.
-@@ -20,6 +20,7 @@
+@@ -20,6 +20,7 @@ export async function runClaudeHistoryWorker(
  ): Promise<void> {
    const options = decodeHistoryOptions(rawOptions ?? "{}");
    if (!sessionId) throw new Error("Claude history session id is required.");
@@ -66,9 +16,11 @@
    const result =
      method === "getSessionMessages"
        ? await getSessionMessages(sessionId, options)
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index fe0b06a..d087800 100644
 --- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-@@ -58,34 +58,30 @@
+@@ -58,34 +58,30 @@ import {
    type ClaudeModelLedger,
  } from "../../provider/ClaudeTurnTokenUsage.ts";
  import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
@@ -127,7 +79,7 @@
  } from "@anthropic-ai/claude-agent-sdk";
  import type {
    AskUserQuestionInput,
-@@ -2117,7 +2113,7 @@
+@@ -2133,7 +2129,7 @@ export const layerQueryRunner: Layer.Layer<
          Effect.try({
            try: () =>
              withoutClaudeCanUseToolShadowedWarning(() =>
@@ -136,7 +88,7 @@
                  prompt,
                  options: { ...options, spawnClaudeCodeProcess },
                }),
-@@ -2553,7 +2549,7 @@
+@@ -2578,7 +2574,7 @@ export const layerQueryRunner: Layer.Layer<
            unknown
          > = usesHostConfig
            ? Effect.tryPromise({
@@ -145,7 +97,7 @@
                catch: (cause) => queryRunnerError(cause, "forkSession"),
              })
            : forkClaudeSessionInWorker(input).pipe(
-@@ -2576,7 +2572,7 @@
+@@ -2602,7 +2598,7 @@ export const layerQueryRunner: Layer.Layer<
          const headMessageId = usesHostConfig
            ? yield* Effect.tryPromise({
                try: () =>
@@ -154,7 +106,7 @@
                    result.sessionId,
                    input.options.dir === undefined ? {} : { dir: input.options.dir },
                  ),
-@@ -2608,7 +2604,7 @@
+@@ -2634,7 +2630,7 @@ export const layerQueryRunner: Layer.Layer<
            });
            const messages = yield* Effect.tryPromise({
              try: () =>
@@ -163,7 +115,7 @@
                  ...(input.dir === null ? {} : { dir: input.dir }),
                  limit: 1,
                }),
-@@ -2628,7 +2624,7 @@
+@@ -2654,7 +2650,7 @@ export const layerQueryRunner: Layer.Layer<
        ) {
          const messages = yield* Effect.tryPromise({
            try: () =>
@@ -172,7 +124,7 @@
                input.sessionId,
                input.agentId,
                input.dir === null ? {} : { dir: input.dir },
-@@ -4485,7 +4481,7 @@
+@@ -4567,7 +4563,7 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
      const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
      const resolved = yield* Effect.tryPromise({
        try: () =>
@@ -181,7 +133,36 @@
            ...(cwd === null ? {} : { cwd }),
            settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
            serverManagedSettings: claudeSdkBypassSettings(remote),
-@@ -6843,7 +6839,7 @@
+@@ -4683,17 +4679,27 @@ export function claudeEffectiveQueryPolicyKey(
+     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+     readonly sdkSettings?: ClaudeSdkSettings;
+   },
+-  // Folders and owner instructions are fixed when a query starts, so changes reopen via resume.
++  // Folders, owner instructions and owner env are fixed when a query starts, so changes reopen via resume.
+   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+   ownerInstructions?: string,
++  ownerEnv?: Readonly<Record<string, string>>,
+ ): string {
+   const ownerInstructionsDigest =
+     ownerInstructions === undefined
+       ? undefined
+       : NodeCrypto.createHash("sha256").update(ownerInstructions).digest("base64url");
++  const ownerEnvEntries =
++    ownerEnv === undefined
++      ? []
++      : Object.entries(ownerEnv).toSorted(([a], [b]) => a.localeCompare(b));
++  const ownerEnvDigest =
++    ownerEnvEntries.length === 0
++      ? undefined
++      : NodeCrypto.createHash("sha256").update(JSON.stringify(ownerEnvEntries)).digest("base64url");
+   return JSON.stringify({
+     workspace,
+     ...(ownerInstructionsDigest === undefined ? {} : { ownerInstructionsDigest }),
++    ...(ownerEnvDigest === undefined ? {} : { ownerEnvDigest }),
+     runtimePolicy: claudeRuntimeQueryPolicyKey({
+       ...queryPolicy,
+       ...(mcpOverrides.allowedTools === undefined
+@@ -6952,7 +6958,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
        if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
        const resolved = yield* Effect.tryPromise({
          try: () =>
@@ -190,6 +171,526 @@
              ...(cwd === null ? {} : { cwd }),
              settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
            }),
+@@ -15370,10 +15376,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+             mcpOverrides,
+             turnInput.runtimePolicy.workspace,
+             turnInput.runtimePolicy.ownerInstructions,
++            turnInput.runtimePolicy.ownerEnv,
+           );
+           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
+             queryPolicy,
+             mcpOverrides,
++            undefined,
++            undefined,
++            turnInput.runtimePolicy.ownerEnv,
+           );
+           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
+           const existing = yield* Ref.get(queryContext);
+@@ -15643,14 +15653,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+               !isDelegatedAppThread(turnInput.appThread) &&
+               (yield* promptSuggestionsEnabled),
+             ...(sdkSettings === undefined ? {} : { sdkSettings }),
+-            environment: claudeQueryEnvironment(
+-              adapterOptions.environment,
+-              turnInput.appThread,
+-              turnInput.appThread.lineage.relationshipToParent === "subagent"
+-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+-                : undefined,
+-              shouldResume,
+-            ),
++            environment: {
++              ...claudeQueryEnvironment(
++                adapterOptions.environment,
++                turnInput.appThread,
++                turnInput.appThread.lineage.relationshipToParent === "subagent"
++                  ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
++                  : undefined,
++                shouldResume,
++              ),
++              ...(turnInput.runtimePolicy.ownerEnv ?? {}),
++            },
+             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+             ...(mcpOverrides.allowedTools === undefined
+               ? {}
+@@ -17353,6 +17366,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+                   mcpOverrides,
+                   runtimePolicy.workspace,
+                   runtimePolicy.ownerInstructions,
++                  runtimePolicy.ownerEnv,
+                 ) &&
+               existing.selection.queryIdentity ===
+                 compileClaudeModelSelection(
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 012cd92..4ca60ec 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -1,3 +1,4 @@
++import * as NodeCrypto from "node:crypto";
+ import { T3_MCP_SERVER_NAME } from "@seszat/contracts/t3McpNaming";
+ import * as ApplicationAgents from "../ApplicationAgents.ts";
+ import { formatConversationContext } from "@seszat/shared/conversationContext";
+@@ -2036,12 +2037,22 @@ function codexMcpServerNames(mcpServers: unknown): CodexMcpServerNames {
+   };
+ }
+ 
++function codexOwnerEnvDigest(
++  ownerEnv: Readonly<Record<string, string>> | undefined,
++): string | undefined {
++  if (ownerEnv === undefined) return undefined;
++  const entries = Object.entries(ownerEnv).toSorted(([a], [b]) => a.localeCompare(b));
++  if (entries.length === 0) return undefined;
++  return NodeCrypto.createHash("sha256").update(JSON.stringify(entries)).digest("base64url");
++}
++
+ function codexThreadRuntimeParams(input: {
+   readonly threadId: ThreadId | null;
+   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+   readonly mcpServerNames: CodexMcpServerNames;
+   readonly modelSelection?: { readonly model: string };
+   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
++  readonly ownerEnv?: Readonly<Record<string, string>> | undefined;
+   readonly reasoningEffort?: string | undefined;
+   readonly backgroundCompaction: boolean;
+ }): {
+@@ -2050,6 +2061,11 @@ function codexThreadRuntimeParams(input: {
+   readonly config: Readonly<Record<string, Schema.Json>>;
+ } {
+   const { mcpSession } = input;
++  const ownerEnv = input.ownerEnv ?? input.runtimePolicy?.ownerEnv;
++  const threadEnvEntries = Object.entries({
++    ...(ownerEnv ?? {}),
++    ...(input.threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: input.threadId }),
++  });
+   const t3Server =
+     mcpSession === undefined
+       ? undefined
+@@ -2065,7 +2081,7 @@ function codexThreadRuntimeParams(input: {
+       : {
+           // Override only Seszat's servers so launch-argument MCP servers survive;
+           // the user's servers go in the same way, one key each.
+-          ...codexUserMcpServers(tools.servers, input.threadId),
++          ...codexUserMcpServers(tools.servers, input.threadId, ownerEnv),
+           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+             ...t3Server,
+             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+@@ -2097,20 +2113,21 @@ function codexThreadRuntimeParams(input: {
+       ...(input.reasoningEffort === undefined
+         ? {}
+         : { model_reasoning_effort: input.reasoningEffort }),
+-      // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
+-      ...(input.threadId === null
++      // One app-server serves many threads, so per-thread env goes in shell config, not its env.
++      ...(threadEnvEntries.length === 0
+         ? {}
+         : {
+-            [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
++            ...Object.fromEntries(
++              threadEnvEntries.map(([key, value]) => [`shell_environment_policy.set.${key}`, value]),
++            ),
+             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
+             ...Object.fromEntries(
+               (tools.exclusive ? [] : names.stdio)
+                 // Codex can apply overlapping parent and child overrides in either order.
+                 .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
+-                .map((name) => [
+-                  `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
+-                  input.threadId,
+-                ]),
++                .flatMap((name) =>
++                  threadEnvEntries.map(([key, value]) => [`mcp_servers.${name}.env.${key}`, value]),
++                ),
+             ),
+           }),
+       ...mcpServerConfig,
+@@ -2148,6 +2165,7 @@ function codexThreadRuntimeParams(input: {
+ function codexUserMcpServers(
+   servers: ReadonlyArray<ResolvedMcpServer>,
+   threadId: ThreadId | null,
++  ownerEnv?: Readonly<Record<string, string>>,
+ ): Record<string, Schema.Json> {
+   return Object.fromEntries(
+     servers.map((server) => [
+@@ -2158,6 +2176,7 @@ function codexUserMcpServers(
+             args: [...server.transport.args],
+             env: {
+               ...mcpServerVariableRecord(server.transport.env),
++              ...(ownerEnv ?? {}),
+               ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+             },
+           }
+@@ -3015,18 +3034,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+         // fails every turn once one names a stdio MCP server the config no longer defines.
+         const loadedConfig = new Map<
+           string,
+-          { servers: ReadonlySet<string>; backgroundCompaction: boolean }
++          {
++            servers: ReadonlySet<string>;
++            backgroundCompaction: boolean;
++            ownerEnvDigest: string | undefined;
++          }
+         >();
+         const recordLoad = (
+           id: string,
+           names: CodexMcpServerNames,
+           backgroundCompaction: boolean,
++          ownerEnvDigest?: string | undefined,
+         ) => {
+           const previous = loadedConfig.get(id);
+           loadedConfig.set(id, {
+             servers: new Set([...(previous?.servers ?? []), ...names.all]),
+             // An in-place resume cannot change async compaction.
+             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
++            ownerEnvDigest,
+           });
+         };
+         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
+@@ -9138,6 +9163,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+           threadId: string,
+           mcpServerNames: CodexMcpServerNames,
+           params: Record<string, unknown> & ReturnType<typeof codexThreadRuntimeParams>,
++          ownerEnv?: Readonly<Record<string, string>>,
+         ) {
+           const resume = client.raw.request("thread/resume", { threadId, ...params });
+           return yield* resume.pipe(
+@@ -9165,6 +9191,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                   threadId,
+                   mcpServerNames,
+                   params.config["features.async_compaction"] === true,
++                  codexOwnerEnvDigest(ownerEnv),
+                 ),
+               ),
+             ),
+@@ -9466,30 +9493,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+               config === undefined ? undefined : codexMcpServerNames(config.mcp_servers);
+             const pinned = loadedConfig.get(threadId);
+             const asyncCompaction = yield* backgroundCompactionEnabled;
++            const desiredOwnerEnvDigest = codexOwnerEnvDigest(turnInput.runtimePolicy.ownerEnv);
+             // Reloading without the server list would lose the user's disabled MCP overrides.
+             if (
+               pinned !== undefined &&
+               configServers !== undefined &&
+               (pinned.backgroundCompaction !== asyncCompaction ||
++                pinned.ownerEnvDigest !== desiredOwnerEnvDigest ||
+                 (mcpSession?.tools?.exclusive &&
+                   configServers.all.some((name) => !pinned.servers.has(name))) ||
+                 [...pinned.servers].some((name) => !configServers.all.includes(name)))
+             ) {
+-              // A fresh load applies changed server overrides and the async compaction flag.
++              // A fresh load applies changed server overrides, owner env, and async compaction.
+               // Like withLoadedThread, resume with the thread's saved model and cwd.
+               const mcpServerNames = yield* withPluginServers(configServers, mcpSession);
+               yield* unsubscribeNativeThread(threadId);
+               loadedConfig.delete(threadId);
+-              yield* resumeNativeThread(threadId, mcpServerNames, {
+-                excludeTurns: true,
+-                ...codexThreadRuntimeParams({
+-                  backgroundCompaction: asyncCompaction,
+-                  threadId: turnInput.threadId,
+-                  mcpSession,
+-                  mcpServerNames,
+-                  reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+-                }),
+-              }).pipe(withAppServerDeadline("thread/resume"));
++              yield* resumeNativeThread(
++                threadId,
++                mcpServerNames,
++                {
++                  excludeTurns: true,
++                  ...codexThreadRuntimeParams({
++                    backgroundCompaction: asyncCompaction,
++                    threadId: turnInput.threadId,
++                    mcpSession,
++                    mcpServerNames,
++                    ownerEnv: turnInput.runtimePolicy.ownerEnv,
++                    reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
++                  }),
++                },
++                turnInput.runtimePolicy.ownerEnv,
++              ).pipe(withAppServerDeadline("thread/resume"));
+             }
+             const turnStartParams = yield* buildCodexTurnStartParams({
+               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
+@@ -10124,7 +10159,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                       .pipe(
+                         Effect.tap((response) =>
+                           Effect.sync(() => {
+-                            recordLoad(response.thread.id, mcpServerNames, backgroundCompaction);
++                            recordLoad(
++                              response.thread.id,
++                              mcpServerNames,
++                              backgroundCompaction,
++                              codexOwnerEnvDigest(threadInput.runtimePolicy.ownerEnv),
++                            );
+                           }),
+                         ),
+                       ),
+@@ -10165,32 +10205,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 threadInput.runtimePolicy?.cwd,
+               );
+               const asyncCompaction = yield* backgroundCompactionEnabled;
+-              const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
+-                excludeTurns: true,
+-                ...codexThreadRuntimeParams({
+-                  backgroundCompaction: asyncCompaction,
+-                  threadId: appThreadId,
+-                  mcpSession,
+-                  mcpServerNames,
+-                  ...(threadInput.modelSelection === undefined
+-                    ? {}
+-                    : {
+-                        modelSelection: threadInput.modelSelection,
+-                        // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
+-                        reasoningEffort: codexReasoningEffort(
+-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
+-                          threadInput.modelSelection,
+-                        ),
+-                      }),
+-                  ...(threadInput.runtimePolicy === undefined
++              const resume = resumeNativeThread(
++                nativeThreadId,
++                mcpServerNames,
++                {
++                  excludeTurns: true,
++                  ...codexThreadRuntimeParams({
++                    backgroundCompaction: asyncCompaction,
++                    threadId: appThreadId,
++                    mcpSession,
++                    mcpServerNames,
++                    ...(threadInput.modelSelection === undefined
++                      ? {}
++                      : {
++                          modelSelection: threadInput.modelSelection,
++                          // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
++                          reasoningEffort: codexReasoningEffort(
++                            adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
++                            threadInput.modelSelection,
++                          ),
++                        }),
++                    ...(threadInput.runtimePolicy === undefined
++                      ? {}
++                      : { runtimePolicy: threadInput.runtimePolicy }),
++                  }),
++                  ...(threadInput.restartContinuationRunId === undefined ||
++                  threadInput.runtimePolicy === undefined
+                     ? {}
+-                    : { runtimePolicy: threadInput.runtimePolicy }),
+-                }),
+-                ...(threadInput.restartContinuationRunId === undefined ||
+-                threadInput.runtimePolicy === undefined
+-                  ? {}
+-                  : yield* codexLoadPermissions(threadInput.runtimePolicy)),
+-              });
++                    : yield* codexLoadPermissions(threadInput.runtimePolicy)),
++                },
++                threadInput.runtimePolicy?.ownerEnv,
++              );
+               // Codex resumes an active goal's turns right after the response; own them before it.
+               const previousRoot = rootProviderThreads.get(nativeThreadId);
+               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
+@@ -11520,7 +11565,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                     }),
+                 ),
+               );
+-              recordLoad(response.thread.id, mcpServerNames, forkBackgroundCompaction);
++              recordLoad(
++                response.thread.id,
++                mcpServerNames,
++                forkBackgroundCompaction,
++                codexOwnerEnvDigest(threadInput.runtimePolicy?.ownerEnv),
++              );
+               let forkedThread = response.thread;
+               if (boundary.rollbackTurnCount > 0) {
+                 const { historyMode } = yield* ensureInitialized.pipe(
+diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src/orchestration-v2/LocalGuidance.ts
+index dfd058f..c52583a 100644
+--- a/apps/server/src/orchestration-v2/LocalGuidance.ts
++++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
+@@ -1,3 +1,4 @@
++import * as NodeFs from "node:fs";
+ import { DatabaseSync } from "node:sqlite";
+ import {
+   AuthPersonClientScopes,
+@@ -24,6 +25,7 @@ import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegis
+ // An embedding application may scope local guidance to a host-owned set of personal threads.
+ // No cache: moves and removals must also affect later resource reads within the same turn.
+ const personalThreadsDb = process.env.SESZAT_PERSONAL_THREADS_DB;
++const localTasksFile = process.env.NOSTREKA_LOCAL_TASKS_FILE;
+ export const requiresThread = personalThreadsDb !== undefined;
+ 
+ export function personalThread(environmentId: string, threadId: string, path = personalThreadsDb) {
+@@ -155,6 +157,81 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
+   return eligibleOwnerThread(sender, input.environmentId, senderParent, input.path);
+ });
+ 
++/** Local single-computer Tasks ledger eligibility: owner turns in any Space and same-owner subagents. */
++export const eligibleOwnerTasksThread = (
++  thread: OrchestrationV2AppThread,
++  parent?: OrchestrationV2AppThread,
++) =>
++  eligibleForOwnerLibrary(thread) &&
++  thread.ownerSubject == null &&
++  (!isDelegatedAppThread(thread) ||
++    (parent !== undefined &&
++      eligibleParentForOwnerLibrary(thread, parent) &&
++      parent.ownerSubject == null));
++
++/** Sender-thread gate for local Tasks ledger env propagation. */
++export const eligibleTasksSenderThread = Effect.fnUntraced(function* (input: {
++  readonly getThread: (
++    threadId: ThreadId,
++  ) => Effect.Effect<OrchestrationV2AppThread | undefined>;
++  readonly targetThread: OrchestrationV2AppThread;
++  readonly senderThreadId: ThreadId;
++}) {
++  if (input.senderThreadId === input.targetThread.id) return true;
++  const sender = yield* input.getThread(input.senderThreadId);
++  if (sender === undefined || sender.ownerSubject != null) return false;
++  let senderParent: OrchestrationV2AppThread | undefined;
++  if (isDelegatedAppThread(sender)) {
++    const senderParentId = sender.lineage.parentThreadId;
++    if (senderParentId === null) return false;
++    senderParent =
++      senderParentId === input.targetThread.id
++        ? input.targetThread
++        : yield* input.getThread(senderParentId);
++  }
++  return eligibleOwnerTasksThread(sender, senderParent);
++});
++
++/** Reads the local Tet home's private loopback Tasks proxy credentials when live. */
++export function readLocalTasksEnv(
++  filePath = localTasksFile,
++): Readonly<Record<string, string>> | undefined {
++  if (!filePath) return undefined;
++  try {
++    const stat = NodeFs.lstatSync(filePath);
++    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
++    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return undefined;
++    if ((stat.mode & 0o077) !== 0) return undefined;
++    const raw = JSON.parse(NodeFs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
++    const url = typeof raw.url === "string" ? raw.url : "";
++    const token = typeof raw.token === "string" ? raw.token : "";
++    const author = typeof raw.author === "string" ? raw.author.trim() : "";
++    const pid =
++      typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 1 ? raw.pid : 0;
++    if (
++      !/^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(url) ||
++      !/^[a-zA-Z0-9_-]{32,128}$/.test(token) ||
++      !author ||
++      !pid
++    ) {
++      return undefined;
++    }
++    try {
++      process.kill(pid, 0);
++    } catch {
++      return undefined;
++    }
++    return {
++      NTSK_SERVER: url,
++      NTSK_AUTH_TOKEN: token,
++      NTSK_AUTHOR: author,
++      NTSK_TELEMETRY_ENABLED: "0",
++    };
++  } catch {
++    return undefined;
++  }
++}
++
+ /** Returns true when a triggering message must withhold the thread owner's library. */
+ export function messageExcludesOwnerLibrary(
+   thread: Pick<OrchestrationV2AppThread, "ownerSubject">,
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index a005335..6e027f8 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -1539,40 +1539,52 @@ export const layer: Layer.Layer<
+       });
+       const { isCurrentAttemptInStatus } = runControls;
+       const isSubagentThread = isDelegatedAppThread(projection.thread);
+-      const ownerLibraryEligible = yield* Effect.gen(function* () {
++      const { ownerLibraryEligible, ownerTasksEligible } = yield* Effect.gen(function* () {
+         if (application || work) {
+-          return false;
++          return { ownerLibraryEligible: false, ownerTasksEligible: false };
+         }
+         if (LocalGuidance.messageExcludesOwnerLibrary(projection.thread, message)) {
+-          return false;
++          return { ownerLibraryEligible: false, ownerTasksEligible: false };
+         }
++        const getThread = (id: ThreadId) =>
++          projectionStore
++            .getThread(id)
++            .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+         let parent: typeof projection.thread | undefined;
+         if (isSubagentThread) {
+           const parentId = projection.thread.lineage.parentThreadId;
+-          if (parentId === null) return false;
+-          parent = yield* projectionStore
+-            .getThread(parentId)
+-            .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+-        }
+-        if (!LocalGuidance.eligibleOwnerThread(projection.thread, environmentId, parent)) {
+-          return false;
++          if (parentId === null) {
++            return { ownerLibraryEligible: false, ownerTasksEligible: false };
++          }
++          parent = yield* getThread(parentId);
+         }
++        let libraryAllowed = LocalGuidance.eligibleOwnerThread(
++          projection.thread,
++          environmentId,
++          parent,
++        );
++        let tasksAllowed = LocalGuidance.eligibleOwnerTasksThread(projection.thread, parent);
+         if (
+           message.senderThreadId !== undefined &&
+           message.senderThreadId !== projection.thread.id
+         ) {
+-          const senderAllowed = yield* LocalGuidance.eligibleSenderThread({
+-            getThread: (id) =>
+-              projectionStore
+-                .getThread(id)
+-                .pipe(Effect.catchCause(() => Effect.succeed(undefined))),
+-            targetThread: projection.thread,
+-            senderThreadId: message.senderThreadId,
+-            environmentId,
+-          });
+-          if (!senderAllowed) return false;
++          if (libraryAllowed) {
++            libraryAllowed = yield* LocalGuidance.eligibleSenderThread({
++              getThread,
++              targetThread: projection.thread,
++              senderThreadId: message.senderThreadId,
++              environmentId,
++            });
++          }
++          if (tasksAllowed) {
++            tasksAllowed = yield* LocalGuidance.eligibleTasksSenderThread({
++              getThread,
++              targetThread: projection.thread,
++              senderThreadId: message.senderThreadId,
++            });
++          }
+         }
+-        return true;
++        return { ownerLibraryEligible: libraryAllowed, ownerTasksEligible: tasksAllowed };
+       });
+       const ownerHasLibrary =
+         Option.isSome(applications) &&
+@@ -1618,6 +1630,10 @@ export const layer: Layer.Layer<
+         return;
+       }
+       let baseRuntimePolicy = resolvedPolicy.success;
++      const localTasksEnv = ownerTasksEligible ? LocalGuidance.readLocalTasksEnv() : undefined;
++      if (localTasksEnv !== undefined) {
++        baseRuntimePolicy = { ...baseRuntimePolicy, ownerEnv: localTasksEnv };
++      }
+       if (ownerRegistration !== undefined) {
+         const snapshotResult = yield* ownerRegistration
+           .snapshot({
+diff --git a/apps/server/src/provider/ClaudeCodeModelRoutes.ts b/apps/server/src/provider/ClaudeCodeModelRoutes.ts
+index 6a9e7a4..e4d1f39 100644
 --- a/apps/server/src/provider/ClaudeCodeModelRoutes.ts
 +++ b/apps/server/src/provider/ClaudeCodeModelRoutes.ts
 @@ -1,8 +1,8 @@
@@ -206,7 +707,7 @@
  } from "@anthropic-ai/claude-agent-sdk";
  import * as Deferred from "effect/Deferred";
  import * as Effect from "effect/Effect";
-@@ -50,7 +50,7 @@
+@@ -50,7 +50,7 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
    const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
    if (localDirectory !== null && localDirectory !== cwd) {
      const rootLocal = yield* Effect.tryPromise({
@@ -215,7 +716,7 @@
        catch: (cause) => new ClaudeModelSettingsReadError({ cause }),
      }).pipe(
        Effect.map(({ sources }) => sources.find(({ source }) => source === "local")?.settings),
-@@ -60,7 +60,7 @@
+@@ -60,7 +60,7 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
    }
    return yield* Effect.tryPromise({
      try: () =>
@@ -224,9 +725,11 @@
          ...(cwd === null ? {} : { cwd }),
          settingSources: [...settingSources],
        }),
+diff --git a/apps/server/src/provider/ClaudeProvider.ts b/apps/server/src/provider/ClaudeProvider.ts
+index 815c843..ab6682a 100644
 --- a/apps/server/src/provider/ClaudeProvider.ts
 +++ b/apps/server/src/provider/ClaudeProvider.ts
-@@ -25,15 +25,15 @@
+@@ -24,15 +24,15 @@ import { expandHomePath } from "@seszat/provider-core/server/pathExpansion";
  import * as LaunchedChild from "../process/launchedChild.ts";
  import * as SpawnWorker from "../process/SpawnWorker.ts";
  import { resolveSpawnCommand } from "@seszat/shared/shell";
@@ -251,7 +754,7 @@
  } from "@anthropic-ai/claude-agent-sdk";
  
  import {
-@@ -603,7 +603,7 @@
+@@ -602,7 +602,7 @@ const probeClaudeCapabilities = (
            : undefined;
      return yield* Effect.tryPromise({
        try: async () => {
@@ -260,6 +763,85 @@
            // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the API
            prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
              await waitForAbortSignal(abort.signal);
+diff --git a/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts b/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
+index 2528780..e702bf9 100644
+--- a/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
++++ b/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
+@@ -5,6 +5,8 @@
+  * @module provider/NativeHistory/ClaudeHistoryAdapter
+  */
+ import { ProviderDriverKind } from "@seszat/contracts";
++import { pathToFileURL } from "node:url";
++import { claudeSdkPath } from "../claudeSdk.ts";
+ import * as NodeOS from "node:os";
+ import * as Effect from "effect/Effect";
+ import * as Schema from "effect/Schema";
+@@ -90,7 +92,7 @@ export const makeClaudeHistoryAdapter = Effect.gen(function* () {
+   const runWorker = Effect.fn("ClaudeHistoryAdapter.runWorker")(
+     function* (homePath: string, command: Record<string, unknown>) {
+       const sdkUrl = yield* Effect.try({
+-        try: () => import.meta.resolve("@anthropic-ai/claude-agent-sdk"),
++        try: () => pathToFileURL(claudeSdkPath()).href,
+         catch: (cause) =>
+           new NativeHistoryWorkerError({
+             reason: `the installed Claude history SDK could not be resolved: ${describe(cause)}`,
+diff --git a/apps/server/src/provider/builtInDrivers.ts b/apps/server/src/provider/builtInDrivers.ts
+index 8341858..da9b965 100644
+--- a/apps/server/src/provider/builtInDrivers.ts
++++ b/apps/server/src/provider/builtInDrivers.ts
+@@ -3,9 +3,9 @@ import {
+   type AcpRegistryDriverEnv,
+ } from "@seszat/provider-acp-registry/server";
+ import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
++import { hasClaudeSdk } from "./claudeSdk.ts";
+ import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+ import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
+-import { CursorDriver, type CursorDriverEnv } from "@seszat/provider-cursor/server";
+ import { FxDriver, type FxDriverEnv } from "@seszat/provider-fx/server";
+ import { OpenCodeDriver, type OpenCodeDriverEnv } from "@seszat/provider-opencode/server";
+ import { MuseDriver, type MuseDriverEnv } from "@seszat/provider-muse/server";
+@@ -21,7 +21,6 @@ export type BuiltInDriversEnv =
+   | AntigravityDriverEnv
+   | ClaudeDriverEnv
+   | CodexDriverEnv
+-  | CursorDriverEnv
+   | FxDriverEnv
+   | KiroDriverEnv
+   | OpenCodeDriverEnv
+@@ -30,8 +29,7 @@ export type BuiltInDriversEnv =
+ 
+ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
+   CodexDriver,
+-  ClaudeDriver,
+-  CursorDriver,
++  ...(hasClaudeSdk ? [ClaudeDriver] : []),
+   FxDriver,
+   OpenCodeDriver,
+   AntigravityDriver,
+@@ -46,7 +44,6 @@ export type BuiltInUsageReadersEnv =
+   | ProviderUsageReaderEnv<typeof CodexDriver>
+   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
+   | ProviderUsageReaderEnv<typeof AntigravityDriver>
+-  | ProviderUsageReaderEnv<typeof CursorDriver>
+   | ProviderUsageReaderEnv<typeof PiDriver>
+   | ProviderUsageReaderEnv<typeof MuseDriver>;
+ 
+@@ -54,11 +51,10 @@ export type BuiltInUsageReadersEnv =
+ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
+ > = [
+-  ClaudeDriver,
++  ...(hasClaudeSdk ? [ClaudeDriver] : []),
+   CodexDriver,
+   PiDriver,
+   OpenCodeDriver,
+   MuseDriver,
+   AntigravityDriver,
+-  CursorDriver,
+ ];
+diff --git a/apps/server/src/provider/claudeSdk.ts b/apps/server/src/provider/claudeSdk.ts
+new file mode 100644
+index 0000000..eddb0f4
 --- /dev/null
 +++ b/apps/server/src/provider/claudeSdk.ts
 @@ -0,0 +1,18 @@
@@ -281,26 +863,149 @@
 +export function claudeSdk() {
 +  return localRequire(claudeSdkPath()) as typeof import("@anthropic-ai/claude-agent-sdk");
 +}
---- a/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
-+++ b/apps/server/src/provider/NativeHistory/ClaudeHistoryAdapter.ts
-@@ -5,6 +5,8 @@
-  * @module provider/NativeHistory/ClaudeHistoryAdapter
-  */
- import { ProviderDriverKind } from "@seszat/contracts";
-+import { pathToFileURL } from "node:url";
-+import { claudeSdkPath } from "../claudeSdk.ts";
- import * as NodeOS from "node:os";
- import * as Effect from "effect/Effect";
- import * as Schema from "effect/Schema";
-@@ -90,7 +92,7 @@
-   const runWorker = Effect.fn("ClaudeHistoryAdapter.runWorker")(
-     function* (homePath: string, command: Record<string, unknown>) {
-       const sdkUrl = yield* Effect.try({
--        try: () => import.meta.resolve("@anthropic-ai/claude-agent-sdk"),
-+        try: () => pathToFileURL(claudeSdkPath()).href,
-         catch: (cause) =>
-           new NativeHistoryWorkerError({
-             reason: `the installed Claude history SDK could not be resolved: ${describe(cause)}`,
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 47115d4..20f32c9 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -1421,6 +1421,25 @@ export function acpMcpContext(
+   };
+ }
+ 
++function mergeAcpOwnerEnv(
++  context: AcpMcpContext,
++  ownerEnv: Readonly<Record<string, string>> | undefined,
++): AcpMcpContext {
++  if (ownerEnv === undefined || Object.keys(ownerEnv).length === 0) return context;
++  return {
++    ...context,
++    processEnvironment: {
++      ...ownerEnv,
++      ...context.processEnvironment,
++    },
++  };
++}
++
++function acpOwnerEnvSignature(ownerEnv: Readonly<Record<string, string>> | undefined): string {
++  if (ownerEnv === undefined) return "";
++  return JSON.stringify(Object.entries(ownerEnv).toSorted(([a], [b]) => a.localeCompare(b)));
++}
++
+ function acpMcpActivation(context: AcpMcpContext) {
+   return {
+     mcpServers: context.servers,
+@@ -2785,7 +2804,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+           }
+         }),
+     ).pipe(Effect.map((pairs) => new Map(pairs)));
+-  const readMcpContext = (threadId: ThreadId | null) =>
++  const readBaseMcpContext = (threadId: ThreadId | null) =>
+     threadId === null
+       ? Effect.succeed(
+           acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
+@@ -2861,6 +2880,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+         const useProviderThreadIdentity = (thread: OrchestrationV2ProviderThread): void => {
+           itemIdentityVersion = thread.nativeMetadata?.itemIdentityVersion;
+         };
++        let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
++          input.runtimePolicy;
++        let runtimeOwnerEnvSignature = acpOwnerEnvSignature(input.runtimePolicy.ownerEnv);
++        const readMcpContext = (threadId: ThreadId | null) =>
++          readBaseMcpContext(threadId).pipe(
++            Effect.map((ctx) => mergeAcpOwnerEnv(ctx, latestRuntimePolicy.ownerEnv)),
++          );
+         const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
+         interface PendingTerminalEnvironment {
+           readonly environment: NodeJS.ProcessEnv | undefined;
+@@ -2997,8 +3023,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+         // Client terminals run with server privileges; apply turn policy and prior user approvals.
+         const clientPolicyGrants = makeAcpClientPolicyGrants();
+         let latestThreadId = input.threadId;
+-        let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
+-          input.runtimePolicy;
+         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
+         // Foreground completion releases the turn while its prompt RPC can remain open.
+@@ -12195,6 +12219,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             // load/resume can invoke client methods; install the incoming policy before activation.
+             latestThreadId = turnInput.threadId;
+             latestRuntimePolicy = turnInput.runtimePolicy;
++            const nextOwnerEnvSignature = acpOwnerEnvSignature(turnInput.runtimePolicy.ownerEnv);
++            if (nextOwnerEnvSignature !== runtimeOwnerEnvSignature) {
++              runtimeOwnerEnvSignature = nextOwnerEnvSignature;
++              yield* Ref.set(runtimeRestartRequired, true);
++            }
+             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
+             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
+               turnInput.threadId,
+diff --git a/packages/provider-acp/src/server/clientTerminals.ts b/packages/provider-acp/src/server/clientTerminals.ts
+index 6ebe586..0c82700 100644
+--- a/packages/provider-acp/src/server/clientTerminals.ts
++++ b/packages/provider-acp/src/server/clientTerminals.ts
+@@ -249,9 +249,17 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
+           // Thread credentials and identity must come from the requesting session.
+           const inheritedEnvironment = Object.fromEntries(
+             Object.entries(options.environment ?? (yield* HostProcess.Environment)).filter(
+-              ([name]) =>
+-                !name.toUpperCase().startsWith("SESZAT_ACP_MCP_") &&
+-                name.toUpperCase() !== "SESZAT_THREAD_ID",
++              ([name]) => {
++                const upper = name.toUpperCase();
++                return (
++                  !upper.startsWith("SESZAT_ACP_MCP_") &&
++                  upper !== "SESZAT_THREAD_ID" &&
++                  upper !== "NTSK_SERVER" &&
++                  upper !== "NTSK_AUTH_TOKEN" &&
++                  upper !== "NTSK_AUTHOR" &&
++                  upper !== "NOSTREKA_LOCAL_TASKS_FILE"
++                );
++              },
+             ),
+           );
+           const sessionEnvironment = options.environmentForSession?.(request.sessionId);
+diff --git a/packages/provider-core/src/server/ProviderAdapter.ts b/packages/provider-core/src/server/ProviderAdapter.ts
+index e4477f5..e01dbd8 100644
+--- a/packages/provider-core/src/server/ProviderAdapter.ts
++++ b/packages/provider-core/src/server/ProviderAdapter.ts
+@@ -80,6 +80,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
+   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+   /** The thread owner's personal instructions (compiled standing rules + compact skill catalog). */
+   ownerInstructions: Schema.optional(Schema.String),
++  /** Turn-scoped environment variables for eligible owner turns (e.g. local Nostreka Tasks ledger). */
++  ownerEnv: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+   /** Turn-pinned runtime callbacks for the owner's unified Rules & Skills library. */
+   ownerLibrary: Schema.optional(
+     Schema.Struct({
+diff --git a/packages/provider-muse/src/server/adapter.ts b/packages/provider-muse/src/server/adapter.ts
+index b2c3955..691d699 100644
+--- a/packages/provider-muse/src/server/adapter.ts
++++ b/packages/provider-muse/src/server/adapter.ts
+@@ -1799,6 +1799,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
+         const environment = McpProviderSession.withAgentDeviceEnvironment(
+           {
+             ...options.environment,
++            ...(input.runtimePolicy.ownerEnv ?? {}),
+             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+             SESZAT_THREAD_ID: input.threadId,
+           },
+diff --git a/packages/provider-pi/src/server/adapter.ts b/packages/provider-pi/src/server/adapter.ts
+index 4d59cf9..563acaa 100644
+--- a/packages/provider-pi/src/server/adapter.ts
++++ b/packages/provider-pi/src/server/adapter.ts
+@@ -571,7 +571,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
+           const launch = buildPiRpcLaunch({
+             launchArgs: resolvedLaunchArgs.args,
+             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+-            environment: { ...options.environment, SESZAT_THREAD_ID: input.threadId },
++            environment: {
++              ...options.environment,
++              ...(input.runtimePolicy.ownerEnv ?? {}),
++              SESZAT_THREAD_ID: input.threadId,
++            },
+             mcpSession,
+             extensionPath,
+             sessionPath,
+diff --git a/scripts/external.json b/scripts/external.json
+index 232b200..c80d493 100644
 --- a/scripts/external.json
 +++ b/scripts/external.json
 @@ -1,8 +1,5 @@

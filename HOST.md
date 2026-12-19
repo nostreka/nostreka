@@ -465,10 +465,10 @@ By default the port accepts only local connections. For a container behind a pri
 
 ## Back up and restore a Tet home
 
-Update the storage host **before** adding a backup root. Older versions can expose it as a Space root. Create a private sibling of the Spaces folder and add this entry to the storage host's `storageRoots`. Keep staging on the same filesystem outside both folders and outside cloud sync. Include `mountPath` for a dedicated mount.
+Create a private sibling of the Spaces folder and declare it in the storage host's configuration under `backupRoots`, separate from `storageRoots`. Versions without backup support ignore this list, so the folder never appears as a Space root. Keep staging on the same filesystem outside both folders and outside cloud sync. Include `mountPath` for a dedicated mount.
 
 ```json
-{ "id": "backup", "purpose": "backup", "path": "/data/files/Backup", "stagingDir": "/data/.staging", "mountPath": "/data" }
+{ "backupRoots": [{ "id": "backup", "path": "/data/files/Backup", "stagingDir": "/data/.staging", "mountPath": "/data" }] }
 ```
 
 Add one setting to the home's private configuration and restart the home. Use the paired storage host's environment ID, or the home's own ID for locally approved storage.

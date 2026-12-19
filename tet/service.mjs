@@ -155,6 +155,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       tetDir: storageDir,
       localHostId: homeEnvironmentId,
       roots: config.storageRoots,
+      backupRoots: config.backupRoots,
       remoteHosts: work.storage,
       onChange: changed,
     },

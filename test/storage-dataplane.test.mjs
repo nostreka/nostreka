@@ -59,8 +59,8 @@ test("only a home can atomically replace a backup over Connect", async t => {
   const dir = makeTempDir(t);
   const root = join(dir, "Backup"), stagingDir = join(dir, "staging");
   fs.mkdirSync(root);
-  const store = createStorageStore({ home: join(dir, "host"), storageRoots: [
-    { id: "vault", purpose: "backup", path: root, stagingDir },
+  const store = createStorageStore({ home: join(dir, "host"), storageRoots: [], backupRoots: [
+    { id: "vault", path: root, stagingDir },
   ] });
   t.after(() => store.close());
   const ordinary = await pairStorageChannel(t, store);

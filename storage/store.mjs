@@ -30,7 +30,7 @@ export function ensureEnvironmentId(home, fsImpl = fs) {
 export function readStorageConfig(home, configPath = null) {
   const file = configPath ? resolve(configPath) : storageConfigPath(home);
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return { name: hostname(), storageRoots: [] };
+  if (!stat) return { name: hostname(), storageRoots: [], backupRoots: [] };
   if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() || (stat.mode & 0o077)) {
     throw Object.assign(new Error("Unsafe storage configuration permissions."), { status: 403 });
   }
@@ -41,6 +41,7 @@ export function readStorageConfig(home, configPath = null) {
   return {
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : hostname(),
     storageRoots: Array.isArray(raw.storageRoots) ? raw.storageRoots : [],
+    backupRoots: Array.isArray(raw.backupRoots) ? raw.backupRoots : [],
   };
 }
 
@@ -49,6 +50,7 @@ export function createStorageStore({
   hostId = null,
   name = null,
   storageRoots = null,
+  backupRoots = [],
   configPath = null,
   onChange = () => {},
   fs: fsImpl = fs,
@@ -56,7 +58,7 @@ export function createStorageStore({
   now,
 } = {}) {
   const resolvedHome = resolve(home);
-  const cfg = storageRoots ? { name: name ?? hostname(), storageRoots } : readStorageConfig(resolvedHome, configPath);
+  const cfg = storageRoots ? { name: name ?? hostname(), storageRoots, backupRoots } : readStorageConfig(resolvedHome, configPath);
   const effectiveHostId = hostId || ensureEnvironmentId(resolvedHome, fsImpl);
   const effectiveName = name ?? cfg.name ?? hostname();
   const storageDir = join(resolvedHome, "userdata/secrets/storage");
@@ -92,6 +94,7 @@ export function createStorageStore({
     nostrekaHome: resolvedHome,
     enableDefaultRoot: false,
     roots: cfg.storageRoots,
+    backupRoots: cfg.backupRoots,
     onChange: notifyChange,
     fs: fsImpl,
     isDataless,

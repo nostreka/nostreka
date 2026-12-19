@@ -1501,6 +1501,9 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   const modelId = model => model.harness + "/" + (model.slug ?? model.model);
+  const candidateKey = (target, model = target) => JSON.stringify([modelId(model),
+    target.options.map(o => [o.id, o.value]).sort()]);
+  const catalogEntry = target => editor.models.get(modelId(target)) ?? editor.aliases.get(modelId(target));
   const targetFor = model => ({ harness: model.harness, model: model.slug, options: [] });
   const controlLabel = c => c.reasoning ? t("Effort", "Wysiłek") :
     c.id === "fastMode" ? t("Fast mode", "Tryb szybki") :
@@ -1509,11 +1512,14 @@ window.addEventListener("DOMContentLoaded", () => {
   // Different host versions can expose different choices for the same portable target.
   function catalogModels(hosts) {
     const models = new Map();
+    const aliases = new Map();
     for (const host of hosts) {
+      if (!host.ready) continue;
       for (const model of host.models) {
         const id = modelId(model);
         if (!models.has(id)) models.set(id, { ...model, controls: [], variants: [] });
         const entry = models.get(id);
+        for (const alias of model.aliases ?? []) aliases.set(model.harness + "/" + alias, entry);
         entry.variants.push(model.controls);
         for (const control of model.controls) {
           const known = entry.controls.find(c => c.id === control.id);
@@ -1526,28 +1532,29 @@ window.addEventListener("DOMContentLoaded", () => {
         }
       }
     }
-    return models;
+    return { models, aliases };
   }
 
   function validateDraft() {
-    const { models } = editor;
+    const { currentPolicy } = editor;
+    const saved = new Set(Object.values(currentPolicy?.classes ?? {}).flatMap(t => t.targets.map(target => candidateKey(target))));
     for (const level of levels) {
       const { enabled, targets } = draft.policy.classes[level];
       const prefix = levelNames[level] + " · ";
       if (enabled && !targets.length) return prefix + t("Add a model or disable this tier.", "Dodaj model lub wyłącz ten poziom.");
       const seen = new Set();
       for (const target of targets) {
-        const entry = models.get(modelId(target));
-        if (!entry?.variants.some(controls => target.options.every(({ id, value }) => {
+        const entry = catalogEntry(target);
+        if (!saved.has(candidateKey(target)) && !entry?.variants.some(controls => target.options.every(({ id, value }) => {
           const control = controls.find(c => c.id === id);
           return control?.type === "boolean" ? typeof value === "boolean" : control?.options?.some(o => o.id === value);
         }))) return prefix + t("Check the model and its options.", "Sprawdź model i jego opcje.");
-        const key = JSON.stringify([modelId(target), target.options.map(o => [o.id, o.value]).sort()]);
+        const key = candidateKey(target, entry);
         if (seen.has(key)) return prefix + t("Remove the duplicate or change its options.", "Usuń duplikat lub zmień opcje.");
         seen.add(key);
       }
     }
-    if (draft.policy.boostedFamilies.some(f => !editor.families.has(f))) {
+    if (draft.policy.boostedFamilies.some(f => !editor.families.has(f) && !currentPolicy?.boostedFamilies?.includes(f))) {
       return t("Clear unavailable preferred families.", "Odznacz niedostępne rodziny.");
     }
   }
@@ -1581,8 +1588,8 @@ window.addEventListener("DOMContentLoaded", () => {
     targets.forEach((target, index) => {
       const row = element("div");
       row.className = "candidate";
-      const entry = editor.models.get(modelId(target));
-      row.append(modelChoice((index + 1) + ". " + t("Model · harness", "Model · narzędzie"), modelId(target),
+      const entry = catalogEntry(target);
+      row.append(modelChoice((index + 1) + ". " + t("Model · harness", "Model · narzędzie"), modelId(entry ?? target),
         Array.from(editor.models, ([id, m]) => [id, m.slug + " · " + m.harness]), id => {
           targets[index] = targetFor(editor.models.get(id));
           redraw(index);
@@ -1622,7 +1629,7 @@ window.addEventListener("DOMContentLoaded", () => {
       row.append(actions);
       panel.append(row);
     });
-    const first = Array.from(editor.models.values()).find(m => !targets.some(row => modelId(row) === modelId(m))) ??
+    const first = Array.from(editor.models.values()).find(m => !targets.some(row => catalogEntry(row) === m)) ??
       editor.models.values().next().value;
     const add = button(t("+ Add model", "+ Dodaj model"), () => {
       targets.push(targetFor(first));
@@ -1632,10 +1639,13 @@ window.addEventListener("DOMContentLoaded", () => {
     panel.append(add);
   }
 
-  function drawModels() {
-    const { tiers, models, families, hosts, revision } = editor;
+  function expandedTiers() {
+    return new Set(Array.from(get("tiers").querySelectorAll("details[open]"), node => node.dataset.level));
+  }
+
+  function drawModels(open = expandedTiers()) {
+    const { tiers, families, hosts, revision } = editor;
     const list = get("tiers");
-    const open = new Set(Array.from(list.querySelectorAll("details[open]"), node => node.dataset.level));
     list.replaceChildren();
     for (const level of levels) {
       const tier = tiers.find(row => row.complexity === level);
@@ -1646,20 +1656,23 @@ window.addEventListener("DOMContentLoaded", () => {
       selection.append(element("strong", winner?.model || (tier?.enabled === false ? states.disabled :
         tier?.status === "waiting" ? t("Waiting", "Oczekuje") : t("No available model", "Brak dostępnego modelu"))));
       if (winner) {
-        const controls = models.get(modelId(winner))?.controls ?? [];
+        const controls = catalogEntry(winner)?.controls ?? [];
+        const effort = tier.reasoning;
         const values = winner.options.map(({ id, value }) => {
           const control = controls.find(c => c.id === id);
-          if (control?.reasoning) return t("Effort · ", "Wysiłek · ") + (efforts[value] || value);
+          if (id === effort?.id || control?.reasoning) return t("Effort · ", "Wysiłek · ") + (efforts[value] || value);
           return (control ? controlLabel(control) : id) + " · " + (typeof value === "boolean" ? (value ? t("On", "Wł.") : t("Off", "Wył.")) : value);
         });
-        const effort = controls.find(c => c.reasoning);
         if (effort && !winner.options.some(o => o.id === effort.id)) {
           values.push(t("Effort · ", "Wysiłek · ") + (efforts[effort.value] || effort.value || t("Default", "Domyślny")));
         }
         selection.append(element("small", [familyName(winner.modelFamily), ...values].join(" · ")));
       }
       const limits = element("div");
+      const shown = new Set();
       for (const { modelFamily, headroom } of tier?.alternatives ?? []) {
+        if (shown.has(modelFamily)) continue;
+        shown.add(modelFamily);
         const value = Number.isFinite(headroom) ? Math.round(headroom * 100) + "%" : "—";
         limits.append(element("small", familyName(modelFamily) + " " + value));
       }
@@ -1717,20 +1730,20 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function startDraft() {
-    const { tiers, currentPolicy, revision, scope, models } = editor;
+    const { seedTiers, currentPolicy, revision, scope } = editor;
     const classes = {};
     for (const level of levels) {
-      const tier = tiers.find(row => row.complexity === level);
-      const targets = (tier?.alternatives ?? []).filter(m => models.has(modelId(m)))
+      const tier = seedTiers.find(row => row.complexity === level);
+      const targets = (tier?.alternatives ?? []).filter(catalogEntry)
         .map(({ harness, model, options }) => ({ harness, model, options }));
-      classes[level] = { enabled: !!targets.length, targets };
+      classes[level] = { enabled: tier?.enabled !== false && !!targets.length, targets };
     }
     const policy = structuredClone(currentPolicy ?? { schemaVersion: 2, classes });
     policy.boostedFamilies ??= [];
     return { policy, revision, scope, dirty: false };
   }
 
-  let pendingDraft;
+  let pendingDraft, expandedScope, openTiers;
   async function renderModels(force = false) {
     const access = modelAccess();
     const owner = Hosts.defaultHost();
@@ -1738,12 +1751,18 @@ window.addEventListener("DOMContentLoaded", () => {
     const preview = access && owner?.ready && !owner.denied && (!owner.routeId || hostRoute(owner));
     const projectId = preview ? Hosts.projectFor(owner)?.id : null;
     const scope = JSON.stringify([pairFleet?.owner, pairFleet?.recipient, access]);
-    const key = JSON.stringify([visible, scope, Hosts.catalog?.available, Hosts.host.ready,
+    const key = JSON.stringify([visible, scope, Hosts.catalog?.available, Hosts.catalog?.routingHostVersion,
+      Hosts.allHosts().map(h => [h.environmentId, h.ready, h.denied]),
+      pairFleet && sync.devices.filter(d => d.operator).map(d => [d.id, d.online, d.blocked]),
       preview && owner.environmentId, projectId, preview && hostLabel(owner)]);
     if (!force && modelKey === key) return;
     modelKey = key;
     const read = ++modelRead;
-    if (draft?.dirty) pendingDraft = draft;
+    if (editor) {
+      expandedScope = editor.scope;
+      openTiers = expandedTiers();
+    }
+    if (draft?.dirty || draft?.saving) pendingDraft = draft;
     draft = editor = null;
     modelEditor.hidden = true;
     modelEditor.disabled = false;
@@ -1756,6 +1775,11 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!visible) return;
     if (!access) {
       message("modelStatus", t("Unlock Fleet to manage models.", "Odblokuj Flotę, żeby zarządzać modelami."));
+      return;
+    }
+    if (pendingDraft?.scope === scope && pendingDraft.saving) {
+      get("refreshModels").disabled = true;
+      message("modelStatus", t("Saving…", "Zapisuję…"));
       return;
     }
     const editable = access.homeEnvironmentId ? Hosts.catalog.available : access.environmentId && Hosts.host.ready;
@@ -1774,9 +1798,11 @@ window.addEventListener("DOMContentLoaded", () => {
     get("refreshModels").disabled = false;
     const tiers = live?.length ? live : settings?.tiers ?? [];
     const hosts = settings?.hosts ?? [];
-    const models = catalogModels(hosts);
+    const { models, aliases } = catalogModels(hosts);
     const families = new Set(Array.from(models.values(), m => m.modelFamily));
-    editor = { ...settings, access, scope, tiers, hosts, models, families };
+    // The selected conversation host can have a local override. Only seed Fleet from Tet.
+    const seedTiers = access.homeEnvironmentId ? settings?.tiers ?? [] : tiers;
+    editor = { ...settings, access, scope, tiers, seedTiers, hosts, models, aliases, families };
     if (settings) {
       draft = pendingDraft?.scope === scope ? pendingDraft : startDraft();
       pendingDraft = null;
@@ -1794,7 +1820,7 @@ window.addEventListener("DOMContentLoaded", () => {
       t("Expand a tier to edit models on this computer.", "Rozwiń poziom, żeby zmienić modele na tym komputerze.")) + " " : "") +
       t("Percentages show headroom by family.", "Procenty pokazują zapas dla każdej rodziny."));
     if (!settings && !tiers.length) return;
-    drawModels();
+    drawModels(expandedScope === scope ? openTiers : new Set());
     modelEditor.hidden = false;
   }
 
@@ -1802,29 +1828,39 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!editor || !draft || modelEditor.disabled || JSON.stringify(modelAccess()) !== JSON.stringify(editor.access)) return;
     if (!reset && (validateDraft() || draft.revision !== editor.revision || !draft.dirty)) return;
     const current = editor;
+    const submitted = draft;
+    submitted.saving = true;
     modelEditor.disabled = get("refreshModels").disabled = true;
     message("modelFeedback", t("Saving…", "Zapisuję…"));
+    let error;
     try {
-      await Hosts.broker(reset ? "resetModelRouting" : "updateModelRouting", { ...editor.access,
-        params: reset ?? { expectedRevision: draft.revision, policy: draft.policy } });
-      if (current !== editor) return;
-      if (!reset) draft.dirty = false;
-      await renderModels(true);
-      if (editor?.scope === current.scope && draft && !draft.dirty) message("modelFeedback", t("Saved", "Zapisano"));
-    } catch (error) {
-      if (current !== editor) return;
-      modelEditor.disabled = get("refreshModels").disabled = false;
-      if (error.status === 409) {
-        await renderModels(true);
-        if (!draft || editor.scope !== current.scope || draft.revision !== editor.revision) return;
-        message("modelFeedback", t("Settings changed. Review the current version before trying again.",
-          "Ustawienia zmieniły się. Przejrzyj bieżącą wersję i spróbuj ponownie."), true);
-      } else {
-        message("modelFeedback", error.status === 400 ?
-          t("Check the models and options against the latest catalog.", "Sprawdź modele i opcje w aktualnym katalogu.") :
-          t("Couldn’t confirm the save. Your edits are here. Check access and refresh.",
-            "Nie udało się potwierdzić zapisu. Zmiany są w szkicu. Sprawdź dostęp i odśwież."), true);
+      const result = await Hosts.broker(reset ? "resetModelRouting" : "updateModelRouting", { ...current.access,
+        params: reset ?? { expectedRevision: submitted.revision, policy: submitted.policy } });
+      if (!reset) {
+        submitted.dirty = false;
+        submitted.revision = result.revision;
       }
+    } catch (failure) {
+      error = failure;
+    } finally {
+      submitted.saving = false;
+    }
+    if (controller.signal.aborted || (current !== editor && pendingDraft !== submitted)) return;
+    if (!submitted.dirty && pendingDraft === submitted) pendingDraft = null;
+    if (!error || error.status === 409 || current !== editor) await renderModels(true);
+    if (!draft || editor.scope !== current.scope) return;
+    modelEditor.disabled = get("refreshModels").disabled = false;
+    if (draft.revision !== editor.revision) return;
+    if (!error) {
+      if (!draft.dirty) message("modelFeedback", t("Saved", "Zapisano"));
+    } else if (error.status === 409) {
+      message("modelFeedback", t("Settings changed. Review the current version before trying again.",
+        "Ustawienia zmieniły się. Przejrzyj bieżącą wersję i spróbuj ponownie."), true);
+    } else {
+      message("modelFeedback", error.status === 400 ?
+        t("Check the models and options against the latest catalog.", "Sprawdź modele i opcje w aktualnym katalogu.") :
+        t("Couldn’t confirm the save. Your edits are here. Check access and refresh.",
+          "Nie udało się potwierdzić zapisu. Zmiany są w szkicu. Sprawdź dostęp i odśwież."), true);
     }
   }
 

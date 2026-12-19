@@ -646,7 +646,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     const [catalog, document, state, tiers] = await Promise.all([
       fleetCatalog(signal), routingDocument(home.client, signal),
       !settings && home.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal).catch(() => null),
-      settings && modelRouting(home.client, null, signal).catch(() => []),
+      settings && modelRouting(home.client, null, signal, home.config).catch(() => []),
     ]);
     return {
       environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
@@ -661,8 +661,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   }
 
   async function updateModelRouting(args, signal) {
-    const catalog = await fleetCatalog(signal);
-    const policy = validateRouting(args.policy, catalog);
+    const [catalog, document] = await Promise.all([fleetCatalog(signal), routingDocument(home.client, signal)]);
+    if ((document?.revision ?? null) !== args.expectedRevision) fail(409, "Model routing changed. Refresh before saving.");
+    const policy = validateRouting(args.policy, catalog, document?.policy);
     const saved = await publishRouting(home.client, policy, args.expectedRevision, signal);
     const timestamp = now();
     for (const host of catalog) {

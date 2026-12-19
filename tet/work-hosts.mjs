@@ -16,8 +16,9 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent) {
+export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes) {
   const targets = new Map();
+  let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
   const storageTargets = new Map();
   const storageByHostId = new Map();
@@ -65,7 +66,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const push = async () => {
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(12000), ...(reset ? [reset.signal] : [])]);
       const document = await routingDocument(home.client, signal);
-      if (reset && (!document || document.revision !== reset.expectedRevision)) fail(409, "Fleet policy changed.");
+      if (reset && !document) fail(409, "No Fleet policy has been saved yet.");
+      if (reset && document.revision !== reset.expectedRevision) fail(409, "Fleet policy changed.");
       if (!document) return;
       return invoke(target, "syncRouting", { document, resetRevision: reset?.hostRevision }, signal);
     };
@@ -94,7 +96,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       idleStorage(target);
     }
   }
-  const update = routes(async (route, channel, current) => {
+  const update = connectRoutes(async (route, channel, current) => {
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current);
       return serveContact(channel, route, home, tet, current);
@@ -149,7 +151,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true });
     targets.set(route.id, target);
     if (reconnect && target.modelRouting && home.ready) void pushRouting(target).catch(() => {});
-    if (refresh) changed();
+    if (refresh) { routingHostVersion++; changed(); }
     idle(target);
   }, (route, removed, error) => {
     if (route.service === "storage") {
@@ -175,6 +177,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     item.ready = false;
     item.request = null;
     if (removed) targets.delete(route.id);
+    routingHostVersion++;
     changed();
   });
   const stop = new AbortController();
@@ -271,18 +274,23 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    get routingHostVersion() { return routingHostVersion; },
     async routingHosts(signal) {
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
       return Promise.all([...targets.values()].map(async target => {
         const { environmentId, name, modelRouting, ready } = target;
+        let unsupported = !modelRouting;
         if (ready && modelRouting) {
           try {
             await target.routing;
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
             const { models, revision, override } = await invoke(target, "routingCatalog", {}, deadline);
             return { environmentId, name, models, revision, override, ready: true };
-          } catch { signal.throwIfAborted(); }
+          } catch (error) {
+            signal.throwIfAborted();
+            unsupported = error?.status === 426;
+          }
         }
-        return { environmentId, name, ready: false, unsupported: !modelRouting, models: [] };
+        return { environmentId, name, ready: false, unsupported, models: [] };
       }));
     },
     syncRouting() {

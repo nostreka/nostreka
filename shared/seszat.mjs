@@ -224,7 +224,6 @@ export async function refreshModelRoutingPreview(
   const result = await request.catch(() => null);
   if (pending.get(key) === request) {
     pending.delete(key);
-    if (!signal?.aborted && !result) host.routingPreviews?.delete(key);
     if (!signal?.aborted && result) {
       const cache = host.routingPreviews ?? (host.routingPreviews = new Map());
       cache.set(key, result);

@@ -23,13 +23,17 @@ export function routingCatalog(config) {
   return entries;
 }
 
-export async function modelRouting(client, projectId, signal) {
+export async function modelRouting(client, projectId, signal, config) {
   const { tiers } = await client.rpc(WS_METHODS.serverPreviewModelRouting, {
     projectId: projectId ?? null, locationContext: false, tiers: routingTiers,
   }, signal);
-  return tiers.map(({ complexity, enabled, status, winner, alternatives }) => ({
-    complexity, enabled, status, winner, alternatives,
-  }));
+  return tiers.map(({ complexity, enabled, status, winner, alternatives }) => {
+    const provider = winner?.instanceId && config?.providers?.find(p => p.instanceId === winner.instanceId);
+    const model = provider?.models?.find(m => m.slug === winner.model || m.aliases?.includes(winner.model));
+    const effort = controls(model).find(c => c.reasoning);
+    return { complexity, enabled, status, winner, alternatives,
+      ...(effort && { reasoning: { id: effort.id, value: effort.value } }) };
+  });
 }
 
 export async function routingDocument(client, signal) {
@@ -39,20 +43,25 @@ export async function routingDocument(client, signal) {
 
 const validPolicy = is(ModelRoutingPolicy);
 
-export function validateRouting(policy, hosts) {
+export function validateRouting(policy, hosts, currentPolicy) {
   if (!validPolicy(policy)) fail(400, "Provide a complete ModelRoutingPolicy.");
-  const catalog = hosts.flatMap(host => host.models);
+  const catalog = hosts.flatMap(host => host.ready ? host.models : []);
+  // A sleeping host cannot vouch for new choices, but its saved targets remain portable.
+  const saved = new Set(Object.values(currentPolicy?.classes ?? {}).flatMap(t => t.targets.map(modelRoutingCandidateId)));
   const classes = {};
   for (const tier of routingTiers) {
     const { enabled, targets } = policy.classes[tier];
     if (enabled && !targets.length) fail(400, `Tier ${tier} needs at least one target.`);
     const seen = new Set();
     classes[tier] = { enabled, targets: targets.map(({ harness, model, options }) => {
-      const entries = catalog.filter(m => m.harness === harness && (m.slug === model || m.aliases.includes(model)));
-      if (!entries.length) fail(400, `Tier ${tier}: model "${model}" is not in the live catalog for harness "${harness}".`);
-      const entry = entries.find(m => validOptions(m, { options }));
-      if (!entry) fail(400, `Tier ${tier}: invalid options for ${harness}/${model}.`);
-      const target = { harness, model: entry.slug, options: options.map(({ id, value }) => ({ id, value })) };
+      const target = { harness, model, options: options.map(({ id, value }) => ({ id, value })) };
+      if (!saved.has(modelRoutingCandidateId(target))) {
+        const entries = catalog.filter(m => m.harness === harness && (m.slug === model || m.aliases.includes(model)));
+        if (!entries.length) fail(400, `Tier ${tier}: model "${model}" is not in the live catalog for harness "${harness}".`);
+        const entry = entries.find(m => validOptions(m, { options }));
+        if (!entry) fail(400, `Tier ${tier}: invalid options for ${harness}/${model}.`);
+        target.model = entry.slug;
+      }
       const key = modelRoutingCandidateId(target);
       if (seen.has(key)) fail(400, `Tier ${tier} repeats a target.`);
       seen.add(key);
@@ -60,7 +69,9 @@ export function validateRouting(policy, hosts) {
     }) };
   }
   const { boostedFamilies } = policy;
-  if (boostedFamilies?.some(f => !catalog.some(m => m.modelFamily === f))) fail(400, "Unknown model family.");
+  if (boostedFamilies?.some(f => !currentPolicy?.boostedFamilies?.includes(f) && !catalog.some(m => m.modelFamily === f))) {
+    fail(400, "Unknown model family.");
+  }
   return { schemaVersion: 2, classes, boostedFamilies };
 }
 

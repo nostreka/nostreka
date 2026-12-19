@@ -155,7 +155,7 @@ async function command(method, args) {
       const host = online(pool.hosts, args.environmentId);
       if (!host.config.environment.capabilities.threadModelRouting) return [];
       const { signal } = host.controller;
-      const tiers = await modelRouting(host.client, args.projectId, signal);
+      const tiers = await modelRouting(host.client, args.projectId, signal, host.config);
       signal.throwIfAborted();
       if (online(pool.hosts, args.environmentId) !== host) fail(409, "Host changed.");
       return tiers;
@@ -173,12 +173,13 @@ async function command(method, args) {
           method === "resetModelRouting") fail(403, "Use your own Tet home.");
       const { signal } = host.controller;
       const hosts = [{ name: host.name, environmentId: host.environmentId, ready: true, models: routingCatalog(host.config) }];
-      if (method === "updateModelRouting") {
-        const { policy, expectedRevision } = args.params;
-        return publishRouting(host.client, validateRouting(policy, hosts), expectedRevision, signal);
-      }
       const document = await routingDocument(host.client, signal);
       signal.throwIfAborted();
+      if (method === "updateModelRouting") {
+        const { policy, expectedRevision } = args.params;
+        if ((document?.revision ?? null) !== expectedRevision) fail(409, "Model routing changed. Refresh before saving.");
+        return publishRouting(host.client, validateRouting(policy, hosts, document?.policy), expectedRevision, signal);
+      }
       return { hosts, currentPolicy: document?.policy ?? null, revision: document?.revision ?? null };
     }
     case "localProviders": {

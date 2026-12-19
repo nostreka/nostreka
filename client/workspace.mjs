@@ -942,7 +942,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const runtimeMode = v.live.workspace?.runtimeMode;
     const key = routingPreviewKey(projectId, runtimeMode, false);
     if (!force && (host.routingPreviews?.has(key) || host.routingPreviewRequests?.has(key))) return;
-    const signal = host.controller?.signal;
+    const signal = AbortSignal.any([host.controller?.signal, AbortSignal.timeout(8000)].filter(Boolean));
     return refreshModelRoutingPreview(host, { projectId, runtimeMode, locationContext: false }, signal).then(result => {
       if (!signal?.aborted && result) {
         for (const view of views.values()) {
@@ -1044,9 +1044,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     views.set(id, v);
     if (v.mode === "thread") {
       loadLimits(host);
-      // Never open a new Auto draft with the winner cached before a Fleet update.
-      if (!v.ref) await loadRoutingPreview(v, host, true);
-      else loadRoutingPreview(v, host);
+      // Refresh new drafts after Fleet edits without waiting for the host to reply.
+      void loadRoutingPreview(v, host, !v.ref);
     }
     if (home && !catalog) {
       if (v.mode === "thread" && !originRef) scheduleRefresh();

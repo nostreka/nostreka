@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Starts a real Connect server from a source checkout. An owner using the
-// JavaScript Connect client grants operator A a host route, a tools route to
+// JavaScript Connect client grants operator A host and management routes, a tools route to
 // operator B and B's guidance share. Prints A's credentials with the routes the
 // JavaScript client decrypts for A, then serves until stdin closes.
 // Usage: node connect-grants.mjs <connect source directory>
@@ -30,7 +30,7 @@ const passphrase = "a long fixture passphrase";
 await owner.createFleetVault(passphrase, [{ id: a.id, name: "a", services: ["host", "tools"] },
   { id: b.id, name: "b", services: ["host", "tet"] }]);
 await owner.unlockFleet(passphrase);
-await owner.allowFleet({ recipient: owner.id, services: [{ host: a.id, service: "host" }] });
+await owner.allowFleet({ recipient: owner.id, services: [{ host: a.id, service: "host" }, { host: a.id, service: "manage" }] });
 await owner.allowTools({ host: a.id, recipient: b.id });
 await owner.shareGuidance({ host: b.id, recipient: a.id, guidance: { access: "use", homeEnvironmentId: "home",
   spaceId: "space", environmentId: "environment", driver: "codex", instanceId: "instance",

@@ -214,6 +214,11 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
   return devices;
 }
 
+function serves(services, service) {
+  return service === "manage" ? services.some(s => s === "host" || s === "tet")
+    : services.includes(service === "guidance" ? "tet" : service);
+}
+
 function guidanceScope(value, access) {
   requireValid(value?.access === access, 403);
   const { homeEnvironmentId, spaceId, environmentId, sourceId, driver, instanceId, entryIds, cache } = value;
@@ -482,6 +487,9 @@ export class Connect {
   #fleet;
   #generation = 0;
   get unlocked() { return !!this.#fleet; }
+  get canManageProviders() {
+    return !!this.#fleet?.manager && !this.#fleet.web && !this.#credentials.web && !this.#credentials.mobile;
+  }
   get fleetDevices() { return this.#fleet?.devices ? structuredClone(this.#fleet.devices) : null; }
 
   lock() {
@@ -681,7 +689,13 @@ export class Connect {
         (target.pending || (target.approvedBy === manager.id && !services.length)), 403);
     }
     const expires = temporary ? Date.now() + 30 * 60_000 : undefined;
-    const selected = services.map(({ host, service, allowTools, guidance }) => {
+    const selected = services.map(({ host, service, allowTools, guidance, ...options }) => {
+      if (service === "manage") {
+        requireValid(this.canManageProviders && !scoped && !temporary && !target.web && !target.temporary &&
+          !options.web && options.expires === undefined && !options.temporary && options.tetRouteId === undefined &&
+          hosts.some(h => h.id === host && serves(h.services, service)), 403);
+        return { host, service };
+      }
       if (service === "guidance") {
         requireValid(!scoped && hosts.some(h => h.id === host && h.services.includes("tet")), 403);
         return { host, service, expires, guidance: guidanceScope(guidance, "edit") };
@@ -722,6 +736,7 @@ export class Connect {
       const pins = hosts.map(({ id, name }) => ({ id, name,
         services: selected.filter(s => s.host === id).map(s => s.service) })).filter(h => h.services.length);
       if (mobile) this.#credentials.mobile = true;
+      if (web) this.#credentials.web = true;
       this.#fleet = { owner: manager.id, hosts: pins, web, expires, edits: web ? new Map() : undefined };
     }
     return this.status();
@@ -761,6 +776,7 @@ export class Connect {
     const self = status.devices?.find(d => d.id === this.id);
     requireValid(generation === this.#generation && status.status === "connected" && self &&
       self.approvedBy === owner && !self.operator && !self.manager && !self.sidebar, 403);
+    if (web) this.#credentials.web = true;
     this.#fleet = { owner, hosts, web, edits: web ? new Map() : undefined };
     return status;
   }
@@ -917,7 +933,7 @@ export class Connect {
 
   async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
-    requireValid(operator?.services.includes(service === "guidance" ? "tet" : service), 403);
+    requireValid(operator && serves(operator.services, service), 403);
     const peerServices = service === "tools" ? ["tet"]
       : ["use", "sync", "import"].includes(guidance?.access) ? ["tools"]
       : service === "storage" && device ? ["tet", "host", "tools"]
@@ -954,10 +970,15 @@ export class Connect {
       const side = host === this.id ? "host" : "device";
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
-        ["tet", "tools", "host", "guidance", "storage"].includes(service) &&
+        ["tet", "tools", "host", "guidance", "storage", "manage"].includes(service) &&
         (operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
           side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
-          fleet.hosts.some(h => h.id === host && h.services.includes(service === "guidance" ? "tet" : service))), 403);
+          fleet.hosts.some(h => h.id === host && serves(h.services, service))), 403);
+      if (service === "manage") {
+        requireValid(!route.web && route.expires === undefined && route.tetRouteId === undefined, 403);
+        requireValid(operatorPin ? side === "host" && serves(self.services, service)
+          : this.canManageProviders && !self.temporary && !self.web, 403);
+      }
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;
       const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;
@@ -966,6 +987,7 @@ export class Connect {
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
       requireValid((web === undefined || web === true && service !== "tools") &&
         (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === fleet.expires)), 403);
+      if (service === "manage") requireValid(!web && expires === undefined && tetRouteId === undefined, 403);
       if (expires <= Date.now()) continue;
       let scope;
       if (service === "guidance") {
@@ -983,6 +1005,15 @@ export class Connect {
     return result.filter(r => !r.tetRouteId || result.some(t => t.id === r.tetRouteId && t.service === "tet" &&
       t.host === r.host && t.device === r.device && t.web === r.web &&
       (t.expires === r.expires || t.web && t.expires === undefined && r.expires !== undefined)));
+  }
+
+  async revokeManagement(id) {
+    const fleet = this.#fleet;
+    requireValid(this.canManageProviders, 403);
+    const { routes } = await fleet.manager.status();
+    requireValid(this.#fleet === fleet && routes.some(r => r.id === id && r.service === "manage" &&
+      r.issuer === fleet.owner && !r.pending), 403);
+    await fleet.manager.revoke(id);
   }
 
   revoke(id) { return this.#request("revoke", { id }); }

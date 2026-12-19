@@ -222,6 +222,11 @@ async function open({ ch, route, host, tet }) {
   const channel = shim(ch);
   const current = () => channel.active;
   try {
+    if (route.service === "manage") {
+      await serveHost({ saved: init.saved, route, channel, current, host });
+      post({ t: "opened", ch, ok: current() });
+      return;
+    }
     const gitSourcesProxy = async (params, signal) => {
       await ensureOwnerLibrary({ createIfMissing: true });
       if (!ownerGitSources) throw Object.assign(new Error("Git sources are unavailable on this host."), { status: 503 });

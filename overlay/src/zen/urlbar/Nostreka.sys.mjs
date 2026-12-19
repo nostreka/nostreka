@@ -2769,6 +2769,18 @@ async function openSettings(win, section = "fleet", context) {
   }
 }
 
+export async function openProviderSignIn(win, address) {
+  const url = URL.parse(address);
+  if (!windows.has(win) || win.closed || !url || url.username || url.password ||
+      !["https:", "http:"].includes(url.protocol)) return;
+  const tab = win.gBrowser.addTab(url.href, {
+    triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
+    inBackground: false, skipAnimation: true,
+  });
+  setBrowserHistory(tab, false);
+  await focusTab(win, tab);
+}
+
 export async function openSettingsLink(win, kind) {
   if (win.closed || !windows.has(win)) return;
   const install = kind === "install";

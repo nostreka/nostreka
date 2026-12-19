@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createSeszatClient } from "@seszat/sdk";
-import { endpoint, requirePersonal } from "./seszat.mjs";
+import { endpoint, MANAGE_SCOPES, requirePersonal } from "./seszat.mjs";
 
 const cli = fileURLToPath(import.meta.resolve("@seszat/server/dist/bin.mjs"));
 const run = promisify(execFile);
@@ -111,18 +111,20 @@ export async function inspectSeszat(home) {
   } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
-export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag, browser) {
+export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag, browser, service) {
+  const manage = service === "manage";
   const { local, environmentId: actual } = await host(home, tag);
   if (actual !== environmentId) throw new Error("Seszat installation changed.");
   const name = credentials.name;
   if (person) {
     // issuePerson checks admission via people.get and revokes the issued session on any mismatch.
-    const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId, browser);
+    const { session } = await issuePerson({ home, origin: local, name, tag, person }, accountId, browser, service);
     return { name, environmentId, url: local, local: true, auth: { type: "bearer", token: session.token },
       sessionId: session.sessionId, person: { subject: session.subject, expiresAt: session.expiresAt } };
   }
   // A namespaced subject denotes a person even on a single-user server.
-  const expected = browser ? viewScopes : scopes;
+  if (manage) await singleOwner(home, local, environmentId);
+  const expected = manage ? MANAGE_SCOPES : browser ? viewScopes : scopes;
   const session = await auth(home, "session", "issue",
     "--label", "Connect person " + tag, ...expected.flatMap(s => ["--scope", s]), "--ttl", "30d");
   if (session.subject !== "cli-issued-session" || !personSession(session, tag) || !exactScopes(session.scopes, expected) ||
@@ -136,12 +138,14 @@ export async function attachSeszat({ home, environmentId, person, accountId, cre
 
 async function singleOwner(home, local, environmentId) {
   const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "15s");
-  await using client = createSeszatClient({
-    url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token: probe.token },
-    reconnect: { enabled: false },
-  });
-  await client.connect();
-  await requirePersonal(client);
+  try {
+    await using client = createSeszatClient({
+      url: local, expectedEnvironmentId: environmentId, auth: { type: "bearer", token: probe.token },
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    await requirePersonal(client);
+  } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
 export async function issue({ home, origin, name, tag }) {
@@ -174,7 +178,7 @@ function personSession({ client, method, subject }, tag) {
 }
 
 // The operator supplies the mapping. Only the authenticated Connect account can use it.
-export async function issuePerson({ home, origin, name, tag, person }, verifiedAccountId, browser) {
+export async function issuePerson({ home, origin, name, tag, person }, verifiedAccountId, browser, service) {
   const { accountId, subject, prefix } = person ?? {};
   if (typeof accountId !== "string" || accountId !== verifiedAccountId || accountId.length !== 43 ||
       Buffer.from(accountId, "base64url").toString("base64url") !== accountId ||
@@ -190,8 +194,10 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
 
   const label = "Connect person " + tag;
   // A grant to another household member never inherits the owner's browser.
-  const owner = browser && (await inspectSeszat(home)).environmentOwnerSubject === subject;
-  const expected = owner ? viewScopes : scopes;
+  const manage = service === "manage";
+  const owner = (browser || manage) && (await inspectSeszat(home)).environmentOwnerSubject === subject;
+  if (manage && !owner) throw new Error("Only the environment owner can manage providers.");
+  const expected = manage ? MANAGE_SCOPES : owner ? viewScopes : scopes;
   const start = Date.now();
   const grant = await auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,
     ...expected.flatMap(s => ["--scope", s]), "--ttl", "30d");

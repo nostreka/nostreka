@@ -5,6 +5,7 @@ import { connectHome } from "../client/home.mjs";
 import { openBrowserChannel } from "../client/browser-channel.mjs";
 import { readResource, threadReadSocket } from "../client/thread-read.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { serveProviders } from "../shared/providers.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
@@ -14,21 +15,25 @@ import { serveGuidance } from "./guidance.mjs";
 // running installation and revokes that session on EOF, including a crash.
 export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver) {
   const { hostOnly, environmentId, credentials } = saved;
-  if (!current() || route.side !== "host" || !(hostOnly ? ["host", "tools"] : ["host", "tet", "guidance"]).includes(route.service)) {
+  if (!current() || route.side !== "host" || !(hostOnly ? ["host", "tools", "manage"] : ["host", "tet", "guidance", "manage"]).includes(route.service)) {
     return channel.close();
   }
   const link = existing ? null : await attach(home, hostOnly, environmentId, () => channel.close(), {
-    ownerSession: route.service === "host",
+    ownerSession: route.service === "host", manage: route.service === "manage",
   });
   const host = existing ? { ...await existing.acquire(route, current) } : { name: credentials.name, environmentId,
     url: link.frame.origin, auth: { type: "bearer", token: link.frame.access }, personal: true };
   const tet = link?.frame.tet;
   const expiry = Date.parse(host.person?.expiresAt ?? host.expiresAt ?? link?.frame.expiresAt);
   if (Number.isFinite(expiry)) channel.expires = expiry;
-  if (!current()) return link?.close();
+  const release = () => {
+    link?.close();
+    if (existing && route.service === "manage") existing.release(route.id)?.catch(() => {});
+  };
+  if (!current()) return release();
   try {
     await serveHost({ home, saved, route, channel, current, host, tet, external: !!existing,
-      release: () => link?.close(), onHostHello, receiver });
+      release, onHostHello, receiver });
   } catch (error) {
     if (existing && current()) existing.release(route.id)?.catch(() => {});
     channel.close();
@@ -41,6 +46,11 @@ export async function serve(home, saved, existing, route, channel, current, onHo
 // channel open so the caller can release the session first.
 export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver, gitSources }) {
   const { environmentId } = saved;
+  if (route.service === "manage") {
+    if (!current() || route.side !== "host" || route.web || route.expires !== undefined || route.tetRouteId !== undefined ||
+        host.environmentId !== environmentId) throw new Error("Invalid management grant.");
+    return serveProviders(channel, host, current, release);
+  }
   const access = new AbortController();
   let probe;
   channel.onclose = () => {

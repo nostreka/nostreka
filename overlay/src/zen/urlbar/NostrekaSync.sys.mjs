@@ -378,6 +378,10 @@ class SidebarSync {
     // A detached broker can lose all its editors without losing any directory grants.
     if (Array.isArray(result.routes)) {
       for (const route of this.#routes) {
+        if (route.service === "manage" && route.device === this.#client.id &&
+            !routes.some(r => r.id === route.id && !r.pending)) {
+          broker("revokeProviders", { routeId: route.id }).catch(() => {});
+        }
         if (route.service === "guidance" && route.device === this.#client.id && !route.pending &&
             !routes.some(r => r.id === route.id)) this.#editorRevoked(route.id);
       }
@@ -791,6 +795,9 @@ class SidebarSync {
 
   allowFleet(selection) {
     return this.#run(async () => {
+      if (selection.services?.some(s => s.service === "manage") && !this.#client.canManageProviders) {
+        throw new Error("Unlock Fleet to manage providers.");
+      }
       if (selection.sidebar) checkSidebar();
       if (this.connected && selection.sidebar && !this.canJoinSidebar) {
         throw new Error("Check host assignments and sidebar access first.");
@@ -800,9 +807,18 @@ class SidebarSync {
     });
   }
 
+  #closeManagement() {
+    for (const route of this.#routes) {
+      if (route.service === "manage" && route.device === this.#client.id) {
+        broker("revokeProviders", { routeId: route.id }).catch(() => {});
+      }
+    }
+  }
+
   lockFleet() {
     this.#unlock.abort();
     this.#unlock = new AbortController();
+    this.#closeManagement();
     const forget = this.#forgetUnlock();
     this.#client?.lock();
     this.#fleet = null;
@@ -899,9 +915,12 @@ class SidebarSync {
   revoke(id) {
     return this.#run(async () => {
       const route = this.#routes.find(r => r.id === id && !r.pending);
-      if (!this.canApprove || !route) throw new Error("Check this grant.");
+      if (!route || (route.service === "manage" ? !this.fleet : !this.canApprove)) throw new Error("Check this grant.");
       try {
-        await this.#client.revoke(id);
+        if (route.service === "manage") {
+          await broker("revokeProviders", { routeId: id }).catch(() => {});
+          await this.#client.revokeManagement(id);
+        } else await this.#client.revoke(id);
         if (route.service === "guidance" && route.device === this.#client.id) this.#editorRevoked(id);
       } finally {
         await this.#members(await this.#client.status());
@@ -959,6 +978,7 @@ class SidebarSync {
   }
 
   async #deny() {
+    this.#closeManagement();
     this.#attached = false;
     this.#local.denied = true;
     this.#statusKey = null;

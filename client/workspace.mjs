@@ -1232,7 +1232,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const chosen = steering ? {} : choiceFor(v, host);
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
-    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue });
+    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue, excludePersonalGuidance: input.excludePersonalGuidance === true });
     const pending = prepared ?? (v.pending?.fingerprint === fingerprint &&
       (!v.pending.account || (v.pending.account === account(v) && v.pending.projectId === v.projectId)) ? v.pending :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice, account: account(v) });
@@ -1302,7 +1302,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         check();
         const message = contextMessage(text, context);
         const space = spaceId !== "personal" ? catalog?.spaces.find(s => s.id === spaceId) : null;
-        if (spaceId !== "personal" && (!space || space.seesOthers === false)) {
+        if (input.excludePersonalGuidance === true ||
+            (spaceId !== "personal" && (!space || space.archived || space.seesOthers === false))) {
           message.context = { version: 1, records: [], ...message.context, excludePersonalGuidance: true };
         }
         message.attachments = await outgoing(attachments, host, signal);

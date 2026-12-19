@@ -3,7 +3,7 @@ import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
 import { connectRoute, readHosts } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
@@ -391,6 +391,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const reservedThreadId = await reserveThread(active().route, fork, signal);
       if (request !== host.request || active()?.id !== data.id) throw ended();
       body.params = { ...body.params, reservedThreadId };
+    }
+    if (action === "call" && host.route.service === "host" &&
+        (body.method === "send" || body.method === "askMemory")) {
+      const spaceId = view?.threadId ? view.spaceId : (active()?.id === data.id ? active()?.route.spaceId : view?.spaceId);
+      if (excludesPersonalGuidance(navigation(), { environmentId: view?.environmentId, threadId: view?.threadId, spaceId })) {
+        body.params = { ...body.params, excludePersonalGuidance: true };
+      }
     }
     const ref = action === "call" && body.method === "reference" && body.params.ref;
     const link = ref?.source === "seszat" && ref.fileId === undefined;

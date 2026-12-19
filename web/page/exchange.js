@@ -227,6 +227,17 @@ export function guidanceSpace(nav, state) {
   return id && nav.spaces.find(space => space.id === id && !space.archived);
 }
 
+// Split-portal host views have no Tet catalog; resolve Space isolation from portal navigation.
+export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId } = {}) {
+  if (!nav?.home) return false;
+  const assigned = threadId && nav.assignments?.find(({ ref }) =>
+    ref.environmentId === environmentId && ref.threadId === threadId)?.spaceId;
+  const resolvedId = assigned || spaceId || "personal";
+  if (resolvedId === "personal") return false;
+  const space = nav.spaces?.find(s => s.id === resolvedId);
+  return !space || space.archived === true || space.seesOthers === false;
+}
+
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;

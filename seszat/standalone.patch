@@ -221,15 +221,15 @@ index fe0b06a..d087800 100644
                existing.selection.queryIdentity ===
                  compileClaudeModelSelection(
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-index d7e389b..61867e9 100644
+index 012cd92..4ca60ec 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
 @@ -1,3 +1,4 @@
 +import * as NodeCrypto from "node:crypto";
  import { T3_MCP_SERVER_NAME } from "@seszat/contracts/t3McpNaming";
+ import * as ApplicationAgents from "../ApplicationAgents.ts";
  import { formatConversationContext } from "@seszat/shared/conversationContext";
- import { pipe } from "effect/Function";
-@@ -2026,12 +2027,22 @@ function codexMcpServerNames(mcpServers: unknown): CodexMcpServerNames {
+@@ -2036,12 +2037,22 @@ function codexMcpServerNames(mcpServers: unknown): CodexMcpServerNames {
    };
  }
  
@@ -252,7 +252,7 @@ index d7e389b..61867e9 100644
    readonly reasoningEffort?: string | undefined;
    readonly backgroundCompaction: boolean;
  }): {
-@@ -2040,6 +2051,11 @@ function codexThreadRuntimeParams(input: {
+@@ -2050,6 +2061,11 @@ function codexThreadRuntimeParams(input: {
    readonly config: Readonly<Record<string, Schema.Json>>;
  } {
    const { mcpSession } = input;
@@ -264,7 +264,7 @@ index d7e389b..61867e9 100644
    const t3Server =
      mcpSession === undefined
        ? undefined
-@@ -2055,7 +2071,7 @@ function codexThreadRuntimeParams(input: {
+@@ -2065,7 +2081,7 @@ function codexThreadRuntimeParams(input: {
        : {
            // Override only Seszat's servers so launch-argument MCP servers survive;
            // the user's servers go in the same way, one key each.
@@ -273,7 +273,7 @@ index d7e389b..61867e9 100644
            [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
              ...t3Server,
              disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-@@ -2087,20 +2103,21 @@ function codexThreadRuntimeParams(input: {
+@@ -2097,20 +2113,21 @@ function codexThreadRuntimeParams(input: {
        ...(input.reasoningEffort === undefined
          ? {}
          : { model_reasoning_effort: input.reasoningEffort }),
@@ -302,7 +302,7 @@ index d7e389b..61867e9 100644
              ),
            }),
        ...mcpServerConfig,
-@@ -2138,6 +2155,7 @@ function codexThreadRuntimeParams(input: {
+@@ -2148,6 +2165,7 @@ function codexThreadRuntimeParams(input: {
  function codexUserMcpServers(
    servers: ReadonlyArray<ResolvedMcpServer>,
    threadId: ThreadId | null,
@@ -310,7 +310,7 @@ index d7e389b..61867e9 100644
  ): Record<string, Schema.Json> {
    return Object.fromEntries(
      servers.map((server) => [
-@@ -2148,6 +2166,7 @@ function codexUserMcpServers(
+@@ -2158,6 +2176,7 @@ function codexUserMcpServers(
              args: [...server.transport.args],
              env: {
                ...mcpServerVariableRecord(server.transport.env),
@@ -318,7 +318,7 @@ index d7e389b..61867e9 100644
                ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
              },
            }
-@@ -2997,18 +3016,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -3015,18 +3034,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
          // fails every turn once one names a stdio MCP server the config no longer defines.
          const loadedConfig = new Map<
            string,
@@ -344,7 +344,7 @@ index d7e389b..61867e9 100644
            });
          };
          /** Codex acceptForSession covers only the exact command or patch, not future commands. */
-@@ -9103,6 +9128,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -9138,6 +9163,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
            threadId: string,
            mcpServerNames: CodexMcpServerNames,
            params: Record<string, unknown> & ReturnType<typeof codexThreadRuntimeParams>,
@@ -352,7 +352,7 @@ index d7e389b..61867e9 100644
          ) {
            const resume = client.raw.request("thread/resume", { threadId, ...params });
            return yield* resume.pipe(
-@@ -9130,6 +9156,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -9165,6 +9191,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                    threadId,
                    mcpServerNames,
                    params.config["features.async_compaction"] === true,
@@ -360,7 +360,7 @@ index d7e389b..61867e9 100644
                  ),
                ),
              ),
-@@ -9392,30 +9419,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -9466,30 +9493,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                config === undefined ? undefined : codexMcpServerNames(config.mcp_servers);
              const pinned = loadedConfig.get(threadId);
              const asyncCompaction = yield* backgroundCompactionEnabled;
@@ -410,7 +410,7 @@ index d7e389b..61867e9 100644
              }
              const turnStartParams = yield* buildCodexTurnStartParams({
                cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
-@@ -10043,7 +10078,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -10124,7 +10159,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                        .pipe(
                          Effect.tap((response) =>
                            Effect.sync(() => {
@@ -424,7 +424,7 @@ index d7e389b..61867e9 100644
                            }),
                          ),
                        ),
-@@ -10084,32 +10124,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -10165,32 +10205,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                  threadInput.runtimePolicy?.cwd,
                );
                const asyncCompaction = yield* backgroundCompactionEnabled;
@@ -487,7 +487,7 @@ index d7e389b..61867e9 100644
                // Codex resumes an active goal's turns right after the response; own them before it.
                const previousRoot = rootProviderThreads.get(nativeThreadId);
                rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
-@@ -11436,7 +11481,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -11520,7 +11565,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                      }),
                  ),
                );
@@ -502,7 +502,7 @@ index d7e389b..61867e9 100644
                if (boundary.rollbackTurnCount > 0) {
                  const { historyMode } = yield* ensureInitialized.pipe(
 diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src/orchestration-v2/LocalGuidance.ts
-index fe9e76a..1b4dfdc 100644
+index dfd058f..c52583a 100644
 --- a/apps/server/src/orchestration-v2/LocalGuidance.ts
 +++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
 @@ -1,3 +1,4 @@
@@ -601,7 +601,7 @@ index fe9e76a..1b4dfdc 100644
  export function messageExcludesOwnerLibrary(
    thread: Pick<OrchestrationV2AppThread, "ownerSubject">,
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
-index 65e6a69..106f60a 100644
+index a005335..6e027f8 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 +++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 @@ -1539,40 +1539,52 @@ export const layer: Layer.Layer<
@@ -963,7 +963,7 @@ index 6ebe586..0c82700 100644
            );
            const sessionEnvironment = options.environmentForSession?.(request.sessionId);
 diff --git a/packages/provider-core/src/server/ProviderAdapter.ts b/packages/provider-core/src/server/ProviderAdapter.ts
-index 4d55d30..9756f44 100644
+index e4477f5..e01dbd8 100644
 --- a/packages/provider-core/src/server/ProviderAdapter.ts
 +++ b/packages/provider-core/src/server/ProviderAdapter.ts
 @@ -80,6 +80,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({

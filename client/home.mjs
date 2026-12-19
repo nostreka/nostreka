@@ -1,28 +1,76 @@
 // SPDX-License-Identifier: MPL-2.0
+import { pipeline } from "node:stream/promises";
 import http from "node:http";
 import https from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
+import { chunkSize } from "./space-download.mjs";
 import { endpoint, fail } from "../shared/seszat.mjs";
 
-// Post one call to Tet's /call. Resolves with the HTTP status and the JSON body.
+export const spaceFileReads = [
+  "spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesUndoList", "spaceFilesUndoRead", "spaceFilesDownloadChunk",
+];
+export const spaceFileMethods = [...spaceFileReads, "spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove",
+  "spaceFilesRemove", "spaceFilesUndoRestore", "spaceFilesUploadStart", "spaceFilesUploadStatus",
+  "spaceFilesUploadChunk", "spaceFilesUploadCommit", "spaceFilesUploadAbort"];
+
+// Only these two operations leave /call. Construct the authenticated route here,
+// never from a caller-supplied URL, and bound each transfer independently.
+function fileRoute({ method, spaceId, params }) {
+  const { offset, length, path, uploadId, files } = params;
+  const segment = value => {
+    if (typeof value !== "string" || !value || value === "." || value === ".." || /[/\\\0]/.test(value))
+      fail(400, "Invalid file path.");
+    return encodeURIComponent(value);
+  };
+  const root = "/files/" + segment(spaceId);
+  if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid file offset.");
+  if (method === "spaceFilesDownloadChunk") {
+    if (typeof path !== "string" || !Number.isSafeInteger(length) || length < 1 || length > chunkSize)
+      fail(400, "Invalid file range.");
+    return { path: root + "/content/" + path.split("/").map(segment).join("/"), method: "GET",
+      headers: { Range: `bytes=${offset}-${offset + length - 1}` }, length };
+  }
+  const file = files?.[0];
+  if (files?.length !== 1 || !(file?.stream instanceof ReadableStream) || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > chunkSize)
+    fail(400, "Invalid upload chunk.");
+  return { path: root + "/uploads/" + segment(uploadId), method: "PATCH",
+    headers: { "Content-Type": "application/octet-stream", "Upload-Offset": offset },
+    body: file.stream };
+}
+
 export function tetRequest({ url, socket, token }) {
   if (!token || Boolean(url) === Boolean(socket)) fail(400, "Missing Tet connection.");
   const origin = url && new URL(endpoint(url));
   const transport = origin?.protocol === "https:" ? https : http;
   const target = socket ? { socketPath: socket } : { hostname: origin.hostname, port: origin.port || undefined };
-  return (body, signal) => new Promise((resolve, reject) => {
-    const req = transport.request({ ...target, path: "/call", method: "POST", signal,
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-    }, async response => {
-      try {
-        const chunks = [];
-        for await (const chunk of response) chunks.push(chunk);
-        resolve({ status: response.statusCode, data: JSON.parse(Buffer.concat(chunks).toString()) });
-      } catch (error) { reject(error); }
+  return async (call, signal) => {
+    const file = call.method === "spaceFilesDownloadChunk" || call.method === "spaceFilesUploadChunk";
+    const route = file ? fileRoute(call) :
+      { path: "/call", method: "POST", headers: { "Content-Type": "application/json" } };
+    const response = await new Promise((resolve, reject) => {
+      const req = transport.request({ ...target, path: route.path, method: route.method, signal,
+        headers: { ...route.headers, Authorization: "Bearer " + token },
+      }, resolve);
+      req.on("error", reject);
+      if (route.body) void pipeline(route.body, req, { signal }).catch(reject);
+      else req.end(file ? undefined : JSON.stringify(call));
     });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
-  });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.length;
+      if (file && size > chunkSize) fail(502, "Oversized file response.");
+      chunks.push(chunk);
+    }
+    const status = response.statusCode;
+    const bytes = Buffer.concat(chunks);
+    if (route.length && status === 206) {
+      if (size !== route.length) fail(409, "File size changed.");
+      return { status: 200, data: { value: { bytes, size, etag: response.headers.etag } } };
+    }
+    const data = JSON.parse(bytes.toString());
+    return { status, data: file && status === 200 ? { value: data } : data };
+  };
 }
 
 // A remote home (shared/remote.mjs) supplies `request` instead of an address and token.

@@ -9,7 +9,7 @@ import { constants, gunzipSync, gzipSync } from "node:zlib";
 import {
   ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
 } from "@seszat/contracts";
-import { tetRequest } from "../client/home.mjs";
+import { spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
 import { endpoint, fail } from "./seszat.mjs";
@@ -162,13 +162,11 @@ export function receiveFiles(metadata, signal) {
 // A home grant carries the owner's library and Tet conversation. Live host
 // sessions, work commands and the guidance editor have separate grants.
 const homeMethods = new Set([
+  ...spaceFileMethods,
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal",
   "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
-  "spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove", "spaceFilesRemove",
-  "spaceFilesUploadStart", "spaceFilesUploadStatus", "spaceFilesUploadCommit", "spaceFilesUploadAbort",
-  "spaceFilesUndoList", "spaceFilesUndoRead", "spaceFilesUndoRestore",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
@@ -473,11 +471,15 @@ export function serveRemote(channel, { host, tet, client, current }) {
       const { method, spaceId, params } = message.call;
       void request(id, reply, async signal => {
         if (typeof method !== "string" || typeof spaceId !== "string") throw new Error();
-        if (binary && (method === "sendTet" || method === "respondTet") && params?.files?.length) {
+        if (binary && ["sendTet", "respondTet", "spaceFilesUploadChunk"].includes(method) && params?.files?.length) {
           params.files = receive(id, params.files, signal);
         }
         const { status, data } = await post({ method, spaceId, params }, signal);
-        if (binary && status === 200 && homeDownloads.has(method)) {
+        if (status === 200 && method === "spaceFilesDownloadChunk") {
+          const { bytes, ...metadata } = data.value;
+          await sendBytes(channel, id, bytes, signal);
+          data.value = metadata;
+        } else if (binary && status === 200 && homeDownloads.has(method)) {
           data.value = await sendFile(channel, id, data.value, signal);
         }
         reply({ status, data });
@@ -515,7 +517,8 @@ export async function remote(channel) {
       if (signal?.aborted) return reject(signal.reason);
       if (closed) return reject(new TypeError("fetch failed"));
       const id = ++next;
-      const download = homeDownloads.has(message.call?.method) || message.screenshot !== undefined;
+      const chunk = message.call?.method === "spaceFilesDownloadChunk";
+      const download = chunk || homeDownloads.has(message.call?.method) || message.screenshot !== undefined;
       const reader = binary && body ? body.getReader() : null;
       const sending = binary && (body || files) ? new AbortController() : null;
       const parts = [];
@@ -535,7 +538,8 @@ export async function remote(channel) {
         if (message.screenshot !== undefined) return reply.size === size ? resolve(Buffer.concat(parts)) : reject(error);
         if (binary && download && reply.status === 200) {
           if (reply.data.value?.size !== size) return reject(error);
-          reply.data.value.base64 = Buffer.concat(parts).toString("base64");
+          if (chunk) reply.data.value.bytes = Buffer.concat(parts);
+          else reply.data.value.base64 = Buffer.concat(parts).toString("base64");
           return resolve(reply);
         }
         resolve(parts.length ? { ...reply, body: Buffer.concat(parts) } : reply);
@@ -593,6 +597,10 @@ export async function remote(channel) {
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
     function request(call, signal) {
+      if (call.method === "spaceFilesUploadChunk") {
+        const { files: [{ stream, size }], ...params } = call.params;
+        return exchange({ call: { ...call, params: { ...params, files: [{ size }] } } }, signal, stream);
+      }
       const files = binary && (call.method === "sendTet" || call.method === "respondTet") && call.params?.files;
       if (!files?.length) return exchange({ call }, signal);
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));

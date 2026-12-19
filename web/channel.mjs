@@ -83,7 +83,7 @@ function servePage(channel, device, host, tet, current) {
     let reply;
     try {
       const call = binary && action === "call" && data.method;
-      const uploading = call === "send" || call === "respond";
+      const uploading = call === "send" || call === "respond" || call === "spaceFilesUploadChunk";
       if ((uploading || call === "askMemory") && data.params?.files !== undefined &&
           (!Array.isArray(data.params.files) || !uploading)) fail(400, "Invalid attachments.");
       if (uploading && data.params?.files?.length) {
@@ -93,7 +93,7 @@ function servePage(channel, device, host, tet, current) {
         uploads++;
         data.params.files = controller.upload.files;
       }
-      const download = ["openFile", "previewFile", "openSaved"].includes(call);
+      const download = ["openFile", "previewFile", "openSaved", "spaceFilesDownloadChunk"].includes(call);
       const transfer = download ? { signal, write(bytes) {
         if (!authorized(client)) return channel.close();
         return sendBytes(channel, request, bytes, signal);

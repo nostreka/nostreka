@@ -7,7 +7,8 @@ import { readHosts } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
-import { connectHome, followContact, tetRequest } from "./home.mjs";
+import { chunkSize } from "./space-download.mjs";
+import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
@@ -439,9 +440,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      mode: v.mode, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      mode: v.mode, folder: v.section?.folder, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
-      accessRevision, offline: !catalog || homeOffline, readOnly: true, messages: [],
+      accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
     };
     const archive = v.originRef?.source === "chatgpt";
@@ -531,6 +532,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.stream?.stop();
     v.pendingRun?.abort();
     v.cancel.abort();
+    for (const abort of v.uploads?.values() ?? []) void abort().catch(() => {});
     if (clear) emit("view", { id, update: { type: "clear" } });
   }
   async function panel(v) {
@@ -784,23 +786,51 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function callSpaceFiles(v, method, params, signal) {
     const spaceId = currentSpace(v);
     const { binding, isRemote } = await resolveSpaceBinding(spaceId, signal);
-    if (!isRemote) {
-      return library(method, spaceId, params, signal);
-    }
-    const handle = requireRemoteStorage(binding.storageHostId);
+    const handle = isRemote && requireRemoteStorage(binding.storageHostId);
     const sp = { id: spaceId, name: binding.name, folderName: binding.folderName, storageRootId: binding.storageRootId };
+    if (method === "spaceFilesUploadStart" && v.mode === "space") {
+      // Keep cleanup bound to the original host even if the Space moves or the tab closes during start.
+      const source = home;
+      const result = handle ? await handle.uploadStart(sp, params) : await library(method, spaceId, params);
+      const { uploadId } = result;
+      const abort = () => handle ? handle.uploadAbort(sp, uploadId) : source.call("spaceFilesUploadAbort", spaceId, { uploadId });
+      if (signal.aborted) {
+        await abort().catch(() => {});
+        signal.throwIfAborted();
+      }
+      (v.uploads ??= new Map()).set(uploadId, abort);
+      return result;
+    }
+    if (!handle) return library(method, spaceId, params, signal);
     switch (method) {
       case "spaceFilesList": return handle.list(sp, { path: params.path, recursive: params.recursive, includeConflicts: params.includeConflicts }, signal);
       case "spaceFilesStat": return handle.stat(sp, params.path, signal);
-      case "spaceFilesRead": return handle.read(sp, params.path, { allowHydrate: params.allowHydrate !== false }, signal);
+      case "spaceFilesRead": return handle.read(sp, params.path, { revisionId: params.revisionId, asBase64: params.asBase64, allowHydrate: params.allowHydrate !== false }, signal);
+      case "spaceFilesDownloadChunk": {
+        const { offset, length } = params;
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > chunkSize)
+          fail(400, "Invalid file range.");
+        const { stream, revisionId } = await handle.readStream(sp, params.path, { offset, length, signal });
+        const bytes = Buffer.from(await new Response(stream).arrayBuffer());
+        if (bytes.length !== length) fail(409, "File size changed.");
+        return { bytes, size: length, etag: JSON.stringify(revisionId) };
+      }
       case "spaceFilesReadStream": return handle.readStream(sp, params.path, { offset: params.offset, length: params.length, allowHydrate: params.allowHydrate !== false, signal });
       case "spaceFilesWrite": return handle.write(sp, params.path, { text: params.text, base64: params.base64, baseRevisionId: params.baseRevisionId ?? null }, signal);
       case "spaceFilesMkdir": return handle.mkdir(sp, params.path, signal);
-      case "spaceFilesMove": return handle.move(sp, params.from, params.to, { baseRevisionId: params.baseRevisionId }, signal);
-      case "spaceFilesRemove": return handle.remove(sp, params.path, { baseRevisionId: params.baseRevisionId, recursive: params.recursive === true }, signal);
+      case "spaceFilesMove": return handle.move(sp, params.from, params.to, { baseRevisionId: params.baseRevisionId, expectedKind: params.expectedKind }, signal);
+      case "spaceFilesRemove": return handle.remove(sp, params.path, { baseRevisionId: params.baseRevisionId, expectedKind: params.expectedKind, recursive: params.recursive === true }, signal);
       case "spaceFilesUploadStart": return handle.uploadStart(sp, params, signal);
       case "spaceFilesUploadStatus": return handle.uploadStatus(sp, params.uploadId, signal);
       case "spaceFilesUploadChunk": {
+        if (params.files) {
+          const [file] = params.files;
+          if (params.files.length !== 1 || !(file?.stream instanceof ReadableStream) || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > chunkSize)
+            fail(400, "Invalid upload chunk.");
+          const bytes = await new Response(file.stream).bytes();
+          if (bytes.length !== file.size) fail(400, "Incomplete upload chunk.");
+          return handle.uploadChunk(sp, params.uploadId, params.offset, bytes, { signal });
+        }
         if (!Buffer.isBuffer(params?.bytes) && !(params?.bytes instanceof Uint8Array)) {
           fail(400, "Binary chunk buffer is required.");
         }
@@ -1439,19 +1469,28 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (v.mode === "space") {
-      const spaceFileReadMethods = ["spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesReadStream", "spaceFilesUndoList", "spaceFilesUndoRead"];
-      const spaceFileWriteMethods = ["spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove", "spaceFilesRemove",
-        "spaceFilesUploadStart", "spaceFilesUploadStatus", "spaceFilesUploadChunk", "spaceFilesUploadBuffer",
-        "spaceFilesUploadCommit", "spaceFilesUploadAbort", "spaceFilesUndoRestore"];
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", ...spaceFileReadMethods, ...spaceFileWriteMethods].includes(method) || homeOffline ||
-          !catalog?.spaces.some(s => s.id === v.spaceId && s.kataProject && !s.archived))
-        fail(403, "Project unavailable.");
+      const space = catalog?.spaces.find(s => s.id === v.spaceId);
+      if (!space || homeOffline) fail(403, "Space unavailable.");
+      if (spaceFileMethods.includes(method) || method === "spaceFilesReadStream" || method === "spaceFilesUploadBuffer") {
+        if (readOnly(v) && !spaceFileReads.includes(method) && method !== "spaceFilesReadStream") fail(403, "Read-only Space.");
+        const signal = transfer?.signal ? AbortSignal.any([v.cancel.signal, transfer.signal]) : v.cancel.signal;
+        if (method === "spaceFilesUploadChunk" && typeof params.base64 === "string") {
+          // The native WebChannel and the standalone web listener carry JSON only.
+          if (Buffer.byteLength(params.base64, "base64") > chunkSize) fail(413, "Oversized upload chunk.");
+          const blob = new Blob([Buffer.from(params.base64, "base64")]);
+          params = { offset: params.offset, uploadId: params.uploadId, files: [{ size: blob.size, stream: blob.stream() }] };
+        }
+        const value = await callSpaceFiles(v, method, params, signal);
+        if (method === "spaceFilesUploadCommit" || method === "spaceFilesUploadAbort") v.uploads?.delete(params.uploadId);
+        if (method !== "spaceFilesDownloadChunk" || !transfer?.write) return value;
+        const { bytes, ...metadata } = value;
+        await transfer.write(bytes);
+        return metadata;
+      }
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
-      if (spaceFileReadMethods.includes(method) || spaceFileWriteMethods.includes(method)) {
-        if (spaceFileWriteMethods.includes(method) && readOnly(v)) fail(403, "Read-only Space.");
-        return callSpaceFiles(v, method, params, v.cancel.signal);
-      }
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !space.kataProject || space.archived)
+        fail(403, "Project unavailable.");
       if (method === "resolveTaskProposal")
         return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;

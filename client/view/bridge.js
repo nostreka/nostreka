@@ -25,6 +25,13 @@ export function subscribe(observer) {
 }
 
 export async function call(method, params = {}) {
+  if (method === "spaceFilesUploadChunk") {
+    const { file, ...metadata } = params;
+    const active = generation;
+    const base64 = new Uint8Array(await file.arrayBuffer()).toBase64();
+    if (generation !== active) throw new DOMException("View changed", "AbortError");
+    params = { ...metadata, base64 };
+  }
   if (method === "attachFiles" || (method === "respond" && params.files?.length)) {
     const active = generation;
     const files = [];

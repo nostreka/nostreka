@@ -5,6 +5,7 @@ import { splitFilePathPosition } from "../t3/fileLinks";
 import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
+import { documentLink, documentImage } from "./space-path.js";
 import { hostImageUrl } from "./file-links.js";
 
 const Links = createContext(null);
@@ -41,21 +42,11 @@ function MissingFile({ position, links, close }) {
   </div>;
 }
 
-export function documentLink(href) {
-  const [path, hash] = href.split("#");
-  try {
-    const name = decodeURIComponent(path).replace(/^\.\//, "");
-    if (/^[^/\\:\p{Cc}]+\.(md|html|png|jpe?g|svg|pdf)$/iu.test(name)) return { name, anchor: hash && decodeURIComponent(hash) };
-  } catch { return; }
-}
-
-export function documentImage(src) {
-  const position = documentLink(src);
-  if (position && /\.(png|jpe?g|svg)$/i.test(position.name)) return position;
-}
-
 export async function imageSource(position) {
-  const { mime, base64 } = await request("projectDocuments", position);
+  const entry = await request("spaceFilesStat", { path: position.name });
+  if (entry.dataless || entry.size > 16 * 1024 * 1024) throw new Error("Image unavailable.");
+  const { mime, base64 } = await request("spaceFilesRead", { path: position.name, asBase64: true });
+  if (!mime.startsWith("image/")) throw new Error("Invalid image.");
   return "data:" + mime + ";base64," + base64;
 }
 
@@ -66,7 +57,7 @@ function target(href, links) {
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
   }
   if (links.openDocument && !href.startsWith("#")) {
-    const position = documentLink(href);
+    const position = documentLink(href, links.path);
     if (position) return { icon: FileText, action: () => links.openDocument(position) };
     return;
   }
@@ -166,7 +157,7 @@ function ImageLink({ src, alt }) {
   if (!links) return label;
   const fallback = <Link href={src}>{label}</Link>;
   if (links.openDocument && src) {
-    const position = documentImage(src);
+    const position = documentImage(src, links.path);
     return position ? <InlineImage key={src} position={position} links={links} alt={label} fallback={fallback} /> : fallback;
   }
   if (!links.screenshots || !links.canRead(links.source)) return fallback;

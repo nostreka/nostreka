@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createInterface } from "node:readline";
 import { readFileSync, lstatSync, fstatSync } from "node:fs";
+import { link, open, rename, rm } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+import { downloadStream } from "./space-download.mjs";
 import { randomUUID } from "node:crypto";
 import { PROVIDER_DISPLAY_NAMES, WS_METHODS } from "@seszat/contracts";
 import { pages } from "./pages.mjs";
@@ -11,7 +14,7 @@ import { checkRoutes, connectedServices } from "./routes.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 if (![0, 1].every(fd => fstatSync(fd).isFIFO() || fstatSync(fd).isSocket())) {
   throw new Error("Nostreka requires a private browser pipe.");
@@ -201,10 +204,25 @@ async function command(method, args) {
     case "open": return app.open(args);
     case "close": return app.close(args.id);
     case "call":
-      if (["spaceFilesReadStream", "spaceFilesUploadChunk", "spaceFilesUploadBuffer"].includes(args.method)) {
+      if (["spaceFilesReadStream", "spaceFilesDownloadChunk", "spaceFilesUploadBuffer"].includes(args.method)) {
         fail(400, "Binary streaming requires a dedicated transfer command.");
       }
       return app.call(args.id, args.method, args.params);
+    case "downloadSpaceFile": {
+      const { id, file, destination, replace } = args;
+      const staging = join(dirname(destination), "." + randomUUID() + ".partial");
+      const handle = await open(staging, "wx", 0o600);
+      try {
+        const stream = downloadStream((method, params) => app.call(id, method, params), file);
+        await pipeline(stream, handle.createWriteStream());
+        if (replace) await rename(staging, destination);
+        else await link(staging, destination);
+      } finally {
+        await handle.close();
+        await rm(staging, { force: true });
+      }
+      return;
+    }
     case "update": return app.update(args);
     case "file": return app.file(args);
     default: throw new Error();

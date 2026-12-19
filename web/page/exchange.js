@@ -17,8 +17,8 @@ export function binaryExchange(channel) {
     signal?.throwIfAborted();
     const request = ++next;
     const method = action === "call" && data.method;
-    const download = ["previewFile", "openFile", "openSaved"].includes(method);
-    const files = (method === "send" || method === "respond") && data.params.files;
+    const download = ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
+    const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
     let size = 0;
     function abort() {
@@ -186,15 +186,24 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     status: (spaces, signal) => call("status", { spaces }, signal),
     list: (space, { path } = {}, signal) => call("list", { space, path }, signal),
     stat: (space, path, signal) => call("stat", { space, path }, signal),
-    read: (space, path, { allowHydrate = true } = {}, signal) => call("read", { space, path, allowHydrate }, signal),
+    read: (space, path, { allowHydrate = true, revisionId, asBase64 } = {}, signal) =>
+      call("read", { space, path, allowHydrate, revisionId, asBase64 }, signal),
+    async downloadChunk(space, { path, offset, length }, signal) {
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 2 * 1024 * 1024)
+        throw failure(400, "Invalid file range.");
+      const { stream, revisionId } = await this.readStream(space, path, { offset, length, signal });
+      const bytes = await new Response(stream).bytes();
+      if (bytes.length !== length) throw failure(409, "File size changed.");
+      return { bytes, size: length, etag: JSON.stringify(revisionId) };
+    },
     readStream: (space, path, { offset, length, allowHydrate = true, signal } = {}) =>
       call("read", { space, path, offset, length, allowHydrate, stream: true }, signal),
     write: (space, path, { text, base64, baseRevisionId } = {}, signal) =>
       call("write", { space, path, text, base64, baseRevisionId }, signal),
     mkdir: (space, path, signal) => call("mkdir", { space, path }, signal),
-    move: (space, from, to, { baseRevisionId } = {}, signal) => call("move", { space, from, to, baseRevisionId }, signal),
-    remove: (space, path, { baseRevisionId, recursive } = {}, signal) =>
-      call("remove", { space, path, baseRevisionId, recursive }, signal),
+    move: (space, from, to, { baseRevisionId, expectedKind } = {}, signal) => call("move", { space, from, to, baseRevisionId, expectedKind }, signal),
+    remove: (space, path, { baseRevisionId, expectedKind, recursive } = {}, signal) =>
+      call("remove", { space, path, baseRevisionId, expectedKind, recursive }, signal),
     uploadStart: (space, { path, baseRevisionId, size, sha256 } = {}, signal) =>
       call("uploadStart", { space, path, baseRevisionId, size, sha256 }, signal),
     uploadStatus: (space, uploadId, signal) => call("uploadStatus", { space, uploadId }, signal),

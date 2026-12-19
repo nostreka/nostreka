@@ -295,19 +295,20 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     check();
     if (!space.storageHostId || space.storageHostId === home.nav.homeId) {
-      if (view.host !== home || ["spaceFilesUploadChunk", "spaceFilesReadStream", "spaceFilesUploadBuffer"].includes(method)) {
+      if (view.host !== home || ["spaceFilesReadStream", "spaceFilesUploadBuffer"].includes(method) || (method === "spaceFilesUploadChunk" && params.bytes)) {
         throw failure(400, "A remote storage host is required.");
       }
       return home.request("call", { id: view.id, method, params }, signal);
     }
     const host = await storageHost(space.storageHostId, signal);
-    return host.request(exchange => {
+    return host.request(async exchange => {
       check();
       const { path, uploadId, revisionId } = params;
       switch (method) {
         case "spaceFilesList": return exchange.list(space, params, signal);
         case "spaceFilesStat": return exchange.stat(space, path, signal);
         case "spaceFilesRead": return exchange.read(space, path, params, signal);
+        case "spaceFilesDownloadChunk": return exchange.downloadChunk(space, params, signal);
         case "spaceFilesReadStream": return exchange.readStream(space, path, { ...params, signal });
         case "spaceFilesUndoList": return exchange.undoList(space, path, signal);
         case "spaceFilesUndoRead": return exchange.undoRead(space, path, revisionId, signal);
@@ -320,7 +321,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         case "spaceFilesRemove": return exchange.remove(space, path, params, signal);
         case "spaceFilesUploadStart": return exchange.uploadStart(space, params, signal);
         case "spaceFilesUploadStatus": return exchange.uploadStatus(space, uploadId, signal);
-        case "spaceFilesUploadChunk": return exchange.uploadChunk(space, uploadId, params.offset, params.bytes, { signal });
+        case "spaceFilesUploadChunk": {
+          const file = params.files?.[0]?.file;
+          const bytes = file ? new Uint8Array(await file.arrayBuffer()) : params.bytes;
+          check();
+          return exchange.uploadChunk(space, uploadId, params.offset, bytes, { signal });
+        }
         case "spaceFilesUploadCommit": return exchange.uploadCommit(space, uploadId, params.sha256, signal);
         case "spaceFilesUploadAbort": return exchange.uploadAbort(space, uploadId, signal);
         case "spaceFilesUndoRestore": return exchange.undoRestore(space, path, revisionId, params, signal);

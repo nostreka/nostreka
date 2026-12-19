@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChevronLeft, FileText, RefreshCw } from "lucide-react";
-import { DocumentText, Page } from "./artifacts.jsx";
-import { documentImage, imageSource } from "./markdown.jsx";
+import { ChevronLeft, Download, FileText, RefreshCw } from "lucide-react";
+import { decode, DocumentText, Page } from "./artifacts.jsx";
+import { documentImage, parentPath } from "./space-path.js";
+import { download } from "./space-files.js";
+import { imageSource } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
 import { storageView } from "./storage.js";
 import { currentSpace } from "./spaces.js";
 import { request, run, t } from "./ui.js";
 
 async function loadDocument(name, revisionId) {
-  const file = await request("projectDocuments", { name, revisionId });
-  if (!/\.html$/i.test(name)) return file;
+  if (!revisionId) {
+    const entry = await request("spaceFilesStat", { path: name });
+    if (entry.dataless || entry.size > 16 * 1024 * 1024 ||
+        !/^(text\/|image\/|application\/(json|xml|javascript|pdf))/.test(entry.mime) && !/\.docx$/i.test(name))
+      return { ...entry, separate: true };
+  }
+  const file = await request("spaceFilesRead", { path: name, revisionId });
+  if (/\.docx$/i.test(name)) return { ...file, ...decode(file) };
+  if (file.mime !== "text/html") return file;
   const page = new DOMParser().parseFromString(file.text, "text/html");
   const images = [...page.querySelectorAll("img[src]")];
   await Promise.all(images.map(async image => {
-    const position = documentImage(image.getAttribute("src"));
+    const position = documentImage(image.getAttribute("src"), name);
     if (!position) return;
     try { image.src = await imageSource(position); } catch { image.removeAttribute("src"); }
   }));
-  if (images.length) file.text = (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML;
+  file.html = images.length ? (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML : file.text;
   return file;
 }
 
@@ -41,7 +50,9 @@ function ProjectDocument({ state }) {
   const frame = useRef(null);
   const [file, setFile] = useState();
   const [attempt, retry] = useState(0);
-  const available = !!space?.kataProject && !space.archived && !state.offline;
+  const [source, setSource] = useState(false);
+  const available = !!space && !state.offline;
+  const folder = parentPath(name);
   const openDocument = document => request("openSpace", { spaceId, document });
   useEffect(() => {
     if (!available) return;
@@ -58,18 +69,29 @@ function ProjectDocument({ state }) {
   }, [available, name, revisionId, attempt]);
   return <>
     <header className="top row document-heading">
-      <button className="accent" onClick={event => run(event.currentTarget, () => openDocument())}>
-        <ChevronLeft /><span className="truncate">{space?.name || "Space"}</span>
+      <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder }))}>
+        <ChevronLeft /><span className="truncate">{folder || space?.name || "Space"}</span>
       </button>
-      <FileText /><span className="grow truncate">{name}</span>
+      <FileText /><span className="grow truncate" title={name}>{name.split("/").at(-1)}</span>
+      {available && file?.html !== undefined && <button onClick={() => setSource(!source)}>
+        {source ? t("Preview", "Podgląd") : t("Source", "Źródło")}
+      </button>}
+      {available && file && !revisionId && !file.separate &&
+        <Tool icon={Download} label={t("Download", "Pobierz")} action={() => download(file)} />}
       <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={() => retry(attempt + 1)} />
     </header>
     {!available || file === null ? <p className="empty">{t("Document unavailable.", "Dokument niedostępny.")}</p> :
       !file ? <p className="empty">{t("Loading…", "Wczytywanie…")}</p> :
+      file.separate ? <div className="empty stack">
+        {file.dataless ? t("Cloud only", "Tylko w chmurze") : t("No preview available", "Podgląd niedostępny")}
+        <button className="secondary" onClick={event => run(event.currentTarget, () => download(file))}>
+          <Download />{t("Download", "Pobierz")}
+        </button>
+      </div> :
       file.mime === "application/pdf" ? <Pdf file={file} /> :
-      file.mime ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
-      /\.html$/i.test(name) ? <Page key={file.revisionId + attempt} file={file} html={file.text} frame={frame} openDocument={openDocument} /> :
-      <DocumentText key={file.revisionId + attempt} file={file} text={file.text} position={position} links={{ openDocument }} />}
+      file.mime.startsWith("image/") ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
+      file.html !== undefined && !source ? <Page key={file.revisionId + attempt} file={file} html={file.html} frame={frame} anchor={position.anchor} openDocument={openDocument} /> :
+      <DocumentText key={file.revisionId + attempt} file={file} text={file.text} position={position} links={{ openDocument, path: name }} />}
   </>;
 }
 

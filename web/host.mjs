@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { connections } from "../client/hosts.mjs";
 import { readHostLoad } from "../client/inspection.mjs";
+import { spaceFileMethods } from "../client/home.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
 import { busy, fail, granted } from "../shared/seszat.mjs";
@@ -357,7 +358,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method)) fail(403, "Unavailable in project view.");
+      if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+        fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);
       return result;

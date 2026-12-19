@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
@@ -262,6 +263,11 @@ test("cloud-only dataless files trigger zero opens on list/reconcile/search and 
   assert.throws(() => lib.spaceFiles.read(personal, "cloud-notes.md", { allowHydrate: false }), { status: 409 });
   assert.equal(opened.some(p => p.includes("cloud-notes.md")), false);
 
+  // Deleting a placeholder checks its revision without fetching content for Undo.
+  const placeholder = lib.spaceFiles.stat(personal, "cloud-video.mp4");
+  lib.spaceFiles.remove(personal, placeholder.path, { baseRevisionId: placeholder.revisionId });
+  assert.equal(opened.some(p => p.includes("cloud-video.mp4")), false);
+
   // Explicit hydrate reads the file.
   assert.equal(lib.spaceFiles.read(personal, "cloud-notes.md", { allowHydrate: true }).text, "hidden-cloud-text-token");
 });
@@ -386,6 +392,39 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
   const restored = await lib.spaceFiles.restoreUndo(personal, "plan.md", v2.revisionId, { baseRevisionId: current.revisionId });
   assert.equal(fs.readFileSync(planPath, "utf8"), "Choose marble");
   assert.ok(restored.revisionId !== v2.revisionId);
+
+  // Moving unchanged bytes must update both filename search and the content type, including folder descendants.
+  const source = await lib.spaceFiles.write(personal, "oldfolder/oldname.md", { text: "uniquecontent" });
+  lib.spaceFiles.move(personal, source.path, "oldfolder/newname.html");
+  const renamed = lib.spaceFiles.stat(personal, "oldfolder/newname.html");
+  const folder = lib.spaceFiles.stat(personal, "oldfolder");
+  lib.spaceFiles.move(personal, "oldfolder", "newfolder", { baseRevisionId: folder.revisionId });
+  assert.equal(lib.spaceFiles.stat(personal, "newfolder/newname.html").revisionId, renamed.revisionId);
+  lib.reconcileSpaceFiles(personal.id);
+  const indexed = db.prepare("SELECT mime, kind, searchable FROM lib_space_files WHERE itemId=?").get(source.itemId);
+  assert.deepEqual({ ...indexed }, { mime: "text/html", kind: "document", searchable: "text" });
+  for (const word of ["oldfolder", "oldname"]) assert.equal(lib.search(personal.id, word).length, 0);
+  for (const word of ["newfolder", "newname", "uniquecontent"]) assert.equal(lib.search(personal.id, word).length, 1);
+  lib.spaceFiles.move(personal, "newfolder/newname.html", "newfolder/newname.bin");
+  assert.equal(lib.search(personal.id, "uniquecontent").length, 0);
+
+  // An unchanged binary citation must survive both a parent rename and a direct move, without hiding external edits.
+  const image = await lib.spaceFiles.write(personal, "A/diagram.png", { bytes: randomBytes(32) });
+  const a = lib.spaceFiles.stat(personal, "A");
+  lib.spaceFiles.move(personal, "A", "B", { baseRevisionId: a.revisionId });
+  const metadata = db.prepare("SELECT revisionId, sha256 FROM lib_space_files WHERE itemId=?");
+  const original = { revisionId: image.revisionId, sha256: image.sha256 };
+  assert.deepEqual({ ...metadata.get(image.itemId) }, original);
+  assert.equal(lib.item(personal.id, image.itemId, image.revisionId).name, "B/diagram.png");
+  lib.spaceFiles.move(personal, "B/diagram.png", "B/renamed.png", { baseRevisionId: image.revisionId });
+  lib.reconcileSpaceFiles(personal.id);
+  assert.deepEqual({ ...metadata.get(image.itemId) }, original);
+  const replaced = join(tetDir, "spaces", personal.folderName, "B/renamed.png");
+  fs.writeFileSync(replaced, randomBytes(32));
+  fs.utimesSync(replaced, 1, 1);
+  const b = lib.spaceFiles.stat(personal, "B");
+  lib.spaceFiles.move(personal, "B", "C", { baseRevisionId: b.revisionId });
+  assert.equal(lib.item(personal.id, image.itemId, image.revisionId), null);
 
   // Undo retention keeps at least UNDO_MIN_KEEP (20) versions even when older than 30 days.
   let rev = restored.revisionId;
@@ -561,6 +600,21 @@ test("resumable chunked upload commits with verified SHA-256 and HTTP Range retu
   const splitAt = 80 * 1024;
   const spaceDir = join(tetDir, "spaces", "Personal");
 
+  // A desktop home grant must relay file bytes on the binary lane and preserve Tet's offsets and Range semantics.
+  const link = peer => ({ binary: true, async send(data) { peer.onmessage(JSON.parse(JSON.stringify(data))); },
+    sendBinary: (id, bytes) => peer.onbinary(id, bytes) });
+  const browser = {};
+  const host = link(browser);
+  Object.assign(browser, link(host));
+  serveRemote(host, { tet: { url: base, token: randomUUID(), homeEnvironmentId: "home" } });
+  t.after(() => { browser.onclose(); host.onclose(); });
+  const { tet } = await remote(browser);
+  async function chunk(method, params) {
+    const reply = await tet.request({ method, spaceId: "personal", params }, t.signal);
+    assert.equal(reply.status, 200);
+    return reply.data.value;
+  }
+
   // Start upload.
   const startRes = await fetch(`${base}/files/personal/uploads`, {
     method: "POST",
@@ -593,13 +647,9 @@ test("resumable chunked upload commits with verified SHA-256 and HTTP Range retu
   assert.equal((await statusRes.json()).offset, splitAt);
 
   // Resume with remaining bytes.
-  const p2 = await fetch(`${base}/files/personal/uploads/${uploadId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/octet-stream", "upload-offset": String(splitAt) },
-    body: payload.subarray(splitAt),
-  });
-  assert.equal(p2.status, 200);
-  assert.equal((await p2.json()).offset, payload.length);
+  const rest = new Blob([payload.subarray(splitAt)]);
+  const p2 = await chunk("spaceFilesUploadChunk", { uploadId, offset: splitAt, files: [{ size: rest.size, stream: rest.stream() }] });
+  assert.equal(p2.offset, payload.length);
 
   // Wrong SHA-256 is rejected without committing.
   const badCommit = await fetch(`${base}/files/personal/uploads/${uploadId}/commit`, {
@@ -643,6 +693,11 @@ test("resumable chunked upload commits with verified SHA-256 and HTTP Range retu
   assert.equal(sliceRes.status, 206);
   assert.equal(sliceRes.headers.get("content-range"), `bytes 1000-2023/${payload.length}`);
   assert.deepEqual(Buffer.from(await sliceRes.arrayBuffer()), payload.subarray(1000, 2024));
+
+  const part = await chunk("spaceFilesDownloadChunk", { path: "media/clip.bin", offset: 1000, length: 1024 });
+  assert.equal(part.etag, head.headers.get("etag"));
+  assert.deepEqual(part.bytes, payload.subarray(1000, 2024));
+  assert.equal(part.base64, undefined);
 
   const suffixRes = await fetch(`${base}/files/personal/content/media/clip.bin`, {
     headers: { range: "bytes=-512" },

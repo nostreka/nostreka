@@ -247,7 +247,8 @@ export function serveStorage(channel, store, {
         const sp = resolveRef(msg.space);
         const wantsStream = msg.stream === true || msg.offset !== undefined || msg.length !== undefined;
         if (!wantsStream) {
-          const value = spaceFiles.read(sp, msg.path, { allowHydrate: msg.allowHydrate !== false });
+          const value = spaceFiles.read(sp, msg.path, { allowHydrate: msg.allowHydrate !== false,
+            revisionId: msg.revisionId ?? null, asBase64: msg.asBase64 === true });
           await sendJson({ id, ok: true, value });
           return;
         }
@@ -408,7 +409,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "move") {
         const sp = resolveRef(msg.space);
-        const value = spaceFiles.move(sp, msg.from, msg.to, { baseRevisionId: msg.baseRevisionId });
+        const value = spaceFiles.move(sp, msg.from, msg.to, { baseRevisionId: msg.baseRevisionId, expectedKind: msg.expectedKind });
         store?.notifyChange?.();
         await sendJson({ id, ok: true, value });
         return;
@@ -417,6 +418,7 @@ export function serveStorage(channel, store, {
         const sp = resolveRef(msg.space);
         const value = spaceFiles.remove(sp, msg.path, {
           baseRevisionId: msg.baseRevisionId,
+          expectedKind: msg.expectedKind,
           recursive: msg.recursive === true,
         });
         store?.notifyChange?.();

@@ -178,6 +178,14 @@ thead th, .repos td:last-child { font: .8125rem/1.6 var(--mono); color: var(--mu
 thead th { text-transform: uppercase; letter-spacing: .06em; padding-bottom: 12px; }
 .repos tbody th { font-family: var(--mono); letter-spacing: -.03em; }
 .repos tr > :last-child { white-space: nowrap; text-align: right; }
+.page { border-bottom: 1px solid var(--line); }
+.page h1 { font-size: clamp(3rem, 8vw, 6rem); }
+.day h2 a { color: inherit; text-decoration: none; }
+.day ul { margin: 0; padding: 0; list-style: none; }
+.day li { color: var(--text); text-wrap: pretty; }
+.day li + li { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.day li > a:last-child { font: .8125rem var(--mono); white-space: nowrap; }
+.shipped { margin-top: 28px; font: .8125rem/1.7 var(--mono); color: var(--muted); }
 footer { padding: 36px 0 54px; }
 footer p, footer nav a { font-size: .875rem; }
 footer p { color: var(--muted); }

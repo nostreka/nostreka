@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Changelog — Nostreka</title>
+  <meta name="description" content="What changed in Nostreka, day by day, across the browser, Nostreka AI, Seszat, Connect, mobile and Tasks.">
+  <link rel="canonical" href="https://nostreka.com/changelog/">
+  <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
+  <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    try {
+      if (localStorage.getItem("theme") === "light") document.documentElement.classList.add("light");
+    } catch { /* Storage is optional. */ }
+  </script>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
+</head>
+<body id="top">
+  <header>
+    <a class="brand" href="/" aria-label="Nostreka home">
+      <img class="on-dark" src="/assets/nostreka-dark-small.svg" alt="Nostreka">
+      <img class="on-light" src="/assets/nostreka-light-small.svg" alt="Nostreka">
+    </a>
+    <nav aria-label="Main">
+      <a href="/changelog/">Changelog</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Host guide</a>
+      <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
+      <a href="https://github.com/nostreka/nostreka">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <button id="theme" aria-label="Light mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <section class="hero page" aria-labelledby="headline">
+      <h1 id="headline">Changelog<span>.</span></h1>
+      <p class="lead">What changed in Nostreka each day, across all <a href="https://github.com/nostreka">open-source repositories</a>. Every release on GitHub lists its exact pull requests.</p>
+    </section>
+    <!--
+      One section per UTC day with merged pull requests or releases, newest first.
+      Insert new days directly below this comment, using this shape:
+
+      <section class="details day" id="YYYY-MM-DD">
+        <h2><a href="#YYYY-MM-DD"><time datetime="YYYY-MM-DD">Month D, YYYY</time></a></h2>
+        <div>
+          <ul>
+            <li><strong>Short headline.</strong> One or two plain sentences on what changed for people using it. <a href="https://github.com/nostreka/REPO/pull/N">REPO#N</a></li>
+          </ul>
+          <p class="shipped">Released <a href="https://github.com/nostreka/REPO/releases/tag/TAG">Name version</a> · …</p>
+        </div>
+      </section>
+    -->
+  </main>
+  <footer>
+    <p>Created by <a href="https://github.com/i-kacba">Kacper Bąk</a>. Nostreka is independent of all upstream projects.</p>
+    <nav aria-label="Footer">
+      <a href="/">Home</a>
+      <a href="https://github.com/nostreka/nostreka">GitHub</a>
+      <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/LICENSE">License</a>
+    </nav>
+  </footer>
+</body>
+</html>

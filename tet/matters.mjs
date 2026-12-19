@@ -344,7 +344,9 @@ export function createMatters(db, {
     // Card text is the person's answers, already in replies. Tet may add separate instructions.
     const words = replies.length ? (origin ? [...replies, text] : replies).join("\n") : text;
     const revision = nextRevision(changes);
-    changes.push({ revision, commandId, origin, text: origin ? words : text, ...(question && { answer: question.id }),
+    // A write while the helper's report asks a question answers it, so it never counts as a correction.
+    changes.push({ revision, commandId, origin, text: origin ? words : text,
+      ...((question || data.state === "question") && { answer: question?.id ?? true }),
       ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
     row = saveJob(row, data, "Write unconfirmed.");
     changed();

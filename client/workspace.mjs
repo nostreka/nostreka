@@ -404,13 +404,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (v.mode !== "tet" || !v.ref || homeOffline || !contactRef(v.ref)) return;
     const targetThreadId = v.ref.threadId;
     const eventIds = v.live.messages.filter(m => m.eventId && same(m.ref, v.ref)).map(m => m.eventId);
-    const key = JSON.stringify([libraryRevision, targetThreadId, eventIds]);
+    const spaceId = currentSpace(v);
+    const key = JSON.stringify([libraryRevision, spaceId, targetThreadId, eventIds]);
     if (v.workSync?.key === key) return;
     clearTimeout(v.workSync?.retry);
     const sync = v.workSync = { key };
     library("contactWork", currentSpace(v), { targetThreadId, eventIds }, v.cancel.signal).then(result => {
       if (!active(v) || v.workSync !== sync || v.ref?.threadId !== targetThreadId) return;
-      v.work = { targetThreadId, requests: result.requests, activeJob: result.activeJob, jobThreads: result.jobThreads,
+      v.work = { targetThreadId, spaceId, matters: result.matters, jobThreads: result.jobThreads,
         files: Object.groupBy(result.files, f => f.eventId) };
       watchJobs?.(v.id, result.jobThreads ?? [], v.cancel.signal);
       push(v);
@@ -424,7 +425,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     });
   }
   function contactWork(v) {
-    if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId &&
+    if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId && v.work.spaceId === currentSpace(v) &&
         contactRef(v.ref)) return v.work;
   }
   function messageFiles(v, message) {
@@ -456,6 +457,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
+    const matters = contactWork(v)?.matters;
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
     const pages = native && jobThreads && jobThreads.flatMap(job => {
       const worker = hosts.get(job.environmentId);
@@ -472,11 +474,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
-      activeJob: contactWork(v)?.activeJob,
+      matters,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
-      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests.concat(contactWork(v)?.requests ?? []),
+      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests,
       mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
-      watches: v.panel.watches?.filter(visible), jobs: v.panel.jobs?.filter(visible),
+      watches: v.panel.watches?.filter(visible),
+      jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
       notifications: v.panel.notifications?.filter(visible),
       unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
@@ -1357,10 +1360,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return row;
     }
     check();
-    if (contactWork(v)?.requests.some(row => row.id === requestId)) {
-      if (files.length || questionIds.length) fail(400, "Answer this request without attachments.");
-      const result = await library("respondWork", space, { targetThreadId: threadId, requestId, decision,
-        feedback, answers, dismiss }, signal);
+    if (params.matterId) {
+      const card = contactWork(v)?.matters?.find(m => m.id === params.matterId);
+      if (!card || (!card.thread && !params.stop) || !Array.isArray(files) || files.length > 100)
+        fail(409, "This matter changed.");
+      const uploads = await Promise.all(files.map(({ name, mime, base64, size, stream }) =>
+        pickedFile({ name, mime, base64, size, stream })));
+      check();
+      const result = await library("writeMatter", space, { targetThreadId: threadId, id: card.id, spaceId: card.spaceId,
+        commandId: params.commandId, runId: params.runId, requestId, decision, stop: params.stop,
+        text: params.text, answers, files: uploads }, signal);
       clearTimeout(v.workSync?.retry);
       v.workSync = null;
       push(v);

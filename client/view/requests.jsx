@@ -22,10 +22,10 @@ function start(item) {
   }])) };
 }
 
-function Pending({ item, state, answers, expanded, show, hide, links, visible }) {
+export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
-  const [draft, setDraft] = useState(() => answers.get(item.id) ?? start(item));
+  const [draft, setDraft] = useState(() => answers?.get(item.id) ?? start(item));
   const { index, fields } = draft;
   const q = questions[index];
   const field = fields[q?.id];
@@ -53,7 +53,7 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
     t("Select one or more options.", "Możesz wybrać kilka opcji."));
   function change(next) {
     setError("");
-    answers.set(item.id, next);
+    answers?.set(item.id, next);
     setDraft(next);
   }
   function update(patch) {
@@ -68,6 +68,13 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
     setSending(true);
     setError("");
     try {
+      if (onReply) {
+        await onReply(params);
+        change(start(item));
+        busy.current = false;
+        setSending(false);
+        return;
+      }
       await request("respond", { requestId: item.id, threadId: state.threadId, ...params });
       answers.set(item.id, null);
       // Stay disabled until the host removes the request, even on a delayed poll.
@@ -97,7 +104,7 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
   }
   function add(incoming) {
     if (!incoming.length || blocked || !q || confirm) return;
-    if (item.job) return setError(t("Reply with text or a choice.", "Odpowiedz tekstem lub wybierz opcję."));
+    if (textOnly) return setError(t("Send files in your next reply.", "Dołącz pliki do kolejnej odpowiedzi."));
     const warning = fileError([...files, ...incoming], state.platform === "web");
     if (warning) return setError(warning);
     update({ files: [...field.files, ...incoming] });
@@ -106,7 +113,7 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
     if (!expanded) { setConfirm(false); setAnswerBoxFocused(false); return; }
     const box = panel.current;
     const target = !q?.options.length && input.current ? input.current : box;
-    target.focus({ preventScroll: true });
+    if (!onReply || index) target.focus({ preventScroll: true });
     const list = box.querySelector(".question-scroll");
     if (list) list.scrollTop = field?.scroll ?? 0;
     if (input.current && field?.selection) input.current.setSelectionRange(...field.selection);
@@ -127,14 +134,14 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
   }
   function keydown(event) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") {
+    if (!onReply && event.key === "Escape") {
       event.preventDefault();
       if (confirm) setConfirm(false);
       else hide();
     }
   }
   const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
-  const caption = last ? t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const caption = onReply && last ? t("Send", "Wyślij") : last ? t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
@@ -148,8 +155,8 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
     </button>
     {expanded && <section className="answer-dock" data-slot="composer-shell" ref={panel} tabIndex={-1} aria-label={heading}
       onKeyDown={keydown} onDragEnter={drag} onDragOver={drag} onDrop={drop}>
-      <div className="question-card" data-composer-banner-surface={approval || confirm ? "detached" : "attached"}>
-        <div className="question-head row">
+      {!item.reply && <div className="question-card" data-composer-banner-surface={approval || confirm ? "detached" : "attached"}>
+        {!onReply && <div className="question-head row">
           <button type="button" className="grow" onClick={hide} aria-expanded={true}
             title={t("Hide", "Ukryj") + " (Esc)"} aria-keyshortcuts="Escape"
             data-pending-user-input-toggle={approval ? undefined : "expanded"}>
@@ -158,7 +165,7 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
           </button>
           {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
-        </div>
+        </div>}
         {confirm ? <div className="discard-question" role="alert">
           <strong>{questions.length > 1 ? t("Dismiss all questions?", "Odrzucić całą serię?") :
             t("Dismiss without answering?", "Odrzucić bez odpowiedzi?")}</strong>
@@ -168,10 +175,10 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
         </div> : approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
-            panel={panel} links={links} answerBoxFocused={answerBoxFocused}
+            panel={panel} links={links} answerBoxFocused={answerBoxFocused} inline={!!onReply}
             source={{ source: state.mode === "tet" ? "tet" : "seszat", environmentId: state.environmentId, threadId: state.threadId }}
             onToggleOption={choose} onAdvance={advance} hint={hint} />}
-      </div>
+      </div>}
       {q && !confirm && <fieldset className="answer-editor" data-inline-composer="" data-slot="composer-host" disabled={blocked}>
         {field.files.length > 0 && <div className="answer-files" data-composer-attachments="">
           {field.files.map((file, i) => <div className="row" key={i}>
@@ -181,8 +188,8 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
           </div>)}
         </div>}
         {custom && <textarea data-chat-composer-body="" ref={input} key={q.id} dir="auto" rows={1} aria-label={q.question}
-          placeholder={selected ? t("Write an answer instead…", "Własna odpowiedź zamiast wyboru…") :
-            t("Write your own answer…", "Wpisz własną odpowiedź…")}
+          placeholder={item.reply || (selected ? t("Write an answer instead…", "Własna odpowiedź zamiast wyboru…") :
+            t("Write your own answer…", "Wpisz własną odpowiedź…"))}
           value={field.customAnswer} onChange={event => update({
             selectedOptionValues: undefined, displaced: undefined,
             ...setPendingUserInputCustomAnswer(q, field, event.target.value),
@@ -200,8 +207,10 @@ function Pending({ item, state, answers, expanded, show, hide, links, visible })
         <div className="row answer-leading" data-composer-leading="">
           {index > 0 && <Tool icon={ChevronLeft} label={t("Previous question", "Poprzednie pytanie")}
             action={() => change({ ...draft, index: index - 1 })} />}
-          <input type="file" ref={picker} multiple hidden onChange={e => { add([...e.target.files]); e.target.value = ""; }} />
-          {!item.job && <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />}
+          {!textOnly && <>
+            <input type="file" ref={picker} multiple hidden onChange={e => { add([...e.target.files]); e.target.value = ""; }} />
+            <Tool icon={Plus} label={t("Attach to answer", "Dołącz do odpowiedzi")} action={() => picker.current.click()} />
+          </>}
         </div>
         <div className="row answer-actions" data-chat-composer-actions="right">
           {selected && field.displaced && <button className="recover-answer" onClick={() =>

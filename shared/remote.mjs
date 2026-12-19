@@ -167,7 +167,7 @@ const homeMethods = new Set([
   "history", "search", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
-  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "contactMemory", "resolveGuidanceProposal", "contactWork", "respondWork",
+  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
   "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);
@@ -196,7 +196,7 @@ export function homeGrant(tet) {
     // A caller cannot nominate live threads for the home's own SDK sessions.
     if (method === "reserve") params = { environmentId: params.environmentId };
     if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
-    if (!tet.request && (method === "sendTet" || method === "respondTet") &&
+    if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {
       const files = [];
       for (const { name, mime, stream } of params.files) {
@@ -471,7 +471,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
       const { method, spaceId, params } = message.call;
       void request(id, reply, async signal => {
         if (typeof method !== "string" || typeof spaceId !== "string") throw new Error();
-        if (binary && ["sendTet", "respondTet", "spaceFilesUploadChunk"].includes(method) && params?.files?.length) {
+        if (binary && ["sendTet", "respondTet", "writeMatter", "spaceFilesUploadChunk"].includes(method) && params?.files?.length) {
           params.files = receive(id, params.files, signal);
         }
         const { status, data } = await post({ method, spaceId, params }, signal);
@@ -607,7 +607,7 @@ export async function remote(channel) {
         const { files: [{ stream, size }], ...params } = call.params;
         return exchange({ call: { ...call, params: { ...params, files: [{ size }] } } }, signal, stream);
       }
-      const files = binary && (call.method === "sendTet" || call.method === "respondTet") && call.params?.files;
+      const files = binary && ["sendTet", "respondTet", "writeMatter"].includes(call.method) && call.params?.files;
       if (!files?.length) return exchange({ call }, signal);
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);

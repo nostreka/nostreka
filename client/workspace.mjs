@@ -1301,7 +1301,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         check();
         const message = contextMessage(text, context);
-        if (spaceId !== "personal" || !localOwner(host, true)) {
+        const space = spaceId !== "personal" ? catalog?.spaces.find(s => s.id === spaceId) : null;
+        if (spaceId !== "personal" && (!space || space.seesOthers === false)) {
           message.context = { version: 1, records: [], ...message.context, excludePersonalGuidance: true };
         }
         message.attachments = await outgoing(attachments, host, signal);

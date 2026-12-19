@@ -156,14 +156,23 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       onChange: changed,
     },
   } : undefined);
-  // The local host checks this view on demand. A move changes access in the same transaction.
-  db.exec(`
-    CREATE VIEW IF NOT EXISTS seszat_personal_threads AS
+  // The local host checks this view on demand. A move or Space visibility edit changes access in the same transaction.
+  const personalThreadsView = `CREATE VIEW seszat_personal_threads AS
       SELECT home AS environment_id, key->>'threadId' AS thread_id
       FROM tet_owner, lib_threads JOIN lib_spaces ON lib_spaces.id=lib_threads.spaceId
       WHERE owner='local:' || home AND key->>'source'='seszat' AND key->>'environmentId'=home
-        AND spaceId='personal' AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key);
-  `);
+        AND (spaceId='personal' OR lib_spaces.seesOthers=1) AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)`;
+  const currentView = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='seszat_personal_threads'").get()?.sql;
+  if (currentView !== personalThreadsView) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`DROP VIEW IF EXISTS seszat_personal_threads; ${personalThreadsView};`);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
   const catalog = createCatalog(lib, hosts);
   embeddings = createEmbeddings(db, { lib, hosts, home, config, directory: dirname(path),
     contact: () => conversation.contact() });

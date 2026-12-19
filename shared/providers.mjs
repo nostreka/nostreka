@@ -15,6 +15,9 @@ function providerRow({ instanceId, driver, displayName, enabled, installed, auth
     displayName: displayName && displayName !== instanceId ? displayName : PROVIDER_DISPLAY_NAMES[driver] ?? instanceId,
     auth: { status: auth.status, canLogout: auth.canLogout, canAuthenticate: setup?.canAuthenticate === true },
     usageLimits: usageLimits && {
+      zeroSpendCap: usageLimits.zeroSpendCap,
+      needsUsageAccess: usageLimits.needsUsageAccess,
+      unavailable: usageLimits.unavailable ? { reason: usageLimits.unavailable.reason } : undefined,
       windows: usageLimits.windows.map(({ label, usedPercent, exhausted, resetsAt }) =>
         ({ label, usedPercent, exhausted, resetsAt })),
     },
@@ -27,17 +30,29 @@ export function providerManager(client, notify, local = false) {
   const { signal } = lifetime;
   const rpc = (method, input) => client.rpc(method, input, signal);
   let subscription, flow, starting;
-  function track(state) {
-    if (state.flowId && ["starting", "waiting", "verifying"].includes(state.phase)) {
-      flow = { instanceId: state.instanceId, flowId: state.flowId };
-    } else if (flow?.instanceId === state.instanceId) flow = null;
+  const active = state => state.flowId && ["starting", "waiting", "verifying"].includes(state.phase);
+  function observe(state) {
+    if (flow && state.flowId === flow.flowId && !active(state)) flow = null;
     return state;
   }
+  async function cancelFlow() {
+    if (starting) await starting.catch(() => {});
+    const owned = flow;
+    flow = null;
+    if (owned) await client.rpc("provider.auth.cancel", owned, AbortSignal.timeout(3000)).catch(() => {});
+  }
   async function watch(instanceId, watchSignal) {
-    for await (const state of client.subscribe("provider.auth.subscribe", { instanceId }, { signal: watchSignal })) {
-      if (watchSignal.aborted) return;
-      await notify(track(state));
-    }
+    try {
+      for await (const state of client.subscribe("provider.auth.subscribe", { instanceId }, { signal: watchSignal })) {
+        if (watchSignal.aborted) return;
+        await notify(observe(state));
+      }
+    } catch { /* A closed or broken stream needs a fresh subscription. */ }
+    if (watchSignal.aborted) return;
+    await cancelFlow();
+    if (watchSignal.aborted) return;
+    subscription = null;
+    await notify({ instanceId, phase: "failed" });
   }
   async function request(method, input = {}) {
     signal.throwIfAborted();
@@ -68,9 +83,7 @@ export function providerManager(client, notify, local = false) {
         subscription?.abort();
         subscription = new AbortController();
         const watchSignal = AbortSignal.any([signal, subscription.signal]);
-        void watch(instanceId, watchSignal).catch(() => {
-          if (!watchSignal.aborted) void notify({ instanceId, phase: "failed" });
-        });
+        void watch(instanceId, watchSignal).catch(() => {});
         return true;
       }
       case "provider.auth.start":
@@ -78,7 +91,10 @@ export function providerManager(client, notify, local = false) {
         // Keep the start reply until close can cancel even a just-created flow.
         starting = client.rpc(method, { instanceId, ...(methodId !== undefined && { methodId }),
           callbackMode: local ? "server" : "client" },
-          AbortSignal.timeout(15000)).then(track);
+          AbortSignal.timeout(15000)).then(state => {
+            if (active(state)) flow = { instanceId, flowId: state.flowId };
+            return state;
+          });
         try { return await starting; } finally { starting = null; }
       case "provider.auth.logout":
         check(!flow && !starting);
@@ -87,7 +103,7 @@ export function providerManager(client, notify, local = false) {
       case "provider.auth.complete":
       case "provider.auth.cancel":
         check(flow && flow.instanceId === instanceId && flow.flowId === flowId);
-        return track(await rpc(method, { instanceId, flowId,
+        return observe(await rpc(method, { instanceId, flowId,
           ...(method === "provider.auth.respond" && { interactionId, response }),
           ...(method === "provider.auth.complete" && { callbackUrl }),
         }));
@@ -98,8 +114,7 @@ export function providerManager(client, notify, local = false) {
     request,
     async close() {
       lifetime.abort();
-      if (starting) await starting.catch(() => {});
-      if (flow) await client.rpc("provider.auth.cancel", flow, AbortSignal.timeout(3000)).catch(() => {});
+      await cancelFlow();
       await client.close();
     },
   };

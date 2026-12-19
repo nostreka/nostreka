@@ -20,7 +20,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::{Route, now_ms};
 use crate::session::{MANAGE_SCOPES, SCOPES, VIEW_SCOPES, scopes_match};
-use crate::seszat::SeszatClient;
+use crate::seszat::{SeszatClient, SeszatError, require_personal};
 
 const RENEW_MARGIN: i64 = 60_000;
 
@@ -521,11 +521,11 @@ impl Existing {
     }
 
     // Check the live roster before granting owner privileges, including an unmapped personal host.
-    async fn is_owner(
+    async fn probe_owner<T>(
         &self,
         installation: &Installation,
-        subject: Option<&str>,
-    ) -> Result<bool, SessionError> {
+        check: impl AsyncFnOnce(&SeszatClient) -> Result<T, SeszatError>,
+    ) -> Result<T, SessionError> {
         let probe = self
             .cli
             .auth(
@@ -542,11 +542,7 @@ impl Existing {
                 &installation.environment_id,
             )
             .await?;
-            let result = match subject {
-                Some(subject) => client.rpc("people.get", json!({})).await
-                    .map(|people| str_of(&people, "environmentOwnerSubject") == subject),
-                None => crate::seszat::require_personal(&client).await.map(|_| true),
-            };
+            let result = check(&client).await;
             client.close().await;
             result
         }
@@ -576,7 +572,7 @@ impl Existing {
         // An owner-library attachment uses `local-owner` so Seszat authorizes owner-scoped registration.
         let (subject, scopes): (Option<&str>, &[&str]) = match mode {
             AttachMode::Manage => {
-                self.is_owner(&installation, None).await?;
+                self.probe_owner(&installation, require_personal).await?;
                 (None, &MANAGE_SCOPES)
             }
             AttachMode::Host => (None, &VIEW_SCOPES),
@@ -632,7 +628,10 @@ impl Existing {
             return fail("Missing host name.");
         }
         let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary | AttachMode::Manage)
-            && self.is_owner(installation, Some(subject)).await?;
+            && self.probe_owner(installation, async |client| {
+                let people = client.rpc("people.get", json!({})).await?;
+                Ok(str_of(&people, "environmentOwnerSubject") == subject)
+            }).await?;
         let scopes: &[&str] = if mode == AttachMode::Manage {
             if !is_env_owner {
                 return fail("Only the environment owner can manage providers.");

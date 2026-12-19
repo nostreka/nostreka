@@ -15,7 +15,8 @@ import { serveGuidance } from "./guidance.mjs";
 // running installation and revokes that session on EOF, including a crash.
 export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver) {
   const { hostOnly, environmentId, credentials } = saved;
-  if (!current() || route.side !== "host" || !(hostOnly ? ["host", "tools", "manage"] : ["host", "tet", "guidance", "manage"]).includes(route.service)) {
+  if (!current() || route.side !== "host" || (existing && route.service === "manage") ||
+      !(hostOnly ? ["host", "tools", "manage"] : ["host", "tet", "guidance", "manage"]).includes(route.service)) {
     return channel.close();
   }
   const link = existing ? null : await attach(home, hostOnly, environmentId, () => channel.close(), {
@@ -26,10 +27,7 @@ export async function serve(home, saved, existing, route, channel, current, onHo
   const tet = link?.frame.tet;
   const expiry = Date.parse(host.person?.expiresAt ?? host.expiresAt ?? link?.frame.expiresAt);
   if (Number.isFinite(expiry)) channel.expires = expiry;
-  const release = () => {
-    link?.close();
-    if (existing && route.service === "manage") existing.release(route.id)?.catch(() => {});
-  };
+  const release = () => link?.close();
   if (!current()) return release();
   try {
     await serveHost({ home, saved, route, channel, current, host, tet, external: !!existing,
@@ -48,7 +46,10 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   const { environmentId } = saved;
   if (route.service === "manage") {
     if (!current() || route.side !== "host" || route.web || route.expires !== undefined || route.tetRouteId !== undefined ||
-        host.environmentId !== environmentId) throw new Error("Invalid management grant.");
+        host.environmentId !== environmentId) {
+      release?.();
+      throw new Error("Invalid management grant.");
+    }
     return serveProviders(channel, host, current, release);
   }
   const access = new AbortController();

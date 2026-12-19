@@ -168,7 +168,10 @@ details[open] > summary::before { transform: rotate(45deg); }
 #providerList .limits > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 #providerList progress { width: 105px; height: 8px; accent-color: var(--blue); }
 #providerList .auth { padding: 14px; background: var(--hover); border-radius: 8px; }
-#providerList .auth pre { white-space: pre-wrap; max-height: 220px; overflow: auto; }
+#providerList .auth pre {
+  white-space: pre-wrap; max-height: 220px; overflow: auto; cursor: text;
+  padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--hover);
+}
 #providerList .auth .actions { margin-top: 10px; }
 #providerList .auth code { font-size: 16px; }
 #providerList p { margin: 2px 0 0; font-size: 13px; }

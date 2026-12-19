@@ -1193,7 +1193,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const providers = get("providerDetails");
   const providerList = get("providerList");
   const refreshProviders = get("refreshProviders");
-  let providerId = "", requestedProvider, providerKey, panel, auth;
+  let providerId = "", requestedProvider, providerKey, chipsKey, panel, auth;
+  let latestReadId = 0, reading = false;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
   message("refreshProviders", t("Check again", "Sprawdź ponownie"));
@@ -1210,6 +1211,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function closeProviders() {
     panel?.close();
     panel = auth = null;
+    reading = false;
     providerList.replaceChildren();
     refreshProviders.disabled = false;
   }
@@ -1225,19 +1227,23 @@ window.addEventListener("DOMContentLoaded", () => {
     const online = sync.devices.find(d => d.id === providerId)?.online;
     const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
     const locked = signedIn() && !pairFleet;
-    const key = JSON.stringify([hidden, hosts, providerId, route?.id, locked, providerId ? online : available,
+    const chips = JSON.stringify([providerId, hosts]);
+    if (!hidden && chipsKey !== chips) {
+      chipsKey = chips;
+      const local = { id: "", name: t("This computer", "Ten komputer") };
+      get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
+        const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
+        chip.className = "chip";
+        chip.setAttribute("aria-pressed", String(providerId === id));
+        return chip;
+      }));
+    }
+    const key = JSON.stringify([hidden, providerId, route?.id, locked, providerId ? online : available,
       providerId && (offline() || sync.routeError), requestedProvider]);
     if (providerKey === key) return;
     providerKey = key;
     closeProviders();
     if (hidden) return;
-    const local = { id: "", name: t("This computer", "Ten komputer") };
-    get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
-      const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
-      chip.className = "chip";
-      chip.setAttribute("aria-pressed", String(providerId === id));
-      return chip;
-    }));
     const access = get("providerAccess");
     access.replaceChildren();
     get("providerRevoke").replaceChildren();
@@ -1309,18 +1315,24 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function readProviders(refresh) {
-    const current = panel;
-    refreshProviders.disabled = true;
+    const current = panel, readId = ++latestReadId;
+    reading = true;
+    configureActions(true);
     message("providerStatus", t("Checking…", "Sprawdzam…"));
     try {
       const rows = await current.request("listProviders", { refresh });
-      if (panel !== current) return;
+      if (panel !== current || auth || readId !== latestReadId) return;
       providerList.replaceChildren(...rows.map(providerItem));
       message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
         : refresh ? t("Status updated.", "Status odświeżony.") : "");
     } catch {
-      if (panel === current) providerUnavailable();
-    } finally { if (panel === current) refreshProviders.disabled = false; }
+      if (panel === current && !auth && readId === latestReadId) providerUnavailable();
+    } finally {
+      if (panel === current && readId === latestReadId) {
+        reading = false;
+        configureActions();
+      }
+    }
   }
   refreshProviders.addEventListener("click", () => {
     if (panel) return readProviders(true);
@@ -1367,10 +1379,17 @@ window.addEventListener("DOMContentLoaded", () => {
     if (enabled && row.auth.canLogout) item.append(button(t("Sign out", "Wyloguj"), () =>
       providerAction("provider.auth.logout", { instanceId })));
     item.append(toggle);
-    if (row.usageLimits?.windows?.length) {
+    const usage = row.usageLimits;
+    if (usage) {
       const limits = element("div");
       limits.className = "limits";
-      for (const { label, usedPercent, exhausted, resetsAt } of row.usageLimits.windows) {
+      if (usage.zeroSpendCap) limits.append(element("small", t("Monthly spending limit is $0.", "Miesięczny limit wydatków wynosi 0 USD.")));
+      if (usage.needsUsageAccess) limits.append(element("small", t("Allow usage access on this host to see limits.",
+        "Zezwól na odczyt zużycia na tym hoście, żeby zobaczyć limity.")));
+      if (usage.unavailable) limits.append(element("small", usage.unavailable.reason === "unsupported"
+        ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
+        : t("Couldn’t refresh usage limits. Check again.", "Nie udało się odświeżyć limitów zużycia. Sprawdź ponownie.")));
+      for (const { label, usedPercent, exhausted, resetsAt } of usage.windows) {
         const remaining = exhausted ? 0 : Math.round(100 - usedPercent);
         const line = element("div");
         const bar = element("progress");
@@ -1382,12 +1401,13 @@ window.addEventListener("DOMContentLoaded", () => {
         if (reset) line.append(element("small", t("Resets ", "Odnowienie ") + reset));
         limits.append(line);
       }
-      item.append(limits);
+      if (limits.childElementCount) item.append(limits);
     }
     return item;
   }
 
   function configureActions(saving = false) {
+    saving ||= reading;
     refreshProviders.disabled = saving || !!auth;
     for (const control of providerList.querySelectorAll("button, input, select")) {
       control.disabled = saving || (!!auth && !auth.box.contains(control));
@@ -1419,11 +1439,29 @@ window.addEventListener("DOMContentLoaded", () => {
     configureActions();
   }
 
+  // A PTY sends a screen transcript. Keep the latest text of each redrawn line.
+  function terminalText(output) {
+    const text = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, "")
+      .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b[()][A-Za-z0-9]|\x1b[@-_]|[\x00-\x07\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")
+      .replace(/\r\n/g, "\n");
+    const lines = [], line = [];
+    for (const char of text) {
+      if (char === "\n") {
+        lines.push(line.join(""));
+        line.length = 0;
+      } else if (char === "\r") line.length = 0;
+      else if (char === "\b") line.pop();
+      else line.push(char);
+    }
+    return [...lines, line.join("")].join("\n");
+  }
+
   function renderAuth(state) {
     const { box, instanceId } = auth;
     const { phase, interaction, flowId, methods = [] } = state;
     const finished = ["succeeded", "failed", "cancelled"].includes(phase);
-    if (auth.started && finished) {
+    if ((auth.started && finished) || (phase === "failed" && !flowId && !methods.length)) {
       endAuth();
       if (phase === "failed") message("providerStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
       else readProviders(true);
@@ -1439,9 +1477,6 @@ window.addEventListener("DOMContentLoaded", () => {
       if (["starting", "waiting", "verifying"].includes(phase)) {
         box.append(element("p", t("Sign-in is in progress in another session.", "Logowanie trwa w innej sesji.")));
         actions.append(cancel);
-      } else if (phase === "failed" && !methods.length) {
-        box.append(element("p", t("Sign-in is unavailable. Try again.", "Logowanie niedostępne. Spróbuj ponownie.")));
-        actions.append(cancel);
       } else {
         const method = element("select");
         method.setAttribute("aria-label", t("Sign-in method", "Metoda logowania"));
@@ -1456,12 +1491,17 @@ window.addEventListener("DOMContentLoaded", () => {
       box.append(actions);
       return;
     }
-    if (interaction?.type === "terminal" && auth.output && auth.interaction === interaction.id) {
-      auth.output.textContent = interaction.output;
-      auth.output.scrollTop = auth.output.scrollHeight;
+    const terminal = interaction?.type === "terminal";
+    const signature = JSON.stringify([flowId, terminal ? ["terminal", interaction.id] :
+      interaction ?? [phase, state.authorizationUrl]]);
+    if (auth.signature === signature) {
+      if (terminal) {
+        auth.output.textContent = terminalText(interaction.output);
+        auth.output.scrollTop = auth.output.scrollHeight;
+      }
       return;
     }
-    auth.interaction = interaction?.id;
+    auth.signature = signature;
     box.replaceChildren();
     function field(label, secret = true) {
       const input = element("input");
@@ -1496,7 +1536,9 @@ window.addEventListener("DOMContentLoaded", () => {
       if (consent) actions.append(button(t("Decline", "Odmów"), () => respond({ type: "browser", action: "decline" })));
     }
     if (interaction?.type === "browser" && interaction.acceptsCallback) {
-      const input = field(t("Paste the callback URL or code", "Wklej adres zwrotny lub kod"));
+      const input = field(interaction.callbackKind === "code"
+        ? t("Paste the sign-in code", "Wklej kod logowania")
+        : t("Paste the redirect URL", "Wklej adres przekierowania"));
       submit(t("Finish sign-in", "Dokończ logowanie"), [input], () => call("complete", { callbackUrl: input.value.trim() }));
     } else if (interaction?.type === "deviceCode") {
       const code = element("code", interaction.userCode);
@@ -1507,13 +1549,30 @@ window.addEventListener("DOMContentLoaded", () => {
       const inputs = interaction.fields.map(f => field(f.label, f.secret));
       submit(t("Sign in", "Zaloguj"), inputs, () => respond({ type: "credentials",
         values: Object.fromEntries(interaction.fields.map((f, index) => [f.name, inputs[index].value])) }));
-    } else if (interaction?.type === "terminal") {
-      auth.output = element("pre", interaction.output);
-      box.append(auth.output);
+    } else if (terminal) {
+      const send = data => respond({ type: "terminal", data });
+      const keys = { Enter: "\r", Backspace: "\x7f", Escape: "\x1b",
+        ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
+      const output = auth.output = element("pre", terminalText(interaction.output));
+      output.tabIndex = 0;
+      output.setAttribute("aria-label", t("Terminal. Type here to send individual keys.",
+        "Terminal. Pisz tutaj, żeby wysyłać pojedyncze klawisze."));
+      output.addEventListener("keydown", event => {
+        if (event.isComposing || event.altKey || event.metaKey || event.key === "Tab") return;
+        const key = event.key;
+        const data = event.ctrlKey ? (key.toLowerCase() === "c" ? "\x03" : null)
+          : Object.hasOwn(keys, key) ? keys[key] : [...key].length === 1 ? key : null;
+        if (!data) return;
+        event.preventDefault();
+        send(data);
+      });
+      box.append(output);
+      output.scrollTop = output.scrollHeight;
       const input = field(t("Terminal input", "Dane dla terminala"));
-      submit(t("Send", "Wyślij"), [input], () => respond({ type: "terminal", data: input.value + "\r" }));
-      for (const [label, data] of [["↑", "\x1b[A"], ["↓", "\x1b[B"], ["Tab", "\t"]]) {
-        actions.append(button(label, () => respond({ type: "terminal", data })));
+      submit(t("Send", "Wyślij"), [input], () => send(input.value + "\r"));
+      for (const [label, data] of [["Enter", keys.Enter], ["↑", keys.ArrowUp], ["↓", keys.ArrowDown],
+        ["Tab", "\t"], ["Esc", keys.Escape], ["Ctrl+C", "\x03"]]) {
+        actions.append(button(label, () => send(data)));
       }
     } else if (!address) {
       box.append(element("p", phase === "verifying" ? t("Verifying…", "Weryfikuję…") :

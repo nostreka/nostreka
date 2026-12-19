@@ -23,7 +23,7 @@ pub const HOST: &str = "127.0.0.1";
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
-pub(crate) const MANAGE_SCOPES: [&str; 3] = [SCOPES[0], "settings:write", "providers:manage"];
+pub(crate) const MANAGE_SCOPES: [&str; 2] = [SCOPES[0], "providers:manage"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedConfig {

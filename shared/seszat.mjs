@@ -36,7 +36,7 @@ export async function requirePersonal(client) {
   }
 }
 
-export const MANAGE_SCOPES = ["orchestration:read", "settings:write", "providers:manage"];
+export const MANAGE_SCOPES = ["orchestration:read", "providers:manage"];
 
 export async function requireManagement({ client, url, auth, person }, signal) {
   const response = await fetch(url + "/api/auth/session", {

@@ -54,6 +54,13 @@ export function icon(name) {
   return svg;
 }
 
+export function openSpaceButton(space, action) {
+  const label = space.kataProject && !space.archived ? t("Tasks and files", "Zadania i pliki") : t("Files", "Pliki");
+  const open = button(label, action, "accent", "open");
+  open.ariaLabel = label + " · " + space.name;
+  return open;
+}
+
 export function button(label, action, className = "", symbol) {
   const b = el("button", className, symbol && icon(symbol), label);
   b.type = "button";

@@ -70,7 +70,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   let homeConfig;
   let catalog;
   let homeOffline = false;
-  let version = 0;
+  let latestRefresh;
   let accessRevision = 0;
   let libraryRevision = 0;
   let personalFiles;
@@ -677,12 +677,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.resume = undefined;
   }
 
-  async function refresh() {
-    if (!home) return;
-    const current = ++version;
+  function refresh() {
+    if (!home) return Promise.resolve();
+    const current = {};
+    latestRefresh = current;
+    current.done = loadCatalog(current);
+    return current.done;
+  }
+  async function loadCatalog(current) {
     const threads = visibleThreads();
     const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads });
-    if (version !== current) return;
+    // A cold web channel can open History while navigation or a change
+    // notification refreshes the same catalog. Wait for the winning read.
+    if (current !== latestRefresh) return latestRefresh?.done;
     if ((homeConfig.owner && next.owner !== homeConfig.owner) ||
         (homeConfig.homeEnvironmentId && next.homeEnvironmentId !== homeConfig.homeEnvironmentId)) {
       setHome(null);
@@ -745,7 +752,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.stream = null;
     }
     home?.close();
-    ++version;
+    latestRefresh = null;
     home = null;
     offline();
   }

@@ -341,7 +341,14 @@ export async function workResult(host, target = {}, signal) {
     const generation = await verifyAccess(host, undefined, signal);
     if (generation === null) return unknown();
     const { client } = host;
-    const snapshot = await interruptible(client.threads.getSnapshot(threadId, { bounded: true }), signal);
+    let snapshot;
+    try {
+      snapshot = await interruptible(client.threads.getSnapshot(threadId, { bounded: true }), signal);
+    } catch (error) {
+      // A host that answers that the thread is not found has purged it after its deletion.
+      if (error?.apiError?.reason !== "thread_not_found" || await verifyAccess(host, generation, signal) === null) throw error;
+      return { runId: null, status: "deleted" };
+    }
     const projection = snapshot?.projection;
     // A deleted matter thread takes its result copies and card with it.
     if (projection?.thread?.id === threadId && projection.thread.deletedAt != null && ownsThread(host, projection.thread)) {

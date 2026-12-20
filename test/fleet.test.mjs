@@ -412,7 +412,8 @@ test("desktop unlock fills missing roles while resuming a session keeps its orig
   await restored.unlockFleet(undefined, undefined, { remembered });
   const all = await restored.routes(await restored.allowFleet({ recipient: desktop.id }));
   assert.deepEqual(all.map(r => [r.host, r.service]), [
-    [host.id, "host"], [host.id, "tet"], [work.id, "host"], [work.id, "storage"],
+    [host.id, "host"], [host.id, "tet"], [host.id, "manage"],
+    [work.id, "host"], [work.id, "storage"], [work.id, "manage"],
   ]);
   assert.deepEqual(all.slice(0, 2).map(r => r.id), first.map(r => r.id));
   const fresh = await Connect.begin(origin, "Chrome · Android");
@@ -425,7 +426,8 @@ test("desktop unlock fills missing roles while resuming a session keeps its orig
 test("owner content grants follow only the confirmed Tet home when several hosts offer Tet", async t => {
   const { owner, phrase, pins: [first, second] } = await fleet(t, ["host", "tet"], [["tet"]]);
   await owner.unlockFleet(phrase);
-  const enroll = async () => (await owner.routes(await owner.allowFleet({ recipient: owner.id }))).map(r => [r.host, r.service]);
+  const enroll = async () => (await owner.routes(await owner.allowFleet({ recipient: owner.id })))
+    .filter(r => r.service !== "manage").map(r => [r.host, r.service]);
   assert.deepEqual(await enroll(), [[first.id, "host"]]);
   await owner.saveFleetRoles({ home: second.id, agents: [] });
   assert.deepEqual(await enroll(), [[first.id, "host"], [second.id, "tet"]]);
@@ -453,6 +455,20 @@ test("enrollment waits for a verified content host in the roster", async t => {
   assert.equal(setup.box, box);
 });
 
+// Desktop unlock must restore provider and update controls without granting management to web sessions or storage-only hosts.
+test("Fleet unlock grants management once per eligible operator on an approved desktop", async t => {
+  const { owner, origin, phrase, pins: [host, tet] } = await fleet(t, ["host"], [["tet"], ["storage"]]);
+  const management = async (client, options = {}) => {
+    await client.unlockFleet(phrase);
+    const status = await client.allowFleet({ recipient: client.id, ...options });
+    return status.routes.filter(r => r.device === client.id && r.service === "manage");
+  };
+  const first = await management(owner);
+  assert.deepEqual(first.map(r => r.host), [host.id, tet.id]);
+  assert.deepEqual((await management(owner)).map(r => r.id), first.map(r => r.id));
+  assert.deepEqual(await management(await Connect.begin(origin, "Web"), { web: true }), []);
+});
+
 // A locked, web or mobile client must not inherit management from conversation access.
 test("only an unlocked native Fleet manager can grant and use provider management", async t => {
   const { owner, host, phrase, origin } = await fleet(t, ["tet"]);
@@ -468,9 +484,9 @@ test("only an unlocked native Fleet manager can grant and use provider managemen
   const storage = await Connect.begin(origin, "Files", undefined, { operator: true, services: ["storage"] });
   await owner.addFleetHost({ id: storage.id, name: "Files", services: ["storage"] });
   await assert.rejects(grant({ manage: storage.id }), { status: 403 });
-  await owner.allowFleet({ recipient: owner.id });
+  await grant();
   const granted = await grant();
-  const [tet, files, manage] = await owner.routes(granted);
+  const [tet, manage, files] = await owner.routes(granted);
   const served = await host.routes(await host.status(), owner.id);
   assert.equal(manage.service, "manage");
   assert.notEqual(manage.id, tet.id);

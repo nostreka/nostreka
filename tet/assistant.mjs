@@ -176,13 +176,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     sql.run`INSERT OR REPLACE INTO tet_session VALUES (1,${JSON.stringify(state)})`;
   }
   // The contact queue serializes dispatches, but earlier contexts can still be building.
-  // Leave the Space unknown across a lost acknowledgement so either next Space starts fresh.
-  async function dispatchTurn(s, freshContext, send) {
+  // A lost acknowledgement or a host that cannot rotate leaves the next Space unknown.
+  async function dispatchTurn(s, freshContext, send, canRotate = true) {
     const state = readSession();
-    if (state.dispatchedSpaceId === s) return send(freshContext);
+    if (!freshContext && state.dispatchedSpaceId === s) return send(false);
     writeSession({ ...state, dispatchedSpaceId: null });
     await send(true);
-    writeSession({ ...readSession(), dispatchedSpaceId: s });
+    if (canRotate) writeSession({ ...readSession(), dispatchedSpaceId: s });
   }
   function invalidateSession() {
     const state = readSession();
@@ -421,7 +421,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return notify(await register(), spaceId, destination, event, signal, current);
   }
 
-  async function recent(s, scoped = false, since = 0) {
+  async function recent(s, scoped = false, since = 0, answerId) {
     const ref = conversation.contact();
     if (!ref || !lib.spaces().some(space => space.id === s && !space.archived)) {
       fail(404, "Conversation unavailable.");
@@ -490,6 +490,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // The message ID tells apart two attachments with the same name.
       messages.push({ id: row.id, role, text: text.slice(-2000), ...(event && { eventId: event }), ...(files?.length && { files }),
         ...(row.role === "user" && { version: requests.get(row.id).digest }) });
+    }
+    if (answerId) {
+      // The question is a turn item, separate from the messages in the replay.
+      const card = projection.turnItems.find(item => item.type === "user_input_request" &&
+        item.threadId === ref.threadId && "async-answer:" + item.requestId === answerId);
+      if (card) messages.push({ role: "assistant", text: card.questions.map(q => q.question).join("\n").slice(0, 2000) });
     }
     const running = projection.runs.find(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
@@ -1086,7 +1092,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const before = readSession();
     const digestBefore = invalidationDigest(s);
     const messageTail = `[Local time: ${localTimeMinute.format(now())} (${timeZone})]`;
-    const [currentSnapshot, history] = await Promise.all([snapshotState(s), recent(s)]);
+    const answering = fresh && messageId.startsWith("async-answer:");
+    const [currentSnapshot, history] = await Promise.all([snapshotState(s), answering ? recent(s, true, 0, messageId) : recent(s)]);
     const { notifications } = history;
     const replay = [];
     let newEvents = [];

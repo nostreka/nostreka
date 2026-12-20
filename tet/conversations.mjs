@@ -372,10 +372,15 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       const messageId = "async-answer:" + response.requestId;
       sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
         VALUES (${messageId},${source.spaceId},'tet',${threadId},${messageId})`;
-      await assistant.prepare(source.spaceId, { ...ref, messageId }, false, null, [], signal, ownerRequest, "answer");
-      await assistant.dispatchTurn(source.spaceId, false, () => home.client.threads.respondToRequest(threadId, response));
+      const origin = { ...ref, messageId };
+      await assistant.prepare(source.spaceId, origin, false, null, [], signal, ownerRequest, "answer");
+      const fresh = await assistant.shouldStartFresh(source.spaceId, origin, { signal });
+      signal.throwIfAborted();
+      const canRotate = home.config?.environment.capabilities.freshContextOnAnswer === true;
+      await assistant.dispatchTurn(source.spaceId, fresh, freshContext =>
+        home.client.threads.respondToRequest(threadId, freshContext ? { ...response, freshContext } : response), canRotate);
       sql.run`UPDATE tet_posts SET delivered=1 WHERE messageId=${messageId}`;
-      assistant.afterMessage(source.spaceId, { ...ref, messageId });
+      assistant.afterMessage(source.spaceId, origin);
     });
   }
 

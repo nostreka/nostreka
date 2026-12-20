@@ -12,7 +12,7 @@ function makeHarness(db, {
   clock = () => Date.parse("2026-12-18T14:25:42Z"),
   usedTokens = () => 4_000,
   threadMessages = [],
-  runs = [], registration = {},
+  runs = [], turnItems = [], registration = {},
   openWatches = [],
   threads = new Map(),
   peerHost = null,
@@ -34,7 +34,7 @@ function makeHarness(db, {
         getSnapshot: async id => ({
           projection: {
             thread: { id, ...threads.get(id), activeProviderThreadId: "pt-1" },
-            runs, runtimeRequests: [], turnItems: [],
+            runs, runtimeRequests: [], turnItems,
             providerThreads: [{ id: "pt-1", contextUsage: { lastUsedTokens: usedTokens() } }],
             messages: [...threadMessages],
           },
@@ -533,12 +533,12 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
 });
 
 // A queued person or event could rotate into another Space after the next message had already chosen a warm session.
-test("queued turns rotate Spaces at dispatch and only an uninterrupted silent turn spends its retry", async () => {
+test("queued messages, events and choice answers rotate Spaces and only an uninterrupted silent turn spends its retry", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = Date.parse("2026-12-18T21:40:00Z");
-  const runs = [], threadMessages = [];
-  const h = makeHarness(db, { clock: () => now, runs, threadMessages,
+  const runs = [], threadMessages = [], turnItems = [];
+  const h = makeHarness(db, { clock: () => now, runs, threadMessages, turnItems,
     config: { allowBackgroundInference: true, initiativeSpaces: [{ spaceId: "personal" }],
       quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" } },
     registration: {
@@ -652,5 +652,23 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   await check();
   assert.deepEqual(inputs.at(-1).conversation.map(m => [m.role, m.text]),
     [["assistant", threadMessages.at(-2).text], ["user", "Dlaczego?"]]);
+
+  // Answering a Personal question after switching to Praca used to reuse the work session.
+  const question = { threadId, runId: runs[3].id, requestId: "choice", type: "user_input_request",
+    questions: [{ id: "build", question: "Zrobić karmnik?" }] };
+  turnItems.push(question);
+  const workTurn = await askWork("Poufne dane raportu");
+  await workTurn.context();
+  h.home.config.environment.capabilities.freshContextOnAnswer = true;
+  const id = "async-answer:choice";
+  h.home.client.threads.respondToRequest = async (_, response) => {
+    assert.equal(response.freshContext, true);
+    threadMessages.push({ id, threadId, runId: id, role: "user", text: "Zrobić karmnik?\nTak", createdAt: new Date(now).toISOString() });
+  };
+  await h.conversation.answer(ref, question, { requestId: question.requestId, answers: { build: "Tak" } }, signal, agent, true);
+  const choice = await h.invoke({ threadId, runId: id, userMessageId: id, name: "seszat_turn_context",
+    arguments: { sessionState: "fresh" }, signal });
+  assert.deepEqual(JSON.parse(choice.context).recentConversation.at(-1), { role: "assistant", text: "Zrobić karmnik?" });
+  assert.doesNotMatch(choice.context, /Poufne dane raportu/);
   await agent.close();
 });

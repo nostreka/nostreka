@@ -31,7 +31,7 @@ test("a protected profile keeps directory access but stops sidebar transfers", a
   await assert.rejects(restored.read(0), { status: 423 });
 });
 
-async function fleet(t, services = ["host"]) {
+async function fleet(t, services = ["host"], peers = []) {
   const origin = "https://connect.example.org";
   const info = { fleet: 1, wire: 2, salt: origin, instance: "test" };
   const devices = [];
@@ -56,12 +56,19 @@ async function fleet(t, services = ["host"]) {
             box: r.host === here.id ? r.hostBox : r.deviceBox, mode: "control" })) });
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
+        if (box && body.previous !== createHash("sha256").update(box).digest("base64url")) {
+          return new Response(null, { status: 409 });
+        }
         box = body.box;
         break;
       case "/v1/approve":
       case "/v1/grant": {
         const approve = url.endsWith("/approve");
         const grants = approve ? body.routes ?? [] : [body];
+        if (grants.some(g => ["storage", "tools"].includes(g.service) && routes.some(r =>
+            r.host === g.host && r.device === g.device && r.service === g.service))) {
+          return new Response(null, { status: 409 });
+        }
         for (const grant of grants.filter(r => r.service === "manage")) {
           const device = devices.find(d => d.id === grant.device);
           if (!here.manager || !device || device.operator || device.temporary || body.temporary || grant.tetRouteId ||
@@ -86,7 +93,7 @@ async function fleet(t, services = ["host"]) {
         break;
       case "/v1/revoke":
         assert.ok(here.manager);
-        routes.splice(routes.findIndex(r => r.id === body.id), 1);
+        routes.find(r => r.id === body.id).pending = true;
         break;
       default: assert.fail("Unexpected directory request");
     }
@@ -97,11 +104,17 @@ async function fleet(t, services = ["host"]) {
   const host = await Connect.begin(origin, "Host", undefined, { operator: true, services });
   await owner.trustOperator(host.id);
   const phrase = randomBytes(32).toString("base64url");
-  await owner.createFleetVault(phrase, [{ id: host.id, name: "One", services }]);
+  const pins = [{ id: host.id, name: "One", services }];
+  for (const offers of peers) {
+    const { id } = await Connect.begin(origin, "Peer", undefined, { operator: true, services: offers });
+    await owner.trustOperator(id);
+    pins.push({ id, name: "Peer", services: offers });
+  }
+  await owner.createFleetVault(phrase, pins);
   function grant(side) {
     return { ...route, box: route[side + "Box"], issuer: owner.id, sender: owner.credentials().publicKey, mode: "control" };
   }
-  return { origin, owner, host, phrase, devices, grant, get route() { return route; },
+  return { origin, owner, host, phrase, devices, grant, pins, routes, get route() { return route; },
     get box() { return box; }, setBox(next) { box = next; } };
 }
 
@@ -352,7 +365,8 @@ test("syncGuidance mints an operator-to-operator sync route decrypted by both Te
   const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
   await owner.unlockFleet(phrase);
   await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
-  await owner.allowTools({ host: workOp.id, recipient: homeOp.id });
+  await owner.saveFleetRoles({ home: homeOp.id, agents: [workOp.id] });
+  await owner.reconcileFleetRoles();
   const routeId = await owner.syncGuidance({
     host: homeOp.id,
     recipient: workOp.id,
@@ -373,7 +387,8 @@ test("importGuidance mints a source-scoped operator-to-operator route decrypted 
   const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
   await owner.unlockFleet(phrase);
   await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
-  await owner.allowTools({ host: workOp.id, recipient: homeOp.id });
+  await owner.saveFleetRoles({ home: homeOp.id, agents: [workOp.id] });
+  await owner.reconcileFleetRoles();
   const routeId = await owner.importGuidance({
     host: homeOp.id,
     recipient: workOp.id,
@@ -391,24 +406,103 @@ test("importGuidance mints a source-scoped operator-to-operator route decrypted 
 
 // Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.
 test("a storage grant seals backup writing for a Tet home peer only", async t => {
-  const { origin, owner, host: homeOp, phrase, grant } = await fleet(t, ["host", "tet"]);
+  const { origin, owner, host: homeOp, phrase, devices } = await fleet(t, ["host", "tet"]);
   const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
   const storage = await Connect.begin(origin, "NAS", undefined, { operator: true, services: ["storage"] });
   await owner.unlockFleet(phrase);
   await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
   await owner.addFleetHost({ id: storage.id, name: "NAS", services: ["storage"] });
-  // Connect shows an operator only itself and the manager that approved it.
-  const served = async () => {
-    const status = await storage.status();
-    const devices = status.devices.filter(d => d.id === storage.id || d.id === owner.id);
-    return (await storage.routes({ ...status, devices, routes: [grant("host")] }, owner.id))[0];
-  };
-  await owner.allowStorage({ host: storage.id, recipient: homeOp.id });
-  assert.equal((await served()).backupWriter, true);
-  const [homeSide] = await homeOp.routes({ ...await homeOp.status(), routes: [grant("device")] }, owner.id);
+  await owner.saveFleetRoles({ home: homeOp.id, agents: [] });
+  // A directory cannot make an ordinary worker a backup writer by advertising Tet.
+  devices.find(d => d.id === workOp.id).services.push("tet");
+  await owner.reconcileFleetRoles();
+  const status = await storage.status();
+  status.devices = status.devices.filter(d => d.id === storage.id || d.id === owner.id);
+  const served = await storage.routes(status, owner.id);
+  assert.equal(served.find(r => r.device === homeOp.id).backupWriter, true);
+  assert.equal(served.find(r => r.device === workOp.id).backupWriter, undefined);
+  const [homeSide] = await homeOp.routes(await homeOp.status(), owner.id);
   assert.equal(homeSide.backupWriter, undefined);
-  await owner.allowStorage({ host: storage.id, recipient: workOp.id });
-  assert.equal((await served()).backupWriter, undefined);
+});
+
+// A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.
+test("host role migration keeps working routes and persists withdrawals across unlocks", async t => {
+  const { owner, phrase, pins, routes, devices } = await fleet(t, ["tet"],
+    [["host", "tools"], ["host", "tools"], ["tet"], ["storage"], ["host"]]);
+  const [home, worker, other, secondHome, storage, basic] = pins;
+  const existing = { id: randomBytes(32).toString("base64url"), host: worker.id, device: home.id, service: "tools" };
+  routes.push(existing);
+  await owner.unlockFleet(phrase);
+  const { proposal } = await owner.reconcileFleetRoles();
+  assert.deepEqual(proposal, { home: home.id, agents: [worker.id] });
+  assert.deepEqual(routes, [existing]);
+  await assert.rejects(owner.saveFleetRoles({ home: home.id, agents: [basic.id] }));
+  await owner.saveFleetRoles(proposal);
+  await owner.reconcileFleetRoles();
+  assert.deepEqual(routes.filter(r => r.service === "tools"), [existing]);
+  const files = routes.filter(r => r.host === storage.id);
+  assert.deepEqual(files.map(r => r.device), [home, worker, other, secondHome, basic].map(h => h.id));
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  await owner.reconcileFleetRoles();
+  assert.equal(existing.pending, true);
+  assert.ok(files.every(r => !r.pending));
+  routes.splice(routes.indexOf(existing), 1);
+  const injected = { ...existing, pending: false, host: other.id, device: secondHome.id };
+  routes.push(injected);
+  await owner.setFleetDevice(worker.id, { name: "Renamed", kind: "host" });
+  owner.lock();
+  await assert.rejects(owner.reconcileFleetRoles(), { status: 403 });
+  const restored = await owner.unlockFleet(phrase);
+  assert.equal(restored.hosts.find(h => h.id === worker.id).roles.agents, false);
+  await owner.reconcileFleetRoles();
+  assert.equal(injected.pending, true);
+  assert.deepEqual(routes.filter(r => !r.pending), files);
+  devices.find(d => d.id === worker.id).publicKey = devices[0].publicKey;
+  await assert.rejects(owner.reconcileFleetRoles());
+});
+
+// Two unlocked managers must converge without rotating grants, racing a newer choice or bypassing host retirement.
+test("pairing a host grants only pinned roles once even with two managers", async t => {
+  const { owner, origin, phrase, pins, routes, devices } = await fleet(t, ["tet"], [["storage"]]);
+  await owner.unlockFleet(phrase);
+  await owner.saveFleetRoles({ home: pins[0].id, agents: [] });
+  const services = ["host", "tools"];
+  const worker = await Connect.begin(origin, "Worker", undefined, { operator: true, services });
+  const stranger = await Connect.begin(origin, "Other", undefined, { operator: true, services });
+  devices.find(d => d.id === stranger.id).pending = false;
+  await owner.addFleetHost({ id: worker.id, name: "Worker", services });
+  const second = await Connect.begin(origin, "Second");
+  await Promise.all([owner.unlockFleet(phrase), second.unlockFleet(phrase)]);
+  await Promise.all([owner.reconcileFleetRoles(), second.reconcileFleetRoles()]);
+  assert.equal(routes.length, 3);
+  assert.ok(routes.every(r => r.host !== stranger.id && r.device !== stranger.id));
+  const tools = routes.find(r => r.service === "tools");
+  assert.equal(tools.host, worker.id);
+  assert.equal(tools.device, pins[0].id);
+  assert.ok(routes.some(r => r.service === "storage" && r.device === worker.id));
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  await owner.reconcileFleetRoles();
+  assert.equal(tools.pending, true);
+  await assert.rejects(second.saveFleetRoles({ host: worker.id, enabled: true }), { status: 409 });
+  await second.reconcileFleetRoles();
+  assert.equal(routes.length, 3);
+  routes.splice(routes.indexOf(tools), 1);
+  await assert.rejects(second.reconcileFleetRoles(), { status: 409 });
+  assert.equal(routes.length, 2);
+
+  // The grant may already be in flight when the other manager saves "off".
+  await owner.saveFleetRoles({ host: worker.id, enabled: true });
+  await second.unlockFleet(phrase);
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/grant")) {
+      await owner.saveFleetRoles({ host: worker.id, enabled: false });
+      await owner.reconcileFleetRoles();
+    }
+    return request(url, options);
+  });
+  await assert.rejects(second.reconcileFleetRoles(), { status: 409 });
+  assert.equal(routes.find(r => r.service === "tools").pending, true);
 });
 
 // Catches regressions in encrypted Fleet device name/kind round-trip, legacy blob compatibility without devices, or metadata leaking after lock().

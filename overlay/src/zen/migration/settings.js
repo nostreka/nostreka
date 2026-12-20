@@ -274,8 +274,8 @@ window.addEventListener("DOMContentLoaded", () => {
     panel.hidden = true;
     message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other hosts.",
       "Połącz się i odblokuj Flotę, żeby synchronizować z innymi hostami.") :
-      t("Connect a supported host to Tet home and grant access to tools in Fleet.",
-        "Połącz obsługiwany host z domem Teta i przyznaj dostęp do narzędzi we Flocie."));
+      t("Pair a supported host in Fleet and let Tet run agents there.",
+        "Dodaj obsługiwany host we Flocie i zezwól Tetowi na uruchamianie tam agentów."));
     if (!source || !homeEnvironmentId || get("syncPanel").hidden) return;
     const { syncHosts, syncGrants } = options;
     for (const grant of syncGrants) {
@@ -678,13 +678,13 @@ window.addEventListener("DOMContentLoaded", () => {
     const code = element("code", id);
     code.dir = "ltr";
     code.setAttribute("aria-label", "Host ID");
-    pairPanel.append(code, label, element("p", t("Adding a computer grants no access to conversations or tools.",
-      "Dodanie komputera nie daje dostępu do rozmów ani narzędzi.")));
+    pairPanel.append(code, label, element("p", storageAccess));
+    const agents = services.includes("tools") ? agentSwitch(pairPanel, true) : null;
     const add = pairActions(t("Add computer", "Dodaj komputer"), () => {
       const privateName = name.value.trim();
       run(async () => {
         if (!privateName || sync.fleet !== fleet || (local && sync.localPair?.id !== id)) return;
-        await sync.addFleetHost({ id, name: privateName, services });
+        await sync.addFleetHost({ id, name: privateName, services, agents: !!agents?.checked });
         if (controller.signal.aborted) return;
         renderFleet();
         if (pairFleet?.owner !== fleet.owner || pairFleet.recipient !== fleet.recipient || !fleetHost(id)) return;
@@ -741,6 +741,72 @@ window.addEventListener("DOMContentLoaded", () => {
     }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and host connection.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z hostem."));
   });
 
+  const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
+  const storageAccess = t("Hosts running Tet, conversations or tools can read and write Space files on all storage hosts.",
+    "Hosty obsługujące Teta, rozmowy lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich hostach z magazynem plików.");
+
+  function agentSwitch(panel, checked) {
+    const label = element("label");
+    label.className = "choice";
+    const toggle = element("input");
+    toggle.type = "checkbox";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = checked;
+    label.append(toggle, agentsHere);
+    panel.append(label);
+    return toggle;
+  }
+
+  function saveRoles(fleet, selection) {
+    run(() => sync.saveFleetRoles(fleet, selection), undefined, e => e.status === 409
+      ? t("Roles changed. Lock Fleet and unlock it again.", "Role się zmieniły. Zablokuj Flotę i odblokuj ją ponownie.") : "");
+  }
+
+  let reviewedFleet;
+  function renderRoleReview() {
+    if (reviewedFleet === pairFleet) return;
+    const fleet = reviewedFleet = pairFleet;
+    const panel = get("hostRoles");
+    panel.replaceChildren();
+    if (fleet?.roles?.error) {
+      panel.append(element("p", t("Couldn’t apply host access. Lock Fleet and unlock it again.",
+        "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
+    }
+    const proposal = fleet?.roles?.proposal;
+    if (!proposal) return;
+    panel.append(element("h3", t("Review host roles", "Sprawdź role hostów")),
+      element("p", t("These suggestions come from current connections. Confirm the roles to apply them on every unlock.",
+        "Propozycje wynikają z obecnych połączeń. Potwierdź role, żeby stosować je przy każdym odblokowaniu Floty.")),
+      element("p", storageAccess));
+    const homes = fleet.hosts.filter(h => h.services.includes("tet"));
+    let home = proposal.home;
+    const choices = new Map();
+    const confirm = button(t("Confirm roles", "Potwierdź role"), () => {
+      const agents = [...choices].filter(([, toggle]) => toggle.checked).map(([id]) => id);
+      saveRoles(fleet, { home, agents });
+    });
+    confirm.disabled = homes.length > 0 && !home;
+    for (const host of fleet.hosts) {
+      const row = element("div");
+      row.className = "row";
+      row.append(element("bdi", host.name), element("small", host.services.map(s => serviceNames[s]).join(" · ")));
+      if (homes.includes(host)) {
+        const label = element("label");
+        label.className = "choice";
+        const selected = element("input");
+        selected.type = "radio";
+        selected.name = "roleHome";
+        selected.checked = home === host.id;
+        selected.addEventListener("change", () => { home = host.id; confirm.disabled = false; });
+        label.append(selected, t("Tet home", "Dom Teta"));
+        row.append(label);
+      }
+      if (host.services.includes("tools")) choices.set(host.id, agentSwitch(row, proposal.agents.includes(host.id)));
+      panel.append(row);
+    }
+    panel.append(confirm);
+  }
+
   function manage(device, panel) {
     const target = deviceName(device.id);
     function row(name, label, action) {
@@ -777,7 +843,9 @@ window.addEventListener("DOMContentLoaded", () => {
         });
       }
     }
-    const routes = sync.services.filter(r => r.device === device.id || r.host === device.id);
+    const fleet = pairFleet;
+    const routes = [...sync.services, ...(sync.canApprove ? [] : fleet.roles?.routes ?? [])]
+      .filter(r => r.device === device.id || r.host === device.id);
     for (const route of routes) {
       const peer = deviceName(route.device === device.id ? route.host : route.device);
       const storage = route.service === "storage";
@@ -785,9 +853,19 @@ window.addEventListener("DOMContentLoaded", () => {
         ? route.host === device.id ? t(`Space files for ${peer}`, `Pliki Spaces dla ${peer}`)
           : t(`Space files from ${peer}`, `Pliki Spaces z ${peer}`)
         : `${serviceNames[route.service]} ${route.device === device.id ? "←" : "→"} ${peer}`;
+      const tools = route.service === "tools" && fleetHost(route.host)?.services.includes("tools") &&
+        fleetHost(route.device)?.services.includes("tet");
       if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
-      else if (!sync.canApprove && route.service !== "manage") row(name, t("Granted", "Dostęp nadany"));
-      else row(name, t("Revoke", "Cofnij"), () => {
+      else if (tools && fleetHost(route.host).roles && !fleet.roles?.proposal) {
+        row(name, t("Revoke", "Cofnij"), () => {
+          const worker = deviceName(route.host, true);
+          if (window.confirm(t(`Stop Tet from running agents on ${worker}?`, `Zabronić Tetowi uruchamiania agentów na ${worker}?`))) {
+            saveRoles(fleet, { host: route.host, enabled: false });
+          }
+        });
+      } else if (tools || storage && fleetHost(route.device) || !sync.canApprove && route.service !== "manage") {
+        row(name, t("Granted", "Dostęp nadany"));
+      } else row(name, t("Revoke", "Cofnij"), () => {
         const question = storage
           ? t(`Revoke access for ${deviceName(route.device)} to Space files on ${deviceName(route.host)}?`,
             `Cofnąć urządzeniu ${deviceName(route.device)} dostęp do plików Spaces na ${deviceName(route.host)}?`)
@@ -797,36 +875,6 @@ window.addEventListener("DOMContentLoaded", () => {
       });
     }
     if (!sync.canApprove) return;
-    if (device.operator && !device.blocked && fleetHost(device.id)?.services.includes("tools")) {
-      for (const home of sync.fleet.hosts) {
-        if (home.id === device.id || !home.services.includes("tet") ||
-            routes.some(r => r.service === "tools" && r.device === home.id)) continue;
-        if (!sync.devices.some(d => d.id === home.id && d.operator && !d.blocked)) continue;
-        const selection = { service: "tools", host: device.id, device: home.id };
-        if (!sync.canGrantServices([selection])) continue;
-        const peer = deviceName(home.id);
-        row(`${serviceNames.tools} · ${peer}`, t("Grant", "Nadaj dostęp"), () => {
-          if (window.confirm(t(`Allow Tet on ${peer} to start and manage tasks on ${target}?`,
-            `Zezwolić Tetowi na ${peer} na uruchamianie zadań i zarządzanie nimi na ${target}?`))) {
-            run(() => sync.grant(home.id, selection));
-          }
-        });
-      }
-    }
-    if (device.operator && !device.blocked && fleetHost(device.id)?.services.includes("storage")) {
-      for (const peer of sync.fleet.hosts) {
-        if (peer.id === device.id || !peer.services.some(s => ["tet", "host", "tools"].includes(s)) ||
-            routes.some(r => r.service === "storage" && r.device === peer.id) ||
-            !sync.devices.some(d => d.id === peer.id && d.operator && !d.blocked && !d.pending)) continue;
-        const name = deviceName(peer.id);
-        row(t(`Space files for ${name}`, `Pliki Spaces dla ${name}`), t("Grant", "Nadaj dostęp"), () => {
-          if (window.confirm(t(`Allow ${name} to read and write files in approved Space roots on ${target}?`,
-            `Zezwolić komputerowi ${name} na odczyt i zapis plików w zatwierdzonych katalogach głównych Spaces na ${target}?`))) {
-            run(() => sync.grant(peer.id, { service: "storage", host: device.id, device: peer.id }));
-          }
-        });
-      }
-    }
     if (!device.here) {
       const remove = button(t("Remove device", "Usuń urządzenie"), () => {
         if (window.confirm(t(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`,
@@ -980,6 +1028,15 @@ window.addEventListener("DOMContentLoaded", () => {
       body.append(status);
       readings.push({ routes: routes.map(r => r.id), status, meters });
     }
+    if (!blocked && host?.roles && host.services.includes("tools") && !pairFleet.roles?.proposal) {
+      const fleet = pairFleet;
+      const toggle = agentSwitch(body, host.roles.agents);
+      toggle.addEventListener("change", () => {
+        const enabled = toggle.checked;
+        toggle.checked = host.roles.agents;
+        saveRoles(fleet, { host: id, enabled });
+      });
+    }
     if (!device.unlisted) {
       if (signedIn() && !blocked) body.append(editors.get(id) ?? deviceEditor(id, name, kind));
       manage(device, body);
@@ -997,12 +1054,13 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let devicesKey, editorScope;
   function renderDevices() {
+    renderRoleReview();
     // Keep roster order, then show pins missing from this device’s directory.
     const devices = signedIn() ? [...sync.devices] : [];
     for (const host of pairFleet ? [...pairFleet.hosts, ...pairFleet.unlistedHosts] : []) {
       if (!devices.some(d => d.id === host.id)) devices.push({ id: host.id, unlisted: true });
     }
-    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.unlistedHosts, pairFleet?.devices, pairFleet?.recipient, offline(), sync.routeError,
+    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.unlistedHosts, pairFleet?.devices, pairFleet?.recipient, pairFleet?.roles, offline(), sync.routeError,
       pairFleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
         devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]]);
     if (key === devicesKey) return;

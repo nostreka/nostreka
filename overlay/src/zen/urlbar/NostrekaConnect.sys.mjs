@@ -666,11 +666,14 @@ export class Connect {
 
   // The caller supplies the ID from the private local broker or the entire
   // fingerprint from the other terminal. A directory label never selects it.
-  async addFleetHost({ id, name, services }) {
+  async addFleetHost({ id, name, services, agents = true }) {
     const fleet = this.#fleet;
     requireValid(fleet?.manager && typeof name === "string" && name.trim() && name.length <= 60 &&
       !fleet.hosts.some(h => h.id === id) && Array.isArray(services), 403);
     const pin = { id, name: name.trim(), services: [...services] };
+    requireValid(typeof agents === "boolean");
+    pin.roles = { home: services.includes("tet") && !fleet.hosts.some(h => h.services.includes("tet")),
+      agents: services.includes("tools") && agents };
     const check = () => requireValid(this.#fleet === fleet, 403);
     const device = await this.inspectFleetHost(id);
     requireValid(device, 410);
@@ -686,7 +689,7 @@ export class Connect {
     const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
     check();
     this.#fleet = { ...fleet, hosts, devices, previous: next };
-    return hosts.map(h => ({ ...h, services: [...h.services] }));
+    return structuredClone(hosts);
   }
 
   async setFleetDevice(id, entry) {
@@ -697,7 +700,7 @@ export class Connect {
     if (current?.computer) meta.computer = current.computer;
     if (current && current.name === meta.name && current.kind === meta.kind) {
       return {
-        hosts: fleet.hosts.map(h => ({ ...h, services: [...h.services] })),
+        hosts: structuredClone(fleet.hosts),
         devices: structuredClone(fleet.devices),
       };
     }
@@ -710,7 +713,7 @@ export class Connect {
     check();
     this.#fleet = { ...fleet, hosts, devices, previous: next };
     return {
-      hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+      hosts: structuredClone(hosts),
       devices: structuredClone(devices),
     };
   }
@@ -844,29 +847,109 @@ export class Connect {
     return status;
   }
 
-  // The host and the Tet home are independent, previously verified endpoints.
-  async allowTools({ host, recipient }) {
+  // An installed manager reviews the legacy pins once. Directory routes can
+  // suggest choices here, but only confirmed, encrypted pins authorize grants.
+  async saveFleetRoles({ home, agents, host, enabled }) {
     const fleet = this.#fleet;
-    requireValid(fleet?.manager && fleet.hosts.some(h => h.id === host && h.services.includes("tools")) &&
-      fleet.hosts.some(h => h.id === recipient && h.services.includes("tet")), 403);
-    const { manager } = fleet;
-    const { devices } = await manager.status();
-    const route = await manager.#route(devices, null, { host, service: "tools", device: recipient });
-    requireValid(fleet === this.#fleet, 403);
-    await manager.#request("grant", route);
+    requireValid(this.canManageProviders, 403);
+    const { manager, key, salt, devices, previous } = fleet;
+    let hosts;
+    if (fleet.hosts.some(h => !h.roles)) {
+      const homes = fleet.hosts.filter(h => h.services.includes("tet"));
+      requireValid((homes.length ? homes.some(h => h.id === home) : home === null) &&
+        Array.isArray(agents) && agents.every(id => fleet.hosts.some(h => h.id === id && h.services.includes("tools"))));
+      hosts = fleet.hosts.map(h => ({ ...h, roles: { home: h.id === home, agents: agents.includes(h.id) } }));
+    } else {
+      requireValid(typeof enabled === "boolean" &&
+        fleet.hosts.some(h => h.id === host && h.services.includes("tools")));
+      hosts = fleet.hosts.map(h => h.id === host ? { ...h, roles: { ...h.roles, agents: enabled } } : h);
+    }
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+    check();
+    this.#fleet = { ...fleet, hosts, previous: next };
+    return structuredClone(hosts);
   }
 
-  // Grant a verified operator peer (Tet home or coding host) direct 1-hop storage access.
-  async allowStorage({ host, recipient }) {
+  async reconcileFleetRoles() {
     const fleet = this.#fleet;
-    requireValid(fleet?.manager && host !== recipient &&
-      fleet.hosts.some(h => h.id === host && h.services.includes("storage")) &&
-      fleet.hosts.some(h => h.id === recipient && h.services.some(s => ["tet", "host", "tools"].includes(s))), 403);
-    const { manager } = fleet;
-    const { devices } = await manager.status();
-    const route = await manager.#route(devices, null, { host, service: "storage", device: recipient });
-    requireValid(fleet === this.#fleet, 403);
-    await manager.#request("grant", route);
+    requireValid(this.canManageProviders, 403);
+    const { manager, hosts, previous } = fleet;
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    const status = await manager.status();
+    check();
+    const { devices, routes } = status;
+    requireValid(status.manager && hosts.every(h => validId(h.id)), 403);
+    const active = new Set(routes.filter(r => !r.pending).map(r =>
+      r.service === "tools" ? r.device : ["tet", "guidance"].includes(r.service) ? r.host : null).filter(Boolean));
+    const homes = hosts.filter(h => h.services.includes("tet"));
+    if (hosts.some(h => !h.roles)) {
+      const home = homes.find(h => active.has(h.id)) ?? (homes.length === 1 ? homes[0] : null);
+      const agents = hosts.filter(h => h.services.includes("tools") && (h.roles?.agents ??
+        routes.some(r => !r.pending && r.service === "tools" && r.device === home?.id && r.host === h.id)));
+      return { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } };
+    }
+
+    const home = homes.find(h => h.roles.home === true);
+    const live = hosts.filter(h => devices.some(d => d.id === h.id && d.operator && !d.pending &&
+      !d.blocked && d.approvedBy === manager.id));
+    const mutations = routes.filter(r => !r.pending && r.service === "tools" && homes.some(h => h.id === r.device) &&
+      hosts.some(h => h.id === r.host && h.services.includes("tools") && !h.roles.agents)).map(r => ({ revoke: r.id }));
+    function add(host, peer, service) {
+      // A pending withdrawal owns the tuple until its host retires it.
+      if (host === peer || routes.some(r => r.host === host.id && r.device === peer.id && r.service === service)) return;
+      mutations.push({ host: host.id, device: peer.id, service, backupWriter: peer === home });
+    }
+    const useHome = live.includes(home) && (!active.size || active.size === 1 && active.has(home.id));
+    for (const host of live) {
+      if (useHome && host.services.includes("tools") && host.roles.agents === true) add(host, home, "tools");
+      if (host.services.includes("storage")) {
+        for (const peer of live) {
+          if (peer.services.some(s => ["tet", "host", "tools"].includes(s))) add(host, peer, "storage");
+        }
+      }
+    }
+
+    for (const change of mutations) {
+      check();
+      const route = change.revoke ? null : await manager.#route(devices, null, change);
+      // A stale manager must never undo a newer choice. Vault writes already
+      // use compare-and-swap, while grant and revoke are separate requests.
+      const { box } = await manager.#request("vault", {});
+      requireValid(await fingerprint(box) === previous, 409);
+      check();
+      try {
+        if (route) await manager.#request("grant", route);
+        else await manager.revoke(change.revoke);
+      } catch (error) {
+        if (!route && error.status === 404) continue;
+        if (!route || error.status !== 409) throw error;
+        const latest = await manager.status();
+        check();
+        if (!latest.routes.some(r => r.host === route.host && r.device === route.device &&
+            r.service === route.service)) throw error;
+        continue;
+      }
+      // A second manager may have switched this host off while the grant
+      // was in flight, before the new route was visible to its withdrawal.
+      if (route?.service === "tools") {
+        const current = await manager.#request("vault", {});
+        if (current.box !== box) {
+          requireValid(typeof current.box === "string" && current.box.length <= 65536, 409);
+          const value = await open(fleet.key, manager.#vaultContext(), decode(current.box).subarray(32));
+          if (!value.hosts.some(h => h.id === route.host && h.roles?.agents === true) ||
+              !value.hosts.some(h => h.id === route.device && h.roles?.home === true)) {
+            await manager.revoke(route.id);
+          }
+          requireValid(false, 409);
+        }
+      }
+    }
+    const updated = mutations.length ? await manager.status() : status;
+    check();
+    return { routes: updated.routes.filter(r => ["tools", "storage"].includes(r.service) &&
+      hosts.some(h => h.id === r.device) && hosts.some(h => h.id === r.host))
+      .map(({ id, host, device, service, pending }) => ({ id, host, device, service, pending })) };
   }
 
   async personConsent({ home, peer, name, revoke = false }) {
@@ -994,7 +1077,7 @@ export class Connect {
     return this.#unwrap(envelope, "extension/" + purpose);
   }
 
-  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey }) {
+  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey, backupWriter }) {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator && serves(operator.services, service), 403);
     const peerServices = service === "tools" ? ["tet"]
@@ -1010,7 +1093,7 @@ export class Connect {
     const receiver = { ...grant, token: deviceToken };
     // A storage host cannot see its peers in the directory, so the manager
     // seals which storage peer is a Tet home that may write backups.
-    const backupWriter = service === "storage" && peerServices && target.services.includes("tet") || undefined;
+    backupWriter = service === "storage" && peerServices && backupWriter === true || undefined;
     return { id, host, device: target.id, service,
       hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
       hostBox: await this.#wrap(operator, purpose + "/host", { ...grant, token: hostToken, backupWriter }),

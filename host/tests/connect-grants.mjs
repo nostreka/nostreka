@@ -31,7 +31,8 @@ await owner.createFleetVault(passphrase, [{ id: a.id, name: "a", services: ["hos
   { id: b.id, name: "b", services: ["host", "tet"] }]);
 await owner.unlockFleet(passphrase);
 await owner.allowFleet({ recipient: owner.id, services: [{ host: a.id, service: "host" }, { host: a.id, service: "manage" }] });
-await owner.allowTools({ host: a.id, recipient: b.id });
+await owner.saveFleetRoles({ home: b.id, agents: [a.id] });
+await owner.reconcileFleetRoles();
 await owner.shareGuidance({ host: b.id, recipient: a.id, guidance: { access: "use", homeEnvironmentId: "home",
   spaceId: "space", environmentId: "environment", driver: "codex", instanceId: "instance",
   entryIds: ["0123456789abcdef0123456789abcdef"] } });

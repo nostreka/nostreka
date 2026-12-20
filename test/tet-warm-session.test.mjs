@@ -577,6 +577,21 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
     createdAt: new Date(now).toISOString() });
   answer(messageId, reply);
   answer(firstWork.messageId, "Raport w piątek.");
+  // Replaying W1's lost receipt after a Personal event must not send W2 warm into the Personal session.
+  const w1 = { commandId: randomUUID(), text: "Co z terminem?" };
+  const send = h.home.client.threads.send;
+  let accepted;
+  h.home.client.threads.send = async (id, payload) => {
+    if (payload.commandId !== w1.commandId) return send(id, payload);
+    if (accepted) return; // Seszat replays the original receipt without queueing W1 again.
+    await send(id, payload);
+    accepted = payload.messageId;
+    throw Error("Lost acknowledgement.");
+  };
+  await assert.rejects(h.conversation.submit(work.id, "tet", w1, signal, agent), /could not confirm/);
+  assert.equal(h.sends.at(-1).freshContext, false);
+  await agent.close();
+  agent = h.makeAgent();
   const inputs = [];
   h.home.client.rpc = async (_, { prompt }) => {
     inputs.push(JSON.parse(prompt.split("\n").at(-1)));
@@ -587,10 +602,11 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   now += 11 * 60_000;
   await Promise.all([check(), check()]);
   assert.equal(runs.length, 1);
-  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 2);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 3);
   const use = (name, args, run = runs.at(-1)) => h.invoke({ threadId, runId: run.id, event: run.applicationEvent,
     name, arguments: args, signal });
   assert.equal(runs[0].freshContext, true);
+  assert.equal((await h.conversation.submit(work.id, "tet", w1, signal, agent)).messageId, accepted);
   const queuedWork = await askWork("A spotkanie?");
   await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);

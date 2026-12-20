@@ -323,7 +323,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
       freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
-      if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch);
+      if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch, { commandId });
       else await dispatch(false);
     } catch (error) {
       signal.throwIfAborted();
@@ -378,7 +378,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       signal.throwIfAborted();
       const canRotate = home.config?.environment.capabilities.freshContextOnAnswer === true;
       await assistant.dispatchTurn(source.spaceId, fresh, freshContext =>
-        home.client.threads.respondToRequest(threadId, freshContext ? { ...response, freshContext } : response), canRotate);
+        home.client.threads.respondToRequest(threadId, freshContext ? { ...response, freshContext } : response),
+        { commandId: messageId, canRotate });
       sql.run`UPDATE tet_posts SET delivered=1 WHERE messageId=${messageId}`;
       assistant.afterMessage(source.spaceId, origin);
     });

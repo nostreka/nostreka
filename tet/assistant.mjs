@@ -176,13 +176,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     sql.run`INSERT OR REPLACE INTO tet_session VALUES (1,${JSON.stringify(state)})`;
   }
   // The contact queue serializes dispatches, but earlier contexts can still be building.
-  // A lost acknowledgement or a host that cannot rotate leaves the next Space unknown.
-  async function dispatchTurn(s, freshContext, send, canRotate = true) {
+  async function dispatchTurn(s, freshContext, send, { commandId, canRotate = true } = {}) {
+    // A post starts reserved (0). Mark delivery unknown (NULL) before sending, until confirmed (1).
+    // A retry can replay an older receipt without moving the turn to the end of the queue.
+    const retry = commandId !== undefined && sql.run`UPDATE tet_posts SET delivered=NULL
+      WHERE commandId=${commandId} AND delivered=0`.changes === 0;
     const state = readSession();
-    if (!freshContext && state.dispatchedSpaceId === s) return send(false);
+    if (!retry && !freshContext && state.dispatchedSpaceId === s) return send(false);
     writeSession({ ...state, dispatchedSpaceId: null });
     await send(true);
-    if (canRotate) writeSession({ ...readSession(), dispatchedSpaceId: s });
+    if (!retry && canRotate) writeSession({ ...readSession(), dispatchedSpaceId: s });
   }
   function invalidateSession() {
     const state = readSession();
@@ -400,9 +403,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if (next) {
       if (!run.completedAt) return "interrupted";
       const message = snapshot.messages.find(item => item.id === next.messageId) ??
-        (await messageContext(home, { threadId, messageId: next.messageId })).target;
-      const sent = Date.parse(message.createdAt.toJSON?.() ?? message.createdAt);
-      if (sent <= Date.parse(run.completedAt.toJSON?.() ?? run.completedAt)) return "interrupted";
+        (await messageContext(home, { threadId, messageId: next.messageId }).catch(() => null))?.target;
+      // A rolled-back message may be gone. Only a known later message can rule out interruption.
+      const sent = Date.parse(message?.createdAt?.toJSON?.() ?? message?.createdAt);
+      if (!(sent > Date.parse(run.completedAt.toJSON?.() ?? run.completedAt))) return "interrupted";
     }
     return run.status === "completed" ? "completed" : "failed";
   }

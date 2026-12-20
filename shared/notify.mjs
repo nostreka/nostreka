@@ -2,18 +2,21 @@
 // Phone notifications (nostreka/notifications.md): the key a phone registers
 // with a source, the end-to-end box Connect relays to APNs and the record of
 // events already sent. A host operator and Tet home share these pieces.
-import { createCipheriv, createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 export const notificationKinds = ["question", "approval", "failed", "finished", "tet-message", "tet-card", "tet-reminder"];
 export const hostNotificationKinds = notificationKinds.slice(0, 4);
 const info = "nostreka-notify-v1";
-// A sent record outlives the oldest event a source still announces, so a pruned
-// record can never let an event through a second time.
+// A reservation outlives the oldest event a source still announces, so a pruned
+// one can never let an event through a second time.
 export const notificationWindow = 7 * 86_400_000;
-// This plaintext seals to a box of at most 2,940 characters. Connect accepts 3,584,
-// which keeps its APNs payload under 4 KB.
-const plaintextLimit = 1536;
+// Connect accepts a box of at most 3,584 characters, which keeps its APNs payload
+// under 4 KB. A plaintext of up to 1,898 bytes seals to a box that fits.
+const boxLimit = 3584;
+const plaintextLimit = 1898;
+// A failed hand-off releases its event for a few more tries, never more.
+const attempts = 5;
 
 function bytes(value, length) {
   if (typeof value !== "string" || !/^[\w-]*$/.test(value)) return null;
@@ -39,13 +42,14 @@ export function notificationKey(input, raised) {
   return { publicKey, kinds: kinds.filter(kind => raised.includes(kind)) };
 }
 
-// IDs Connect sees. They hash the source's own IDs, so they reveal neither.
-export function notificationConversation(environmentId, threadId) {
-  return createHash("sha256").update(JSON.stringify([info, "conversation", environmentId, threadId])).digest("base64url");
+// IDs Connect sees: 43 base64url characters, keyed with the source's own secret
+// (`store.secret`), so nobody holding a candidate thread or environment ID can confirm it.
+export function notificationConversation(secret, environmentId, threadId) {
+  return createHmac("sha256", secret).update(JSON.stringify([info, "conversation", environmentId, threadId])).digest("base64url");
 }
 
-export function notificationEventId(...parts) {
-  return createHash("sha256").update(JSON.stringify([info, "event", ...parts])).digest("base64url");
+export function notificationEventId(secret, ...parts) {
+  return createHmac("sha256", secret).update(JSON.stringify([info, "event", ...parts])).digest("base64url");
 }
 
 function key(secret) {
@@ -93,30 +97,38 @@ function clip(text, limit) {
 // Control characters other than line breaks never reach the lock screen.
 const clean = text => String(text ?? "").replace(/[\p{Cc}\u2028\u2029]/gu, c => c === "\n" ? c : " ").replace(/\n{3,}/g, "\n\n").trim();
 
-// The plaintext, cut so its box stays well under the APNs limit.
+// The plaintext, cut so its box stays under Connect's limit. Text goes first, then the
+// optional request ID. Null when even the IDs alone do not fit.
 export function notificationPlaintext({ title, body, ...fields }) {
   title = clip(clean(title).replace(/\s+/g, " "), 200);
   body = clean(body);
-  for (let limit = 1000; ; limit -= 100) {
-    const plaintext = { ...fields, title, body: clip(body, Math.max(limit, 0)) };
-    if (limit <= 0 || Buffer.byteLength(JSON.stringify(plaintext)) <= plaintextLimit) return plaintext;
-  }
+  const { requestId, ...required } = fields;
+  const candidates = [];
+  for (let limit = 1000; limit >= 0; limit -= 100) candidates.push({ ...fields, title, body: clip(body, limit) });
+  candidates.push({ ...fields, title: "", body: "" }, { ...required, title: "", body: "" });
+  return candidates.find(plaintext => Buffer.byteLength(JSON.stringify(plaintext)) <= plaintextLimit) ?? null;
 }
 
 // The control message for Connect: one box per device that wants this kind.
+// Null when no device wants it or a box would exceed Connect's limit.
 export function notifyMessage({ eventId, kind, conversation, plaintext, keys }) {
   const recipients = keys.filter(row => row.kinds.includes(kind))
     .map(row => ({ device: row.device, box: sealBox(row.publicKey, eventId, plaintext) }));
-  return recipients.length ? { type: "notify", eventId, kind, conversation, recipients } : null;
+  if (!recipients.length || recipients.some(({ box }) => box.length > boxLimit)) return null;
+  return { type: "notify", eventId, kind, conversation, recipients };
 }
 
-// Keys per Connect device ID and the events already sent. `since` is when the
-// current set of keys began: an older event predates every phone listening now.
+// Keys per Connect device ID, the events already reserved and the secret behind
+// the IDs Connect sees. `since` is when the current set of keys began: an older
+// event predates every phone listening now.
 export function notificationStore(file) {
   const db = new DatabaseSync(file, { timeout: 5000 });
   db.exec(`CREATE TABLE IF NOT EXISTS notification_keys (device TEXT PRIMARY KEY, publicKey TEXT NOT NULL, kinds TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS notification_state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`);
+    CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL, tries INTEGER NOT NULL,
+      released INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notification_state (name TEXT PRIMARY KEY, value NOT NULL)`);
+  db.prepare("INSERT OR IGNORE INTO notification_state VALUES ('secret', ?)").run(randomBytes(32).toString("base64url"));
+  const secret = Buffer.from(db.prepare("SELECT value FROM notification_state WHERE name='secret'").get().value, "base64url");
   const count = db.prepare("SELECT count(*) AS n FROM notification_keys");
   const begin = db.prepare("INSERT OR IGNORE INTO notification_state VALUES ('since', ?)");
   const end = db.prepare("DELETE FROM notification_state WHERE name='since'");
@@ -144,10 +156,17 @@ export function notificationStore(file) {
         .map(row => ({ ...row, kinds: JSON.parse(row.kinds) }));
     },
     get since() { return db.prepare("SELECT value FROM notification_state WHERE name='since'").get()?.value ?? null; },
-    sent: eventId => !!db.prepare("SELECT 1 FROM notification_sent WHERE eventId=?").get(eventId),
-    record(eventId, at, now = Date.now()) {
-      db.prepare("INSERT OR IGNORE INTO notification_sent VALUES (?,?)").run(eventId, at);
+    secret,
+    // Claim an event before sending it, so no other session or restart sends it again.
+    // True for a new event, or for one whose hand-off failed and has a try left.
+    reserve(eventId, at, now = Date.now()) {
       db.prepare("DELETE FROM notification_sent WHERE at<?").run(now - notificationWindow);
+      return !!db.prepare(`INSERT INTO notification_sent VALUES (?,?,1,0) ON CONFLICT(eventId) DO UPDATE
+        SET tries=tries+1, released=0 WHERE released=1 AND tries<${attempts} RETURNING 1`).get(eventId, at);
+    },
+    // Only for an event that never reached Connect.
+    release(eventId) {
+      db.prepare("UPDATE notification_sent SET released=1 WHERE eventId=?").run(eventId);
     },
     close: () => db.close(),
   };

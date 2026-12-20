@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { hostNotifier, threadEvent } from "../build/seszat/connect/notifier.mjs";
-import { notificationPlaintext, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
+import { notificationPlaintext, notifyMessage, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
 import { serveRemote } from "../build/seszat/shared/remote.mjs";
 
 const vector = JSON.parse(readFileSync(new URL("./fixtures/notify-box-v1.json", import.meta.url), "utf8"));
@@ -42,6 +42,14 @@ test("the notification box matches the published reference vector", () => {
   const long = notificationPlaintext({ ...plaintext, title: "ż".repeat(500), body: "\"Zażółć\"\n\u0007🚀".repeat(2000) });
   assert.match(long.body, /…$/);
   assert.ok(sealBox(device.publicKey, eventId, long).length <= 3584);
+  // Seszat does not bound its IDs: the text and then the request ID give way, and IDs that
+  // cannot fit at all skip the event rather than reach Connect.
+  const tight = notificationPlaintext({ ...plaintext, threadId: "t".repeat(1750) });
+  assert.deepEqual([tight.title, tight.body, tight.requestId], ["", "", undefined]);
+  assert.ok(sealBox(device.publicKey, eventId, tight).length <= 3584);
+  assert.equal(notificationPlaintext({ ...plaintext, threadId: "t".repeat(2400) }), null);
+  assert.equal(notifyMessage({ eventId, kind: "question", conversation: "c", plaintext: { ...plaintext, threadId: "t".repeat(2400) },
+    keys: [{ device: "phone", publicKey: device.publicKey, kinds: ["question"] }] }), null);
 });
 
 // Catches a host storing a malformed key, accepting one where it cannot notify, or keeping kinds it never raises.
@@ -109,6 +117,7 @@ test("thread events follow the awareness phases and skip delegated work", () => 
     { status: "running" }, { status: "idle" }, { status: "cancelled" }, { status: "interrupted" },
     { activityRunStatus: "running" },
     { latestRunStopRequested: true },
+    { latestRunQuiet: true },
     { settledOverride: "settled" },
     { status: "failed", settledOverride: "settled" },
     { pendingBackgroundTasks: [{ taskId: "s", kind: "subagent" }] },
@@ -134,7 +143,8 @@ function fakeClient(projections) {
     async connect() {},
     async close() {},
     async rpc() { return { people: [], environmentOwnerSubject: null, selfSubject: null }; },
-    threads: { list: async () => [], getSnapshot: async id => ({ projection: projections[id] }) },
+    reads: 0,
+    threads: { list: async () => [], getSnapshot: async id => { client.reads++; return { projection: await projections[id] }; } },
     shell: {
       async *subscribe({ signal }) {
         while (!signal.aborted) {
@@ -147,6 +157,74 @@ function fakeClient(projections) {
   };
   return client;
 }
+
+const local = { url: "http://127.0.0.1:1", auth: { type: "bearer", token: "local" }, personal: true };
+const asking = (threadId, requestId) => ({ thread: { id: threadId },
+  runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", responseCapability: { type: "live" } }],
+  turnItems: [{ threadId, type: "user_input_request", requestId, title: "Question",
+    questions: [{ id: "q", question: "Which branch should I use?" }] }] });
+
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-notify-"));
+  const notifiers = [];
+  t.after(() => {
+    for (const notifier of notifiers) notifier.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const options = { file: join(dir, "notifications.sqlite"), work: join(dir, "work.sqlite"), environmentId: "environment-1" };
+  return { dir, notifier: more => { const notifier = hostNotifier({ ...options, ...more }); notifiers.push(notifier); return notifier; } };
+}
+
+// Catches a second send of the same event when the session changes, or the worker restarts,
+// before Connect has taken the first.
+test("an event in flight is never sent again by a new session or a restarted worker", async t => {
+  const { notifier } = scratch(t);
+  const a = phone();
+  const sends = [], pending = Promise.withResolvers();
+  const send = message => { sends.push(message); return pending.promise; };
+  const done = shell({ id: "done", latestRunCompletedAt: new Date(Date.now() + 60_000).toISOString(),
+    latestVisibleMessage: { role: "assistant", text: "All green." } });
+  const clients = [fakeClient({}), fakeClient({}), fakeClient({})];
+  const first = notifier({ send, createClient: () => clients.shift() });
+  first.register("phone-a", { publicKey: a.publicKey, kinds: ["finished"] });
+  const [one, two, three] = clients;
+  first.setHost(local);
+  one.push([done]);
+  await until(() => sends.length === 1);
+  first.setHost({ ...local, auth: { type: "bearer", token: "renewed" } });
+  two.push([done]);
+  const restarted = notifier({ send, createClient: () => three });
+  restarted.setHost(local);
+  three.push([done]);
+  await delay(200);
+  pending.resolve(true);
+  await delay(100);
+  assert.equal(sends.length, 1);
+});
+
+// Catches content sealed for a key that was replaced or removed while the question text loaded.
+test("the keys are read again after the text loads", async t => {
+  const { notifier } = scratch(t);
+  const a = phone(), rotated = phone(), b = phone();
+  const sent = [];
+  const loaded = Promise.withResolvers();
+  const client = fakeClient({ asks: loaded.promise });
+  const current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => client });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["question"] });
+  current.register("phone-b", { publicKey: b.publicKey, kinds: ["question"] });
+  current.setHost(local);
+  client.push([shell({ id: "asks", status: "running",
+    pendingRuntimeRequest: { id: "r1", kind: "user_input", createdAt: new Date(Date.now() + 60_000).toISOString() } })]);
+  await until(() => client.reads === 1);
+  current.register("phone-a", { publicKey: rotated.publicKey, kinds: ["question"] });
+  current.retain(["phone-a"]);
+  loaded.resolve(asking("asks", "r1"));
+  await until(() => sent.length === 1);
+  const [{ eventId, recipients }] = sent;
+  assert.deepEqual(recipients.map(r => r.device), ["phone-a"]);
+  assert.equal(openBox(rotated.privateKey, eventId, recipients[0].box).body, "Which branch should I use?");
+  assert.throws(() => openBox(a.privateKey, eventId, recipients[0].box));
+});
 
 // Catches a repeated notification after a restart, a box for a phone that did not ask for the kind,
 // a notification for Tet's job or another person's thread, and raw IDs or titles reaching Connect.
@@ -164,13 +242,8 @@ test("each event reaches the phones that want its kind once, across restarts", a
   jobs.close();
   const sent = [];
   const send = async message => { sent.push(message); return true; };
-  const local = { url: "http://127.0.0.1:1", auth: { type: "bearer", token: "local" }, personal: true };
   const a = phone(), b = phone();
   const later = new Date(Date.now() + 60_000).toISOString(), earlier = new Date(Date.now() - 60_000).toISOString();
-  const asking = (threadId, requestId) => ({ thread: { id: threadId },
-    runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", responseCapability: { type: "live" } }],
-    turnItems: [{ threadId, type: "user_input_request", requestId, title: "Question",
-      questions: [{ id: "q", question: "Which branch should I use?" }] }] });
   const projections = {
     asks: asking("asks", "r1"),
     "tet-job": asking("tet-job", "r3"),

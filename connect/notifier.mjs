@@ -42,7 +42,9 @@ export function threadEvent(thread) {
   const settled = thread.settledOverride === "settled" && !holdsCompletion(tasks);
   const at = time(thread.latestRunCompletedAt) || time(thread.updatedAt);
   if (status === "failed" && !settled) return { kind: "failed", key: thread.latestRunId, at };
-  if (status !== "completed" || settled || thread.latestRunStopRequested === true || holdsCompletion(tasks)) return null;
+  // A stopped run, or a scheduled check that said nothing, has no result to announce.
+  if (status !== "completed" || settled || thread.latestRunStopRequested === true || thread.latestRunQuiet === true ||
+      holdsCompletion(tasks)) return null;
   // A monitor's progress wake leaves the agent waiting on the monitor.
   if (thread.latestRunBackgroundWake === true &&
       tasks.some(task => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"))) return null;
@@ -83,27 +85,39 @@ export function hostNotifier({ file, work, environmentId, person, send, createCl
     try { return !!db.prepare("SELECT 1 FROM jobs WHERE threadId=?").get(threadId); } finally { db.close(); }
   }
 
-  async function consider(host, client, thread, inflight) {
+  // False when the hand-off failed and the event may be tried again.
+  async function consider(host, client, thread, signal) {
     const event = ownsThread(host, thread) ? threadEvent(thread) : null;
     const since = store.since;
-    if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow) return true;
-    const eventId = notificationEventId(environmentId, thread.id, event.kind, event.key ?? event.at);
-    if (store.sent(eventId) || inflight.has(eventId) || delegated(thread.id)) return true;
-    inflight.add(eventId);
+    if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow ||
+        delegated(thread.id)) return true;
+    const eventId = notificationEventId(store.secret, environmentId, thread.id, event.kind, event.key ?? event.at);
+    // Reserved before the first await: another session, or this one after a restart, skips it.
+    if (!store.reserve(eventId, event.at)) return true;
     try {
-      const keys = store.keys();
-      const body = keys.some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
+      const body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
       if (body === null) return true;
+      // The session may have ended while the text loaded; the next one sends the event.
+      if (signal.aborted) {
+        store.release(eventId);
+        return true;
+      }
       const plaintext = notificationPlaintext({ kind: event.kind, title: thread.title, body, environmentId,
         threadId: thread.id, ...(event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
-      const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(environmentId, thread.id),
-        plaintext, keys });
-      if (message && !await send(message)) return false;
-      store.record(eventId, event.at);
-      return true;
-    } finally {
-      inflight.delete(eventId);
+      if (!plaintext) {
+        console.error("Skipped a phone notification that does not fit Connect's limit.");
+        return true;
+      }
+      // Read the keys again: a phone may have rotated its key, dropped the kind or lost its route meanwhile.
+      const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(store.secret,
+        environmentId, thread.id), plaintext, keys: store.keys() });
+      if (!message || await send(message)) return true;
+    } catch (error) {
+      store.release(eventId);
+      throw error;
     }
+    store.release(eventId);
+    return false;
   }
 
   // One subscription per session. A failed send is retried while its event is still current.
@@ -115,9 +129,8 @@ export function hostNotifier({ file, work, environmentId, person, send, createCl
         host = { ...host, environmentOwnerSubject: await requirePerson({ client, ...host }, globalThis.fetch,
           AbortSignal.any([signal, AbortSignal.timeout(12_000)])) };
       } else await requirePersonal(client);
-      const seen = new Map(), inflight = new Set();
-      let threads = [], retry = false;
-      const check = thread => consider(host, client, thread, inflight)
+      let seen = new Map(), threads = [], retry = false;
+      const check = thread => consider(host, client, thread, signal)
         .then(done => { retry ||= !done; }, () => { retry = true; });
       const timer = setInterval(() => {
         if (!retry || signal.aborted) return;
@@ -128,12 +141,13 @@ export function hostNotifier({ file, work, environmentId, person, send, createCl
         for await (const { state } of client.shell.subscribe({ signal, omitOlderSettled: true })) {
           threads = state.snapshot?.threads ?? [];
           if (!store.keys().length) continue;
-          // The SDK replaces only the shells that changed.
+          // The SDK replaces only the shells that changed. Threads that left the snapshot are forgotten.
+          const current = new Map();
           for (const thread of threads) {
-            if (seen.get(thread.id) === thread) continue;
-            seen.set(thread.id, thread);
-            void check(thread);
+            current.set(thread.id, thread);
+            if (seen.get(thread.id) !== thread) void check(thread);
           }
+          seen = current;
         }
       } finally {
         clearInterval(timer);

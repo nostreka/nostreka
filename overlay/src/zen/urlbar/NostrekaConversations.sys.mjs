@@ -55,6 +55,15 @@ export function sortSidebarRows(rows) {
   rows.sort((a, b) => rank(a) - rank(b));
 }
 
+// Tab insertion picks its neighbour from the sorted list, but a thread row keeps
+// its place in the strip. Inserting before it would drop a page somewhere among
+// Tabs, so start the strip instead: the top of Tabs, or of Threads for a new thread.
+export function sidebarInsertionPoint(item) {
+  const row = item && rowOf(item);
+  if (!row?.style.getPropertyValue("--nostreka-thread-order")) return item;
+  return row.parentElement.firstElementChild;
+}
+
 function threadRows(strip, parentOf, disclosure) {
   const families = new Map();
   const pinnedRows = new Set();

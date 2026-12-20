@@ -478,22 +478,24 @@ test("Tet contact and matter card events filter wake, internal and interim turns
   assert.deepEqual(
     events.map(({ kind, key, body, requestId }) => ({ kind, key, body, ...(requestId && { requestId }) })),
     [
-      { kind: "tet-message", key: "message:m-reply", body: "Cześć, już sprawdzam." },
-      { kind: "tet-message", key: "message:m-phased-final", body: "Gotowe po fazach." },
-      { kind: "tet-message", key: "message:m-unphased-final", body: "Masz spotkanie o 15:00." },
+      { kind: "tet-message", key: "reply:run-person", body: "Cześć, już sprawdzam." },
+      { kind: "tet-message", key: "reply:run-phased", body: "Gotowe po fazach." },
+      { kind: "tet-message", key: "reply:run-unphased", body: "Masz spotkanie o 15:00." },
       { kind: "tet-message", key: "event:matter/1", body: "Pomocnik skończył raport." },
       { kind: "tet-reminder", key: "reminder:reminder/r1/2026-12-20T12:00:00.000Z", body: "Wyłącz piekarnik" },
       { kind: "tet-message", key: "question:q-1", body: "Który termin?", requestId: "q-1" },
     ],
   );
 
-  // Also without turn items (messages-only): an interim message before the final one yields only the final text.
+  // Also without turn items (messages-only): an interim message before the final one yields only the final text,
+  // ordered by createdAt then ordinal rather than loop order.
+  const earlierAt = "2026-12-20T11:59:00.000Z";
   const messagesOnly = {
     thread: { id: threadId },
     runs: [{ id: "r-only", threadId, userMessageId: "u", status: "completed", completedAt: at }],
     messages: [
-      { id: "i1", threadId, runId: "r-only", role: "assistant", text: "Sprawdzam…", createdAt: at },
       { id: "i2", threadId, runId: "r-only", role: "assistant", text: "Odpowiedź końcowa.", createdAt: at },
+      { id: "i1", threadId, runId: "r-only", role: "assistant", text: "Sprawdzam…", createdAt: earlierAt },
     ],
     turnItems: [],
     visibleTurnItems: [],
@@ -501,7 +503,36 @@ test("Tet contact and matter card events filter wake, internal and interim turns
   };
   assert.deepEqual(
     contactEvents(messagesOnly).map(({ kind, key, body }) => ({ kind, key, body })),
-    [{ kind: "tet-message", key: "message:i2", body: "Odpowiedź końcowa." }],
+    [{ kind: "tet-message", key: "reply:r-only", body: "Odpowiedź końcowa." }],
+  );
+
+  // An un-itemized partial_answer alongside an itemized final in one completed run must announce only the final,
+  // and viewing the same run through a bounded snapshot (items pruned) vs full snapshot yields the same key.
+  const fullRun = {
+    thread: { id: threadId },
+    runs: [{ id: "r-mixed", threadId, userMessageId: "u-mixed", status: "completed", completedAt: at }],
+    messages: [
+      { id: "a-1", threadId, runId: "r-mixed", role: "assistant", text: "Checking your calendar first.", createdAt: earlierAt },
+      { id: "a-2", threadId, runId: "r-mixed", role: "assistant", text: "You are free at 15:00.", createdAt: at },
+    ],
+    turnItems: [
+      { threadId, type: "assistant_message", messageId: "a-2", runId: "r-mixed", status: "completed", phase: "final_answer",
+        text: "You are free at 15:00.", completedAt: at },
+    ],
+    visibleTurnItems: [
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "a-2", runId: "r-mixed",
+        status: "completed", phase: "final_answer", text: "You are free at 15:00.", completedAt: at } },
+    ],
+    runtimeRequests: [],
+  };
+  const boundedRun = { ...fullRun, turnItems: [], visibleTurnItems: [] };
+  assert.deepEqual(
+    contactEvents(fullRun).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
+  );
+  assert.deepEqual(
+    contactEvents(boundedRun).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
   );
 
   const cardAt = Date.parse(at);
@@ -652,15 +683,32 @@ test("Tet notifies paired phones for messages, cards and reminders once across r
     /home-env|tet-contact-1|Rachunek|Odebrać|Kacper/);
   for (const { eventId, conversation } of sent) assert.match(eventId + conversation, /^[\w-]{86}$/);
 
-  // Restart with the same SQLite store, projection and card: zero duplicates.
+  // Restart with the same SQLite store, projection (now with itemized visibleTurnItems too) and card: zero duplicates.
   first.close();
   notifiers.length = 0;
+  const fullProjection = {
+    ...projection,
+    messages: [
+      ...projection.messages.slice(0, 4),
+      { id: "msg-1-partial", threadId, runId: "r-person", role: "assistant", text: "Checking your calendar first.",
+        createdAt: new Date(later - 1000).toISOString() },
+      ...projection.messages.slice(4),
+    ],
+    turnItems: [
+      { threadId, type: "assistant_message", messageId: "msg-1", runId: "r-person", status: "completed", phase: "final_answer",
+        text: "Cześć Kacper, wszystko gotowe.", completedAt: laterIso },
+    ],
+    visibleTurnItems: [
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "msg-1", runId: "r-person",
+        status: "completed", phase: "final_answer", text: "Cześć Kacper, wszystko gotowe.", completedAt: laterIso } },
+    ],
+  };
   const secondHome = fakeTetHome();
   const second = tetNotifier({ file, home: secondHome, contact: () => ({ environmentId: "home-env", threadId }),
     cards: () => currentCards, send, retryEvery: 20 });
   notifiers.push(second);
   second.start();
-  secondHome.push(projection);
+  secondHome.push(fullProjection);
   await delay(200);
   assert.equal(sent.length, 3);
 

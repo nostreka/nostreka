@@ -302,7 +302,7 @@ echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
 for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
-    client/NOTICES shared/{seszat,providers,answer,remote,media,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
+    client/NOTICES shared/{seszat,providers,answer,remote,media,routes,transport,control,channel,notify}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
 if [[ $mode == --client ]]; then

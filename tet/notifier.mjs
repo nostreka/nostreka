@@ -32,11 +32,14 @@ export function contactEvents(projection, { isEventRun } = {}) {
   const events = [];
 
   // Person-triggered turns: wait until the run settles and announce only its final
-  // non-commentary, non-partial_answer assistant message.
-  const turnReplies = new Map();
+  // non-commentary, non-partial_answer assistant message. Itemized replies take
+  // precedence over un-itemized messages so missing items in bounded snapshots
+  // cannot let an interim message override the final answer; within a tier,
+  // messages are ordered by `createdAt` then ordinal rather than loop order.
+  const turnCandidates = new Map();
   const streamingRuns = new Set();
   const seenTurnIds = new Set();
-  const recordTurnReply = (runId, id, message, item) => {
+  const recordTurnReply = (runId, id, message, item, ordinal) => {
     if (!runId || !id || seenTurnIds.has(id)) return;
     seenTurnIds.add(id);
     if (message?.streaming || item?.streaming) {
@@ -51,23 +54,46 @@ export function contactEvents(projection, { isEventRun } = {}) {
     if (!text) return;
     const run = runs.get(runId);
     if (!run || run.status !== "completed" || internalRun(run)) return;
+    const createdAt = time(message?.createdAt) || time(item?.startedAt) || time(item?.updatedAt) || time(item?.completedAt);
     const at = time(item?.completedAt) || time(run.completedAt) || time(item?.updatedAt) ||
       time(message?.createdAt) || time(item?.startedAt);
-    turnReplies.set(runId, { kind: "tet-message", subject: "message:" + id, key: "message:" + id, at, title: "Tet", body: text });
+    const entry = {
+      itemized: item !== null,
+      finalPhase: item?.phase === "final_answer",
+      createdAt,
+      ordinal,
+      event: { kind: "tet-message", subject: "reply:" + runId, key: "reply:" + runId, at, title: "Tet", body: text },
+    };
+    const list = turnCandidates.get(runId);
+    if (list) list.push(entry);
+    else turnCandidates.set(runId, [entry]);
   };
 
-  for (const row of projection.visibleTurnItems ?? []) {
+  for (const [ordinal, row] of (projection.visibleTurnItems ?? []).entries()) {
     const { item, sourceThreadId } = row;
     if (sourceThreadId !== threadId || item?.type !== "assistant_message") continue;
     const message = messages.get(item.messageId);
-    recordTurnReply(message?.runId ?? item.runId, item.messageId, message, item);
+    recordTurnReply(message?.runId ?? item.runId, item.messageId, message, item, ordinal);
   }
+  let messageOrdinal = 0;
   for (const message of messages.values()) {
+    const ordinal = messageOrdinal++;
     if (message.role !== "assistant" || itemized.has(message.id)) continue;
-    recordTurnReply(message.runId, message.id, message, null);
+    recordTurnReply(message.runId, message.id, message, null, ordinal);
   }
-  for (const [runId, event] of turnReplies) {
-    if (!streamingRuns.has(runId)) events.push(event);
+  for (const [runId, candidates] of turnCandidates) {
+    if (streamingRuns.has(runId)) continue;
+    const itemizedReplies = candidates.filter(entry => entry.itemized);
+    const pool = itemizedReplies.length
+      ? (itemizedReplies.some(entry => entry.finalPhase) ? itemizedReplies.filter(entry => entry.finalPhase) : itemizedReplies)
+      : candidates;
+    let best = pool[0];
+    for (const entry of pool.slice(1)) {
+      if (entry.createdAt > best.createdAt || (entry.createdAt === best.createdAt && entry.ordinal > best.ordinal)) {
+        best = entry;
+      }
+    }
+    events.push(best.event);
   }
 
   // Explicit `say` messages from event turns and Tet system notices keep their own path.

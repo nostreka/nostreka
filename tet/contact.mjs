@@ -84,7 +84,9 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     const projection = await expandTranscript(client, { ...state.projection,
       visibleTurnItems: state.projection.visibleTurnItems.filter(row => row.sourceThreadId === threadId) });
     check();
-    const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(projection, environmentId, home.person?.subject);
+    // An event run itself has no visible activity. Its say and choice question remain in the projection.
+    const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(
+      { ...projection, runs: projection.runs.filter(run => !run.applicationEvent) }, environmentId, home.person?.subject);
     for (const message of messages) message.canReact = false;
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
     return { ref, title, messages, workLog, requests: questions(projection), lastMessageAt: messages.at(-1)?.createdAt,

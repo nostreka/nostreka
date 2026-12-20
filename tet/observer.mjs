@@ -37,7 +37,8 @@ const suggestion = z.strictObject({
   message: z.string().max(2000), evidence: z.array(z.int().positive()).max(8),
   hypothesis: z.string().max(800), repeats: z.int().min(0),
 });
-const earlier = `Earlier ideas are what you already suggested here and what came of them.
+const earlier = `Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
+Seen means Tet considered the idea twice without speaking. Leave it alone.
 Never pursue a stopped, resolved or snoozed idea again, in any form. Learn from the outcomes what
 this person finds useful and whose interest a fact describes.`;
 
@@ -57,8 +58,7 @@ Return a focused question, or an empty question to stop. Use an empty query to s
   const sources = [...records, ...extra].filter(({ sourceId, id, version }) =>
     !seen.has(JSON.stringify([sourceId, id, version])) && seen.add(JSON.stringify([sourceId, id, version])));
   if (!sources.length) return;
-  const { message, evidence, hypothesis, repeats } = await temporary(home, `You are Tet. Decide whether this is useful enough
-to tell the person now. Check the original evidence, later corrections and previous suggestions.
+  const { message, evidence, hypothesis, repeats } = await temporary(home, `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
 Name one concrete thing they could do and why. Distinguish your idea from a fact. Use the person's
 language. Never infer permission, invent a task or add links. If uncertain, already addressed or
 not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.
@@ -69,7 +69,7 @@ idea's number, otherwise 0. In hypothesis, say briefly why you guess it would he
   if (!message.trim() || !evidence.length || evidence.some(id => !sources[id - 1]) ||
       /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
   return { message: message.trim(), hypothesis: hypothesis.trim(), repeats,
-    sources: [...new Set(evidence)].map(id => sources[id - 1]), plan, extra };
+    sources: [...new Set(evidence)].map(id => sources[id - 1]), extra };
 }
 
 // Separate, tool-free calls. The researcher cannot address the person or

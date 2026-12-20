@@ -202,6 +202,19 @@ fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Apply the operator's `agent.env` next to `hosting.json` (or in the data directory).
+/// Callers set their own host-controlled variables afterwards so those stay authoritative.
+fn apply_host_agent_env(cmd: &mut Command, config_path: Option<&Path>) -> AppResult<()> {
+    let agent_env = match config_path {
+        Some(path) => path.with_file_name("agent.env"),
+        None => crate::install::data_dir()?.join("agent.env"),
+    };
+    if let Err(err) = apply_agent_env(cmd, &agent_env) {
+        log_agent_env_error(format!("Ignoring {}: {err}", agent_env.display()));
+    }
+    Ok(())
+}
+
 impl LocalHost {
     pub fn new(home: PathBuf, binary: PathBuf, project: PathBuf) -> Self {
         let state = home.join("service.json");
@@ -285,13 +298,7 @@ impl LocalHost {
         let mut cmd = Command::new(&self.binary);
         // An operator may set an agent-specific Tasks author. Never inherit the caller's.
         cmd.env_remove("NTSK_AUTHOR");
-        let agent_env = match config_path {
-            Some(path) => path.with_file_name("agent.env"),
-            None => crate::install::data_dir()?.join("agent.env"),
-        };
-        if let Err(err) = apply_agent_env(&mut cmd, &agent_env) {
-            log_agent_env_error(format!("Ignoring {}: {err}", agent_env.display()));
-        }
+        apply_host_agent_env(&mut cmd, config_path)?;
 
         cmd.args([
             "serve",
@@ -1340,6 +1347,7 @@ fn serve_headless(
     pidfd: RawFd,
     host_only: bool,
     mut attempt: bool,
+    config_path: Option<&Path>,
 ) -> AppResult<()> {
     let mut listener: Option<Child> = None;
     let mut standalone_library: Option<Child> = None;
@@ -1445,6 +1453,8 @@ fn serve_headless(
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
                     sys::terminate_child(&mut standalone_library);
                     let mut cmd = Command::new(root.join("nostreka-ai"));
+                    // Git sources fetched by the Connect worker use the same credentials.
+                    apply_host_agent_env(&mut cmd, config_path)?;
                     cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
                         .arg("listen")
                         .arg(operator);
@@ -1463,6 +1473,7 @@ fn serve_headless(
                     };
                     if lib_dead {
                         let mut cmd = Command::new(root.join("node"));
+                        apply_host_agent_env(&mut cmd, config_path)?;
                         cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
                             .arg(root.join("tet/library-main.mjs"))
                             .arg(operator)
@@ -1787,6 +1798,7 @@ pub fn run_session(
         && let Some(root) = binary.parent()
     {
         let mut cmd = Command::new(root.join("nostreka-ai"));
+        apply_host_agent_env(&mut cmd, config_path)?;
         cmd.env_remove("NOSTREKA_TET_OPENAI_KEY")
             .arg("listen")
             .arg(&home)
@@ -1823,6 +1835,7 @@ pub fn run_session(
             pidfd.raw_fd(),
             host_only,
             attempt,
+            config_path,
         );
     }
 

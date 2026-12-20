@@ -472,7 +472,7 @@ const providerPanels = new Map();
 
 export function providerPanel(routeId, onState, onClose) {
   const panel = Services.uuid.generateUUID().toString();
-  providerPanels.set(panel, { onState, onClose });
+  providerPanels.set(panel, { routeId, onState, onClose });
   const ready = broker("openProviders", { panel, routeId });
   return {
     async request(method, input) {
@@ -484,6 +484,19 @@ export function providerPanel(routeId, onState, onClose) {
       if (providerPanels.delete(panel)) broker("closeProviders", { panel }).catch(() => {});
     },
   };
+}
+
+export async function hostUpdate(routeId, operation) {
+  // Opening a second panel on a route would interrupt provider sign-in in another tab.
+  if (!routeId || Array.from(providerPanels.values()).some(p => p.routeId === routeId)) {
+    throw new Error("Management unavailable.");
+  }
+  const panel = providerPanel(routeId, () => {}, () => {});
+  try {
+    return await panel.request("hostUpdate." + operation, {});
+  } finally {
+    panel.close();
+  }
 }
 
 function receive(frame) {

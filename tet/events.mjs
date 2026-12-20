@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MPL-2.0
+import { randomUUID } from "node:crypto";
+import { fail, granted } from "../shared/seszat.mjs";
+import { isQuietTime } from "./watch-guidance.mjs";
+
+const minute = 60_000;
+
+// One conversation, one outstanding event turn. Queue writes are synchronous with the
+// subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
+export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
+  initiative, updateWake, quietEnd, valid, allowed, fresh }) {
+  const sql = db.createTagStore();
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_events (
+    eventId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, subject TEXT, data TEXT, status TEXT,
+    due INTEGER, threadId TEXT, started INTEGER, reason TEXT, speech TEXT
+  );
+  CREATE INDEX IF NOT EXISTS tet_events_due ON tet_events(status,due)`);
+  const get = id => sql.get`SELECT * FROM tet_events WHERE eventId=${id}`;
+  function drop(row, reason) {
+    atomic(() => {
+      if (sql.run`UPDATE tet_events SET status='dropped',reason=${reason} WHERE eventId=${row.eventId} AND status='ready'`.changes &&
+          row.kind === "idea") ideas.requeue(row.spaceId, row.subject, row.eventId);
+    });
+  }
+  function queue(space, kind, subject, eventId, data, due = now()) {
+    if (get(eventId)) return;
+    for (const prior of sql.all`SELECT * FROM tet_events WHERE status='ready' AND spaceId=${space}
+        AND (subject=${subject} OR (kind='idea' AND json_extract(data,'$.source')=${data.source ?? null}))`) {
+      drop(prior, "Superseded by newer evidence");
+    }
+    sql.run`INSERT INTO tet_events(eventId,spaceId,kind,subject,data,status,due)
+      VALUES (${eventId},${space},${kind},${subject},${JSON.stringify(data)},'ready',${due})`;
+  }
+
+  function finish(row, status, reason, due, changes) {
+    const { eventId, subject, spaceId, kind } = row;
+    const data = JSON.parse(row.data);
+    atomic(() => {
+      if (!sql.run`UPDATE tet_events SET status=${status},reason=${reason},due=${due ?? null}
+          WHERE eventId=${eventId} AND status=${row.status}`.changes) return;
+      if (status === "said") {
+        if (kind === "idea") ideas.told(subject, eventId, row.speech);
+        return;
+      }
+      // Never replace a newer check with an old turn's retry.
+      const superseded = sql.get`SELECT 1 FROM tet_events WHERE status='ready' AND spaceId=${spaceId}
+        AND (subject=${subject} OR (kind='idea' AND json_extract(data,'$.source')=${data.source ?? null}))`;
+      const next = due != null && !superseded ? kind + "/" + randomUUID() : undefined;
+      if (kind === "idea" && !ideas.requeue(spaceId, subject, eventId, next, data.seen && status === "seen")) return;
+      if (next) queue(spaceId, kind, subject, next, { ...data, seen: data.seen || status === "seen", reason, ...changes }, due);
+    });
+  }
+
+  const quiet = () => isQuietTime(quietHours, now());
+  function available(row) {
+    return home.ready && granted(home) && !quiet() && (row.kind !== "idea" || initiative(row.spaceId));
+  }
+
+  function active(event, threadId) {
+    const row = get(event.eventId);
+    if (!row || row.kind !== event.kind || row.threadId !== threadId || row.status !== "running" ||
+        !valid(row, JSON.parse(row.data))) fail(409, "This event is no longer active.");
+    return row;
+  }
+
+  async function respond(event, threadId, name, args, send, interrupted) {
+    const row = active(event, threadId);
+    const { eventId } = row;
+    if (name === "defer") {
+      const due = Date.parse(args.nextCheck);
+      if (!(due > now())) fail(400, "Choose a future next check.");
+      finish(row, "deferred", args.reason, due, interrupted ? { history: undefined } : {});
+      return { deferred: true, nextCheck: args.nextCheck };
+    }
+    if (!available(row)) fail(409, "Delivery is paused. Use defer.");
+    if (row.kind === "matter" && [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(args.text)].length > 2)
+      fail(400, "Use at most two sentences about the matter.");
+    const { link } = JSON.parse(row.data);
+    const text = link ? args.text + "\n\n[↩](" + link + ")" : args.text;
+    // Reserve the one disposition before awaiting the network. A lost acknowledgement
+    // is reconciled against the actual assistant message when the run settles.
+    sql.run`UPDATE tet_events SET status='saying',speech=${text} WHERE eventId=${eventId}`;
+    await send({ eventId, text });
+    finish({ ...row, status: "saying", speech: text }, "said", null);
+    return { eventId, said: true };
+  }
+
+  const first = () => sql.get`SELECT * FROM tet_events WHERE status='ready' AND due<=${now()}
+    AND (kind!='idea' OR spaceId NOT IN (SELECT spaceId FROM tet_paused))
+    ORDER BY kind='idea',due,rowid LIMIT 1`;
+
+  // A turn has no known end time. The SDK subscribes to it, including a snapshot
+  // in case it ended between our read and the subscription. Reconnect starts a new check.
+  let waiting, retryAt = 0;
+  function waitForTurn(threadId, runId, signal) {
+    if (!runId) {
+      retryAt = now() + minute;
+      return;
+    }
+    const settled = home.client.threads.wait(threadId, { runId, signal });
+    waiting = signal;
+    void settled.catch(() => {
+      if (!signal.aborted) retryAt = now() + minute;
+    }).then(() => {
+      if (waiting === signal) waiting = undefined;
+      if (!signal.aborted) return updateWake();
+    }).catch(() => {});
+  }
+
+  async function dispatch(signal) {
+    const running = sql.get`SELECT * FROM tet_events WHERE status IN ('running','saying')`;
+    if (running) {
+      const result = await eventResult(running);
+      const row = get(running.eventId);
+      if (signal.aborted || row.status !== running.status) return;
+      if (result.runId) return waitForTurn(row.threadId, result.runId, signal);
+      const data = JSON.parse(row.data);
+      if (result === "said") finish(row, "said", null);
+      else if (result === "completed") finish(row, "seen", "Turn ended silently", data.seen ? null : now());
+      else if (result === "interrupted") finish(row, "interrupted", "A person message took priority", now(), { history: undefined });
+      else {
+        const delay = Math.min(15 * minute, (data.delay ?? 30_000) * 2);
+        if (result === "missing" && row.status === "running") {
+          // No accepted run. Keep its exact private input and idempotency key.
+          sql.run`UPDATE tet_events SET status='ready',due=${now() + delay},data=json_set(data,'$.delay',${delay})
+            WHERE eventId=${row.eventId}`;
+        } else finish(row, "failed", "Turn failed", now() + delay, { delay });
+      }
+    }
+    if (quiet()) return;
+    const row = first();
+    if (!row) return;
+    try { await offer(row, signal); }
+    catch (error) {
+      // An inaccessible source must not starve other Spaces. Once the SDK may have accepted
+      // the turn it stays running until its actual disposition can be reconciled.
+      if (get(row.eventId)?.status !== "ready" || signal.aborted) return;
+      if ([403, 404].includes(error.status)) drop(row, "Source unavailable");
+      else sql.run`UPDATE tet_events SET due=${now() + 5 * minute} WHERE eventId=${row.eventId}`;
+    }
+  }
+
+  async function offer(row, signal) {
+    const { eventId, spaceId: s, kind } = row;
+    const data = JSON.parse(row.data);
+    if (data.legacy && data.origin && await eventResult({ threadId: data.origin.threadId, eventId, legacy: true }) === "said")
+      return finish(row, "said", null);
+    if (!valid(row, data)) return drop(row, "No longer current");
+    if (!available(row)) return;
+    if (!data.origin || !await allowed(s, data.origin)) return drop(row, "Source unavailable");
+    const history = await recent(s, kind === "idea");
+    function held(history) {
+      if (history.busy) {
+        waitForTurn(history.threadId, history.busyRun, signal);
+        return true;
+      }
+      if (kind !== "idea") return false;
+      const last = data.seen || data.delay || row.started ? 0 :
+        sql.get`SELECT max(started) AS at FROM tet_events WHERE kind='idea'`.at;
+      const due = Math.max(history.lastAt, last ?? 0) + 10 * minute;
+      if (due > now()) {
+        sql.run`UPDATE tet_events SET due=${due} WHERE status='ready' AND eventId=${eventId}`;
+        return true;
+      }
+      return false;
+    }
+    if (held(history)) return;
+    if (!await fresh(row, data, history, signal)) return drop(row, "Evidence changed");
+    const text = (kind === "idea" ? `Private idea. Use read_matter with id "${eventId}". ` : "") +
+      data.text + (data.reason ? "\nPrevious check: " + data.reason : "") +
+      "\nThis is a private event turn. End with say to speak to the person or defer with a reason and a future nextCheck. Plain text stays private.";
+    const started = await startEvent(s, { eventId, kind, text }, signal, (threadId, latest) => {
+      // This runs inside the same submission queue as person messages. An event
+      // that changed priority, was stopped or went stale during a read loses.
+      if (signal.aborted || !available(row) || first()?.eventId !== eventId || !valid(row, data)) return false;
+      if (latest && held(latest)) return false;
+      if (kind === "idea" && history.version !== latest.version) return false;
+      sql.run`UPDATE tet_events SET status='running',threadId=${threadId},started=${now()} WHERE eventId=${eventId}`;
+      if (kind === "idea") {
+        for (const other of sql.all`SELECT * FROM tet_events WHERE kind='idea' AND status='ready' AND due<=${now()}
+            AND spaceId NOT IN (SELECT spaceId FROM tet_paused)`)
+          drop(other, "One suggestion per quiet spell");
+      }
+      return true;
+    });
+    if (started === false) drop(row, "Evidence unavailable");
+    else if (!waiting && !signal.aborted) {
+      // The final check inside the contact queue may decline a stale claim.
+      // Retry from a new snapshot without spinning on the same overdue entry.
+      sql.run`UPDATE tet_events SET due=${now() + minute} WHERE eventId=${eventId} AND status='ready' AND due<=${now()}`;
+    }
+  }
+
+  let checking = false;
+  async function check(signal) {
+    if (checking || (waiting && !waiting.aborted) || signal.aborted || !home.ready || !granted(home)) return;
+    retryAt = 0;
+    checking = true;
+    try { await dispatch(signal); }
+    catch {
+      // An unreadable event stays outstanding. No other matter or watch loses its schedule.
+      if (!signal.aborted) retryAt = now() + minute;
+    }
+    finally { checking = false; }
+  }
+  function nextDue() {
+    if (waiting && !waiting.aborted) return null;
+    if (sql.get`SELECT 1 FROM tet_events WHERE status IN ('running','saying')`) return Math.max(now(), retryAt);
+    const due = sql.get`SELECT min(due) AS due FROM tet_events WHERE status='ready'
+      AND (kind!='idea' OR spaceId NOT IN (SELECT spaceId FROM tet_paused))`.due;
+    if (due == null) return null;
+    const at = Math.max(now(), due, retryAt);
+    return isQuietTime(quietHours, at) ? quietEnd(at) : at;
+  }
+  return { queue, active, respond, check, nextDue };
+}

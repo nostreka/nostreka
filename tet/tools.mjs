@@ -42,6 +42,9 @@ const routingPolicy = z.strictObject({
   }),
 });
 const actions = {
+  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text }, true),
+  defer: tool("Event turns only. End silently with a reason and a future time to reconsider this event.",
+    { reason: text, nextCheck: instant }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),

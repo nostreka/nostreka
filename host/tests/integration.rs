@@ -541,9 +541,10 @@ process.stdin.on("data", (chunk) => {{
     assert!(wait_exit(&mut running, Duration::from_secs(15)).success());
 }
 
-/// Catches regressions in ai-next activation pruning and one-time legacy signed upgrade rules.
+/// Catches regressions in the one-time legacy signed upgrade, a reboot during an update attempt
+/// counting as a failure, and an armed release that cannot start blocking its rollback.
 #[test]
-fn activate_pruning_and_legacy_signed_upgrade() {
+fn legacy_upgrade_and_armed_release_attempts() {
     let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-upg-").unwrap();
     let xdg = tmp.path().join("xdg");
     let base = xdg.join("nostreka");
@@ -567,6 +568,7 @@ fn activate_pruning_and_legacy_signed_upgrade() {
     let m87 = serde_json::json!({ "build": 87, "key": key }).to_string();
     let m95 = serde_json::json!({ "build": 95, "key": key }).to_string();
     let m96 = serde_json::json!({ "build": 96, "key": key }).to_string();
+    let m97 = serde_json::json!({ "build": 97, "key": key }).to_string();
 
     let place = |meta: &str, inp: &str, ai: Option<&Path>, legacy: bool| {
         let s = sys::create_temp_dir(&base, ".s-").unwrap();
@@ -635,49 +637,80 @@ fn activate_pruning_and_legacy_signed_upgrade() {
             .success()
     );
 
-    // 2. Activating ai-next via `service-run` promotes build 96, prunes build 87, keeps build 95 and decoy.
-    let marker = tmp.path().join("exec.txt");
-    let nxt_stub = tmp.path().join("nxt-bin");
-    fs::write(
-        &nxt_stub,
-        format!("#!/bin/sh\necho \"$*\" > \"{}\"\n", marker.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&nxt_stub, fs::Permissions::from_mode(0o755)).unwrap();
-    let nxt96 = place(&m96, "i96\n", Some(&nxt_stub), false);
-    std::os::unix::fs::symlink(&nxt96, base.join("ai-next")).unwrap();
-    let free_port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // 2. Every start runs the known-good build 95 first. A clean stop of the armed
+    //    release, like a reboot, gives its attempt back.
     fs::write(
         base.join("hosting.json"),
         serde_json::json!({
             "home": home.to_string_lossy(),
             "project": project.to_string_lossy(),
-            "role": "agent",
-            "port": free_port,
+            "role": "storage",
+            "port": 0,
             "environmentId": env_id,
-            "initializing": false,
             "operator": home.to_string_lossy(),
-            "external": false,
             "env": {}
         })
         .to_string(),
     )
     .unwrap();
-    let act = Command::new(base.join("ai/nostreka-ai"))
-        .arg("service-run")
-        .output()
-        .unwrap();
+    // Updaters stage a release as `ai-next`. The known-good release arms it at its next start.
+    let stage = |release: &str| {
+        let _ = fs::remove_file(base.join("ai-next"));
+        std::os::unix::fs::symlink(release, base.join("ai-next")).unwrap();
+    };
+    let record = || nostreka_host::update::read(&base).unwrap();
+    let service = || {
+        let mut cmd = Command::new(base.join("ai/nostreka-ai"));
+        cmd.arg("service-run").stderr(Stdio::null());
+        cmd
+    };
+    let up97 = place(&m97, "i97\n", Some(bin_nostreka_ai()), false);
+    fs::write(base.join(&up97).join("node"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    stage(&up97);
+    let mut armed = service().spawn().unwrap();
+    let pid = armed.id().to_string();
+    while !Command::new("pgrep")
+        .args(["-P", &pid])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+    unsafe { libc::kill(armed.id() as libc::pid_t, libc::SIGTERM) };
+    assert!(wait_exit(&mut armed, Duration::from_secs(15)).success());
+    assert_eq!(record().armed.as_deref(), Some(up97.as_str()));
+    assert_eq!(record().attempts, 0);
+
+    // 3. An armed build 96 whose binary cannot start gets three attempts. Then the
+    //    known-good build stays `ai`, records build 96 as failed and starts itself.
+    let marker = tmp.path().join("exec.txt");
+    let nxt_stub = tmp.path().join("nxt-bin");
+    fs::write(
+        &nxt_stub,
+        format!("#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&nxt_stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let nxt96 = place(&m96, "i96\n", Some(&nxt_stub), false);
+    stage(&nxt96);
+    for attempt in 1..=3 {
+        assert!(!service().status().unwrap().success());
+        assert_eq!(record().attempts, attempt);
+    }
+    let known_good = service().stderr(Stdio::piped()).output().unwrap();
     assert!(
-        act.status.success(),
+        known_good.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&act.stderr)
+        String::from_utf8_lossy(&known_good.stderr)
     );
-    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "service-run");
-    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&nxt96));
-    assert!(fs::symlink_metadata(base.join("ai-next")).is_err());
-    assert!(base.join(&cur95).exists() && !base.join(&cur87).exists() && decoy.exists());
+    assert!(record().armed.is_none() && record().failed == [96]);
+    // The failed build stays staged but is never armed again.
+    assert!(service().status().unwrap().success());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "service-run\n".repeat(3));
+    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&cur95));
+    // Startup keeps the active and pending releases and one previous release.
+    assert!(base.join(&nxt96).exists() && base.join(&up97).exists());
+    assert!(!base.join(&cur87).exists() && decoy.exists());
 }

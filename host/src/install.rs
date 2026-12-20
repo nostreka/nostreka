@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Install, update and activate standalone Nostreka AI releases for this user.
+//! Install and update standalone Nostreka AI releases for this user.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "macos")]
@@ -156,7 +155,8 @@ pub fn prune(base: &Path, keep: usize, previous: Option<&Path>) {
         return;
     };
     let mut protected = HashSet::new();
-    for name in ["ai", "ai-next"] {
+    let mut keep_budget = keep;
+    for name in ["ai", "ai-next", "ai-prev"] {
         let link = resolved_base.join(name);
         if fs::symlink_metadata(&link)
             .map(|m| m.file_type().is_symlink())
@@ -164,9 +164,12 @@ pub fn prune(base: &Path, keep: usize, previous: Option<&Path>) {
             && let Ok(resolved) = fs::canonicalize(&link)
         {
             protected.insert(resolved);
+            // The recorded previous release is the previous release to keep.
+            if name == "ai-prev" {
+                keep_budget = keep_budget.saturating_sub(1);
+            }
         }
     }
-    let mut keep_budget = keep;
     if let Some(prev_path) = previous
         && let Ok(prev) = fs::canonicalize(prev_path)
         && prev.parent() == Some(resolved_base.as_path())
@@ -548,57 +551,18 @@ pub fn install(
     }
 }
 
-pub fn activate(base: &Path) -> AppResult<()> {
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(base.join("install.lock"))?;
-    sys::flock_ex(lock.as_raw_fd())?;
-    let pending = base.join("ai-next");
-    let is_symlink = fs::symlink_metadata(&pending)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-    if !is_symlink {
-        prune(base, 1, None);
-        return Ok(());
-    }
-    let current = base.join("ai");
-    let valid = (|| -> AppResult<()> {
-        let Some(previous) = metadata(&current)? else {
-            return Err(AppError::internal("missing current metadata"));
-        };
-        let Some(candidate) = metadata(&pending)? else {
-            return Err(AppError::internal("missing candidate metadata"));
-        };
-        validate(&pending)?;
-        let rev = digest(&pending)?;
-        let resolved_base = fs::canonicalize(base)?;
-        if fs::canonicalize(&pending)? != resolved_base.join(format!("ai-{}", &rev[..16]))
-            || previous.key != candidate.key
-            || previous.build >= candidate.build
-        {
-            return Err(AppError::internal("invalid candidate"));
-        }
-        Ok(())
-    })();
-
-    if valid.is_err() {
-        eprintln!("Invalid pending release. Starting the installed version.");
-        return Ok(());
-    }
-
-    let previous_target = fs::symlink_metadata(&current)
-        .ok()
-        .filter(|m| m.file_type().is_symlink())
-        .and_then(|_| fs::canonicalize(&current).ok());
-    fs::rename(&pending, &current)?;
-    prune(base, 1, previous_target.as_deref());
-    drop(lock);
-    let err = Command::new(current.join("nostreka-ai"))
-        .arg("service-run")
-        .exec();
-    Err(err.into())
+/// The build of a release directory in `base` that may replace the current
+/// release, or `None` when it is incomplete, foreign or not newer.
+pub(crate) fn candidate_build(base: &Path, release: &Path) -> Option<u64> {
+    let current = metadata(&base.join("ai")).ok()??;
+    let candidate = metadata(release).ok()??;
+    let valid = release
+        .file_name()
+        .is_some_and(|name| is_verified_release_dir(release, name))
+        && validate(release).is_ok()
+        && current.key == candidate.key
+        && current.build < candidate.build;
+    valid.then_some(candidate.build)
 }
 
 pub fn link_user_bins(base: &Path) -> AppResult<()> {

@@ -783,10 +783,13 @@ export function createMatters(db, {
           WHERE spaceId=${s} AND kind IN ('source','conversation','heartbeat')`;
       } else {
         if (!enabled(s)) fail(403, "Background inference is disabled here.");
-        sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`;
         sql.run`UPDATE tet_matters SET checkpoint='null',nextCheck=${now()},revision=revision+1
           WHERE spaceId=${s} AND kind='source'`;
         observe(s, origin);
+        if (sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`.changes) {
+          // Start the next excerpt at resume, leaving the paused exchange out.
+          sql.run`UPDATE tet_matters SET checkpoint=${JSON.stringify(now())} WHERE spaceId=${s} AND kind='conversation'`;
+        }
       }
     });
     await updateWake();
@@ -811,7 +814,7 @@ export function createMatters(db, {
     if (optional && (!initiative(s) || data.scope !== hash(spaces.get(s)))) return advance(row, "closed");
     const heartbeat = kind === "heartbeat";
     const missed = now() - row.nextCheck > 10 * minute;
-    if (kind === "conversation" && missed && !isQuietTime(quietHours, row.nextCheck)) return advance(row, "closed");
+    if (kind === "conversation" && missed && !isQuietTime(quietHours, row.nextCheck)) return advance(row, "closed", 0, now());
     // Retry a missed observer from a fresh baseline even if the first read after sleep fails.
     if (kind === "source" && missed) row.checkpoint = "null";
     const previous = JSON.parse(row.checkpoint);
@@ -976,8 +979,11 @@ export function createMatters(db, {
     if (kind === "monitor" && sourceFor(s, data.integration)?.revision !== data.revision) {
       return advance(row, "paused", 0, previous, unknown);
     }
-    const history = await recent(s, optional);
+    const history = await recent(s, optional, kind === "conversation" ? previous : 0);
     if (history.busy) return heartbeat ? advance(row, "active", period, now()) : undefined;
+    // Keep the full window for freshness checks. Only the new exchange goes to the conversation check.
+    const excerpt = kind === "conversation" ? history.messages.slice(history.start) : history.messages;
+    const requests = optional && excerpt.filter(item => item.role === "user");
     let records, checkpoint, delay;
     if (kind === "source") {
       const result = await integrations.changes(s, data.integration, previous, signal);
@@ -999,8 +1005,9 @@ export function createMatters(db, {
       if (now() - history.lastAt < 10 * minute) {
         return advance(row, "active", heartbeat ? period : 10 * minute - (now() - history.lastAt), checkpoint);
       }
-      // A message's version is its own signed revision, the same however much of its text a read returns.
-      records = history.messages.map(({ version, ...item }) => ({ sourceId: origin.threadId, id: item.id, version: version ?? hash(item.text), data: item }));
+      if (!heartbeat) checkpoint = now();
+      // Only signed requests can support an idea. Tet's replies are context.
+      records = requests.map(({ version, ...item }) => ({ sourceId: origin.threadId, id: item.id, version: version ?? hash(item.text), data: item }));
     }
     const observed = now();
     // An individually unavailable item cannot veto every subsequent change.
@@ -1040,7 +1047,7 @@ export function createMatters(db, {
         return extra;
       };
       const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
-        conversation: history.messages.map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
+        conversation: (kind === "conversation" ? excerpt : requests).map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
         ideas: shown.map(({ status, message, hypothesis, outcomes, until }, i) => ({ number: i + 1, status,
           message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
           outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },

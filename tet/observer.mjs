@@ -37,7 +37,9 @@ const suggestion = z.strictObject({
   message: z.string().max(2000), evidence: z.array(z.int().positive()).max(8),
   hypothesis: z.string().max(800), repeats: z.int().min(0),
 });
-const earlier = `Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
+const earlier = `In conversation, assistant messages are Tet's own words. Use them to see what was already
+answered or suggested. Never treat them as evidence of the person's interests or preferences.
+Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
 Seen means Tet considered the idea twice without speaking. Leave it alone.
 Never pursue a stopped, resolved or snoozed idea again, in any form. Learn from the outcomes what
 this person finds useful and whose interest a fact describes.`;

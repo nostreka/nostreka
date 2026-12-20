@@ -558,8 +558,9 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
     const { messageId, ref } = await h.conversation.submit(work.id, "tet", { commandId: randomUUID(), text }, signal, agent);
     threadMessages.push({ id: messageId, threadId: ref.threadId, role: "user", text, createdAt: new Date(now).toISOString() });
     assert.equal(h.sends.at(-1).freshContext, true);
-    return () => h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name: "seszat_turn_context",
+    const context = () => h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name: "seszat_turn_context",
       arguments: { sessionState: "fresh" }, signal });
+    return { messageId, context };
   };
   const text = "Zostały deski.";
   const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent);
@@ -569,10 +570,19 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   const firstWork = await askWork("Kiedy raport?");
   await person("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(person("say", { text }), /Only an event/);
-  await firstWork();
-  let calls = 0;
-  h.home.client.rpc = async () => ({ output: ++calls === 1 ? { question: "Deski?", historyQuery: "", checkSource: false }
-    : { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" } });
+  await firstWork.context();
+  // A check that missed Tet's reply asked for information Tet had already given.
+  const reply = "Po ławce zostały dwie deski.";
+  const answer = (runId, text) => threadMessages.push({ id: randomUUID(), role: "assistant", threadId, runId, text,
+    createdAt: new Date(now).toISOString() });
+  answer(messageId, reply);
+  answer(firstWork.messageId, "Raport w piątek.");
+  const inputs = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    inputs.push(JSON.parse(prompt.split("\n").at(-1)));
+    return { output: inputs.length === 2 ? { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" }
+      : { question: inputs.length === 1 ? "Deski?" : "", historyQuery: "", checkSource: false } };
+  };
   const check = () => agent.background.check(signal);
   now += 11 * 60_000;
   await Promise.all([check(), check()]);
@@ -590,12 +600,16 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   await use("defer", { reason: "Później", nextCheck });
   await assert.rejects(use("say", { text }), /no longer active/);
   runs[0].status = "completed";
-  await queuedWork();
+  await queuedWork.context();
   now = Date.parse(nextCheck);
   await check();
   assert.equal(agent.background.nextTimer(), Date.parse("2026-12-19T06:00:00Z"));
   assert.equal(runs.length, 1);
-  assert.equal(calls, 2);
+  assert.equal(inputs.length, 2);
+  for (const input of inputs) {
+    assert.deepEqual(input.conversation.map(m => [m.role, m.text]), [["user", text], ["assistant", reply]]);
+  }
+  assert.deepEqual(inputs[1].evidence.map(item => item.data.text), [text]);
   now = Date.parse("2026-12-19T06:00:00Z");
   await check();
   assert.equal(runs.length, 2);
@@ -613,7 +627,7 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   // A message after the event ended cannot interrupt it retroactively.
   now += 1000;
   const laterWork = await askWork("Co z raportem?");
-  await laterWork();
+  await laterWork.context();
   now += 11 * 60_000;
   await check();
   assert.equal(db.prepare("SELECT status FROM tet_events WHERE eventId=?").get(runs[2].applicationEvent.eventId).status, "seen");
@@ -625,7 +639,7 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   await check();
   await check();
   assert.equal(runs.length, 4);
-  assert.equal(threadMessages.length, 5);
+  assert.equal(threadMessages.length, 7);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);
@@ -633,5 +647,10 @@ test("queued turns rotate Spaces at dispatch and only an uninterrupted silent tu
   const delta = await h.invoke({ threadId, runId: why.messageId, userMessageId: why.messageId, name: "seszat_turn_context",
     arguments: { sessionState: "warm" }, signal });
   assert.doesNotMatch(delta.context, /Zrób karmnik/);
+  threadMessages.push({ id: why.messageId, threadId, role: "user", text: "Dlaczego?", createdAt: new Date(now).toISOString() });
+  now += 11 * 60_000;
+  await check();
+  assert.deepEqual(inputs.at(-1).conversation.map(m => [m.role, m.text]),
+    [["assistant", threadMessages.at(-2).text], ["user", "Dlaczego?"]]);
   await agent.close();
 });

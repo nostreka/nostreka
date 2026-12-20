@@ -227,6 +227,9 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     assert.equal(storageLink, undefined);
     const route = { mode: "space", spaceId: shots.id };
     portal.target(route);
+    const restored = await portal.post("open", { ...route, background: true });
+    await portal.post("close", { id: restored.value.id });
+    assert.deepEqual(uses, []);
     const { value: { id } } = await portal.post("open", route);
     assert.deepEqual(uses, ["tet"]);
     const call = async (method, params) => (await portal.post("call", { id, method, params })).value;

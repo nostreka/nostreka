@@ -781,7 +781,7 @@ async function recoverSend(active) {
     }
     if (current.mode === "thread" && !active.route.originRef && !active.route.threadId) {
       rememberThread(value);
-      if (current.threadId !== value.threadId) await open(active.route);
+      if (current.threadId !== value.threadId) await open(active.route, { background: true });
     }
     return value;
   } catch {
@@ -901,7 +901,7 @@ function autoTiersKey(environmentId) {
   return slot + ".autoTiers." + environmentId;
 }
 
-async function open(route, reconnect = false) {
+async function open(route, { reconnect = false, background = reconnect } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -938,7 +938,7 @@ async function open(route, reconnect = false) {
   opening.hidden = !view || reconnect;
   let value;
   try {
-    ({ value } = await post("open", { ...route, ...(portal && reconnect && { reconnect }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
+    ({ value } = await post("open", { ...route, ...(portal && background && { background }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
     if (choice === generation) {
       portal?.reconnect();
@@ -956,7 +956,7 @@ async function open(route, reconnect = false) {
   if (!route.environmentId && value.state.mode === "thread" &&
       (localStorage.getItem(chatModesKey(value.state.environmentId)) || localStorage.getItem(autoTiersKey(value.state.environmentId)))) {
     post("close", { id: value.id }).catch(() => {});
-    return open({ ...route, environmentId: value.state.environmentId }, reconnect);
+    return open({ ...route, environmentId: value.state.environmentId }, { reconnect, background });
   }
   const last = view;
   // The old composer's unmount happens after the bridge switches draft keys.
@@ -1025,7 +1025,7 @@ async function observe(active) {
       if (error.status === 410 && opening.hidden) {
         if (portal?.reconnect()) return;
         try {
-          if (await open(active.route, true)) return;
+          if (await open(active.route, { reconnect: true })) return;
         } catch (retry) {
           if (retry.status === 404 || retry.status === 403) {
             if (portal) return portal.unavailable(active);

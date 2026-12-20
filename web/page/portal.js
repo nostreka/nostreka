@@ -279,7 +279,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function callHome(home, view, spaceId, method, params, signal) {
     // Work views and Tet views have unrelated IDs. Open a temporary home view for calls from a work host.
     const request = home.request;
-    const temp = view.host !== home && await request("open", { mode: "spaces", spaceId }, signal);
+    const temp = view.host !== home && await request("open", { mode: "spaces", spaceId }, signal, true);
     try {
       const value = await request("call", { id: temp ? temp.id : view.id, method, params }, signal);
       if (request !== home.request) throw ended();
@@ -314,7 +314,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const host = await storageHost(space.storageHostId, signal);
     return host.request(async exchange => {
       check();
-      host.channel.recordUse?.();
+      if (method !== "spaceFilesUploadStatus") host.channel.recordUse?.();
       const { path, uploadId, revisionId } = params;
       switch (method) {
         case "spaceFilesList": return exchange.list(space, params, signal);
@@ -348,7 +348,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   async function post(action, data, signal) {
-    const { operator, contact, grant, reconnect, ...body } = data;
+    const { operator, contact, grant, background, ...body } = data;
     const view = views.get(data.id);
     if (action === "call" && body.method === "resolveTask" && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
@@ -415,7 +415,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     let value;
     try {
       // Old links retain the original Seszat IDs. The home checks only its contact and archive.
-      if (!link || host.route.service === "tet") value = await request(action, body, signal, reconnect);
+      if (!link || host.route.service === "tet") value = await request(action, body, signal, background);
     } catch (error) {
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
       if (!link || error.status !== 404) throw error;
@@ -503,7 +503,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return;
       }
       const initial = nav.home ? { mode: "tet" } : {};
-      const request = opening = open(saved.operator || (nav.home && saved.mode === "space") ? saved : initial, !!saved.operator).catch(() => {
+      const route = saved.operator || (nav.home && saved.mode === "space") ? saved : initial;
+      const request = opening = open(route, { reconnect: !!saved.operator, background: true }).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
         gate(t("Conversation unavailable", "Rozmowa niedostępna"),
           t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
@@ -678,7 +679,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function service(host) {
-    return async function request(action, body, requestSignal, reconnect = false) {
+    return async function request(action, body, requestSignal, background = false) {
       requestSignal?.throwIfAborted();
       if (request !== host.request || hosts.get(host.route.id) !== host) throw ended();
       const brief = ["navigation", "search", "resolve"].includes(action);
@@ -688,8 +689,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         const opening = connect(host, brief);
         const invoke = await opening;
         if (request !== host.request || opening !== host.opening) throw ended();
-        if (!reconnect && !["navigation", "hostLoad", "poll", "close"].includes(action) &&
-            !["spaceStorageStatus", "spaceStorageBindings"].includes(body.method)) host.channel.recordUse?.();
+        if (!background && !["navigation", "hostLoad", "poll", "close"].includes(action) &&
+            !["spaceStorageStatus", "spaceStorageBindings", "spaceFilesUploadStatus", "sendOutcome"].includes(body.method)) {
+          host.channel.recordUse?.();
+        }
         if (action === "search") return { session: host.session, value: await invoke(action, body, requestSignal) };
         if (!brief && host.channel.binary && action === "open") host.channel.relayOnly(false);
         return await invoke(action, body, requestSignal);

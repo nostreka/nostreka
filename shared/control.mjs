@@ -10,6 +10,7 @@ const fresh = stamp => {
 };
 const id = value => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const capacity = 1024 * 1024;
+const useInterval = 60 * 60 * 1000;
 
 // One generation per authenticated endpoint. Only single-use tickets cross
 // this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
@@ -211,10 +212,17 @@ export async function attachControl(origin, info, {
       }
     } else {
       pending.set(link.nonce, link);
-      // Only a live recipient can report content use on a reused direct channel.
-      if (route.session) channel.recordUse = () => {
-        if (link.accepted && link.alive()) send({ type: "use", channel: link.id });
-      };
+      if (route.session) {
+        // A foreground open already counts. Background channels start counting
+        // with their first content request, including over a direct connection.
+        let nextUse = options.background ? 0 : performance.now() + useInterval;
+        channel.recordUse = () => {
+          const now = performance.now();
+          if (!link.accepted || !channel.active || now < nextUse) return;
+          send({ type: "use", channel: link.id });
+          nextUse = now + useInterval;
+        };
+      }
     }
     send({ type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token,
       nonce: link.nonce, channel: offer, ...(!offer && options.background && { background: true }) });

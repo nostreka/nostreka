@@ -788,22 +788,22 @@ export class Connect {
       listed.filter(h => h.services.includes("tet") && (!h.roles || h.roles.home === true));
     const home = homes.find(h => h.roles?.home) ?? (homes.length === 1 ? homes[0] : null);
     const selected = [];
+    const canManage = this.canManageProviders && !target.pending && !target.temporary;
+    let manageAllowed = manage === undefined;
     for (const { id: host, services } of hosts) {
       const operator = status.devices.find(d => d.id === host && d.operator && !d.pending && !d.blocked &&
         d.approvedBy === manager.id);
       if (!operator) continue;
-      for (const service of ["host", "tet", "storage"]) {
+      for (const service of ["host", "tet", "storage", "manage"]) {
         if (service === "tet" && host !== home?.id) continue;
-        if (!services.includes(service) || !operator.services.includes(service)) continue;
+        if (service === "manage" && !canManage) continue;
+        if (!serves(services, service) || !serves(operator.services, service)) continue;
+        if (service === "manage" && host === manage) manageAllowed = true;
         if (status.routes.some(r => r.device === recipient && r.host === host && r.service === service)) continue;
         selected.push({ host, service, web, allowTools: service === "tet" });
       }
     }
-    if (manage !== undefined) {
-      requireValid(this.canManageProviders && !target.temporary &&
-        hosts.some(h => h.id === manage && serves(h.services, "manage")), 403);
-      selected.push({ host: manage, service: "manage" });
-    }
+    requireValid(manageAllowed, 403);
     if (edit !== undefined) {
       requireValid(hosts.some(h => h.id === edit?.host && h.services.includes("tet")), 403);
       selected.push({ host: edit.host, service: "guidance", guidance: guidanceScope(edit, "edit") });

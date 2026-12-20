@@ -906,7 +906,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (has(route.device)) stores.add(host);
       } else if (route.service === "manage") {
         const label = t(`${peer} can manage providers on ${host}.`, `${peer} może zarządzać dostawcami na komputerze ${host}.`);
-        body.append(line(element("bdi", label), revokeButton(route, label, group[0].computer)));
+        body.append(line(element("bdi", label)));
       }
     }
     const list = new Intl.ListFormat(document.documentElement.lang);

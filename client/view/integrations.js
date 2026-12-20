@@ -221,8 +221,11 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const remote = !entry.kind;
     if (!managed) {
       const actions = row();
-      if (remote && status.state !== "needs_client")
-        actions.append(button(connect, () => signIn(entry), "primary"));
+      if (remote && status.state !== "needs_client") {
+        const connected = entry.secrets.grant === "set" || entry.secrets.token === "set";
+        actions.append(button(connected ? t("Sign in again", "Zaloguj ponownie") : connect,
+          () => signIn(entry), connected ? "secondary" : "primary"));
+      }
       if (!entry.setup) actions.append(button("Test", () => call({ op: "test", id }).then(() => load(id))));
       for (const [op, label] of [["disconnect", t("Disconnect", "Rozłącz")], ["remove", t("Remove", "Usuń")]]) {
         actions.append(button(label, async () => {

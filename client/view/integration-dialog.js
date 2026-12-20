@@ -15,7 +15,8 @@ async function authorize(begin, signal) {
     if (!result.authorizationUrl) return result;
     const url = new URL(result.authorizationUrl);
     const state = url.searchParams.get("state");
-    if (!state || !["https:", "http:"].includes(url.protocol)) throw new Error(t("Invalid sign-in URL", "Błędny adres logowania"));
+    if (!state || !["https:", "http:"].includes(url.protocol) || url.username || url.password)
+      throw new Error(t("Invalid sign-in URL", "Błędny adres logowania"));
     popup.location.replace(url.href);
     // COOP may detach the popup, so popup.closed is not a cancellation signal.
     return await new Promise((resolve, reject) => {

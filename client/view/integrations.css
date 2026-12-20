@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-dialog.integration-dialog { width: min(660px, 100% - 24px); overflow: hidden; }
+dialog.integration-dialog {
+  width: min(660px, 100% - 24px);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
 .integration-dialog .integrations { overflow-y: auto; padding: 3px; margin: -3px; }
 .integrations { min-width: 0; overflow-wrap: anywhere; }
 .integrations .integration-stack { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }

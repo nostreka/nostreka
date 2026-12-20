@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
-import { Bell, Bookmark, GitFork, Layers, MapPin, Smile } from "lucide-react";
+import { Bell, Bookmark, GitFork, Layers, MapPin, Smile, TriangleAlert } from "lucide-react";
 import { el, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
@@ -43,12 +43,21 @@ function TurnChanges({ changes, time, links }) {
 
 export const Message = memo(function Message({ message, flags, links, focus }) {
   const { files, historical, quote, text, memory, citations, streaming, point } = message;
-  if (message.reminder) {
-    const label = t("Reminder", "Przypomnienie");
-    return <article className="reminder-card" tabIndex={-1} data-message={message.id} aria-label={label}>
+  const { reminder, update } = message;
+  if (reminder || update) {
+    const Icon = update ? TriangleAlert : Bell;
+    const label = update ? t("Host update", "Aktualizacja hosta") : t("Reminder", "Przypomnienie");
+    const state = update && {
+      failed: t("Failed", "Błąd"),
+      stalled: t("Unconfirmed after 30 min online", "Brak potwierdzenia po 30 min online"),
+      offline: t("Offline for 24 h", "Offline od 24 godz."),
+    }[update.state];
+    return <article className="system-card" tabIndex={-1} data-message={message.id} aria-label={label}>
       <div className="row wrap">
-        <Bell size={16} aria-hidden="true" /><strong>{label}</strong>
-        {message.reminder.late && <span>{t("· late", "· spóźnione")}</span>}
+        <Icon size={16} aria-hidden="true" /><strong>{label}</strong>
+        {update?.build != null && <span>· {t("Build", "Wersja")} {update.build}</span>}
+        {state && <span>· {state}</span>}
+        {reminder?.late && <span>{t("· late", "· spóźnione")}</span>}
         <TimelineRowTimestamp createdAt={message.createdAt} />
       </div>
       <div dir="auto">{text}</div>

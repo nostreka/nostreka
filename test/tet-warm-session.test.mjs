@@ -566,9 +566,18 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   threadMessages.push({ id: other.messageId, threadId, role: "user", text: question.text, createdAt: new Date(now).toISOString() });
   await h.invoke({ threadId, runId: other.messageId, userMessageId: other.messageId, name: "seszat_turn_context",
     arguments: { sessionState: "fresh" }, signal });
-  let calls = 0;
-  h.home.client.rpc = async () => ({ output: ++calls === 1 ? { question: "Deski?", historyQuery: "", checkSource: false }
-    : { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" } });
+  // A check that missed Tet's reply asked for information Tet had already given.
+  const reply = "Po ławce zostały dwie deski.";
+  const answer = (runId, text) => threadMessages.push({ id: randomUUID(), role: "assistant", threadId, runId, text,
+    createdAt: new Date(now).toISOString() });
+  answer(messageId, reply);
+  answer(other.messageId, "Raport w piątek.");
+  const inputs = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    inputs.push(JSON.parse(prompt.split("\n").at(-1)));
+    return { output: inputs.length === 2 ? { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" }
+      : { question: inputs.length === 1 ? "Deski?" : "", historyQuery: "", checkSource: false } };
+  };
   const check = () => agent.background.check(signal);
   now += 11 * 60_000;
   await Promise.all([check(), check()]);
@@ -589,7 +598,11 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   await check();
   assert.equal(agent.background.nextTimer(), Date.parse("2026-12-19T06:00:00Z"));
   assert.equal(runs.length, 1);
-  assert.equal(calls, 2);
+  assert.equal(inputs.length, 2);
+  for (const input of inputs) {
+    assert.deepEqual(input.conversation.map(m => [m.role, m.text]), [["user", text], ["assistant", reply]]);
+  }
+  assert.deepEqual(inputs[1].evidence.map(item => item.data.text), [text]);
   now = Date.parse("2026-12-19T06:00:00Z");
   await check();
   assert.equal(runs.length, 2);
@@ -612,7 +625,7 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   await check();
   await check();
   assert.equal(runs.length, 4);
-  assert.equal(threadMessages.length, 3);
+  assert.equal(threadMessages.length, 5);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);
@@ -620,5 +633,10 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   const delta = await h.invoke({ threadId, runId: why.messageId, userMessageId: why.messageId, name: "seszat_turn_context",
     arguments: { sessionState: "warm" }, signal });
   assert.doesNotMatch(delta.context, /Zrób karmnik/);
+  threadMessages.push({ id: why.messageId, threadId, role: "user", text: "Dlaczego?", createdAt: new Date(now).toISOString() });
+  now += 11 * 60_000;
+  await check();
+  assert.deepEqual(inputs.at(-1).conversation.map(m => [m.role, m.text]),
+    [["assistant", threadMessages.at(-2).text], ["user", "Dlaczego?"]]);
   await agent.close();
 });

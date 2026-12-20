@@ -86,7 +86,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, ...(builtins && { builtins }) });
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }) });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
@@ -404,7 +404,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return notify(await register(), spaceId, destination, event, signal, current);
   }
 
-  async function recent(s, ownerOnly = false) {
+  async function recent(s, scoped = false, since = 0) {
     const ref = conversation.contact();
     if (!ref || !lib.spaces().some(space => space.id === s && !space.archived)) {
       fail(404, "Conversation unavailable.");
@@ -418,9 +418,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const notifications = [];
     let lastAt = 0;
     const observed = [];
+    let start = 0;
     const rows = projection.messages.slice(-20);
     const ids = rows.filter(row => row.role === "user").map(row => row.id);
-    const requests = new Map((ownerOnly
+    const requests = new Map((scoped
       ? sql.all`SELECT r.messageId,r.length,r.digest FROM tet_requests r
           JOIN tet_posts p ON p.messageId=r.messageId
           WHERE r.messageId IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
@@ -438,7 +439,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         if (!request) continue;
         text = text.slice(0, request.length);
         if (digest(text) !== request.digest) continue;
-      } else if (ownerOnly || (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId)) continue;
+      } else if (scoped) {
+        // The contact mixes Spaces. Bind a reply to its request or private event, never to the nearest post.
+        if (row.role !== "assistant") continue;
+        if (row.applicationEvent) {
+          if (row.applicationEvent.agentId !== agentId || !sql.get`SELECT 1 FROM tet_events
+              WHERE eventId=${row.applicationEvent.eventId} AND spaceId=${s}`) continue;
+        } else if (!row.runId || !sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+            WHERE r.runId=${row.runId} AND p.spaceId=${s} AND p.threadId=${ref.threadId} AND p.kind='tet'`) continue;
+      } else if (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId) continue;
       // A suggestion keeps only its event ID unless it resolves to an idea whose sources this Space can read.
       const event = row.applicationEvent?.agentId === agentId ? row.applicationEvent.eventId : undefined;
       if (event?.startsWith("idea/")) {
@@ -458,6 +467,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       const role = event?.startsWith("reminder/") ? "reminder"
         : event?.startsWith("update/") ? "update"
         : row.role === "user" ? "user" : "assistant";
+      if (lastAt < since) start = messages.length + 1;
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
       // The message ID tells apart two attachments with the same name.
@@ -468,7 +478,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
     // An asynchronous question may still be open long after the turn that asked it.
     const busyRun = running?.id ?? thread.activeRunId;
-    return { messages, notifications, lastAt, threadId: ref.threadId, busyRun, busy: !!busyRun, version: digest(observed.slice(-2)) };
+    return { messages, start, notifications, lastAt, threadId: ref.threadId, busyRun, busy: !!busyRun, version: digest(observed.slice(-2)) };
   }
 
   async function allowed(s, ref) {
@@ -658,7 +668,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
-      integrations: integrations.list(s).map(({ id, name, observer }) => ({ id, name, observer })),
+      integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
       actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
         ({ id, summary, status, ...(outcome && { outcome: (outcome.error ?? outcome.text).slice(0, 300) }) })) };
@@ -1041,6 +1051,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return matters.write(s, { id: args.id, text: args.text, answers: args.answers, files, commandId, tell: args.tell }, ref, signal);
       case "stop_matter": return matters.stop(s, { id: args.id, commandId }, ref, signal);
       case "model_routing": return updateModelRouting(args, signal);
+      case "connect_integration": {
+        const entry = integrations.setup({ spaces: [s], ...args });
+        await deliver(s, "integration-setup/" + entry.id, entry.name + " · połącz", signal);
+        return { status: "waiting_for_person" };
+      }
       case "act_integration": {
         const result = await integrations.act(s, args.integration, args.tool, args.args,
           { environmentId: home.environmentId, threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null,
@@ -1176,6 +1191,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
     // A cold start cannot grant an older message access to new skills or sources.
     const thisTurn = turn?.space === s && turn.runId === runId;
+    if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
+      fail(403, "Only the owner can start connecting an integration.");
+    }
     if (name === "model_routing") {
       if (target.context?.guest) fail(403, "Use your own Tet home.");
       if (args.action === "inspect") return inspectModelRouting(signal);

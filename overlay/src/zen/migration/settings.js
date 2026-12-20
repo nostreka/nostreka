@@ -864,7 +864,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function accessRows(body, group, routes, names) {
+  function accessRows(body, details, group, routes, names) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const has = id => group.some(d => d.id === id);
@@ -879,6 +879,11 @@ window.addEventListener("DOMContentLoaded", () => {
         toggle.checked = worker.roles.agents;
         setAgents(fleet, worker, enabled);
       });
+    }
+    const operators = group.filter(d => d.operator);
+    for (const [index, device] of operators.entries()) {
+      const label = operators.length > 1 ? privateName(device) || t(`Host ${index + 1}`, `Host ${index + 1}`) : "";
+      releaseRow(body, details, device, names.get(device.id), label);
     }
     const stores = new Set(), readers = new Set();
     for (const route of routes) {
@@ -946,8 +951,205 @@ window.addEventListener("DOMContentLoaded", () => {
       element("span", `RAM ${Math.round(100 * used / totalMemoryBytes)}% · ${gb(used)} / ${gb(totalMemoryBytes)} GB`));
   }
 
+  // Preserve action feedback across presence changes, including a restart during rollback.
+  const releases = new Map();
+  let rollout, readingRollout;
+  function showRollout() {
+    const node = get("rollout");
+    node.replaceChildren();
+    node.classList.remove("error");
+    if (rollout === null) message("rollout", t("Couldn’t check host updates. Retrying…",
+      "Nie udało się sprawdzić aktualizacji hostów. Ponawiam próbę…"), true);
+    if (!rollout) return;
+    const { holder, busy, failures, failedBuilds } = rollout;
+    const host = id => releases.get(id)?.name || t("Another host", "Inny host");
+    node.append(holder
+      ? t(`${host(holder.id)} is updating to build ${holder.build}`, `${host(holder.id)} aktualizuje się do wersji ${holder.build}`) +
+        (holder.online ? "" : t(" (offline)", " (offline)"))
+      : busy ? t("A host is updating", "Trwa aktualizacja hosta") : t("No updates in progress", "Brak trwających aktualizacji"));
+    if (failedBuilds?.length) {
+      const failed = element("span", t("Failed builds: ", "Nieudane wersje: ") + failedBuilds.map(build => {
+        const name = releases.get(failures?.find(f => f.build === build)?.device)?.name;
+        return name ? `${build} (${name})` : build;
+      }).join(", "));
+      failed.className = "unavailable";
+      node.append(" · ", failed);
+    }
+  }
+
+  const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
+  function updateReason(reason) {
+    switch (reason) {
+      case "This host has no service registered by setup.":
+        return t(reason, "Na tym hoście nie zarejestrowano usługi.");
+      case "A rollback is pending.":
+        return t(reason, "Trwa przywracanie poprzedniej wersji.");
+      case "An update attempt is in progress. Wait for its confirmation or roll it back.":
+        return t(reason, "Trwa próba aktualizacji. Poczekaj na potwierdzenie lub cofnij aktualizację.");
+      case noRollbackTarget:
+        return t(reason, "Nie ma czego cofnąć. Brak wersji gotowej do uruchomienia i poprzedniej wersji.");
+      case "Update now: no newer release is available.":
+        return t(reason, "Nie ma nowszej wersji.");
+    }
+    const failed = /^Build (\d+) failed on another host\. Waiting for a newer release\.$/.exec(reason);
+    if (failed) return t(reason, `Wersja ${failed[1]} zawiodła na innym hoście. Oczekiwanie na nowszą wersję.`);
+    if (/^Build \d+ waits for the update slot, which another host holds\.$/.test(reason)) {
+      return t("Waiting for another host to finish updating", "Oczekiwanie na zakończenie aktualizacji innego hosta");
+    }
+    const switched = /^Switched back from build (\d+) to build (\d+)\.$/.exec(reason);
+    if (switched) return t(reason, `Przywrócono wersję ${switched[2]} zamiast ${switched[1]}.`);
+    const disarmed = /^Disarmed build (\d+) and restored the databases it changed\.$/.exec(reason);
+    if (disarmed) return t(reason, `Wycofano wersję ${disarmed[1]} i przywrócono zmienione bazy danych.`);
+    return reason; // Preserve diagnostics and migration warnings from the host verbatim.
+  }
+
+  function releaseText(status, build) {
+    const running = status?.running ?? build;
+    const parts = [running == null ? t("Build unknown", "Nieznana wersja") : t(`Build ${running}`, `Wersja ${running}`)];
+    if (status?.registered === false) parts.push(t("No registered service", "Brak zarejestrowanej usługi"));
+    if (status?.armed != null) {
+      if (running !== status.armed || !status.attempts) {
+        parts.push(t(`Ready to start build ${status.armed}`, `Do uruchomienia: ${status.armed}`));
+      }
+      if (status.attempts) parts.push(t(`Attempt ${status.attempts}`, `Próba ${status.attempts}`));
+    }
+    if (status?.staged != null && status.staged !== status.armed) {
+      parts.push(t(`Staged ${status.staged}`, `Pobrano wersję ${status.staged}`));
+    }
+    if (status?.rollback) parts.push(t("Rollback pending", "Oczekuje na przywrócenie"));
+    else if (status?.rolledBack) parts.push(updateReason(status.rolledBack));
+    if (status?.waiting) parts.push(updateReason(status.waiting));
+    else if (status?.now) parts.push(t("Update requested", "Zlecono aktualizację"));
+    return parts.join(" · ");
+  }
+
+  function manageRoute(device) {
+    if (!pairFleet || !signedIn() || offline() || Hosts.managed || sync.routeError || !device.online || device.blocked ||
+        !fleetHost(device.id) || pairFleet !== sync.fleet) return;
+    return sync.services.find(r => r.service === "manage" && !r.pending && r.device === pairFleet.recipient &&
+      r.host === device.id && pairFleet.onlineRoutes?.includes(r.id))?.id;
+  }
+
+  function canUpdateNow(status) {
+    return status?.registered && !status.rollback && status.armed == null &&
+      (status.running == null || status.installed == null || status.running === status.installed);
+  }
+
+  function releaseRow(body, details, device, computer, label) {
+    const { id } = device;
+    const route = manageRoute(device);
+    const state = releases.get(id) ?? {};
+    state.name = label || computer;
+    releases.set(id, state);
+    if (state.route !== route) {
+      state.route = route;
+      state.status = state.readError = null;
+    }
+    const description = element("bdi");
+    const feedback = element("small");
+    feedback.setAttribute("role", "status");
+    description.append(element("span"), feedback);
+    const controls = element("div");
+    controls.className = "actions";
+    const row = line(description, controls);
+    body.append(row);
+    state.render = () => {
+      const summary = releaseText(state.status, rollout?.builds?.[id]);
+      description.firstChild.textContent = [label, summary, device.online === false && t("Offline", "Offline")].filter(Boolean).join(" · ");
+      const notice = state.notice || state.readError || "";
+      if (feedback.textContent !== notice) feedback.textContent = notice;
+      feedback.className = state.error || state.readError ? "unavailable" : "";
+      controls.hidden = !state.status?.registered;
+      for (const control of controls.children) {
+        control.disabled = control.dataset.focus === "now:" + id && !canUpdateNow(state.status);
+        control.setAttribute("aria-disabled", String(control.disabled || !!state.pending));
+      }
+    };
+    state.read = async () => {
+      if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || get("panel-fleet").hidden ||
+          get("roster").hidden || manageRoute(device) !== route) return;
+      try {
+        state.reading = Hosts.hostUpdate(route, "status");
+        const status = await state.reading;
+        if (state.route !== route) return;
+        state.status = status;
+        state.readError = "";
+        // The report itself explains an attempt or a pending rollback. A missing
+        // rollback target is only explained by the refusal, so keep it until that changes.
+        if (!state.noTarget || !status.registered || status.armed != null || status.previous != null ||
+            status.rollback || status.rolledBack) {
+          state.error = false;
+          state.notice = "";
+        }
+      } catch {
+        if (state.route !== route) return;
+        state.status = null;
+        state.readError = t("Couldn’t read update status. Retrying…", "Nie udało się sprawdzić aktualizacji. Ponawiam próbę…");
+      } finally {
+        state.reading = null;
+        state.render();
+      }
+    };
+    if (!route) return state.render();
+    details.addEventListener("toggle", state.read);
+    for (const [operation, text] of [["now", t("Update now", "Aktualizuj teraz")], ["rollback", t("Roll back", "Cofnij aktualizację")]]) {
+      const control = button(text, async () => {
+        // The route serves one management channel. Recheck eligibility after a concurrent poll.
+        if (state.reading) await state.reading.catch(() => {});
+        const available = () => !state.pending && !state.reading && row.isConnected && manageRoute(device) === route &&
+          state.status?.registered && (operation !== "now" || canUpdateNow(state.status));
+        if (!available()) return;
+        const target = label ? `${computer} (${label})` : computer;
+        if (operation === "rollback" && !window.confirm(t(`Roll back the host on ${target}? The host will restart.`,
+          `Cofnąć aktualizację hosta na komputerze ${target}? Host uruchomi się ponownie.`))) return;
+        if (!available()) return;
+        state.pending = true;
+        state.error = false;
+        state.noTarget = false;
+        state.notice = t("Sending request…", "Wysyłam żądanie…");
+        state.render();
+        try {
+          const result = await Hosts.hostUpdate(route, operation);
+          state.error = !result.accepted;
+          state.noTarget = result.reason === noRollbackTarget;
+          state.notice = !result.accepted ? updateReason(result.reason) : operation === "rollback"
+            ? t("Rollback requested. Waiting for restart…", "Zlecono przywrócenie wersji. Oczekiwanie na restart…")
+            : t("Update requested", "Zlecono aktualizację");
+        } catch {
+          state.error = true;
+          state.notice = t("Couldn’t confirm the request. Check the host’s status.", "Nie udało się potwierdzić żądania. Sprawdź stan hosta.");
+        } finally {
+          state.pending = false;
+          state.render();
+        }
+      });
+      control.dataset.focus = operation + ":" + id;
+      control.ariaLabel = text + " · " + (label || computer);
+      controls.append(control);
+    }
+    state.render();
+  }
+
+  async function refreshReleases() {
+    const fleet = pairFleet;
+    if (!fleet || fleet !== sync.fleet || document.hidden || get("panel-fleet").hidden ||
+        get("roster").hidden || get("hardware").hidden || offline()) return;
+    for (const state of releases.values()) state.read();
+    if (readingRollout === fleet) return;
+    readingRollout = fleet;
+    const updates = await sync.fleetUpdates().catch(() => null);
+    if (readingRollout !== fleet) return;
+    readingRollout = null;
+    if (fleet !== sync.fleet || controller.signal.aborted) return;
+    if (JSON.stringify(rollout) === JSON.stringify(updates)) return;
+    rollout = updates;
+    showRollout();
+    for (const state of releases.values()) state.render();
+  }
+
   let readings = [];
   async function refreshLoad() {
+    refreshReleases();
     const fleet = pairFleet;
     const rows = readings;
     if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || get("panel-fleet").hidden ||
@@ -1113,7 +1315,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
-    accessRows(body, group, routes, names);
+    accessRows(body, details, group, routes, names);
     if ((meta || browser) && !group.every(d => d.blocked)) {
       const shared = roleSwitch(body, !!meta?.household, t("Mark as shared with household", "Oznacz jako wspólny dla domowników"));
       shared.dataset.focus = "household:" + id;
@@ -1282,6 +1484,14 @@ window.addEventListener("DOMContentLoaded", () => {
       }
       for (const item of roster.querySelectorAll("details[open][data-key]")) open.add(item.dataset.key);
     }
+    if (editorScope !== scope) {
+      releases.clear();
+      rollout = readingRollout = undefined;
+    }
+    for (const id of releases.keys()) {
+      if (!devices.some(d => d.id === id && d.operator && !d.session)) releases.delete(id);
+    }
+    get("rollout").replaceChildren();
     editorScope = scope;
     readings = [];
     const list = get("devices");
@@ -1314,13 +1524,14 @@ window.addEventListener("DOMContentLoaded", () => {
         .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
       renderStatus(names, devices, channels);
       for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors));
+      showRollout();
       renderSessions(sessions, routes, editors);
     }
     if (fleet) renderMissing();
     for (const item of roster.querySelectorAll("details[data-key]")) item.open = open.has(item.dataset.key);
     if (roster.contains(focused)) focused.focus({ preventScroll: true });
     else if (focusKey) roster.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
-    get("refreshLoad").hidden = !readings.length;
+    get("refreshLoad").hidden = !readings.length && (!releases.size || reviewing || !fleet);
     get("refreshLoad").disabled = false;
     refreshLoad();
   }

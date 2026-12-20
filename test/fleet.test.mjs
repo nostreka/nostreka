@@ -46,7 +46,7 @@ test("only the pinned status endpoint can confirm revocation", async t => {
   }
 });
 
-// A 401 from another installation must leave the saved browser profile available for the next resume.
+// A proxy denial or a 401 from another installation must leave the browser profile usable on retry.
 test("web keeps the remembered session until its own Connect instance confirms removal", async t => {
   const { origin, phrase } = await fleet(t);
   const tab = await Connect.begin(origin, "Firefox · Linux");
@@ -61,12 +61,14 @@ test("web keeps the remembered session until its own Connect instance confirms r
     loadDevice: () => saved, forgetDevice() { saved = null; },
   });
   const resume = () => device(null, new AbortController().signal);
-  const deny = instance => fetch.mock.mockImplementationOnce(async () =>
-    Response.json({ code: "revoked", instance }, { status: 401 }));
-  deny("other");
-  await assert.rejects(resume(), { code: "unauthorized" });
-  assert.equal((await resume()).client.id, tab.id);
-  deny("test");
+  const deny = (status, instance) => fetch.mock.mockImplementationOnce(async () =>
+    instance ? Response.json({ code: "revoked", instance }, { status }) : new Response(null, { status }));
+  for (const [status, instance] of [[401], [403], [403, "test"], [401, "other"]]) {
+    deny(status, instance);
+    await assert.rejects(resume(), { status, code: "unauthorized" });
+    assert.equal((await resume()).client.id, tab.id);
+  }
+  deny(401, "test");
   await assert.rejects(resume(), { code: "revoked" });
   assert.equal(saved, null);
 });

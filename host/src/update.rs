@@ -6,7 +6,10 @@
 //! known-good supervisor counts an attempt and hands over to the armed
 //! release's supervisor, which confirms itself after ten healthy minutes. A
 //! clean stop gives its attempt back. After three unclean attempts the
-//! known-good supervisor disarms the release, records it as failed and starts.
+//! known-good supervisor disarms the release, records it as failed, restores the
+//! databases it copied before the first attempt and starts.
+
+mod databases;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -22,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::install;
+use crate::session::ManagedConfig;
 use crate::sys;
+use databases::Databases;
 
 /// How long an armed release must stay healthy before it becomes `ai`.
 pub const CONFIRM_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -30,7 +35,7 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(10 * 60);
 const MAX_ATTEMPTS: u32 = 3;
 
 /// `update.json` next to the release directories, changed under `install.lock`.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpdateRecord {
     /// The release directory (`ai-<16 hex>`) armed for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +46,10 @@ pub struct UpdateRecord {
     /// Builds that failed on this computer. They are never armed again automatically.
     #[serde(default)]
     pub failed: Vec<u64>,
+    /// Why the staged release was not armed at the last start, such as missing
+    /// space for its database copy. It is tried again at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 impl UpdateRecord {
@@ -81,65 +90,106 @@ fn point(base: &Path, link: &str, target: &OsStr) -> AppResult<()> {
 
 /// Until hosts take an update slot, the staged release (`ai-next`) is armed,
 /// whichever updater staged it. A build that failed here is never armed again.
-fn arm_staged(base: &Path, record: &mut UpdateRecord) {
+/// A release that migrates the engine database waits until there is room to copy it.
+fn arm_staged(base: &Path, databases: &Databases, record: &mut UpdateRecord) {
+    record.waiting = None;
     let Some(name) = fs::read_link(base.join("ai-next"))
         .ok()
         .and_then(|target| target.file_name()?.to_str().map(String::from))
     else {
         return;
     };
-    if record.armed.as_deref() != Some(name.as_str())
-        && install::candidate_build(base, &base.join(&name))
+    let release = base.join(&name);
+    if record.armed.as_deref() == Some(name.as_str())
+        || !install::candidate_build(base, &release)
             .is_some_and(|build| !record.failed.contains(&build))
     {
-        record.armed = Some(name);
-        record.attempts = 0;
+        return;
     }
+    match databases.check_room(&release) {
+        Ok(()) => {
+            record.armed = Some(name);
+            record.attempts = 0;
+        }
+        Err(err) => wait(record, format!("{name} is not armed: {err}")),
+    }
+}
+
+fn wait(record: &mut UpdateRecord, reason: String) {
+    eprintln!("{reason}");
+    record.waiting = Some(reason);
 }
 
 /// Run at every start of the service from `root`. The known-good release hands
 /// over to an armed release and never returns, or disarms it after its last
 /// attempt. Returns whether `root` runs an attempt of the armed release.
-pub fn start(base: &Path, root: &Path) -> AppResult<bool> {
+pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool> {
     let lock = lock(base)?;
     let mut record = read(base)?;
     if fs::canonicalize(base.join("ai"))? != root {
         return Ok(record.is_armed(root));
     }
-    arm_staged(base, &mut record);
-    let Some(armed) = record.armed.clone() else {
-        install::prune(base, 1, None);
-        return Ok(false);
-    };
-    let release = base.join(&armed);
-    match install::candidate_build(base, &release) {
-        Some(_) if record.attempts < MAX_ATTEMPTS => {
-            record.attempts += 1;
-            write(base, &record)?;
-            drop(lock);
-            let err = Command::new(release.join("nostreka-ai"))
-                .arg("service-run")
-                .exec();
-            return Err(err.into());
-        }
-        Some(build) => {
-            eprintln!(
-                "Build {build} failed {MAX_ATTEMPTS} attempts. Starting the known-good release."
-            );
-            record.failed.push(build);
-        }
-        None => eprintln!("Invalid armed release. Starting the installed version."),
+    let original = record.clone();
+    let databases = Databases::of(config);
+    if record.is_armed(root) {
+        // Its confirmation stopped after it became `ai`.
+        record.armed = None;
+        record.attempts = 0;
     }
-    record.armed = None;
-    record.attempts = 0;
-    write(base, &record)?;
+    arm_staged(base, &databases, &mut record);
+    if let Some(armed) = record.armed.clone() {
+        let release = base.join(&armed);
+        match install::candidate_build(base, &release) {
+            Some(_) if record.attempts < MAX_ATTEMPTS => {
+                let copied = if record.attempts == 0 {
+                    databases
+                        .migrates(&release)
+                        .and_then(|engine| databases.copy(engine))
+                } else {
+                    Ok(())
+                };
+                match copied {
+                    Ok(()) => {
+                        record.attempts += 1;
+                        write(base, &record)?;
+                        drop(lock);
+                        let err = Command::new(release.join("nostreka-ai"))
+                            .arg("service-run")
+                            .exec();
+                        return Err(err.into());
+                    }
+                    Err(err) => wait(
+                        &mut record,
+                        format!("{armed} is not armed: could not copy its databases: {err}"),
+                    ),
+                }
+            }
+            Some(build) => {
+                eprintln!(
+                    "Build {build} failed {MAX_ATTEMPTS} attempts. Starting the known-good release."
+                );
+                record.failed.push(build);
+            }
+            None => eprintln!("Invalid armed release. Starting the installed version."),
+        }
+        // Give the known-good release back the databases it left.
+        databases.restore()?;
+        record.armed = None;
+        record.attempts = 0;
+    } else {
+        databases.discard()?;
+    }
+    if record != original {
+        write(base, &record)?;
+    }
     install::prune(base, 1, None);
     Ok(false)
 }
 
 /// Make the armed release running from `root` the known-good release once it
-/// passed its confirmation window. The previous release becomes `ai-prev`.
-pub fn confirm(base: &Path, root: &Path) -> AppResult<()> {
+/// passed its confirmation window. The previous release becomes `ai-prev`, and
+/// the database copies are deleted.
+pub fn confirm(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<()> {
     let _lock = lock(base)?;
     let name = root
         .file_name()
@@ -160,6 +210,7 @@ pub fn confirm(base: &Path, root: &Path) -> AppResult<()> {
         record.attempts = 0;
         write(base, &record)?;
     }
+    Databases::of(config).discard()?;
     install::prune(base, 1, None);
     Ok(())
 }
@@ -180,8 +231,8 @@ pub fn clean_stop(base: &Path, root: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
 
-    /// Catches a confirmed release that does not become `ai` with `ai-prev` and stays
-    /// armed, and a clean stop that still counts as an unclean attempt.
+    /// Catches a confirmed release that does not become `ai` with `ai-prev`, stays armed
+    /// or keeps database copies, and a clean stop that still counts as an unclean attempt.
     #[test]
     fn confirm_promotes_and_clean_stop_gives_back_the_attempt() {
         let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-update-").unwrap();
@@ -195,15 +246,25 @@ mod tests {
         let record = UpdateRecord {
             armed: Some("ai-bbbbbbbbbbbbbbbb".to_string()),
             attempts: 2,
-            failed: vec![],
+            ..UpdateRecord::default()
         };
         write(&base, &record).unwrap();
+        let home = base.join("host");
+        fs::create_dir_all(home.join("userdata")).unwrap();
+        let copy = home.join("userdata/state.sqlite.update-copy");
+        fs::write(&copy, "copy").unwrap();
+        let config: ManagedConfig = serde_json::from_value(serde_json::json!({
+            "home": home, "project": home, "role": "agent", "port": 0,
+            "environmentId": "env", "operator": home,
+        }))
+        .unwrap();
 
         clean_stop(&base, &armed).unwrap();
         clean_stop(&base, &base.join("ai-aaaaaaaaaaaaaaaa")).unwrap();
         assert_eq!(read(&base).unwrap().attempts, 1);
 
-        confirm(&base, &armed).unwrap();
+        confirm(&base, &armed, &config).unwrap();
+        assert!(!copy.exists());
         assert_eq!(
             fs::read_link(base.join("ai")).unwrap(),
             Path::new("ai-bbbbbbbbbbbbbbbb")

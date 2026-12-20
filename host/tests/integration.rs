@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -713,4 +713,128 @@ fn legacy_upgrade_and_armed_release_attempts() {
     // Startup keeps the active and pending releases and one previous release.
     assert!(base.join(&nxt96).exists() && base.join(&up97).exists());
     assert!(!base.join(&cur87).exists() && decoy.exists());
+}
+
+/// Catches a migrating release whose failed attempts leave the known-good release on its
+/// migrated database, a restore that reapplies the failed release's WAL or rolls back the
+/// Connect directory, and an engine database copy for a release without a migration.
+#[test]
+fn failed_migrating_release_restores_its_database_copies() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-copy-").unwrap();
+    let base = tmp.path().join("xdg/nostreka");
+    let home = base.join("host");
+    let userdata = home.join("userdata");
+    let secrets = userdata.join("secrets");
+    let tet = secrets.join("tet");
+    for d in [&base, &home, &userdata, &secrets, &tet] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(userdata.join("environment-id"), "env-copy\n").unwrap();
+    let engine = userdata.join("state.sqlite");
+    let migrated = tmp.path().join("migrated.sqlite");
+    let tet_db = tet.join("tet.sqlite");
+    let fleet = secrets.join("connect.json.fleet.sqlite");
+    let database = |path: &Path, head: i64, value: &str| {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(
+            "PRAGMA application_id = 0x535A5431;
+             CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE note (value TEXT);",
+        )
+        .unwrap();
+        for id in 1..=head {
+            db.execute("INSERT INTO effect_sql_migrations VALUES (?1, 'm')", [id])
+                .unwrap();
+        }
+        db.execute("INSERT INTO note VALUES (?1)", [value]).unwrap();
+    };
+    database(&engine, 5, "known-good");
+    database(&migrated, 6, "migrated");
+    database(&tet_db, 0, "known-good");
+    fs::write(&fleet, "granted").unwrap();
+    let read = |path: &Path| -> (i64, String) {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.query_row(
+            "SELECT (SELECT max(migration_id) FROM effect_sql_migrations), value FROM note",
+            [],
+            |row| Ok((row.get::<_, Option<i64>>(0)?.unwrap_or(0), row.get(1)?)),
+        )
+        .unwrap()
+    };
+    let copy = |path: &Path| PathBuf::from(format!("{}.update-copy", path.display()));
+
+    let key = "-----BEGIN PUBLIC KEY-----\nK1\n-----END PUBLIC KEY-----\n";
+    let place = |build: u64, head: u64, ai: &Path| {
+        let meta = serde_json::json!({ "build": build, "key": key, "migrationHead": head });
+        let s = sys::create_temp_dir(&base, ".s-").unwrap();
+        let d = s.path().join("p");
+        stage_pkg(&d, &meta.to_string(), &format!("i{build}\n"), Some(ai), false);
+        let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
+        fs::rename(&d, base.join(&name)).unwrap();
+        name
+    };
+    let good = place(95, 5, bin_nostreka_ai());
+    std::os::unix::fs::symlink(&good, base.join("ai")).unwrap();
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::json!({
+            "home": home, "project": home, "role": "storage", "port": 0,
+            "environmentId": "env-copy", "operator": home, "env": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let stage = |release: &str| {
+        let _ = fs::remove_file(base.join("ai-next"));
+        std::os::unix::fs::symlink(release, base.join("ai-next")).unwrap();
+    };
+    let service = || {
+        Command::new(base.join("ai/nostreka-ai"))
+            .arg("service-run")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+
+    // A release without a higher migration head copies only the small databases.
+    let crash = tmp.path().join("crash");
+    fs::write(&crash, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&crash, fs::Permissions::from_mode(0o755)).unwrap();
+    stage(&place(96, 5, &crash));
+    assert!(!service());
+    assert!(!copy(&engine).exists() && copy(&tet_db).exists());
+
+    // A migrating release staged in its place keeps those copies and adds the engine's.
+    // Each attempt migrates the engine database, changes Tet and revokes a Connect grant.
+    let migrate = tmp.path().join("migrate");
+    fs::write(
+        &migrate,
+        format!(
+            "#!/bin/sh\ncp '{m}' '{e}'\n: > '{e}-wal'\ncp '{m}' '{t}'\necho revoked > '{f}'\nexit 1\n",
+            m = migrated.display(),
+            e = engine.display(),
+            t = tet_db.display(),
+            f = fleet.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&migrate, fs::Permissions::from_mode(0o755)).unwrap();
+    stage(&place(97, 6, &migrate));
+    for _ in 0..3 {
+        assert!(!service());
+        assert!(copy(&engine).exists() && copy(&tet_db).exists());
+    }
+    assert_eq!(read(&engine), (6, "migrated".to_string()));
+
+    // After three unclean attempts the known-good release starts on its own databases.
+    assert!(service());
+    assert_eq!(read(&engine), (5, "known-good".to_string()));
+    assert_eq!(read(&tet_db), (0, "known-good".to_string()));
+    assert!(!PathBuf::from(format!("{}-wal", engine.display())).exists());
+    assert!(!copy(&engine).exists() && !copy(&tet_db).exists());
+    assert_eq!(fs::read_to_string(&fleet).unwrap(), "revoked\n");
+    let record = nostreka_host::update::read(&base).unwrap();
+    assert!(record.armed.is_none() && record.failed == [97]);
 }

@@ -29,7 +29,10 @@ read-only isolated container smoke check. On `push` to `main`, both jobs embed
 `NOSTREKA_AI_UPDATE_KEY` and `NOSTREKA_AI_BUILD=$GITHUB_RUN_NUMBER`, `linux-x64`
 exports `nostreka-ai-linux-amd64.oci.tar.gz` (checking `oci-layout` and
 `index.json`), packages `python3 sources.py --ai`, and the two jobs upload
-`nostreka-ai-linux` and `nostreka-ai-darwin`.
+`nostreka-ai-linux` and `nostreka-ai-darwin`. Packaging reads the engine's
+migration head from the migration list in the bundled `@seszat/server` and
+fails when it cannot find exactly one. Signed builds record it as
+`migrationHead` in `release.json`, and signing refuses an archive without it.
 
 To pin a newer Seszat release before releasing `nostreka-ai`, run
 `./build-seszat.sh --bump [version]` (defaults to the latest `nostreka/seszat`

@@ -287,8 +287,13 @@ impl LocalHost {
         }
         self.process = Some(child);
 
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !sys::is_stopping() && Instant::now() < deadline {
+        // A registered service waits as long as its engine lives, so a long
+        // migration can finish. Other launches keep a startup limit.
+        let deadline = self
+            .managed
+            .is_none()
+            .then(|| Instant::now() + Duration::from_secs(30));
+        while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
             if let Some(proc) = self.process.as_mut()
                 && proc.try_wait()?.is_some()
             {
@@ -945,8 +950,13 @@ impl<'a> LocalTet<'a> {
 
     pub fn connect(&self) -> AppResult<(TetDevice, i32)> {
         let mut supervisor: Option<Child> = None;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !sys::is_stopping() && Instant::now() < deadline {
+        // Like the engine, a registered service's Tet has no startup limit.
+        let deadline = self
+            .service
+            .managed
+            .is_none()
+            .then(|| Instant::now() + Duration::from_secs(20));
+        while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
             if !self.attach_only {
                 if supervisor.is_none() {
                     supervisor = self.start_if_idle()?;

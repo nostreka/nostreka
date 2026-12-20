@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use nostreka_host::sys;
 use serde_json::Value;
@@ -425,6 +426,119 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
     fs::write(dest.join("platform"), sys::current_platform().unwrap()).unwrap();
     fs::write(dest.join("inputs.sha256"), inputs).unwrap();
     fs::write(dest.join("release.json"), release_json).unwrap();
+}
+
+fn wait_exit(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "process did not exit");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Catches a registered service killing an engine that needs more than 30 seconds to become
+/// ready (a long migration), and a stop request during such a startup no longer stopping it.
+#[test]
+fn registered_service_waits_for_slow_engine() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-slow-").unwrap();
+    let xdg = tmp.path().join("xdg");
+    let base = xdg.join("nostreka");
+    let home = base.join("host");
+    let userdata = home.join("userdata");
+    let project = base.join("Conversations");
+    for d in [&xdg, &base, &home, &userdata, &project] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let env_id = "env-slow-1";
+    fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
+    rusqlite::Connection::open(userdata.join("state.sqlite"))
+        .unwrap()
+        .execute_batch("PRAGMA application_id = 0x535A5431;")
+        .unwrap();
+
+    let release = base.join("ai-slow");
+    stage_pkg(&release, "null", "islow\n", Some(bin_nostreka_ai()), false);
+    std::os::unix::fs::symlink("ai-slow", base.join("ai")).unwrap();
+    // A fake engine that answers readiness only after 31 seconds.
+    fs::write(
+        release.join("seszat"),
+        format!(
+            r#"#!/usr/bin/env node
+const fs = require("fs"), http = require("http"), crypto = require("crypto");
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--port") + 1]);
+const runtime = args[args.indexOf("--base-dir") + 1] + "/userdata/server-runtime.json";
+let input = "";
+process.stdin.on("data", (chunk) => {{
+  input += chunk;
+  if (!input.includes("\n")) return;
+  process.stdin.pause();
+  const secret = JSON.parse(input).desktopReadinessSecret;
+  setTimeout(() => http.createServer((req, res) => {{
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/.well-known/seszat/desktop-readiness") {{
+      const proof = "t3-desktop-readiness:" + url.searchParams.get("challenge");
+      res.end(crypto.createHmac("sha256", secret).update(proof).digest("hex"));
+    }} else {{
+      res.end(JSON.stringify({{ orchestrationProtocolVersion: 2, environmentId: "{env_id}" }}));
+    }}
+  }}).listen(port, "127.0.0.1", () => fs.writeFileSync(runtime, JSON.stringify(
+    {{ origin: `http://127.0.0.1:${{port}}`, pid: process.pid, port }}))), 31000);
+}});
+"#
+        ),
+    )
+    .unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::json!({
+            "home": home.to_string_lossy(),
+            "project": project.to_string_lossy(),
+            "role": "agent",
+            "port": port,
+            "environmentId": env_id,
+            "operator": home.to_string_lossy(),
+            "env": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let service = || {
+        Command::new(base.join("ai/nostreka-ai"))
+            .arg("service-run")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let stop = |child: &std::process::Child| unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    };
+
+    let mut starting = service();
+    thread::sleep(Duration::from_secs(2));
+    stop(&starting);
+    wait_exit(&mut starting, Duration::from_secs(15));
+
+    let started = Instant::now();
+    let mut running = service();
+    let mut line = String::new();
+    BufReader::new(running.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("Nostreka host ready at"), "{line:?}");
+    assert!(started.elapsed() > Duration::from_secs(30));
+    stop(&running);
+    assert!(wait_exit(&mut running, Duration::from_secs(15)).success());
 }
 
 /// Catches regressions in ai-next activation pruning and one-time legacy signed upgrade rules.

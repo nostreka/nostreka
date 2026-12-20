@@ -2,7 +2,7 @@
 
 The [signed pacman repository](https://github.com/nostreka/nostreka/releases/tag/arch-x86_64) distributes the browser and its conversation client as `nostreka-bin`. Pacman owns the installation under `/opt/nostreka` and handles updates. Run the browser as your regular user. [Nostreka AI](../HOST.md) is a separate installation.
 
-The `nostreka-bin 0.1a14-1` package uses the [browser source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.14/nostreka-73a234d36b311c87b2b6fe7b01a079448a6a126f-source.tar) and the [Arch packaging files](https://github.com/nostreka/nostreka/tree/v0.1.0-alpha.14/arch). For previous versions, see the [0.1a6 release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) and [earlier browser sources](../BUILDING.md#earlier-browser-sources).
+The `nostreka-bin 0.1a15-1` package uses the [browser source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.15/nostreka-ecda7b72fc66807737c7bf89137ae908fbe70371-source.tar) and the [Arch packaging files](https://github.com/nostreka/nostreka/tree/v0.1.0-alpha.15/arch). For previous versions, see the [0.1a6 release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.6) and [earlier browser sources](../BUILDING.md#earlier-browser-sources).
 
 ## Keep your existing profile
 

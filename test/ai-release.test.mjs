@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-// Catches regressions in signed AI latest-feed verification, rollback rejection, and up-to-date short-circuiting.
+// Catches regressions in signed AI latest-feed verification, rollback rejection, up-to-date short-circuiting
+// and reading the packaged engine's migration head.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { validate } from "../ai-release.mjs";
+import { migrationHead, validate } from "../ai-release.mjs";
 
 const REPO = "https://github.com/nostreka/nostreka/releases/download/";
 const LATEST = "https://raw.githubusercontent.com/nostreka/nostreka/browser-updates/updates/ai/latest.json";
@@ -117,6 +118,29 @@ test("fetch and download --latest verify signatures, skip up-to-date downloads, 
   } finally {
     globalThis.fetch = origFetch;
     console.log = origLog;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("migrationHead reads the bundled engine's last migration and refuses an unrecognized bundle", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "nostreka-head-"));
+  try {
+    const bundle = (name, text) => {
+      const dist = join(tmp, name);
+      mkdirSync(dist);
+      writeFileSync(join(dist, "Migrations-a1.mjs"), text);
+      writeFileSync(join(dist, "Other-b2.mjs"), "const x=[[1,`Other`,y]];");
+      return dist;
+    };
+    // Seszat 1.2.23 refers to each migration by a variable.
+    assert.equal(migrationHead(bundle("eager", "D=[[1,`InitialSchema`,S],[2,`PerformanceIndexes`,C],[5,`PersonalWork`,E]],O=D.map(e=>e);")), 5);
+    // The T3 Code v0.1.17 engine loads each migration lazily.
+    const lazy = Array.from({ length: 35 }, (_, i) => `[${i + 1},"M${i + 1}",()=>import("./${i + 1}-x.mjs")]`).join(",")
+      .replace('"M1"', '"InitialSchema"');
+    assert.equal(migrationHead(bundle("lazy", `const D=[${lazy}];`)), 35);
+    assert.throws(() => migrationHead(bundle("missing", "const D=[];")));
+    assert.throws(() => migrationHead(bundle("unordered", "D=[[1,`InitialSchema`,S],[3,`B`,C],[2,`A`,E]]")));
+  } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });

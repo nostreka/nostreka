@@ -2,7 +2,7 @@
 // The signing job receives two finished, tested archives. Only the public key
 // and build number go into the application. Neither comes from the download.
 import { createHash, createPublicKey, sign, verify } from "node:crypto";
-import { readFileSync, realpathSync, writeFileSync, createReadStream, createWriteStream } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync, createReadStream, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pipeline } from "node:stream/promises";
@@ -32,6 +32,24 @@ function release() {
   const build = Number(process.env.NOSTREKA_AI_BUILD);
   check(Number.isSafeInteger(build) && build > 0);
   return { build, key: parsePublicKey(process.env.NOSTREKA_AI_UPDATE_KEY) };
+}
+
+// The engine's migration list starts with 1, InitialSchema, and each entry names
+// its ID, its name and its loader. The engine records the IDs it applied in
+// effect_sql_migrations. The last ID of the bundled list is this build's head.
+export function migrationHead(dist) {
+  const entry = /\[(\d+),\s*(["'`])\w+\2,[^[\]]*\]/g;
+  const list = /\[\s*\[1,\s*(["'`])InitialSchema\1,[^[\]]*\](?:\s*,\s*\[\d+,\s*(["'`])\w+\2,[^[\]]*\])*\s*\]/g;
+  const found = new Set();
+  for (const name of readdirSync(dist)) {
+    if (name.endsWith(".mjs")) {
+      for (const match of readFileSync(join(dist, name), "utf8").matchAll(list)) found.add(match[0]);
+    }
+  }
+  check(found.size === 1);
+  const ids = [...[...found][0].matchAll(entry)].map(match => Number(match[1]));
+  check(ids.every((id, i) => Number.isSafeInteger(id) && (i === 0 || id > ids[i - 1])));
+  return ids.at(-1);
 }
 
 async function digest(file) {
@@ -64,7 +82,11 @@ async function downloadUrl(url, dest) {
 
 export async function main(command, arg1, arg2) {
   if (command === "stage") {
-    const config = process.env.NOSTREKA_AI_BUILD || process.env.NOSTREKA_AI_UPDATE_KEY ? release() : null;
+    // Every package checks its engine's head. Signed releases record it.
+    const head = migrationHead(join(arg1, "node_modules/@seszat/server/dist"));
+    const config = process.env.NOSTREKA_AI_BUILD || process.env.NOSTREKA_AI_UPDATE_KEY
+      ? { ...release(), migrationHead: head }
+      : null;
     writeFileSync(join(arg1, "release.json"), JSON.stringify(config));
     return;
   }
@@ -128,7 +150,8 @@ export async function main(command, arg1, arg2) {
     const path = join(dir, archive(platform));
     const extract = name => execFileSync("/usr/bin/tar", ["-xOzf", path, "nostreka-ai/" + name], { encoding: "utf8" });
     const packaged = JSON.parse(extract("release.json"));
-    check(packaged.build === build && packaged.key === key && extract("platform") === platform);
+    check(packaged.build === build && packaged.key === key && extract("platform") === platform &&
+      Number.isSafeInteger(packaged.migrationHead) && packaged.migrationHead > 0);
     sha256[platform] = await digest(path);
   }
   const bytes = Buffer.from(JSON.stringify({ origin: repo, tag, build, sha256 }));

@@ -107,7 +107,7 @@ fn sqlite_uri(path: &Path, immutable: bool) -> String {
     encoded
 }
 
-fn open_sqlite_ro(path: &Path, immutable: bool) -> Result<Connection, rusqlite::Error> {
+pub(crate) fn open_sqlite_ro(path: &Path, immutable: bool) -> Result<Connection, rusqlite::Error> {
     let uri = sqlite_uri(path, immutable);
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
     let conn = Connection::open_with_flags(&uri, flags)?;
@@ -1130,7 +1130,7 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
     let config = read_managed_config(&path)?
         .ok_or_else(|| AppError::msg("Missing hosting configuration."))?;
     check_home(&config)?;
-    let attempt = update::start(base, root)?;
+    let attempt = update::start(base, root, &config)?;
 
     for (k, v) in &config.env {
         unsafe { std::env::set_var(k, v) };
@@ -1148,7 +1148,7 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
                 "supervisor": std::process::id(),
             }),
         )?;
-        run_storage(base, root, &config.home, attempt)
+        run_storage(base, root, &config, attempt)
     } else {
         let mut session_args = vec!["--headless".to_string()];
         for flag in role_flags(&config.role)? {
@@ -1159,7 +1159,7 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
         session_args.push(config.project.clone());
         // An armed release that kept its children through the window must still pass readiness.
         let check = config.clone();
-        let confirm = || ready(base, &check) && update::confirm(base, root).is_ok();
+        let confirm = || ready(base, &check) && update::confirm(base, root, &check).is_ok();
         let confirm: &dyn Fn() -> bool = &confirm;
         session::run_session(
             &session_args,
@@ -1176,11 +1176,11 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
 
 /// Run the storage host until it exits or the service stops. An armed release
 /// is confirmed once its storage process has stayed up through the window.
-fn run_storage(base: &Path, root: &Path, home: &str, attempt: bool) -> AppResult<()> {
+fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) -> AppResult<()> {
     let wakeup = SignalWakeup::install()?;
     let mut storage = Command::new(root.join("node"))
         .arg(root.join("storage/main.mjs"))
-        .arg(home)
+        .arg(&config.home)
         .spawn()?;
     let exit = ProcessExit::open(storage.id() as i32)?;
     let mut confirm_at = attempt.then(|| Instant::now() + update::CONFIRM_AFTER);
@@ -1198,7 +1198,7 @@ fn run_storage(base: &Path, root: &Path, home: &str, attempt: bool) -> AppResult
             return Ok(());
         }
         if confirm_at.is_some_and(|at| Instant::now() >= at) {
-            update::confirm(base, root)?;
+            update::confirm(base, root, config)?;
             confirm_at = None;
         }
     }

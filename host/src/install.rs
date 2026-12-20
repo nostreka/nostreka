@@ -21,6 +21,9 @@ use crate::sys;
 pub struct ReleaseMetadata {
     pub build: u64,
     pub key: String,
+    /// The highest engine migration this release applies, recorded at packaging.
+    #[serde(default, rename = "migrationHead")]
+    pub migration_head: Option<u64>,
 }
 
 pub enum InstallSource<'a> {
@@ -278,11 +281,7 @@ fn extract_verified(
         return Err(AppError::internal("tar extraction failed"));
     }
     let source = tmp.join("nostreka-ai");
-    let expected = Some(ReleaseMetadata {
-        build: expected_build,
-        key: expected_key,
-    });
-    if metadata(&source)? != expected {
+    if !metadata(&source)?.is_some_and(|m| m.build == expected_build && m.key == expected_key) {
         return Err(AppError::msg("Mismatched update"));
     }
     Ok(source)

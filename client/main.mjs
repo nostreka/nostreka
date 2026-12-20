@@ -11,7 +11,7 @@ import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
-import { localOperator } from "./local-route.mjs";
+import { localOperator, localOperators } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
 import { fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
@@ -180,6 +180,9 @@ async function command(method, args) {
     case "localOperator":
       if (managed) throw new Error();
       return localOperator(args.root, args.personalHome);
+    case "localOperators":
+      if (managed) throw new Error();
+      return localOperators(args.root, args.personalHome);
     case "checkRoutes":
       if (!managed) throw new Error();
       return checkRoutes(managed, args.routes, args.directory);

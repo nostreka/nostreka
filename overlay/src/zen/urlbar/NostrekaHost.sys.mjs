@@ -398,6 +398,11 @@ export async function localOperator() {
   return broker("localOperator", { root, personalHome: host.enabled ? home : undefined });
 }
 
+export async function localOperators() {
+  if (managed || !localAvailable || !(await ensureClient())) return;
+  return broker("localOperators", { root, personalHome: home });
+}
+
 // An assigned host, including one still connecting, owns its environment.
 // Wait for the encrypted registry before offering a network route to it.
 export async function connectRoutes(args) {

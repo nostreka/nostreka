@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, localOperator, managed,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, localOperator, localOperators, managed,
   protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect } from "./NostrekaConnect.sys.mjs";
@@ -144,6 +144,7 @@ class SidebarSync {
     return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online }) => ({
       id,
       name: unlocked ? name : id.slice(0, 12),
+      ...(unlocked ? { computer: this.fleet.devices[id]?.computer ?? id } : {}),
       ...(unlocked && kind ? { kind } : {}),
       sidebar, manager, operator, blocked, services, approvedBy, online,
       here: id === this.#client.id, shared: !!this.#local.issued[id],
@@ -746,7 +747,7 @@ class SidebarSync {
       return this.#forgetUnlock();
     }
     try {
-      const fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered });
+      const fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered, localOperators });
       if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
         const updated = await this.#client.setFleetDevice(this.#client.id, {
           name: this.name.trim().slice(0, 60), kind: "browser",
@@ -802,6 +803,7 @@ class SidebarSync {
     let fleet;
     try {
       fleet = await this.#client.unlockFleet(passphrase, signal, {
+        localOperators,
         remember: remember ? key => { saved = protectLocal(key); } : undefined,
       });
     } catch (error) {

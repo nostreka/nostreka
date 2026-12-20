@@ -8,15 +8,14 @@ import { closeDevServer, openDevServer } from "./dev-server.mjs";
 
 // Only privileged browser chrome can request this. The host approves the digest
 // separately for its authenticated session. A route or a saved host is no proof.
-export function browserTabs(host, native, emit, { browserSocket, browserAllowed }) {
-  const { environmentId, routeId } = host;
+export function browserTabs(host, native, emit, { browserSocket, browserAllowed, routeId }, signal = host.controller.signal) {
+  const { environmentId } = host;
   const person = host.person?.subject ?? null;
   const grants = new Map();
-  const { signal } = host.controller;
   const current = ({ threadId, runId }) => {
     const thread = host.threads.get(threadId);
     return !signal.aborted && host.ready && browserAllowed() &&
-      host.environmentId === environmentId && host.routeId === routeId && (host.person?.subject ?? null) === person &&
+      host.environmentId === environmentId && (host.browserRouteId ?? host.routeId) === routeId && (host.person?.subject ?? null) === person &&
       runId && thread?.activeRunId === runId &&
       !thread.archivedAt && !thread.settledAt;
   };
@@ -180,7 +179,7 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
     } finally {
       generation.abort();
       if (resume && host.resumeBrowserTabs === resume) delete host.resumeBrowserTabs;
-      if (!scope) emit("browserStopped", { environmentId });
+      if (!scope) emit("browserStopped", { environmentId, direct: true });
     }
     if (scope) return;
     await delay(1500, undefined, { signal }).catch(() => {});

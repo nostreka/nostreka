@@ -164,13 +164,14 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   }
 
   function matter(id) {
-    const row = sql.get`SELECT spaceId,origin,kind,status,data->>'at' at FROM tet_matters
+    // A finished job stays active for follow-ups, so its run's state says whether work is still going on.
+    const row = sql.get`SELECT spaceId,origin,kind,status,data->>'at' at,data->>'state' state FROM tet_matters
       WHERE id=${id} AND kind IN ('reminder','job','monitor')`;
     if (!row) return;
     const ref = JSON.parse(row.origin);
     if (!ref?.messageId || !conversation.isContact(ref) || conversation.personPost(ref)?.spaceId !== row.spaceId) return;
     return { ref: { source: "matter", id }, spaceId: row.spaceId, version: digest([id, row]),
-      origin: { ref, spaceId: row.spaceId }, fact: { kind: row.kind, status: row.status, at: row.at } };
+      origin: { ref, spaceId: row.spaceId }, fact: { kind: row.kind, status: row.state ?? row.status, at: row.at } };
   }
 
   // What came of one of Tet's suggestions is a ledger fact: its status and the outcomes recorded for

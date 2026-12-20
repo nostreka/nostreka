@@ -27,7 +27,7 @@ function sidebar(restored = new Promise(() => {})) {
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
-  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, threadParent, closeThreadTabs," +
+  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork })", context);
   const host = { ...context, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
@@ -78,6 +78,35 @@ function sidebar(restored = new Promise(() => {})) {
   const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route" });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
 }
+
+// A running badge for delegated work cannot authorize the parent or hide the reason its tabs are unavailable.
+test("agent tab availability follows the parent run, current host and Fleet authorization", () => {
+  const { context, owner, api } = sidebar();
+  const thread = owner.threads.get("parent");
+  const reason = () => api.browserReason(owner, thread.id);
+  assert.equal(reason(), "idle");
+  thread.runningSubagentCount = 1;
+  assert.equal(api.status(thread), "running");
+  assert.equal(reason(), "subagents");
+  thread.runningSubagentCount = 0;
+  thread.pendingBackgroundTasks = [true];
+  assert.equal(api.status(thread), "running");
+  assert.equal(reason(), "background");
+  thread.activeRunId = "run";
+  assert.equal(reason(), "no-route");
+  context.sync.fleet = { recipient: "device" };
+  context.sync.services = [{ id: owner.routeId, service: "host", device: "device" }];
+  assert.ok(api.activeBrowserRun(owner, thread.id, "run"));
+  assert.equal(api.activeBrowserRun(owner, thread.id, "earlier"), false);
+  owner.routeId = undefined;
+  owner.browserRouteId = "local";
+  context.sync.hasLocalHost = id => id === "local";
+  assert.ok(api.activeBrowserRun(owner, thread.id, "run"));
+  owner.browserRouteId = "expired";
+  assert.equal(reason(), "stale");
+  owner.ready = false;
+  assert.equal(reason(), "offline");
+});
 
 // Sync may replace the tab ID before the host confirms the person, then a live update can arrive before reconnect.
 test("sync adopts a pending thread reference without granting access or opening another tab", () => {

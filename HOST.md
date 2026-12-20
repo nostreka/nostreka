@@ -35,6 +35,19 @@ All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
+### Set the agent environment
+
+To supply non-secret settings to the engine and its agent sessions, terminals, worktree preparation and MCP servers, create `$XDG_DATA_HOME/nostreka/agent.env` next to `hosting.json` (default `~/.local/share/nostreka/agent.env`). The stock systemd unit and macOS LaunchAgent registered by `setup` need no changes. `serve` and browser-started hosts use the same file.
+
+```text
+GIT_SSH_COMMAND=/x/agent-git-ssh
+NOSTREKA_AGENT_SESSION=1
+```
+
+Use one `KEY=VALUE` per line. Everything after the first `=` is literal, including spaces, quotes and `$` references. Blank lines and lines beginning with `#` are ignored. The host logs malformed lines and skips them. File values override inherited variables at engine start. The host keeps control of its launch settings (including `PATH`, `NOSTREKA_HOME`, `SESZAT_*` and `T3CODE_*`) and Tasks connection. `NTSK_AUTHOR` is the exception among Tasks settings. The host drops the inherited author and accepts an explicit author from `agent.env`. Edits take effect the next time the engine starts.
+
+The file may be a symlink. Its target must belong to the user running `nostreka-ai` and must not be writable by group or others (for example, use mode `0600`). The host ignores unsafe files and reports errors to standard error and the system log. Keep credentials in the files their tools read.
+
 ### Keep an existing installation
 
 **Moving from AI 0.1a5 or 0.1a6 to the Rust launcher** requires one manual upgrade. The old updater requires Python files that are no longer in the archive. Verify the release before extraction, including the archive checksum and the signed manifest as described in [RELEASING.md](RELEASING.md). Use the same account and data directories. Let running work finish before switching.
@@ -180,9 +193,9 @@ In the desktop browser, choose **Keep as separate tab** during private control t
 
 ### Use tabs on this computer
 
-To use your own browser for sign-in, open the site in Nostreka, sign in locally and share the existing tab. For a separate local container on a remote Fleet host, right-click the running conversation, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. This applies to the current turn on this computer.
+**Agent tabs** above the conversation shows where pages open and why local tabs might be unavailable. During an active turn on a paired Fleet host, including this computer, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. Access ends with the turn or when you choose **End access**. Ask the agent to use the agent profile in Nostreka. Ordinary browser requests still open in Chromium on the host.
 
-The agent’s tabs appear under the conversation. They share a session separate from your own tabs. Right-click the conversation and choose **Follow agent** to keep the current page beside it in Split View. Choose **Stop following** to separate the two tabs or **Hide agent tabs** to fold the pages away.
+The agent’s tabs appear under the conversation and share a session separate from your own tabs. Choose **Follow agent** in **Agent tabs** to keep the current page beside the conversation in Split View. Choose **Stop following** to separate the tabs. To fold the pages away, right-click the conversation and choose **Hide agent tabs**. To share your own sign-in, open the site in Nostreka, sign in locally and share the existing tab.
 
 - Scroll to look around. The agent can still scroll the same page. **Open in my profile** opens the current URL in your own tab without copying the agent’s session or granting it access.
 - Choose **Take over tab** to keep the page and its current form. A click or keypress also takes over the tab. The agent can continue in other tabs that share the same sign-in. Choose **Give tab back** to resume.

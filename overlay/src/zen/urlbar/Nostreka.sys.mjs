@@ -482,7 +482,7 @@ function mark(tab) {
   browserUpdates.get(tab.ownerDocument.defaultView)?.(tab);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
   const hostName = owner?.name || view.hostName || "Host";
-  if (offline && !owner?.setup && !view.attachmentId && !view.mode) {
+  if (offline && !owner?.offlineTimer && !owner?.setup && !view.attachmentId && !view.mode) {
     tab.setAttribute("nostreka-offline-host", hostName);
   } else tab.removeAttribute("nostreka-offline-host");
   if (view.threadTab) {
@@ -509,8 +509,8 @@ function mark(tab) {
   if (view.attachmentId) {
     const file = owner?.byVersion.get(view.attachmentId);
     const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
-    notice(tab, owner, offline);
-    if (offline) tab.setAttribute("nostreka-status", "offline");
+    notice(tab, owner, offline && !owner?.offlineTimer);
+    if (offline && !owner?.offlineTimer) tab.setAttribute("nostreka-status", "offline");
     else tab.removeAttribute("nostreka-status");
     let title = offline || owner.denied ? "File" : file?.title || view.title || "File";
     if (file?.versions.length > 1)
@@ -529,7 +529,7 @@ function mark(tab) {
   }
   const state =
     !owner?.ready || missingDraftProject(view, owner)
-      ? "offline"
+      ? owner?.offlineTimer ? "" : "offline"
       : view.sending
         ? "running"
         : view.threadId
@@ -648,7 +648,7 @@ function push(entry, event) {
 function draftHosts({ view, tab }) {
   if (!tab || view.mode || view.threadId || view.threadTab || view.originRef || view.attachmentId || view.sealedPending) return;
   return allHosts().filter(h => !h.denied && h.environmentId)
-    .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
+    .map(({ environmentId, name, ready, offlineTimer }) => ({ environmentId, name, ready, quiet: !!offlineTimer }));
 }
 
 const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avif|heic|bmp|mp[34]|mov|webm|wav|m4a|ogg|zip)$/i;
@@ -1388,7 +1388,7 @@ function catalogChanged() {
     }
     const tet = panels.get(win);
     if (tet?.browser && owner && ownerOf(panelViews.get(tet.browser)) !== owner) mountTet(win, tet.browser);
-    tet?.status({ offline: !owner?.ready || !catalog?.available,
+    tet?.status({ offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
       waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
@@ -1532,6 +1532,10 @@ function disconnected(owner) {
     Services.prefs.deleteBranch("nostreka.tetDraft." + encodeURIComponent(owner.account || "local") + "." +
       encodeURIComponent(owner.environmentId) + ".");
   }
+  refreshAvailability();
+}
+
+function refreshAvailability() {
   for (const win of windows) {
     tabs(win).forEach(mark);
     updateAddress(win);
@@ -1762,10 +1766,11 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   tab.toggleAttribute("nostreka-ended", !!view.endedAgent);
   tab.toggleAttribute("nostreka-temporary", kind === "file" && !view.pinnedFile);
   tab.toggleAttribute("nostreka-tab-attention", !!item?.attention);
-  const state = !item ? "offline" : item.live ? (item.status === "waiting" ? "waiting" : "running") : "";
+  const unavailable = !item && !owner?.offlineTimer;
+  const state = unavailable ? "offline" : item?.live ? (item.status === "waiting" ? "waiting" : "running") : "";
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
-  notice(tab, owner, !item);
+  notice(tab, owner, unavailable);
   let title = item?.title || view.offlineLabel || "Unavailable";
   // Tet can revoke a cross-Space link even while the worker is offline.
   if (!hidden && !item && kind === "tasks") {
@@ -1773,7 +1778,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
     if (task) title = task.title;
     else hidden = true;
   }
-  if (!item) tab.setAttribute("aria-description", (owner?.name || view.hostName || "Host") +
+  if (unavailable) tab.setAttribute("aria-description", (owner?.name || view.hostName || "Host") +
     (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
   else tab.removeAttribute("aria-description");
   if (item?.kind === "changes") {
@@ -3377,6 +3382,7 @@ export function initWindow(win) {
       directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,
+      refreshAvailability,
       listening,
       event,
       native,

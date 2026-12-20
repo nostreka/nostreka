@@ -3,6 +3,21 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { request, run, t } from "./ui.js";
 
+// Only defer the notice after a live connection. Actions still use the real connection state.
+export function useOfflineGrace(disconnected) {
+  const [expired, setExpired] = useState(disconnected);
+  useLayoutEffect(() => {
+    if (!disconnected) {
+      setExpired(false);
+      return;
+    }
+    if (expired) return;
+    const timer = setTimeout(() => setExpired(true), 20_000);
+    return () => clearTimeout(timer);
+  }, [disconnected, expired]);
+  return disconnected && !expired;
+}
+
 export function Tool({ label, icon: Icon, action, className = "", children, ...props }) {
   return <button type="button" className={"tool " + className} title={label} aria-label={label}
     onClick={event => run(event.currentTarget, action)} {...props}>

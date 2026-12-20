@@ -13,55 +13,70 @@ import { granted } from "../shared/seszat.mjs";
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 const silentEvents = ["integration/", "integration-setup/", "sent-ask:", "sent-answer:"];
 const silentEvent = id => id.startsWith(eventPrefix) || silentEvents.some(prefix => id.startsWith(prefix));
+const interimPhase = phase => phase === "commentary" || phase === "partial_answer";
 
-// Events from Tet's contact thread projection: Tet replies, explicit `say`
-// messages from event turns, due reminders, other Tet notices and pending
-// questions. Wake messages (`tet-event:`) and private event turns stay silent.
+// Events from Tet's contact thread projection: the final assistant reply of each
+// settled person turn, explicit `say` messages from event turns, due reminders,
+// other Tet notices and pending questions. Interim text, active runs, wake
+// messages (`tet-event:`) and private event turns stay silent.
 export function contactEvents(projection, { isEventRun } = {}) {
   const thread = projection?.thread;
   if (!thread?.id || thread.deletedAt || thread.archivedAt) return [];
   const threadId = thread.id;
   const runs = new Map((projection.runs ?? []).filter(run => run.threadId === threadId).map(run => [run.id, run]));
-  const internalRun = runId => {
-    if (!runId) return false;
-    const run = runs.get(runId);
-    return Boolean(run?.applicationEvent || run?.userMessageId?.startsWith(eventPrefix) || isEventRun?.(runId));
-  };
+  const internalRun = run => Boolean(run.applicationEvent || run.userMessageId?.startsWith(eventPrefix) || isEventRun?.(run.id));
   const messages = new Map((projection.messages ?? []).filter(m => m.threadId === threadId).map(m => [m.id, m]));
   const itemized = new Set((projection.turnItems ?? [])
     .filter(item => item.type === "user_message" || item.type === "assistant_message")
     .map(item => item.messageId));
-  const seen = new Set();
   const events = [];
+
+  // Person-triggered turns: wait until the run settles and announce only its final
+  // non-commentary, non-partial_answer assistant message.
+  const turnReplies = new Map();
+  const streamingRuns = new Set();
+  const seenTurnIds = new Set();
+  const recordTurnReply = (runId, id, message, item) => {
+    if (!runId || !id || seenTurnIds.has(id)) return;
+    seenTurnIds.add(id);
+    if (message?.streaming || item?.streaming) {
+      streamingRuns.add(runId);
+      return;
+    }
+    if (id.startsWith(eventPrefix) || message?.notification || message?.delegatedCompletion) return;
+    if (message?.applicationEvent?.agentId === "tet") return;
+    if (item?.status && item.status !== "completed") return;
+    if (interimPhase(item?.phase) || interimPhase(message?.phase)) return;
+    const text = (message?.text ?? item?.text ?? "").trim();
+    if (!text) return;
+    const run = runs.get(runId);
+    if (!run || run.status !== "completed" || internalRun(run)) return;
+    const at = time(item?.completedAt) || time(run.completedAt) || time(item?.updatedAt) ||
+      time(message?.createdAt) || time(item?.startedAt);
+    turnReplies.set(runId, { kind: "tet-message", subject: "message:" + id, key: "message:" + id, at, title: "Tet", body: text });
+  };
 
   for (const row of projection.visibleTurnItems ?? []) {
     const { item, sourceThreadId } = row;
     if (sourceThreadId !== threadId || item?.type !== "assistant_message") continue;
-    const id = item.messageId;
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    if (id.startsWith(eventPrefix)) continue;
-    const message = messages.get(id);
-    if (message?.notification || message?.delegatedCompletion) continue;
-    if (message?.streaming || item.streaming || (item.status && item.status !== "completed")) continue;
-    if (item.phase === "commentary") continue;
-    const appEvent = message?.applicationEvent?.agentId === "tet" ? message.applicationEvent.eventId : null;
-    if (appEvent?.startsWith(eventPrefix)) continue;
-    if (!appEvent && internalRun(message?.runId ?? item.runId)) continue;
-    const text = (message?.text ?? item.text ?? "").trim();
-    if (!text) continue;
-    const at = time(item.completedAt) || time(item.updatedAt) || time(message?.createdAt) || time(item.startedAt);
-    const key = appEvent ? "event:" + appEvent : "message:" + id;
-    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body: text });
+    const message = messages.get(item.messageId);
+    recordTurnReply(message?.runId ?? item.runId, item.messageId, message, item);
+  }
+  for (const message of messages.values()) {
+    if (message.role !== "assistant" || itemized.has(message.id)) continue;
+    recordTurnReply(message.runId, message.id, message, null);
+  }
+  for (const [runId, event] of turnReplies) {
+    if (!streamingRuns.has(runId)) events.push(event);
   }
 
+  // Explicit `say` messages from event turns and Tet system notices keep their own path.
   for (const message of messages.values()) {
     const { id } = message;
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    if (id.startsWith(eventPrefix) || message.notification || message.delegatedCompletion || message.streaming) continue;
+    if (!id || id.startsWith(eventPrefix) || message.notification || message.delegatedCompletion || message.streaming) continue;
     const appEvent = message.applicationEvent?.agentId === "tet" ? message.applicationEvent.eventId : null;
-    if (message.role === "system" && message.createdBy === "system" && message.creationSource === "sdk" && appEvent) {
+    if (!appEvent) continue;
+    if (message.role === "system" && message.createdBy === "system" && message.creationSource === "sdk") {
       if (silentEvent(appEvent)) continue;
       const text = (message.text ?? "").trim();
       if (!text) continue;
@@ -75,14 +90,11 @@ export function contactEvents(projection, { isEventRun } = {}) {
       }
       continue;
     }
-    if (message.role !== "assistant") continue;
-    if (itemized.has(id) && !appEvent) continue;
-    if (appEvent?.startsWith(eventPrefix)) continue;
-    if (!appEvent && internalRun(message.runId)) continue;
+    if (message.role !== "assistant" || appEvent.startsWith(eventPrefix)) continue;
     const text = (message.text ?? "").trim();
     if (!text) continue;
     const at = time(message.updatedAt) || time(message.createdAt);
-    const key = appEvent ? "event:" + appEvent : "message:" + id;
+    const key = "event:" + appEvent;
     events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body: text });
   }
 
@@ -136,8 +148,10 @@ export function matterCardEvent(card, canSee = true) {
       body: withTitle(detail),
     };
   }
-  if (card.state === "done" && card.run?.delivered && (card.run.report || card.run.files?.length || !card.run.reportRequired)) {
-    const detail = canSee ? (card.run.report?.summary || "Result ready.") : "Result ready.";
+  if ((card.state === "done" && card.run?.delivered && (card.run.report || card.run.files?.length || !card.run.reportRequired)) ||
+      (card.state === "failed" && card.run?.delivered)) {
+    const fallback = card.state === "failed" ? "The helper run failed." : "Result ready.";
+    const detail = canSee ? (card.run.report?.summary || fallback) : fallback;
     return {
       kind: "tet-card",
       subject: "card:" + card.id,
@@ -230,10 +244,11 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     if (!ref?.threadId) return;
     try {
       if (!store.keys().length) return;
+      const cutoff = Math.max(store.since ?? 0, now() - notificationWindow);
       const next = new Map();
-      for (const card of cards?.() ?? []) {
+      for (const card of cards?.(cutoff) ?? []) {
         const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
-        if (!event) continue;
+        if (!event || event.at < cutoff) continue;
         next.set(event.subject, event);
         if (!sameEvent(seenCards.get(event.subject), event)) void check(ref.threadId, event);
       }

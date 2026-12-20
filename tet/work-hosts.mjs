@@ -180,8 +180,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   const update = connectRoutes(async (route, channel, current) => {
     if (route.side === "host") {
-      if (local) return serve(local, saved, null, route, channel, current, undefined, undefined,
-        route.service === "tet" ? notifications?.register : undefined);
+      if (local) return serve(local, saved, null, route, channel, current, undefined, undefined, notifications?.register);
       if (route.service === "manage") {
         // A --tet-only launch stores its operator one directory below the combined binding.
         if (!home.tetOnly || home.person || !tet?.operatorHome) return channel.close();

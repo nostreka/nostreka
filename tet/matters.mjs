@@ -1134,9 +1134,13 @@ export function createMatters(db, {
 
   return { list, add, launch, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
-    cardStates() {
+    cardStates(since = 0) {
       const result = [];
-      for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered') ORDER BY rowid`) {
+      const rows = since > 0
+        ? sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered')
+            AND COALESCE(json_extract(data,'$.cardAt'), 0) >= ${since} ORDER BY rowid`
+        : sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered') ORDER BY rowid`;
+      for (const row of rows) {
         const data = JSON.parse(row.data);
         if (!data.work || !jobInSpace(row.spaceId, data.work.ref)) continue;
         const state = data.state ?? (row.status === "active" ? "working" : "done");

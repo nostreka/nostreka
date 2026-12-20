@@ -251,7 +251,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     file: config.notificationsFile ?? (path !== ":memory:" ? join(dirname(path), "notifications.sqlite") : ":memory:"),
     home,
     contact: () => conversation.contact(),
-    cards: () => assistant.background.cardStates(),
+    cards: since => assistant.background.cardStates(since),
     visible: spaceId => {
       if (spaceId === "personal") return true;
       const spaces = lib.spaces();

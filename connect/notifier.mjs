@@ -80,8 +80,8 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
   retryEvery = 30_000 }) {
   const store = notificationStore(file);
   let session = null;
-  // Events whose reservation failed: only a change of their thread tries them again.
-  const stuck = new Set();
+  // The event per thread whose reservation failed: only a change of its thread tries it again.
+  const stuck = new Map();
 
   function delegated(threadId) {
     if (!existsSync(work)) return false;
@@ -104,10 +104,10 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
     try {
       reserved = store.reserve(eventId, event.at, thread.id);
     } catch {
-      stuck.add(eventId);
+      stuck.set(thread.id, eventId);
       return report("Could not record a phone notification. It was not sent.");
     }
-    stuck.delete(eventId);
+    if (stuck.get(thread.id) === eventId) stuck.delete(thread.id);
     if (!reserved) return;
     let body;
     try {
@@ -145,7 +145,7 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
       };
       let seen = new Map();
       const check = (thread, retry) => consider(host, client, thread, signal, report, retry).catch(() => {
-        if (retry) stuck.add(retry);
+        if (retry) stuck.set(thread.id, retry);
         report("Could not prepare a phone notification. It was not sent.");
       });
       // Released events, including those an earlier session released, are tried again here.
@@ -154,7 +154,7 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
         if (signal.aborted) return;
         try {
           for (const { eventId, subject } of store.released()) {
-            if (seen.has(subject) && !stuck.has(eventId)) void check(seen.get(subject), eventId);
+            if (seen.has(subject) && stuck.get(subject) !== eventId) void check(seen.get(subject), eventId);
           }
         } catch {
           report("Could not read the phone notification record.");

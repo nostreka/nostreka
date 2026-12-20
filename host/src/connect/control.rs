@@ -349,6 +349,24 @@ impl Control {
         self.send(&json!({ "type": "hint", "service": service }));
     }
 
+    /// `notify`: ask Connect to push sealed boxes to these devices. Only the
+    /// fields of the wire contract leave this host; Connect never sees content.
+    pub fn notify(&self, event: &Value) -> bool {
+        let text = |name: &str| event.get(name).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let (Some(event_id), Some(kind), Some(conversation), Some(recipients)) =
+            (text("eventId"), text("kind"), text("conversation"), event.get("recipients").and_then(Value::as_array))
+        else {
+            return false;
+        };
+        if !self.active() || recipients.is_empty() {
+            return false;
+        }
+        self.send(&json!({
+            "type": "notify", "eventId": event_id, "kind": kind, "conversation": conversation, "recipients": recipients,
+        }));
+        self.active()
+    }
+
     /// Whether two handles share one socket.
     pub fn same(&self, other: &Control) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

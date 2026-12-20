@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -60,6 +60,8 @@ struct State {
     local_host: Option<Value>,
     confirmed_sync_routes: Option<Vec<String>>,
     confirmed_import_sources: Option<Vec<String>>,
+    /// Devices with a host route here: the phones that may keep a notification key.
+    confirmed_devices: Option<Vec<String>>,
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
 }
@@ -70,7 +72,11 @@ struct Inner {
     init: Value,
     state: Mutex<State>,
     on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
+    notify: OnceLock<Notify>,
 }
+
+/// Sends a phone notification on the listener's control socket.
+pub type Notify = Box<dyn Fn(&Value) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Worker(Arc<Inner>);
@@ -102,6 +108,7 @@ impl Worker {
             init: json!({ "t": "init", "home": home, "saved": saved, "external": external }),
             state: Mutex::new(State::default()),
             on_owner_library_need,
+            notify: OnceLock::new(),
         }));
         let idle = worker.clone();
         tokio::spawn(async move { idle.retire_when_idle().await });
@@ -178,6 +185,10 @@ impl Worker {
                 "active": active,
                 "importSources": state.confirmed_import_sources.as_deref().unwrap_or(&[]),
             });
+            let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
+        }
+        if let Some(devices) = &state.confirmed_devices {
+            let message = json!({ "t": "notify-devices", "devices": devices });
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
         }
         for (route, guidance) in &state.guidance {
@@ -438,6 +449,12 @@ impl Worker {
                     stop.stop();
                 }
             }
+            "notify" => {
+                drop(state);
+                let event = message.get("message").unwrap_or(&Value::Null);
+                let ok = self.0.notify.get().is_some_and(|notify| notify(event));
+                self.reply(generation, &json!({ "t": "sent", "seq": seq, "ok": ok }));
+            }
             "ownerLibraryNeed" => {
                 let needed = message.get("needed") == Some(&Value::Bool(true));
                 drop(state);
@@ -504,6 +521,19 @@ impl Worker {
             let _ = self.ensure(&mut state);
         }
         self.post(&mut state, &json!({ "t": "sync-routes", "active": active, "importSources": import_sources }));
+    }
+
+    /// Where the worker's phone notifications go. Set once, after the directory exists.
+    pub fn set_notify(&self, notify: Notify) {
+        let _ = self.0.notify.set(notify);
+    }
+
+    /// Deliver the devices of a confirmed connected list that hold a host route
+    /// here. The worker drops the notification keys of every other device.
+    pub fn notify_devices(&self, devices: Vec<String>) {
+        let mut state = self.0.state.lock().unwrap();
+        state.confirmed_devices = Some(devices.clone());
+        self.post(&mut state, &json!({ "t": "notify-devices", "devices": devices }));
     }
 
     // ---- Tet guidance this host receives as a device ---------------------

@@ -26,6 +26,10 @@ let tasksBridge;
 let tasksBridgePromise;
 let lastConfirmedSyncRoutes = null;
 let pendingLocalHost = null;
+let notifier;
+let notifierPromise;
+let notifyHost = null;
+let notifyDevices = null;
 let ownerLibraryQueue = Promise.resolve();
 const syncRoutes = new Set();
 const importRouteSources = new Map(); // routeId -> sourceId
@@ -43,6 +47,40 @@ async function ensureTasksBridge() {
     return null;
   });
   return tasksBridgePromise;
+}
+
+// Phone notifications start with the first registered key. The listener keeps the
+// local host attached while keys exist and sends each notify on its control socket.
+async function ensureNotifier({ createIfMissing = false } = {}) {
+  if (notifier || !init) return notifier;
+  const [{ existsSync, mkdirSync }, { join }] = await Promise.all([import("node:fs"), import("node:path")]);
+  const dir = join(init.home, "userdata/secrets");
+  const file = join(dir, "notifications.sqlite");
+  if (!createIfMissing && !existsSync(file)) return null;
+  notifierPromise ??= import("./notifier.mjs").then(({ hostNotifier }) => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    notifier = hostNotifier({ file, work: join(dir, "work.sqlite"), environmentId: init.saved.environmentId,
+      person: init.saved.person, send: notify });
+    if (notifyDevices) notifier.retain(notifyDevices);
+    notifier.setHost(notifyHost);
+    return notifier;
+  }).catch(() => {
+    notifierPromise = null;
+    return null;
+  });
+  return notifierPromise;
+}
+
+function notify(message) {
+  const seq = ++sequence;
+  post({ t: "notify", seq, message });
+  return wait(seq).then(() => true, () => false);
+}
+
+async function registerNotifications(device, key) {
+  const current = await ensureNotifier({ createIfMissing: true });
+  if (!current) throw new Error("Notifications are unavailable on this host.");
+  current.register(device, key);
 }
 
 function enqueueOwnerLibrary(task) {
@@ -239,7 +277,7 @@ async function open({ ch, route, host, tet }) {
       throw Object.assign(new Error("Unsupported gitSources operation."), { status: 400 });
     };
     await serveHost({ home: init.home, saved: init.saved, route, channel, current, host, tet,
-      external: init.external, receiver, gitSources: gitSourcesProxy });
+      external: init.external, receiver, gitSources: gitSourcesProxy, notifications: registerNotifications });
     post({ t: "opened", ch, ok: current() });
   } catch {
     // Clean up here (abort the session's requests, close its Seszat socket),
@@ -347,6 +385,14 @@ async function handle(message) {
       // Run owner-library Seszat lifecycle off the main frame queue so a slow local
       // Seszat connection never stalls host/tools channel frames or exits the worker.
       void enqueueOwnerLibrary(() => setLocalHost(message.host));
+      notifyHost = message.host ?? null;
+      if (notifier) notifier.setHost(notifyHost);
+      else if (notifyHost) void ensureNotifier();
+      break;
+    case "notify-devices":
+      notifyDevices = Array.isArray(message.devices) ? message.devices : [];
+      if (notifier) notifier.retain(notifyDevices);
+      else void ensureNotifier();
       break;
     case "sync-routes": {
       const active = Array.isArray(message.active) ? message.active : [];
@@ -466,5 +512,6 @@ process.stdin.on("end", () => {
   void ownerLibrary?.detach().catch(() => {});
   void ownerLibraryClient?.close().catch(() => {});
   try { ownerLibraryDb?.close(); } catch {}
+  try { notifier?.close(); } catch {}
   process.exit(0);
 });

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MPL-2.0
+// Tells the person's paired phones when one of their threads on this host asks
+// a question, waits for an approval, fails or finishes. It runs in the
+// listener's worker on the local host session and sends through the
+// listener's control socket. Connect relays only the encrypted box.
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { createSeszatClient } from "@seszat/sdk";
+import { pendingRequests } from "../client/transcript.mjs";
+import {
+  notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
+} from "../shared/notify.mjs";
+import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { ownsThread } from "../tet/lineage.mjs";
+
+const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
+const holdsCompletion = tasks => tasks.some(task => task.awaited === true || task.kind === "subagent" || task.kind === "background_task");
+
+// The event a thread's shell announces, with the phase rules of projectThreadAwarenessV2
+// in Seszat's shared/agentAwareness.ts. `key` tells one wait or run from the next.
+export function threadEvent(thread) {
+  const { lineage, pendingRuntimeRequest: request } = thread;
+  if (thread.deletedAt || lineage?.relationshipToParent === "subagent" || lineage?.sideChat === true ||
+      lineage?.workflowStep === true || thread.id.startsWith("maintenance-work:")) return null;
+  // Tet's own threads and work another environment delegated reach the phone through their source.
+  if (thread.delegatedFrom != null || thread.applicationAgent != null) return null;
+  if (request?.kind === "user_input") return { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt) };
+  if (request && request.kind !== "auth_refresh") {
+    return { kind: "approval", key: request.id, requestId: request.id, at: time(request.createdAt) };
+  }
+  const tasks = thread.pendingBackgroundTasks ?? [];
+  // The newest mark wins, as subagentUserWait keys it, so a re-mark is a new wait.
+  let mark = null;
+  for (const task of tasks) {
+    if (task.needsUserAction !== true) continue;
+    const at = task.needsUserActionAt ?? "";
+    if (!mark || at > mark.at || (at === mark.at && task.taskId > mark.taskId)) mark = { taskId: task.taskId, at };
+  }
+  if (mark) return { kind: "question", key: `background:${mark.taskId}@${mark.at}`, at: time(mark.at) || time(thread.updatedAt) };
+  const status = thread.activityRunStatus ?? thread.status;
+  const settled = thread.settledOverride === "settled" && !holdsCompletion(tasks);
+  const at = time(thread.latestRunCompletedAt) || time(thread.updatedAt);
+  if (status === "failed" && !settled) return { kind: "failed", key: thread.latestRunId, at };
+  if (status !== "completed" || settled || thread.latestRunStopRequested === true || holdsCompletion(tasks)) return null;
+  // A monitor's progress wake leaves the agent waiting on the monitor.
+  if (thread.latestRunBackgroundWake === true &&
+      tasks.some(task => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"))) return null;
+  return { kind: "finished", key: thread.latestRunId, at };
+}
+
+// The text under the thread title. Null when the request is no longer pending.
+async function describe(client, thread, event) {
+  if (event.kind === "failed") return thread.lastError || "The agent run failed.";
+  if (event.kind === "finished") {
+    const message = thread.latestVisibleMessage;
+    return message?.role === "assistant" ? message.text : "The agent finished.";
+  }
+  const fallback = event.kind === "question" ? "Waiting for your answer." : "Approval needed.";
+  if (!event.requestId) return fallback;
+  const { projection } = await client.threads.getSnapshot(thread.id, { bounded: true });
+  const request = projection.runtimeRequests?.find(row => row.id === event.requestId);
+  if (request && request.status !== "pending") return null;
+  const card = pendingRequests(projection).find(row => row.id === event.requestId);
+  if (card?.kind === "question") return card.questions.map(row => row.question).join("\n") || card.prompt;
+  if (card?.kind === "approval") return [card.prompt, card.detail].filter(Boolean).join("\n");
+  return fallback;
+}
+
+const sdkClient = (host, environmentId) => createSeszatClient({ url: host.url, auth: host.auth,
+  expectedEnvironmentId: environmentId, reconnect: { enabled: false } });
+
+// `file` keeps the keys and sent events. `work` is the tools grants' job record:
+// Tet delegated those threads, and their questions reach the phone through its card.
+// `send(message)` resolves true once the control socket took the message.
+export function hostNotifier({ file, work, environmentId, person, send, createClient = sdkClient }) {
+  const store = notificationStore(file);
+  let session = null;
+
+  function delegated(threadId) {
+    if (!existsSync(work)) return false;
+    const db = new DatabaseSync(work, { readOnly: true, timeout: 1000 });
+    try { return !!db.prepare("SELECT 1 FROM jobs WHERE threadId=?").get(threadId); } finally { db.close(); }
+  }
+
+  async function consider(host, client, thread, inflight) {
+    const event = ownsThread(host, thread) ? threadEvent(thread) : null;
+    const since = store.since;
+    if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow) return true;
+    const eventId = notificationEventId(environmentId, thread.id, event.kind, event.key ?? event.at);
+    if (store.sent(eventId) || inflight.has(eventId) || delegated(thread.id)) return true;
+    inflight.add(eventId);
+    try {
+      const keys = store.keys();
+      const body = keys.some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
+      if (body === null) return true;
+      const plaintext = notificationPlaintext({ kind: event.kind, title: thread.title, body, environmentId,
+        threadId: thread.id, ...(event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
+      const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(environmentId, thread.id),
+        plaintext, keys });
+      if (message && !await send(message)) return false;
+      store.record(eventId, event.at);
+      return true;
+    } finally {
+      inflight.delete(eventId);
+    }
+  }
+
+  // One subscription per session. A failed send is retried while its event is still current.
+  async function watch(host, signal) {
+    const client = createClient(host, environmentId);
+    try {
+      await client.connect();
+      if (person || host.person) {
+        host = { ...host, environmentOwnerSubject: await requirePerson({ client, ...host }, globalThis.fetch,
+          AbortSignal.any([signal, AbortSignal.timeout(12_000)])) };
+      } else await requirePersonal(client);
+      const seen = new Map(), inflight = new Set();
+      let threads = [], retry = false;
+      const check = thread => consider(host, client, thread, inflight)
+        .then(done => { retry ||= !done; }, () => { retry = true; });
+      const timer = setInterval(() => {
+        if (!retry || signal.aborted) return;
+        retry = false;
+        for (const thread of threads) void check(thread);
+      }, 30_000);
+      try {
+        for await (const { state } of client.shell.subscribe({ signal, omitOlderSettled: true })) {
+          threads = state.snapshot?.threads ?? [];
+          if (!store.keys().length) continue;
+          // The SDK replaces only the shells that changed.
+          for (const thread of threads) {
+            if (seen.get(thread.id) === thread) continue;
+            seen.set(thread.id, thread);
+            void check(thread);
+          }
+        }
+      } finally {
+        clearInterval(timer);
+      }
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
+  return {
+    register(device, key) {
+      store.register(device, key);
+    },
+    // The devices that still have a host route here, from each confirmed directory snapshot.
+    retain(devices) {
+      store.retain(devices);
+    },
+    // The listener's local host session, or null once it ends.
+    setHost(host) {
+      session?.abort();
+      session = null;
+      if (!host || (person && host.person?.subject !== person.subject)) return;
+      const current = session = new AbortController();
+      void (async () => {
+        while (!current.signal.aborted) {
+          await watch(host, current.signal).catch(() => {});
+          await delay(5000, undefined, { signal: current.signal }).catch(() => {});
+        }
+      })();
+    },
+    close() {
+      session?.abort();
+      store.close();
+    },
+  };
+}

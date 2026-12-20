@@ -169,7 +169,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
     },
     undefined,
-    { readers, db },
+    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref) },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
   lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {

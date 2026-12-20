@@ -188,8 +188,8 @@ export function createMatters(db, {
   }
 
   // Check a moved-up wake now instead of at the next scheduled one.
-  function soon(id) {
-    sql.run`UPDATE tet_matters SET nextCheck=${now()} WHERE id=${id} AND status='active'`;
+  function soon(id, delay = 0) {
+    sql.run`UPDATE tet_matters SET nextCheck=${now() + delay} WHERE id=${id} AND status='active'`;
     void Promise.resolve().then(updateWake).catch(() => {});
   }
 
@@ -519,7 +519,7 @@ export function createMatters(db, {
       const work = existing ? data.work ?? await recoverJob(s, data) : await start();
       if (!data.work) {
         saveJob(row, { ...data, work, cardAt: now() });
-        sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${id}`;
+        soon(id, jobInterval);
       }
       return { ...view(get(id)), nextWake };
     } catch (error) {
@@ -1017,6 +1017,10 @@ export function createMatters(db, {
 
   return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
+    jobSettled(space, ref) {
+      const row = jobRow(space, ref);
+      if (row?.status === "active") soon(row.id);
+    },
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,
     waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {

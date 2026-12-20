@@ -143,10 +143,12 @@ export function createMatters(db, {
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, state, runs, runId } = JSON.parse(row.data);
+    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, revision, state, runs, runId } = JSON.parse(row.data);
     if (repeat) delete repeat.language;
     const report = runs?.find(run => run.runId === runId)?.report;
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
+      ...(kind === "monitor" && sourceFor(row.spaceId, integration)?.revision !== revision &&
+        { risk: "This integration changed or disconnected. Set up the check again." }),
       ...(kind === "job" && { state: state ?? (status === "delivered" ? "done" : "working") }),
       // The person reads the whole report on the card. Tet's context carries its gist; read_matter has the rest.
       ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),

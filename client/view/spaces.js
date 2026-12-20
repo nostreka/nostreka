@@ -8,7 +8,7 @@ function names(spaces) {
 }
 
 function searchable(state, space) {
-  return space.seesOthers ? names(state.spaces.filter(s => s.id !== space.id && s.visibleToOthers)) : "";
+  return space.seesOthers ? state.spaces.filter(s => s.id !== space.id && s.visibleToOthers) : [];
 }
 
 function edit(space, afterCreate) {
@@ -79,12 +79,12 @@ export function chooseSpace(state, item, onMoved) {
   const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
 }
 
-function settings(state) {
+function settings(state, disclosures) {
   const list = el("section", "", el("div", "row", el("h2", "grow", t("Manage Spaces", "Zarządzaj Spaces")),
     button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
   for (const space of state.spaces) {
     const sources = searchable(state, space);
-    const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
+    const readers = space.visibleToOthers ? state.spaces.filter(s => s.id !== space.id && s.seesOthers) : [];
     const actions = el("div", "row wrap",
       openSpaceButton(space, () => request("openSpace", { spaceId: space.id })),
       button(t("Edit", "Edytuj"), () => edit(space)));
@@ -100,10 +100,23 @@ function settings(state) {
           t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }))));
       }
     }
-    list.append(el("section", "item",
-      el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
-      el("p", "", sources ? t("Also searches ", "Przeszukuje też ") + sources : t("Searches only this Space", "Przeszukuje tylko ten Space")),
-      readers && el("p", "", t("Also searchable from ", "Można też przeszukiwać z ") + readers), actions));
+    const location = el("small");
+    location.dataset.spaceLocation = space.id;
+    const others = state.spaces.length - 1;
+    const searches = !sources.length ? t("Searches only here", "Szuka tylko tutaj") :
+      sources.length === others ? t("Searches all other Spaces", "Szuka we wszystkich") :
+      t("Searches ", "Przeszukuje ") + sources.length + (sources.length === 1 ? " Space" : " Spaces");
+    const visible = !readers.length ? t("Hidden", "Niewidoczny") :
+      readers.length === others ? t("Visible to all", "Widoczny dla wszystkich") :
+      t("Visible to ", "Widoczny dla ") + readers.length;
+    const details = el("details", "", el("summary", "", searches + " · " + visible),
+      el("p", "", sources.length ? t("Also searches ", "Przeszukuje też ") + names(sources) : t("Searches only this Space", "Przeszukuje tylko ten Space")),
+      el("p", "", readers.length ? t("Also searchable from ", "Można też przeszukiwać z ") + names(readers) : t("Hidden from other Spaces", "Niewidoczny z innych Spaces")));
+    disclosures.set(space.id, details);
+    list.append(el("section", "item space-row",
+      el("div", "row wrap", el("div", "grow",
+        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""), location), actions),
+      details));
   }
   return list;
 }
@@ -283,7 +296,7 @@ function visibleSpaces(state) {
 
 function searchScope(state) {
   const space = currentSpace(state);
-  const sources = searchable(state, space);
+  const sources = names(searchable(state, space));
   return t("Search ", "Przeszukaj ") + space.name + (sources ? t(" and ", " i ") + sources : "") +
     t(" on connected hosts.", " na połączonych komputerach.");
 }
@@ -350,14 +363,14 @@ export function spacesView(main, initial) {
   });
   main.replaceChildren(header, el("div", "scroll", el("div", "column", storage.bar, nav, content)));
   let section = initial.section || "history";
-  let state, historyPanel, filesPanel;
+  let state, historyPanel, filesPanel, disclosures;
   let fileFilter;
   let initialQuery = section === "history" ? initial.query : undefined;
   function show(next) {
     const sections = {
       history: [t("History", "Historia"), () => historyPanel ??= history(initialQuery)],
       files: [t("Files", "Pliki"), () => filesPanel ??= library(state, fileFilter)],
-      spaces: ["Spaces", settings],
+      spaces: ["Spaces", () => settings(state, disclosures)],
     };
     sections.storage = [storageTitle, storage.showSettings];
     sections.watches = [t("Watches", "Obserwowane"), watches];
@@ -368,7 +381,9 @@ export function spacesView(main, initial) {
       b.ariaCurrent = id === section ? "page" : null;
       nav.append(b);
     }
+    disclosures = section === "spaces" ? new Map() : undefined;
     content.replaceChildren(sections[section][1](state));
+    if (section === "spaces") storage.showLocations(content);
     if (section === "history") {
       initialQuery = undefined;
       historyPanel.querySelector("small").textContent = searchScope(state);
@@ -393,14 +408,15 @@ export function spacesView(main, initial) {
       initialQuery = state.query;
       historyPanel = undefined;
     }
-    if (filesPanel && (previous.libraryRevision !== state.libraryRevision ||
-        JSON.stringify(previous.spaces) !== JSON.stringify(state.spaces))) {
+    const spacesChanged = previous && JSON.stringify(previous.spaces) !== JSON.stringify(state.spaces);
+    if (filesPanel && (previous.libraryRevision !== state.libraryRevision || spacesChanged)) {
       fileFilter = filesPanel.querySelector("input").value;
       filesPanel = undefined;
     }
     storage.update(state);
     header.replaceChildren(el("h1", "grow", "Spaces"));
     if (!available) {
+      disclosures = undefined;
       nav.replaceChildren();
       content.replaceChildren(el("p", "warning", state.error || (state.homeOffline ?
         t("Tet is offline. Spaces will reconnect automatically.", "Tet jest offline. Spaces połączy się ponownie automatycznie.") :
@@ -412,6 +428,18 @@ export function spacesView(main, initial) {
     header.append(button("Tet", () => request("openTet", { spaceId })),
       button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
+    if (section === "spaces" && disclosures) {
+      if (!spacesChanged) return;
+      const before = disclosures;
+      const active = document.activeElement;
+      show(section);
+      for (const [id, details] of disclosures) {
+        const old = before.get(id);
+        if (old?.open) details.open = true;
+        if (old?.firstElementChild === active) details.firstElementChild.focus();
+      }
+      return;
+    }
     if (section === "storage" && storage.panel.isConnected) return;
     if (section === "history" && historyPanel?.isConnected) {
       historyPanel.querySelector("small").textContent = searchScope(state);

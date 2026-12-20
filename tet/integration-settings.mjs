@@ -174,7 +174,8 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       : { token: stateOf(token), grant: stateOf(grant), clientSecret: stateOf(own?.clientSecret) };
     const auth = kind ? (kind === "microsoft" ? "oauth" : keys.size ? "token" : "none")
       : token || bank.tokenEnv ? "token" : grant || info || bank.issuer ? "oauth" : "none";
-    const connected = kind ? [...keys].some(key => secret(bank, key)) : token || grant;
+    // A built-in that needs no credential, such as weather, is connected as soon as it is configured.
+    const connected = kind ? auth === "none" || [...keys].some(key => secret(bank, key)) : token || grant;
     const state = connected ? "connected" : bank.issuer && !own && !bank.disconnected ? "needs_client" : "not_connected";
     return {
       id, name, source: person ? bank.source : "managed", readOnly: !person,

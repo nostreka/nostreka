@@ -231,6 +231,8 @@ test("only client-editable built-ins appear and incomplete setup expires after a
   const added = await home.rpc({ op: "add", source: "builtin", kind: "weather", settings });
   assert.deepEqual(added.settings, settings);
   assert.equal(added.observable, true);
+  // A built-in without credentials must not look disconnected.
+  assert.equal(added.status.state, "connected");
   await assert.rejects(home.rpc({ op: "update", id: added.id, revision: added.revision, settings: { ...settings, latitude: 99 } }),
     { status: 400 });
 });

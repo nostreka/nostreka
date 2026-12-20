@@ -204,6 +204,7 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
     for (const [id, entry] of Object.entries(rawDevices)) {
       requireValid(validId(id), 403);
       devices[id] = normalizeDeviceMeta(entry, { allowUnknownKind });
+      if (validId(entry.computer)) devices[id].computer = entry.computer;
     }
   }
   for (const host of hosts) {
@@ -558,14 +559,21 @@ export class Connect {
     return { manager, status, hosts: value.hosts, devices, key, salt, previous };
   }
 
-  async unlockFleet(passphrase, signal, { remembered, remember } = {}) {
+  async unlockFleet(passphrase, signal, { remembered, remember, localOperators } = {}) {
     this.lock();
     const generation = this.#generation;
-    const { manager, status, hosts, devices, key, salt, previous } =
-      await this.#openVault(passphrase, signal, { remembered, remember });
+    const opened = await this.#openVault(passphrase, signal, { remembered, remember });
+    const check = () => {
+      signal?.throwIfAborted();
+      requireValid(generation === this.#generation, 403);
+    };
+    if (localOperators && !this.#credentials.web && !this.#credentials.mobile) {
+      // Discovery and metadata conflicts must never prevent access.
+      await this.#recordComputer(opened, localOperators, check).catch(() => {});
+    }
+    const { manager, status, hosts, devices, key, salt, previous } = opened;
     const secret = remember && new Uint8Array(await crypto.subtle.exportKey("raw", key));
-    signal?.throwIfAborted();
-    requireValid(generation === this.#generation, 403);
+    check();
     // Keep the unlock key out of credentials (which also go into the vault) and UI state.
     if (remember) {
       remember({ owner: manager.id, recipient: this.id, context: this.#vaultContext(),
@@ -584,6 +592,29 @@ export class Connect {
       hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
       devices: structuredClone(devices),
       syncAvailable: status.sidebar && !!status.devices.find(d => d.id === this.id && d.pending) };
+  }
+
+  async #recordComputer(fleet, localOperators, check) {
+    const ids = await localOperators();
+    if (!ids) return;
+    const { manager, status, hosts, key, salt, previous } = fleet;
+    const devices = { ...fleet.devices };
+    let changed = false;
+    for (const { id } of hosts) {
+      const meta = devices[id];
+      if (ids.includes(id)) {
+        if (meta.computer === this.id || !status.devices.some(d => d.id === id && d.operator &&
+            !d.pending && !d.blocked && d.approvedBy === manager.id)) continue;
+        devices[id] = { ...meta, computer: this.id };
+      } else if (meta.computer === this.id) {
+        devices[id] = { ...meta };
+        delete devices[id].computer;
+      } else continue;
+      changed = true;
+    }
+    if (!changed) return;
+    fleet.previous = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+    fleet.devices = devices;
   }
 
   // Reopen the vault for one Space only. Never install the manager in the active tab.
@@ -654,6 +685,7 @@ export class Connect {
     requireValid(fleet?.manager && validId(id), 403);
     const meta = normalizeDeviceMeta(entry);
     const current = fleet.devices?.[id];
+    if (current?.computer) meta.computer = current.computer;
     if (current && current.name === meta.name && current.kind === meta.kind) {
       return {
         hosts: fleet.hosts.map(h => ({ ...h, services: [...h.services] })),

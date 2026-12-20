@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
@@ -93,6 +96,70 @@ async function fleet(t, services = ["host"]) {
   return { origin, owner, host, phrase, devices, grant, get route() { return route; },
     get box() { return box; }, setBox(next) { box = next; } };
 }
+
+// Discovering both bindings must neither select another offline route nor accept unsafe or stale credentials.
+test("local Fleet discovery checks the personal service and external Seszat independently", async t => {
+  const { localOperator, localOperators } = await import("../build/seszat/client/local-route.mjs");
+  const base = mkdtempSync(join(tmpdir(), "fleet-"));
+  t.after(() => rmSync(base, { recursive: true }));
+  const root = join(base, "ai"), operator = join(base, "host"), home = join(base, "seszat");
+  symlinkSync(import.meta.dirname + "/..", root, "dir");
+  const secrets = join(operator, "userdata/secrets");
+  mkdirSync(secrets, { recursive: true });
+  mkdirSync(join(home, "userdata"), { recursive: true });
+  const save = (path, data) => writeFileSync(path, JSON.stringify(data), { mode: 0o600 });
+  save(join(base, "hosting.json"), { operator, home, role: "agent", external: true, environmentId: "external" });
+  const managerId = randomBytes(32).toString("base64url");
+  function bind(file, environmentId, target) {
+    const publicKey = randomBytes(65).toString("base64url");
+    const origin = "https://connect.example.org";
+    writeFileSync(join(target ?? operator, "userdata/environment-id"), environmentId);
+    save(join(secrets, file), { managerId, environmentId, home: target,
+      credentials: { publicKey, origin, pinnedOrigin: origin, instance: "test", salt: origin } });
+    return createHash("sha256").update(publicKey).digest("base64url");
+  }
+  const personal = bind("connect.json", "personal");
+  const external = bind("seszat.json", "external", home);
+  assert.deepEqual(await localOperators(root, operator), [personal, external]);
+  assert.equal(await localOperator(root, operator), external);
+  chmodSync(join(secrets, "connect.json"), 0o644);
+  assert.deepEqual(await localOperators(root, operator), [external]);
+  writeFileSync(join(home, "userdata/environment-id"), "other");
+  assert.deepEqual(await localOperators(root, operator), []);
+});
+
+// Only locally verified pins may share a browser's encrypted group, including after rename and remembered unlock.
+test("computer grouping survives vault writes without enrolling or granting access", async t => {
+  const setup = await fleet(t);
+  const { owner, host, origin, phrase } = setup;
+  const remote = await Connect.begin(origin, "Remote", undefined, { operator: true, services: ["host"] });
+  await owner.unlockFleet(phrase);
+  await owner.addFleetHost({ id: remote.id, name: "Remote", services: ["host"] });
+  const unknown = randomBytes(32).toString("base64url");
+  const localOperators = async () => [host.id, unknown];
+  let remembered;
+  const { devices } = await owner.unlockFleet(phrase, undefined, { localOperators, remember: key => { remembered = key; } });
+  assert.equal(devices[host.id].computer, owner.id);
+  assert.equal(devices[remote.id].computer, undefined);
+  assert.equal(devices[unknown], undefined);
+  await owner.setFleetDevice(host.id, { name: "Renamed", kind: "host" });
+  const box = setup.box;
+  owner.lock();
+  assert.equal(owner.fleetDevices, null);
+  assert.ok((await owner.status()).devices.every(d => !d.computer));
+  const restored = await owner.unlockFleet(undefined, undefined, { remembered, localOperators });
+  assert.equal(restored.devices[host.id].computer, owner.id);
+  assert.equal(setup.box, box);
+  const detached = await owner.unlockFleet(phrase, undefined, { localOperators: async () => [] });
+  assert.equal(detached.devices[host.id].computer, undefined);
+  const beforeLock = setup.box;
+  await assert.rejects(owner.unlockFleet(phrase, undefined, { localOperators: async () => {
+    owner.lock();
+    return [host.id];
+  } }), { status: 403 });
+  assert.equal(setup.box, beforeLock);
+  assert.equal(setup.route, undefined);
+});
 
 // Offline start must restore only this browser's host selection, without unlocking the manager vault.
 test("native host access reopens without Connect by key or passphrase", async t => {

@@ -211,11 +211,17 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return digest({ spaces, guidanceRevs, integrationState, grantedHosts, workHostIds, removed, about });
   }
 
-  // Tet also reads work hosts through Connect, so check those threads too.
   async function hasDeletedReadThread(readThreads, signal) {
     for (const [envId, ids] of Object.entries(readThreads ?? {})) {
       if (!ids.length) continue;
       const host = readers.get(envId);
+      // Dialling a work host would delay the reply. Its latest listing lacks a deleted thread, and
+      // the index lists it at least every ten minutes.
+      if (host?.connect) {
+        const listed = host.lineage?.parents;
+        if (listed && ids.some(id => !listed.has(id) || listed.get(id) === null)) return true;
+        continue;
+      }
       if (!host?.ready || !granted(host)) continue;
       try {
         const rows = await host.client.threads.list({

@@ -219,13 +219,25 @@ async function streamPut(endpoint, space, path, src, baseRevisionId, env = proce
   });
 }
 
+// Only turns Seszat judges the owner's own (owner turns and same-owner subagents) carry the bridge in their own
+// environment. The descriptor files any local process can read never open integrations, nor anything in the server
+// Seszat starts for owner turns, which sets NOSTREKA_MCP_OWNER_TURN.
+function turnBridge(env) {
+  const token = env.NTSK_AUTH_TOKEN ?? "";
+  return /^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(env.NTSK_SERVER ?? "") && /^[a-zA-Z0-9_-]{32,128}$/.test(token)
+    ? { origin: env.NTSK_SERVER.slice(0, -"/tasks".length), token } : null;
+}
+
 async function runStdioMcp(env = process.env) {
   const space = z.string().min(1).describe("Space ID, Tasks project name, or unique Space display name (e.g. 'personal', 'nostreka').");
   const pathOpt = z.string().optional().describe("Optional subfolder path inside the Space.");
   const name = z.string().min(1).describe("File path inside the Space (e.g. 'decisions.md' or 'notes/plan.md').");
 
+  const failed = text => ({ isError: true, content: [{ type: "text", text }] });
+
   async function callMcpTool(tool, args) {
-    const endpoint = resolveFilesBridgeEndpoint(env);
+    const endpoint = env.NOSTREKA_MCP_OWNER_TURN === "1" ? turnBridge(env) : resolveFilesBridgeEndpoint(env);
+    if (!endpoint) return failed("Space documents are available here only in the owner's own conversations and their subagents.");
     const body = {
       jsonrpc: "2.0",
       id: 1,
@@ -253,20 +265,15 @@ async function runStdioMcp(env = process.env) {
     return parsed.result;
   }
 
-  // Only turns that Seszat judges the owner's own (owner turns and same-owner subagents) carry the bridge in their
-  // environment. The descriptor files any local process can read never open integrations.
   async function callIntegrations(path, body) {
-    const token = env.NTSK_AUTH_TOKEN ?? "";
-    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(env.NTSK_SERVER ?? "") || !/^[a-zA-Z0-9_-]{32,128}$/.test(token)) {
-      return { error: "Integrations are available only in the owner's own conversations and their subagents." };
-    }
+    const endpoint = turnBridge(env);
+    if (!endpoint) return { error: "Integrations are available only in the owner's own conversations and their subagents." };
     try {
-      return { value: await apiJson({ origin: env.NTSK_SERVER.slice(0, -"/tasks".length), token }, "POST", path, body, env) };
+      return { value: await apiJson(endpoint, "POST", path, body, env) };
     } catch (error) {
       return { error: error?.status ? error.message : "Nostreka bridge is unavailable. Ensure Nostreka AI is running and paired." };
     }
   }
-  const failed = text => ({ isError: true, content: [{ type: "text", text }] });
 
   const server = new McpServer({ name: "nostreka", version: "3" });
   server.registerTool(

@@ -448,6 +448,25 @@ impl ConnectClient {
         Ok(result)
     }
 
+    /// `POST /v1/status` reporting this host's running `build` (`None` keeps the
+    /// last report). The account's `updates`, or `None` when this Connect has no
+    /// update slot or this device does not get one.
+    pub async fn report_build(&self, build: Option<u64>) -> Result<Option<Value>, ApiError> {
+        let body = build.map_or_else(|| json!({}), |build| json!({ "build": build }));
+        let result = self.request("status", &body).await?;
+        Ok(result.get("updates").filter(|updates| updates.is_object()).cloned())
+    }
+
+    /// `POST /v1/updates`: `take`, `release` or `fail` the account's update slot for `build`.
+    pub async fn update_slot(&self, op: &str, build: u64) -> Result<(), ApiError> {
+        let body = if op == "take" {
+            json!({ "op": op, "build": build })
+        } else {
+            json!({ "op": op, "holder": self.id, "build": build })
+        };
+        self.request("updates", &body).await.map(|_| ())
+    }
+
     /// `routes(status, operatorPin)`: this operator's decrypted grants. Only
     /// the operator branch: this client never unlocks a Fleet vault.
     pub async fn routes(&self, status: &Value, operator_pin: &str) -> Result<Vec<Route>, ApiError> {

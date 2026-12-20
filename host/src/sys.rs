@@ -671,6 +671,29 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
     Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
+/// Send SIGTERM to every child at once, wait up to `grace` for all of them and
+/// kill the rest.
+pub fn terminate_children(children: &mut [&mut Option<Child>], grace: Duration) {
+    let mut running: Vec<Child> = children
+        .iter_mut()
+        .filter_map(|child| child.take())
+        .collect();
+    for proc in &running {
+        unsafe {
+            libc::kill(proc.id() as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + grace;
+    while !running.is_empty() && Instant::now() < deadline {
+        running.retain_mut(|proc| matches!(proc.try_wait(), Ok(None)));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mut proc in running {
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+}
+
 pub fn now_epoch_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

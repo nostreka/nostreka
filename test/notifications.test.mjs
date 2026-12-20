@@ -534,6 +534,18 @@ test("Tet contact and matter card events filter wake, internal and interim turns
     contactEvents(boundedRun).map(({ kind, key, body }) => ({ kind, key, body })),
     [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
   );
+  // Without phases, an itemized interim line never beats a newer final message whose item has not landed yet.
+  const lateItem = {
+    ...fullRun,
+    turnItems: [{ threadId, type: "assistant_message", messageId: "a-1", runId: "r-mixed", status: "completed",
+      text: "Checking your calendar first.", completedAt: earlierAt }],
+    visibleTurnItems: [{ sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "a-1",
+      runId: "r-mixed", status: "completed", text: "Checking your calendar first.", completedAt: earlierAt } }],
+  };
+  assert.deepEqual(
+    contactEvents(lateItem).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
+  );
 
   const cardAt = Date.parse(at);
   assert.deepEqual(

@@ -32,10 +32,9 @@ export function contactEvents(projection, { isEventRun } = {}) {
   const events = [];
 
   // Person-triggered turns: wait until the run settles and announce only its final
-  // non-commentary, non-partial_answer assistant message. Itemized replies take
-  // precedence over un-itemized messages so missing items in bounded snapshots
-  // cannot let an interim message override the final answer; within a tier,
-  // messages are ordered by `createdAt` then ordinal rather than loop order.
+  // non-commentary, non-partial_answer assistant message. A message marked final_answer
+  // wins, since a bounded snapshot can drop the item that marks another message as
+  // interim; otherwise the newest by `createdAt`, then ordinal, never loop order.
   const turnCandidates = new Map();
   const streamingRuns = new Set();
   const seenTurnIds = new Set();
@@ -58,7 +57,6 @@ export function contactEvents(projection, { isEventRun } = {}) {
     const at = time(item?.completedAt) || time(run.completedAt) || time(item?.updatedAt) ||
       time(message?.createdAt) || time(item?.startedAt);
     const entry = {
-      itemized: item !== null,
       finalPhase: item?.phase === "final_answer",
       createdAt,
       ordinal,
@@ -83,10 +81,8 @@ export function contactEvents(projection, { isEventRun } = {}) {
   }
   for (const [runId, candidates] of turnCandidates) {
     if (streamingRuns.has(runId)) continue;
-    const itemizedReplies = candidates.filter(entry => entry.itemized);
-    const pool = itemizedReplies.length
-      ? (itemizedReplies.some(entry => entry.finalPhase) ? itemizedReplies.filter(entry => entry.finalPhase) : itemizedReplies)
-      : candidates;
+    const finals = candidates.filter(entry => entry.finalPhase);
+    const pool = finals.length ? finals : candidates;
     let best = pool[0];
     for (const entry of pool.slice(1)) {
       if (entry.createdAt > best.createdAt || (entry.createdAt === best.createdAt && entry.ordinal > best.ordinal)) {

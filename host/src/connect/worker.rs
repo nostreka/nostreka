@@ -39,7 +39,13 @@ struct Slot {
 struct Process {
     out: mpsc::UnboundedSender<Vec<u8>>,
     generation: u64,
+    started: Instant,
 }
+
+/// After a crash with a local host attached, wait at least this long before
+/// starting Node again, doubling after each quick exit up to `RESTART_MAX`.
+const RESTART_MIN: Duration = Duration::from_secs(1);
+const RESTART_MAX: Duration = Duration::from_secs(60);
 
 /// One device-side guidance channel: `guidanceSession` in `shared/channel.mjs`.
 struct Guidance {
@@ -64,6 +70,7 @@ struct State {
     confirmed_devices: Option<Vec<String>>,
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
+    restart_delay: Duration,
 }
 
 struct Inner {
@@ -173,7 +180,7 @@ impl Worker {
             let _ = child.kill().await;
             reader.exited(generation);
         });
-        state.process = Some(Process { out, generation });
+        state.process = Some(Process { out, generation, started: Instant::now() });
         let _ = state.process.as_ref().unwrap().out.send(json_frame(&self.0.init));
         if let Some(host) = &state.local_host {
             let message = json!({ "t": "local-host", "host": host });
@@ -199,10 +206,20 @@ impl Worker {
     }
 
     fn exited(&self, generation: u64) {
-        let slots: Vec<Slot> = {
+        let (slots, restart): (Vec<Slot>, Option<Duration>) = {
             let mut state = self.0.state.lock().unwrap();
-            if state.process.as_ref().is_some_and(|p| p.generation == generation) {
-                state.process = None;
+            let mut restart = None;
+            // The local host's work (owner library, phone notifications) runs here and
+            // must outlive a crash. A retired process was taken out of state first.
+            if let Some(process) = state.process.take_if(|p| p.generation == generation)
+                && state.local_host.is_some()
+            {
+                state.restart_delay = if process.started.elapsed() >= RESTART_MAX {
+                    RESTART_MIN
+                } else {
+                    (state.restart_delay * 2).clamp(RESTART_MIN, RESTART_MAX)
+                };
+                restart = Some(state.restart_delay);
             }
             state.aborts.retain(|(g, _), stop| {
                 if *g == generation {
@@ -211,13 +228,23 @@ impl Worker {
                 *g != generation
             });
             let ended: Vec<u32> = state.channels.iter().filter(|(_, s)| s.generation == generation).map(|(ch, _)| *ch).collect();
-            ended.into_iter().filter_map(|ch| state.channels.remove(&ch)).collect()
+            (ended.into_iter().filter_map(|ch| state.channels.remove(&ch)).collect(), restart)
         };
         for mut slot in slots {
             if let Some(opened) = slot.opened.take() {
                 let _ = opened.send(false);
             }
             slot.channel.close();
+        }
+        if let Some(delay) = restart {
+            let worker = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let mut state = worker.0.state.lock().unwrap();
+                if state.process.is_none() && state.local_host.is_some() {
+                    let _ = worker.ensure(&mut state);
+                }
+            });
         }
     }
 

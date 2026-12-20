@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Client } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import { InMemoryTransport } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
 import { createServer, kind, settings } from "../build/seszat/tet/integration-home-assistant.mjs";
+import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
 
 const TOKEN = "ha-test-token";
 const NOW = Date.parse("2026-12-20T12:00:00Z");
@@ -160,4 +162,24 @@ test("the change feed reports a changed entity once across overlapping windows",
   assert.deepEqual(overlap.records.map(({ id, version }) => [id, version]), first.records.map(({ id, version }) => [id, version]));
   const later = await read("2026-12-20T11:56:00Z", "2026-12-20T11:58:00Z");
   assert.deepEqual(later.records, []);
+});
+
+test("the home serves the registered Home Assistant built-in with its tool classes", async t => {
+  // Catches the provider missing from the built-in registry, or its classes not reaching the home's enforcement.
+  const db = new DatabaseSync(":memory:");
+  const realFetch = globalThis.fetch;
+  const { ctx, requests } = home(t);
+  globalThis.fetch = ctx.fetch;
+  process.env.HA_TEST_TOKEN = TOKEN;
+  t.after(() => { globalThis.fetch = realFetch; delete process.env.HA_TEST_TOKEN; db.close(); });
+  const integrations = createIntegrations([{ id: "dom", name: "Dom", spaces: ["personal"],
+    builtin: { kind: "home-assistant", url: BASE, tokenEnv: "HA_TEST_TOKEN" } }], { db });
+  assert.deepEqual(integrations.list("personal").map(row => row.id), ["dom"]);
+  const { status, tools } = await integrations.inspect("personal", "dom");
+  assert.equal(status, "available");
+  assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.class])), { find_entities: "read",
+    read_entity: "read", read_history: "read", review_home: "read", call_service: "act", call_guarded_service: "confirm" });
+  const entity = await integrations.read("personal", "dom", "read_entity", { entityId: "light.kitchen" });
+  assert.equal(entity.structuredContent.state, "off");
+  assert.equal(requests.at(-1).url.href, `${BASE}/api/states/light.kitchen`);
 });

@@ -21,13 +21,22 @@ function device({ hostId, deviceId, platform, threadId, tabId }) {
 }
 
 // The only sockets a caller or a Connect peer can open.
-function route(input) {
+function route(input, remote) {
   const { threadId, tabId, interactive = true, platform, hostId, deviceId } = input ?? {};
   if (platform === undefined) {
     // Delegated thread IDs embed their command ID and have no fixed length.
     if (!name(threadId, 2048) || !name(tabId, 128) || typeof interactive !== "boolean" ||
         hostId !== undefined || deviceId !== undefined) fail(400, "Invalid media stream.");
-    return { path: "/api/preview-stream/ws", query: { threadId, tabId, interactive: String(interactive) } };
+    const query = { threadId, tabId, interactive: String(interactive) };
+    // Keep Connect's half-scale scroll frames small enough for its 96 KiB window.
+    const { maxWidth, maxHeight } = input;
+    if ([maxWidth, maxHeight].every(n => Number.isSafeInteger(n) && n > 0)) {
+      const scale = Math.min(1, (remote ? 1280 : 2560) / Math.max(maxWidth, maxHeight));
+      query.maxWidth = Math.max(1, Math.round(maxWidth * scale));
+      query.maxHeight = Math.max(1, Math.round(maxHeight * scale));
+      query.quality = remote ? 72 : 80;
+    }
+    return { path: "/api/preview-stream/ws", query };
   }
   const { hub, query } = device(input);
   if (platform === "android") return { path: `/api/device-hub/vendor/${hub}/ws`, query: { ...query, video: "0" } };
@@ -150,10 +159,10 @@ function connect(address, signal, opening) {
   });
 }
 
-// Opens a preview stream `{ threadId, tabId, interactive }` or a device's input
+// Opens a preview stream `{ threadId, tabId, interactive, maxWidth, maxHeight }` or a device's input
 // socket `{ hostId, deviceId, platform }`. Resolves with an open socket.
-export async function openMedia(host, input, signal) {
-  const { path, query, prime: helper } = route(input);
+export async function openMedia(host, input, signal, remote = false) {
+  const { path, query, prime: helper } = route(input, remote);
   const { base, call } = access(host);
   const opening = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(openTimeout)]);
   if (helper) await prime(call, helper, opening);

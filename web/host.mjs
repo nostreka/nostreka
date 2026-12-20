@@ -9,6 +9,7 @@ import { spaceFileMethods } from "../client/home.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
 import { busy, fail, granted } from "../shared/seszat.mjs";
+import { openMedia } from "../shared/media.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -134,7 +135,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }
 
-export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authorized, disconnected) {
+export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = false }, authorized, disconnected) {
   const homeOnly = !!tet?.homeEnvironmentId && hosts?.length === 0;
   if (!Array.isArray(hosts) || (!homeOnly && !hosts.length) || new Set(hosts.map(h => h.environmentId)).size !== hosts.length ||
       (tet && !homeOnly && !hosts.some(host => host.environmentId === tet.homeEnvironmentId))) {
@@ -157,7 +158,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
   });
   try {
     for (const { environmentId, name, url, auth, person, local, readThreadResource } of hosts) {
-      pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource });
+      pool.register({ environmentId, name, url, auth, person, personal: !person, local, readThreadResource,
+        openMedia: (input, signal) => openMedia({ url, auth, local }, input, signal, remote) });
     }
     if (tet) app.setHome(tet);
     if (storageHosts) {

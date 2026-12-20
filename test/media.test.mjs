@@ -129,7 +129,8 @@ async function pair(t) {
 // The preview host waits for an ack of each frame, so a frame lost before the caller listens stalls the view.
 test("a preview keeps the frames sent with its upgrade and never puts the bearer in a URL", { timeout: 10000 }, async t => {
   const host = await fakeHost(t);
-  const socket = await openMedia(host.spec, { threadId: "thread:delegated-task:a%3Ab", tabId: "tab", interactive: true });
+  const socket = await openMedia(host.spec, { threadId: "thread:delegated-task:a%3Ab", tabId: "tab", interactive: true,
+    maxWidth: 2240, maxHeight: 1400 });
   await delay(50);
   const events = collect(socket);
   await until(() => events.length >= 3);
@@ -143,7 +144,8 @@ test("a preview keeps the frames sent with its upgrade and never puts the bearer
   const [, path, query, authorization] = host.log.find(([kind]) => kind === "WS");
   assert.equal(path, "/api/preview-stream/ws");
   assert.deepEqual({ ...query, wsTicket: typeof query.wsTicket },
-    { threadId: "thread:delegated-task:a%3Ab", tabId: "tab", interactive: "true", wsTicket: "string" });
+    { threadId: "thread:delegated-task:a%3Ab", tabId: "tab", interactive: "true",
+      maxWidth: "2240", maxHeight: "1400", quality: "80", wsTicket: "string" });
   assert.equal(authorization, undefined);
   assert.ok(!JSON.stringify(host.log).includes(host.token));
 });
@@ -156,7 +158,10 @@ test("Connect relays media in host order and closes the host socket on abort", {
   serveRemote(server.channel, { host: host.spec, current: () => allowed });
   const { host: peer } = await remote(device.channel);
   const control = new AbortController();
-  const socket = await peer.openMedia({ threadId: "thread", tabId: "tab", interactive: true }, control.signal);
+  const socket = await peer.openMedia({ threadId: "thread", tabId: "tab", interactive: true,
+    maxWidth: 2560, maxHeight: 1600, quality: 100 }, control.signal);
+  const [, , query] = host.log.find(([kind]) => kind === "WS");
+  assert.deepEqual([query.maxWidth, query.maxHeight, query.quality], ["1280", "800", "72"]);
   const events = collect(socket);
   await until(() => events.length >= 3);
   assertOpening(events);

@@ -382,6 +382,9 @@ function output(frame) {
 }
 
 export function broker(method, args = {}) {
+  if (method === "call" && args.method === "threadMediaRead" && args.params?.pipelined) {
+    args = { ...args, binaryMedia: true };
+  }
   const id = String(++nextId);
   return new Promise((resolve, reject) => {
     if (!viewOrigin) throw new Error("Client unavailable");
@@ -735,7 +738,14 @@ async function start(ready) {
   async function read() {
     const size = await client.stdout.readUint32();
     if (!size || size > 100 * 1024 * 1024) throw new Error("Invalid client response");
-    return client.stdout.readJSON(size);
+    const frame = await client.stdout.readJSON(size);
+    if (frame.mediaSize !== undefined) {
+      const message = frame.value?.message;
+      if (message?.type !== "frame" || !Number.isSafeInteger(frame.mediaSize) || frame.mediaSize <= 0 ||
+          frame.mediaSize > 576 * 1024 || frame.mediaSize !== message.size) throw new Error("Invalid media response");
+      message.bytes = await client.stdout.read(frame.mediaSize);
+    }
+    return frame;
   }
   try {
     const hello = await read();

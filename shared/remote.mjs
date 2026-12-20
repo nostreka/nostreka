@@ -393,7 +393,7 @@ export function serveRemote(channel, { host, tet, client, current }) {
       } catch { /* A closed host socket ends the stream below. */ }
       end(1000);
     });
-    openMedia(host, input, control.signal).then(ws => {
+    openMedia(host, input, control.signal, true).then(ws => {
       socket = ws;
       ws.addEventListener("message", ({ data }) => forward(data));
       ws.addEventListener("close", ({ code, reason }) => end(code, reason));

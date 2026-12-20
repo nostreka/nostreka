@@ -147,7 +147,7 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
+      stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
       error(message) { setPending(""); setError(message); },

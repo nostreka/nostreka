@@ -43,7 +43,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
   const lifetime = new AbortController();
   const authorized = c => c === client && !lifetime.signal.aborted && current();
   const home = tet && { ...homeGrant(tet), transport: () => channelTransport(channel) };
-  const app = connect({ hosts: host ? [host] : [], tet: home }, authorized, channel.close);
+  const app = connect({ hosts: host ? [host] : [], tet: home, remote: true }, authorized, channel.close);
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
@@ -97,7 +97,9 @@ function servePage(channel, device, host, tet, current, hostClient) {
         uploads++;
         data.params.files = controller.upload.files;
       }
-      const download = ["openFile", "previewFile", "openSaved", "spaceFilesDownloadChunk"].includes(call);
+      // Keep preview bytes off the RPC lane so input replies aren't queued behind images.
+      const download = ["openFile", "previewFile", "openSaved", "spaceFilesDownloadChunk"].includes(call) ||
+        (call === "threadMediaRead" && data.params.pipelined);
       const transfer = download ? { signal, write(bytes) {
         if (!authorized(client)) return channel.close();
         return sendBytes(channel, request, bytes, signal);

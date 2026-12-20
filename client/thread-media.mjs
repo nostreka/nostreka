@@ -2,15 +2,14 @@
 // Device wire formats adapted from T3 Code, packages/client-runtime/src/device/stream.ts.
 // Copyright (c) 2026 T3 Tools Inc. See seszat/T3-LICENSE (MIT).
 
-// Leave room for base64 and the bridge envelope. A multiple of three lets the
-// view join chunks before decoding, even for large simulator screenshots.
+// Leave room for base64 and the bridge envelope, even for large screenshots.
 const chunkBytes = 576 * 1024;
 const frameLimit = 32 * 1024 * 1024;
 const ack = JSON.stringify({ type: "ack" });
 const previewInput = new Set(["mouse", "wheel", "key", "text", "resize", "navigate", "history",
   "reload", "stopLoading", "selectMenu", "dialog"]);
 
-export async function mediaSession(host, threadId, tab, signal) {
+export async function mediaSession(host, threadId, tab, signal, size) {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const life = controller.signal;
@@ -85,7 +84,7 @@ export async function mediaSession(host, threadId, tab, signal) {
     }
   }
 
-  async function read(cancelRead) {
+  async function read(cancelRead, binary = false) {
     cancelRead?.throwIfAborted();
     if (waiting) throw new Error("A media read is already in progress.");
     if (!terminal && !events.size && !active && !latest) {
@@ -115,11 +114,11 @@ export async function mediaSession(host, threadId, tab, signal) {
       latest = null;
       offset = 0;
     }
-    const base64 = active.bytes.toString("base64", offset, offset + chunkBytes);
+    const bytes = active.bytes.subarray(offset, offset + chunkBytes);
     const start = offset === 0;
     offset += chunkBytes;
     const more = offset < active.bytes.length;
-    const result = { type: "frame", base64, start, more };
+    const result = { type: "frame", start, more, ...(binary ? { bytes } : { base64: bytes.toString("base64") }) };
     if (!more) {
       if (active.origin !== undefined) result.origin = active.origin;
       active = null;
@@ -183,10 +182,13 @@ export async function mediaSession(host, threadId, tab, signal) {
     deviceControl();
   }
 
-  async function connect(take) {
+  async function connect(take, dimensions = size) {
     opening = true;
     try {
-      const next = await host.openMedia(device ? target : { threadId, tabId: tab.tabId, interactive: !!take }, life);
+      const next = await host.openMedia(device ? target : {
+        threadId, tabId: tab.tabId, interactive: !!take,
+        ...(dimensions && { maxWidth: dimensions.maxWidth, maxHeight: dimensions.maxHeight }),
+      }, life);
       if (life.aborted) {
         next.close();
         life.throwIfAborted();
@@ -238,7 +240,7 @@ export async function mediaSession(host, threadId, tab, signal) {
       if (take.private && typeof control.private !== "boolean") throw new Error("Private control unavailable.");
       // Interactive attachment takes unclaimed tabs automatically. Never
       // request it because of a render, a reconnect or a pointer event.
-      if (!interactive) return connect(take);
+      if (!interactive) return connect(take, data.size);
       if (control.canOperate) socket.send(JSON.stringify(take));
       return;
     }
@@ -275,6 +277,7 @@ export async function mediaSession(host, threadId, tab, signal) {
   }
   return {
     read, send, close,
+    get terminal() { return terminal; },
     get privateControl() {
       return !terminal && !device && interactive && !!control?.canOperate &&
         control.controller === "you" && control.private === true;

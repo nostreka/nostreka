@@ -143,9 +143,16 @@ async function post(action, data = {}, signal, keepalive = false) {
     if (credential === key) clear("Access ended");
     throw new DOMException("Access ended", "AbortError");
   }
-  const result = response.ok && data.method === "spaceFilesDownloadChunk"
-    ? { value: { bytes: new Uint8Array(await response.arrayBuffer()), etag: response.headers.get("etag") } }
-    : await response.json();
+  let result;
+  if (response.ok && data.method === "threadMediaRead" && response.headers.has("Nostreka-Metadata-Length")) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const length = Number(response.headers.get("Nostreka-Metadata-Length"));
+    result = JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)));
+    if (result.value.message.size !== bytes.length - length) throw new Error("Incomplete frame.");
+    result.value.message.bytes = bytes.subarray(length);
+  } else if (response.ok && data.method === "spaceFilesDownloadChunk") {
+    result = { value: { bytes: new Uint8Array(await response.arrayBuffer()), etag: response.headers.get("etag") } };
+  } else result = await response.json();
   if (credential !== key) throw new DOMException("Session changed", "AbortError");
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;

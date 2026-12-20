@@ -170,10 +170,10 @@ export function createMatters(db, {
     return wake;
   }
 
-  // Saving a dormant matter wakes it again. A stopped matter stays stopped.
+  // Saving a dormant matter wakes it again, due now. A stopped matter stays stopped.
   function saveJob(row, data, risk = null, checkpoint = JSON.parse(row.checkpoint)) {
     const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},checkpoint=${JSON.stringify(checkpoint)},
-      risk=${risk},status='active',revision=revision+1
+      risk=${risk},nextCheck=CASE status WHEN 'active' THEN nextCheck ELSE ${now()} END,status='active',revision=revision+1
       WHERE id=${row.id} AND revision=${row.revision} AND status IN ('active','delivered')`;
     if (!saved.changes) fail(409, "Work changed.");
     return get(row.id);
@@ -941,10 +941,10 @@ export function createMatters(db, {
       const stopFor = change => change.stop && !change.returned && (change.runId ?? subject.runId) === subject.runId;
       const stopping = data.changes?.some(change => stopFor(change) && change.acknowledged);
       if (run.delivered) {
-        // Settled and delivered: rest until the person or Tet writes again.
-        if (subject.status === "cancelled" && data.changes?.some(stopFor)) return advance(row, "cancelled", 0, null);
+        // Settled and delivered: rest until the person or Tet writes again, asked about daily while it keeps files.
+        if (subject.status === "cancelled" && data.changes?.some(stopFor)) return advance(row, "cancelled", day, null);
         const delay = idle(data);
-        return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
+        return delay == null ? advance(row, "delivered", day, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
       }
       // A result is judged against every write and stop it concerns, so it waits until they settle.
       if (subject.status === "working" || subject.status === "waiting" || openChanges(data)) {
@@ -1093,6 +1093,27 @@ export function createMatters(db, {
     return finish();
   }
 
+  // A resting matter's result copies never outlive its thread. Once a day the home asks the work host about
+  // each resting matter that keeps files and forgets the matter when the host answers that its thread is gone.
+  // An unreachable host or any other answer keeps everything until the next day.
+  async function sweep(row, signal) {
+    const data = JSON.parse(row.data);
+    if (!data.runs?.some(run => run.files?.length)) {
+      sql.run`UPDATE tet_matters SET nextCheck=NULL WHERE id=${row.id} AND revision=${row.revision}`;
+      return false;
+    }
+    try {
+      if ((await jobResult(row.spaceId, data.work, signal)).status === "deleted" && current(row)) {
+        forgetFiles(row.id);
+        return advance(row, "deleted", 0, null);
+      }
+    } catch {
+      if (signal.aborted) return false;
+    }
+    sql.run`UPDATE tet_matters SET nextCheck=${now() + day} WHERE id=${row.id} AND revision=${row.revision}`;
+    return false;
+  }
+
   const checking = new Set();
   async function check(signal, timedOnly = false) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
@@ -1120,13 +1141,23 @@ export function createMatters(db, {
         if (advance(row, rest ? "delivered" : "active", delay ?? 60 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
       } finally { checking.delete(row.id); }
     }
+    for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('delivered','cancelled') AND nextCheck<=${now()}`) {
+      if (signal.aborted) break;
+      if (checking.has(row.id) || !current(row)) continue;
+      checking.add(row.id);
+      try {
+        if (await sweep(row, signal)) mutated = true;
+      } finally { checking.delete(row.id); }
+    }
     if (!signal.aborted) await events.check(signal);
     return mutated;
   }
 
   function nextDue(timed) {
-    const due = timed ? sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE kind IN ('job','reminder') AND status='active'`.due
-      : sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active'`.due;
+    // Resting matters count for their daily sweep.
+    const due = timed ? sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters
+        WHERE kind IN ('job','reminder') AND status='active' OR kind='job' AND status IN ('delivered','cancelled')`.due
+      : sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active' OR kind='job' AND status IN ('delivered','cancelled')`.due;
     const event = events.nextDue();
     return due == null ? event : event == null ? due : Math.min(due, event);
   }

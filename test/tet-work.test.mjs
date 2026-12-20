@@ -5,6 +5,9 @@ import test from "node:test";
 // Exercise the native AI package staged by ./build-seszat.sh --package, including its SDK dependencies.
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
+import { workResult } from "../build/seszat/tet/jobs.mjs";
+import { EnvironmentResourceNotFoundError } from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
+import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
 
 function captureWake(matters, wakes, event, claim) {
   if (!claim("tet")) return;
@@ -566,4 +569,50 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses.length, 1);
   await matters.onCard({ ...approval, decision: "accept", commandId: crypto.randomUUID() }, visible, signal);
   assert.equal(responses[1].decision, "accept");
+});
+
+// A matter resting past its week was never asked about again, so its kept files outlived a purge of its thread forever.
+test("a resting matter's kept files and card go once its work host answers that the purged thread is not found", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const day = 24 * 3600_000, forgotten = [];
+  let now = 0, reachable = true;
+  const file = { messageId: "reply", fileId: "f1", name: "pismo.pdf", mime: "application/pdf", size: 3 };
+  // Seszat answers a purged thread's snapshot with this error.
+  const notFound = new SeszatHttpError({ requestUrl: "https://worker.invalid", reason: "api", detail: "Not found.", status: 404,
+    apiError: new EnvironmentResourceNotFoundError({ code: "not_found", reason: "thread_not_found", traceId: "trace" }) });
+  const worker = { ready: true, environmentId: "worker", client: {
+    getState: async () => ({ phase: "connected", environmentId: "worker", generation: 1 }),
+    getDescriptor: async () => ({ environmentId: "worker" }),
+    getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
+    threads: { getSnapshot: async () => { throw notFound; } },
+  } };
+  let result = { runId: "one", status: "completed", userMessageId: "brief", files: [file],
+    report: { summary: "Pismo gotowe.", verified: [], notVerified: [], files: [], revision: 1 } };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles() {}, forgetFiles: id => forgotten.push(id),
+    jobResult(_, work, signal) {
+      if (!reachable) throw Object.assign(new Error("Could not confirm work on this host."), { status: 503 });
+      return result ?? workResult(worker, { threadId: work.ref.threadId, messageId: work.messageId }, signal);
+    },
+  });
+  const { id } = await matters.launch("personal", { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" },
+    { commandId: crypto.randomUUID(), title: "Pismo" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+  const check = async (ms = 60_000) => { now += ms; await matters.check(signal, true); };
+  await check();
+  await check(8 * day);
+  assert.equal(matters.contactWork(() => true).matters[0].state, "done");
+  assert.equal(matters.nextTimer(), now + day);
+  // The thread is purged, but an unreachable host proves nothing.
+  result = null;
+  reachable = false;
+  await check(day);
+  assert.equal(matters.contactWork(() => true).matters.length, 1);
+  assert.deepEqual(forgotten, []);
+  reachable = true;
+  await check(day);
+  assert.deepEqual(matters.contactWork(() => true).matters, []);
+  assert.deepEqual(forgotten, [id]);
 });

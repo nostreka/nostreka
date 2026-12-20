@@ -1016,6 +1016,106 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
     assert!(log.contains("agent.env") && log.contains("writable"));
 }
 
+/// Catches a Connect listener (which fetches Rules & Skills Git sources) started without the
+/// variables from `agent.env`, or with a file value overriding the host's own settings.
+#[test]
+fn connect_listener_reads_agent_env() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-listen-env-").unwrap();
+    let root = tmp.path();
+    let home = root.join("host");
+    let userdata = home.join("userdata");
+    let bin = root.join("bin");
+    fs::create_dir_all(userdata.join("secrets")).unwrap();
+    fs::create_dir_all(root.join("nostreka")).unwrap();
+    fs::create_dir(&bin).unwrap();
+    for dir in [&home, &userdata] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(userdata.join("secrets/connect.json"), "{}").unwrap();
+
+    // An engine that is already running, so the session only starts the listener.
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let pid = std::process::id();
+    fs::write(userdata.join("environment-id"), "env\n").unwrap();
+    let runtime = serde_json::json!({ "origin": format!("http://127.0.0.1:{port}"), "pid": pid });
+    fs::write(userdata.join("server-runtime.json"), runtime.to_string()).unwrap();
+    let state = serde_json::json!({ "port": port, "pid": pid, "secret": secret, "hostOnly": true, "tetOnly": false });
+    fs::write(home.join("service.json"), state.to_string()).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = server.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        for _ in 0..2 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap().to_string();
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let body = match path.split_once("challenge=") {
+                Some((_, ch)) => sys::hmac_sha256_hex(
+                    secret.as_bytes(),
+                    format!("t3-desktop-readiness:{ch}").as_bytes(),
+                )
+                .unwrap(),
+                None => r#"{"orchestrationProtocolVersion":2,"environmentId":"env"}"#.to_string(),
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let listener = bin.join("nostreka-ai");
+    fs::write(
+        &listener,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${{NOSTREKA_TET_OPENAI_KEY-unset}}\" \"$NOSTREKA_HOME\" > {0}.tmp && mv {0}.tmp {0}\n",
+            root.join("observed").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&listener, fs::Permissions::from_mode(0o700)).unwrap();
+    let agent_env = root.join("nostreka/agent.env");
+    fs::write(
+        &agent_env,
+        "GIT_SSH_COMMAND=agent-ssh\nNOSTREKA_TET_OPENAI_KEY=key\nNOSTREKA_HOME=other\n",
+    )
+    .unwrap();
+    fs::set_permissions(&agent_env, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let output = Command::new(bin_nostreka_ai())
+        .args(["session", "--headless", "--host-only"])
+        .arg(&home)
+        .arg(bin.join("seszat"))
+        .arg(root)
+        .env("XDG_DATA_HOME", root)
+        .env("NOSTREKA_HOME", &home)
+        .env("GIT_SSH_COMMAND", "inherited")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let observed = loop {
+        if let Ok(observed) = fs::read_to_string(root.join("observed")) {
+            break observed;
+        }
+        assert!(Instant::now() < deadline, "listener did not start");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(observed, format!("agent-ssh|unset|{}\n", home.display()));
+}
+
 /// A minimal Connect for the update slot: `POST /v1/status` and `POST /v1/updates`.
 #[derive(Default)]
 struct FakeConnect {

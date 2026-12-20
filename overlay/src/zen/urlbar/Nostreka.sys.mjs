@@ -202,6 +202,7 @@ function forget(tab) {
   SessionStore.deleteCustomTabValue(tab, sessionKey);
   setBrowserHistory(tab, true);
   notice(tab, null, false);
+  tab.linkedBrowser.removeAttribute("nostreka-new-thread");
   browserEntries.get(tab)?.bar.remove();
   browserEntries.delete(tab);
   tab.removeAttribute("nostreka-view");
@@ -474,6 +475,9 @@ function mark(tab) {
   }
   const thread = threadFor(view);
   const owner = ownerOf(view);
+  tab.linkedBrowser.toggleAttribute("nostreka-new-thread",
+    !view.mode && !view.threadId && !view.threadTab && !view.sending && !view.sealedPending &&
+    !view.attachmentId && !view.item && !view.fileRef && !view.originRef);
   const item = view.threadTab && threadTabDescriptor(view);
   browserUpdates.get(tab.ownerDocument.defaultView)?.(tab);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);

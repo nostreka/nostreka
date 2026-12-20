@@ -11,19 +11,6 @@ function validDeviceId(value) {
   return typeof value === "string" && value.length > 0 && !value.includes("/");
 }
 
-function isHolderOnline(status, holderId, selfDeviceId) {
-  if (holderId === selfDeviceId) return true;
-  if (Array.isArray(status.routes) && status.routes.some(r =>
-    r && r.host === holderId && !r.pending && typeof r.mode === "string" && r.mode !== "offline")) {
-    return true;
-  }
-  if (Array.isArray(status.devices) && status.devices.some(d =>
-    d && d.id === holderId && d.online === true)) {
-    return true;
-  }
-  return false;
-}
-
 function formatEvent(build, state, deviceId, host) {
   const eventId = deviceId ? `update/${build}/${state}/${deviceId}` : `update/${build}/${state}`;
   const label = host || deviceId;
@@ -47,10 +34,6 @@ export function createUpdateMonitor(db, { home, work, deliver, changed, now = Da
     build INTEGER,
     onlineSince INTEGER,
     offlineSince INTEGER
-  );
-  CREATE TABLE IF NOT EXISTS tet_update_holders (
-    build INTEGER PRIMARY KEY,
-    deviceId TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS tet_update_events (
     build INTEGER NOT NULL,
@@ -97,43 +80,53 @@ export function createUpdateMonitor(db, { home, work, deliver, changed, now = Da
     return run;
   }
 
-  function observe(status, selfDeviceId) {
+  function observe(status) {
     if (stop.signal.aborted) return Promise.resolve();
     const updates = status?.updates;
     if (!updates || typeof updates !== "object") return Promise.resolve();
     const ts = now();
     const routes = Array.isArray(status.routes) ? status.routes : [];
 
-    // Remember the active holder before checking failedBuilds, so a holder that
-    // transitions to failed can still be named.
     const holder = updates.holder && typeof updates.holder === "object" &&
       validDeviceId(updates.holder.id) && validBuild(updates.holder.build)
-      ? { id: updates.holder.id, build: updates.holder.build }
+      ? {
+          id: updates.holder.id,
+          build: updates.holder.build,
+          online: typeof updates.holder.online === "boolean" ? updates.holder.online : null,
+        }
       : null;
 
     if (holder) {
-      sql.run`INSERT OR REPLACE INTO tet_update_holders (build, deviceId) VALUES (${holder.build}, ${holder.id})`;
-      const online = isHolderOnline(status, holder.id, selfDeviceId);
-      const prev = sql.get`SELECT holderId, build, onlineSince, offlineSince FROM tet_update_state WHERE id=1`;
-      const same = prev && prev.holderId === holder.id && prev.build === holder.build;
-      const onlineSince = online ? (same && prev.onlineSince != null ? prev.onlineSince : ts) : null;
-      const offlineSince = online ? null : (same && prev.offlineSince != null ? prev.offlineSince : ts);
-      sql.run`INSERT OR REPLACE INTO tet_update_state (id, holderId, build, onlineSince, offlineSince)
-        VALUES (1, ${holder.id}, ${holder.build}, ${onlineSince}, ${offlineSince})`;
-      if (online && ts - onlineSince >= ONLINE_LIMIT_MS) {
-        queueEvent(holder.build, "stalled", holder.id, routes);
-      } else if (!online && ts - offlineSince >= OFFLINE_LIMIT_MS) {
-        queueEvent(holder.build, "offline", holder.id, routes);
+      if (holder.online !== null) {
+        const prev = sql.get`SELECT holderId, build, onlineSince, offlineSince FROM tet_update_state WHERE id=1`;
+        const same = prev && prev.holderId === holder.id && prev.build === holder.build;
+        const onlineSince = holder.online ? (same && prev.onlineSince != null ? prev.onlineSince : ts) : null;
+        const offlineSince = holder.online ? null : (same && prev.offlineSince != null ? prev.offlineSince : ts);
+        sql.run`INSERT OR REPLACE INTO tet_update_state (id, holderId, build, onlineSince, offlineSince)
+          VALUES (1, ${holder.id}, ${holder.build}, ${onlineSince}, ${offlineSince})`;
+        if (holder.online && ts - onlineSince >= ONLINE_LIMIT_MS) {
+          queueEvent(holder.build, "stalled", holder.id, routes);
+        } else if (!holder.online && ts - offlineSince >= OFFLINE_LIMIT_MS) {
+          queueEvent(holder.build, "offline", holder.id, routes);
+        }
       }
     } else {
       sql.run`DELETE FROM tet_update_state WHERE id=1`;
     }
 
-    if (Array.isArray(updates.failedBuilds)) {
+    if (Array.isArray(updates.failures)) {
+      const seen = new Map();
+      for (const entry of updates.failures) {
+        if (!entry || typeof entry !== "object" || !validBuild(entry.build)) continue;
+        if (!seen.has(entry.build)) seen.set(entry.build, validDeviceId(entry.device) ? entry.device : null);
+      }
+      for (const build of [...seen.keys()].sort((a, b) => a - b)) {
+        queueEvent(build, "failed", seen.get(build), routes);
+      }
+    } else if (Array.isArray(updates.failedBuilds)) {
       const failed = [...new Set(updates.failedBuilds.filter(validBuild))].sort((a, b) => a - b);
       for (const build of failed) {
-        const known = sql.get`SELECT deviceId FROM tet_update_holders WHERE build=${build}`;
-        queueEvent(build, "failed", known?.deviceId ?? null, routes);
+        queueEvent(build, "failed", null, routes);
       }
     }
 

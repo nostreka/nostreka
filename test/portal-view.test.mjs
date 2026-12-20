@@ -19,7 +19,9 @@ import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
-import { binaryExchange, guidanceSpace, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
+import { describeAction } from "../client/view/integration.js";
+import { transcript } from "../build/seszat/client/transcript.mjs";
+import { binaryExchange, waitingRows, guidanceSpace, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
 
 const wire = message => JSON.parse(JSON.stringify(message));
 
@@ -372,6 +374,56 @@ test("Tet forwards browser input only through the current job's work-host view",
   assert.deepEqual(views.sync([job]), []);
   assert.equal(closed, "worker-view");
   await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
+});
+
+// A Connect view must keep Tet decisions out of the inbox and route only the bound ID and decision to the home.
+test("integration confirmations follow their origin and use the home grant", async t => {
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const action = { id: "gate", spaceId: "personal", status: "pending", origin: { threadId: "tet" },
+    summary: "Home Assistant · Open gate {…", args: { entity_id: "cover.gate" }, integration: "ha", tool: "open_cover",
+    expiresAt: "2000-01-01T00:00:00Z" };
+  const other = { ...action, id: "job", expiresAt: new Date(Date.now() + 60_000).toISOString(), origin: { threadId: "child" } };
+  const hidden = { id: "hidden", spaceId: "private", status: "pending" };
+  const calls = [];
+  const ok = value => ({ status: 200, data: { value } });
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true,
+      spaces: [{ id: "personal" }], contact: ref, integrationActions: [action, other, hidden] });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "contactWork") return ok({ files: [] });
+    if (method === "contact" && !params.after) return ok({ ref, version: 1, messages: [], requests: [] });
+    if (method === "resolveIntegrationAction") {
+      calls.push(params);
+      return ok({ status: params.approve ? "done" : "declined" });
+    }
+    return new Promise(() => {});
+  } });
+  const nav = await request("navigation", {});
+  const { id, state } = await request("open", { mode: "tet", seen: nav.revision });
+  assert.deepEqual(state.integrationActions, [action]);
+  const host = { route: {}, nav: { environments: [], threads: [
+    { environmentId: "work", threadId: "parent", agents: [{ threadId: "child" }] }] } };
+  const rows = waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
+  assert.deepEqual(rows.map(row => [row.action.id, row.threadId, row.parentThreadId]), [["job", "child", "parent"]]);
+  const call = params => request("call", { id, method: "resolveIntegrationAction", params });
+  await assert.rejects(call({ id: "hidden", approve: true }));
+  assert.equal((await call({ id: "job", approve: false, args: {} })).status, "declined");
+  assert.deepEqual(calls, [{ id: "job", approve: false }]);
+  const expired = describeAction(action, en => en);
+  assert.equal(expired.status, "expired");
+  assert.match(expired.details, /cover\.gate/);
+});
+
+// A home-authored image notice must retain its event ID for attachment lookup without attributing it to Tet.
+test("integration notices carry the integration name", () => {
+  const eventId = "integration/123";
+  const [notice] = transcript({ thread: { id: "tet", modelSelection: {} }, runs: [], runtimeRequests: [],
+    turnItems: [], visibleTurnItems: [], messages: [{ id: "photo", threadId: "tet", role: "system",
+      createdBy: "system", creationSource: "sdk", applicationEvent: { agentId: "tet", eventId },
+      createdAt: "2026-12-19T12:00:00Z", text: "Home Assistant · camera" }] }, "home").messages;
+  assert.equal(notice.author, "Home Assistant");
+  assert.equal(notice.eventId, eventId);
 });
 
 // A home grant must allow memory and reminders without opening the guidance editor.

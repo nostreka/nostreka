@@ -497,6 +497,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
+      integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
+        catalog.integrationActions?.filter(a => a.origin?.threadId === catalog.contact.threadId) : undefined,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests,
@@ -1566,9 +1568,21 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return transport ? { ...result, transport } : result;
   }
 
+  // The global inbox and Tet both use the Personal catalog. Never forward caller-supplied arguments.
+  function resolveIntegrationAction({ id, approve }, signal = access.signal) {
+    const action = catalog?.integrationActions?.find(a => a.id === id);
+    if (homeOffline || !action?.origin || typeof approve !== "boolean") fail(403, "Action unavailable.");
+    return library("resolveIntegrationAction", "personal", { id, approve }, signal);
+  }
+
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
+    if (method === "resolveIntegrationAction") {
+      const signals = [v.cancel.signal, access.signal];
+      if (transfer?.signal) signals.push(transfer.signal);
+      return resolveIntegrationAction(params, AbortSignal.any(signals));
+    }
     if (v.mode === "space") {
       const space = catalog?.spaces.find(s => s.id === v.spaceId);
       if (!space || homeOffline) fail(403, "Space unavailable.");
@@ -2142,5 +2156,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { routingSettings, setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, dispose };
+  return { routingSettings, setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, resolveIntegrationAction, dispose };
 }

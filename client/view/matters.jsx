@@ -45,20 +45,23 @@ const editor = { id: "reply", reply, questions: [{ id: "text", question: reply, 
 
 // The home dates attention changes, not polls. Keep the previous position while
 // writing or streaming, but always show the current contents and request ID.
-export function useMatterRows(rows, matters = [], hold) {
+export function useMatterRows(rows, matters = [], actions = [], hold) {
   const positions = useRef(new Map());
   const lastUserAt = Date.parse(rows.findLast(row => row.role === "user")?.createdAt);
   const cards = matters.map(matter => ({
     id: "matter/" + matter.id, matter, older: lastUserAt > (matter.cardAt ?? 0),
-    at: (hold && positions.current.get(matter.id)) || matter.cardAt || 0,
+    at: (hold && positions.current.get("matter/" + matter.id)) || matter.cardAt || 0,
   }));
+  for (const action of actions) {
+    cards.push({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) });
+  }
   useLayoutEffect(() => {
-    positions.current = new Map(cards.map(c => [c.matter.id, c.at]));
+    positions.current = new Map(cards.map(c => [c.id, c.at]));
   });
   if (!cards.length) return rows;
   const result = [...rows];
   for (const card of cards.sort((a, b) => a.at - b.at)) {
-    const after = result.findLastIndex(row => row.matter || Date.parse(row.createdAt) <= card.at);
+    const after = result.findLastIndex(row => row.matter || row.action || Date.parse(row.createdAt) <= card.at);
     result.splice(after + 1, 0, card);
   }
   return result;

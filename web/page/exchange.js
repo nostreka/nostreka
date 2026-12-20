@@ -244,7 +244,7 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
   const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread,
-    taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs } = home?.nav ?? {};
+    taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
@@ -282,17 +282,26 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
-    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs,
+    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 
-export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [] }) {
+export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [] }, selected = new Set()) {
   const rows = threads.filter(row => row.waiting);
   if (contactWaiting) rows.push({ tet: true, title: "Tet", waiting: true });
   // Tet can relay a job question even on devices without the worker grant.
   for (const job of waitingJobs) {
     if (threads.some(row => row.environmentId === job.environmentId && (row.threadId ?? row.liveThreadId) === job.threadId)) continue;
     rows.push({ tet: true, spaceId: job.spaceId, title: job.title, waiting: true });
+  }
+  for (const action of integrationActions) {
+    if (!action.origin || (action.status !== "pending" && !selected.has(action.id))) continue;
+    const { threadId } = action.origin;
+    const parent = threads.find(row => row.spaceId === action.spaceId &&
+      ([row.threadId, row.liveThreadId].includes(threadId) || row.agents?.some(a => a.threadId === threadId)));
+    const child = parent?.agents?.find(a => a.threadId === threadId);
+    rows.push({ action, spaceId: action.spaceId, title: child?.title || parent?.title, waiting: true,
+      environmentId: parent?.environmentId, threadId, parentThreadId: child && parent.threadId });
   }
   for (const task of decisions) rows.push({ ...task, waiting: true });
   return rows;

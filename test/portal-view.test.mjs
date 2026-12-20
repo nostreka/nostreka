@@ -14,6 +14,7 @@ import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { createPages } from "../build/seszat/tet/pages.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createIdeas } from "../build/seszat/tet/ideas.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
@@ -503,7 +504,8 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   const text = "Odnawiam meble.";
   lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "shop", title: "Meble",
     messages: [{ role: "user", author: "You", id: "original", text, createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
-  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now,
+  const ideas = createIdeas(home.db, Date.now);
+  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, evidence: [1] }] } }) } } });
   await pages.sync();

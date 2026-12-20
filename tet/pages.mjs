@@ -83,7 +83,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       const row = matter(ref.id);
       return row?.version === version && valid(row.origin);
     }
-    if (ref.source === "idea") return suggestion(spaceId, ideas?.()?.read(spaceId, ref.id))?.version === version;
+    if (ref.source === "idea") return suggestion(spaceId, ideas().read(spaceId, ref.id))?.version === version;
     // A disconnected host can't resolve an unassigned thread. Only a
     // revocation or explicit removal proves that this source is gone.
     if (ref.source === "seszat" && unavailable.has(ref.environmentId)) {
@@ -271,7 +271,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     let facts = 0;
     for (const { source: space } of sql.all`SELECT source FROM lib_access JOIN lib_spaces ON id=source
         WHERE reader='personal' AND archived=0`) {
-      for (const idea of ideas?.()?.outcomes(space) ?? []) {
+      for (const idea of ideas().outcomes(space)) {
         const row = suggestion(space, idea);
         if (!row || facts === 20 || sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${row.version}`) continue;
         add(row, row.fact);

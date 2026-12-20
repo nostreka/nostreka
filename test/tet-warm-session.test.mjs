@@ -412,6 +412,34 @@ test("memory preserves the selected claim through an outage and an unchanged pas
   assert.deepEqual(visit().claims, []);
 });
 
+// An explicit request to remember must reach the maintainer right after it is sent, not wait for the nightly pass.
+test("memory reads a request to remember at once", async t => {
+  using db = new DatabaseSync(":memory:");
+  const threadMessages = [];
+  const h = makeHarness(db, { threadMessages, config: { allowBackgroundInference: true } });
+  const sdk = h.home.client.threads;
+  const { create, send } = sdk;
+  const post = (threadId, { messageId, text }) => threadMessages.push({ id: messageId, threadId, role: "user", createdBy: "user",
+    text, createdAt: new Date().toJSON() });
+  sdk.create = async params => { await create(params); post(params.threadId, params.initialMessage); };
+  sdk.send = async (threadId, payload) => { await send(threadId, payload); post(threadId, payload); };
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+  const records = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    records.push(...JSON.parse(prompt.split("\n").at(-1)).records.map(r => r.data));
+    return { output: { remove: [], add: [] } };
+  };
+  await assistant.pages.sync();
+  const say = text => h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, t.signal, assistant);
+  await say("Ile kosztują trzy puszki po 84 zł?");
+  await assistant.pages.sync();
+  assert.deepEqual(records, []);
+  await say("Zapamiętaj, że podlewam pomidory we wtorki i soboty.");
+  await assistant.pages.sync();
+  assert.ok(records.some(text => text.startsWith("Zapamiętaj, że podlewam pomidory")));
+});
+
 // An idea told on a private source must never show a passage or anything derived from it once that Space is hidden, even
 // after it was retold on other evidence alone, when access ends during the read, when it is replayed in a fresh turn or when
 // its delivery acknowledgement was lost, and a suggestion event that resolves to no idea is never shown. The memory

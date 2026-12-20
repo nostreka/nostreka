@@ -42,7 +42,9 @@ jobs:
             echo "Invalid AI release tag: $TAG" >&2
             exit 1
           }
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          # The dispatched commit must be on main. Later merges may land while the release runs.
+          on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq '.status')
+          [[ $on_main == identical || $on_main == ahead ]] || { echo "$GITHUB_SHA is not on main." >&2; exit 1; }
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1 ||
              gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Tag or release $TAG already exists." >&2
@@ -142,7 +144,9 @@ jobs:
           NOSTREKA_AI_UPDATE_KEY_B64: ${{ vars.NOSTREKA_AI_UPDATE_KEY_B64 }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          # The dispatched commit must be on main. Later merges may land while the release runs.
+          on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq '.status')
+          [[ $on_main == identical || $on_main == ahead ]] || { echo "$GITHUB_SHA is not on main." >&2; exit 1; }
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1 ||
              gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Tag or release $TAG already exists." >&2

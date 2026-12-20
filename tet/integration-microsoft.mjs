@@ -178,11 +178,17 @@ function account(config, ctx) {
     return next.accessToken;
   }
 
-  async function accessToken(force) {
-    const grant = ctx.state.get("grant") ?? seed();
-    if (!grant?.refreshToken) throw new Failure(signInAgain, { signIn: true });
-    if (!force && grant.accessToken && grant.expiresAt > ctx.now() + 60_000) return grant.accessToken;
-    return refresh(grant);
+  // Refreshes run one at a time and recheck the stored grant, so concurrent operations never spend the same
+  // rotating refresh token: a waiter uses the access token the refresh before it stored.
+  async function accessToken(rejected) {
+    const fresh = grant => grant?.accessToken && grant.accessToken !== rejected && grant.expiresAt > ctx.now() + 60_000;
+    const stored = ctx.state.get("grant");
+    if (fresh(stored)) return stored.accessToken;
+    return ctx.lock("grant", async () => {
+      const grant = ctx.state.get("grant") ?? seed();
+      if (!grant?.refreshToken) throw new Failure(signInAgain, { signIn: true });
+      return fresh(grant) ? grant.accessToken : refresh(grant);
+    });
   }
 
   // Sends the Graph credential to Graph only. One 401 forces a refresh and a single retry.
@@ -190,11 +196,10 @@ function account(config, ctx) {
     const url = new URL(target);
     if (url.origin !== graph || !url.pathname.startsWith("/v1.0/") || url.username || url.password)
       throw new Failure("Microsoft Graph returned an unexpected address.");
+    let token;
     for (let attempt = 0; ; attempt++) {
-      const response = await ctx.fetch(url, {
-        headers: { authorization: `Bearer ${await accessToken(attempt > 0)}` },
-        redirect,
-      });
+      token = await accessToken(attempt > 0 ? token : undefined);
+      const response = await ctx.fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect });
       if (response.status !== 401 && response.status !== 403) return response;
       await response.body?.cancel();
       if (response.status === 403 || attempt > 0) throw new Failure(`Microsoft refused the grant. ${signInAgain}`, { signIn: true });
@@ -216,11 +221,11 @@ function account(config, ctx) {
     return parsed.data;
   }
 
-  return { request, read };
+  return { accessToken, request, read };
 }
 
 export function createServer(config, ctx) {
-  const { request, read } = account(config, ctx);
+  const { accessToken, request, read } = account(config, ctx);
   const server = new McpServer({ name: "nostreka-microsoft", version: "1" });
   const tool = (name, spec, run) =>
     server.registerTool(name, spec, async args => {
@@ -313,6 +318,7 @@ export function createServer(config, ctx) {
   }, async ({ query, from, through }) => {
     if ((!query && !from && !through) || (from && through && from > through))
       throw new Failure("Give a photo name or a valid date range.");
+    await accessToken(); // a seeded grant can carry the folder selected in the old Tet
     const folder = ctx.state.get("folder");
     if (!folder) throw new Failure("Ask which OneDrive folder to use, then select it before searching.");
     const day = new Intl.DateTimeFormat("sv-SE", { timeZone: ctx.timeZone, dateStyle: "short" });

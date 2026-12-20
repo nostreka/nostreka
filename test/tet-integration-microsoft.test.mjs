@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Client } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import { InMemoryTransport } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
 import { createServer, kind, settings } from "../build/seszat/tet/integration-microsoft.mjs";
+import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
 
 const clientId = "11111111-2222-4333-8444-555555555555";
 const issuer = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
@@ -48,32 +50,48 @@ function graph(url, overrides) {
   return json({ error: { code: "itemNotFound" } }, 404);
 }
 
-// Stub home: fake fetch with recorded requests, Map-backed state and a fixed clock.
-function home({ env = {}, state = new Map(), token, overrides, config = {} } = {}) {
-  const calls = [];
+// Fake Microsoft: recorded requests, and a token endpoint that rotates strictly, so a spent refresh token fails.
+function microsoft({ token, overrides } = {}) {
+  const calls = [], spent = new Set();
   let issued = 0;
+  const fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    const call = { url, init, authorization: new Headers(init.headers).get("authorization") };
+    calls.push(call);
+    if (url.href === tokenUrl) {
+      call.form = Object.fromEntries(new URLSearchParams(init.body));
+      if (token) return token(call.form);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (spent.has(call.form.refresh_token)) return json({ error: "invalid_grant" }, 400);
+      spent.add(call.form.refresh_token);
+      issued++;
+      return json({ access_token: `AT${issued}`, refresh_token: `RT${issued}`, id_token: idToken("SUB-K"), expires_in: 3600,
+        scope: "https://graph.microsoft.com/Files.Read openid" });
+    }
+    if (url.origin === "https://graph.microsoft.com") return graph(url, overrides);
+    if (url.hostname === "thumbs.storage.live.com") return new Response(jpeg, { headers: { "content-type": "image/jpeg" } });
+    throw new Error(`unexpected ${url}`);
+  };
+  return { calls, fetch };
+}
+
+// Stub home: fake Microsoft, Map-backed state, a per-name lock and a fixed clock.
+function home({ env = {}, state = new Map(), token, overrides, config = {} } = {}) {
+  const { calls, fetch } = microsoft({ token, overrides });
+  const locks = new Map();
   const entry = settings({ clientId, clientSecretEnv: "MS_SECRET", ...config });
   const ctx = {
     secret: field => ({ MS_SECRET: "client-secret", ...env })[entry[field]],
     state: { get: key => state.get(key), set: (key, value) => (value === undefined ? state.delete(key) : state.set(key, value)) },
+    lock(name, fn) {
+      const run = (locks.get(name) ?? Promise.resolve()).then(fn);
+      locks.set(name, run.catch(() => {}));
+      return run;
+    },
     now: () => start,
     timeZone: "Europe/Warsaw",
     signal: new AbortController().signal,
-    fetch: async (input, init = {}) => {
-      const url = new URL(String(input));
-      const call = { url, init, authorization: new Headers(init.headers).get("authorization") };
-      calls.push(call);
-      if (url.href === tokenUrl) {
-        call.form = Object.fromEntries(new URLSearchParams(init.body));
-        if (token) return token(call.form);
-        issued++;
-        return json({ access_token: `AT${issued}`, refresh_token: `RT${issued}`, id_token: idToken("SUB-K"), expires_in: 3600,
-          scope: "https://graph.microsoft.com/Files.Read openid" });
-      }
-      if (url.origin === "https://graph.microsoft.com") return graph(url, overrides);
-      if (url.hostname === "thumbs.storage.live.com") return new Response(jpeg, { headers: { "content-type": "image/jpeg" } });
-      throw new Error(`unexpected ${url}`);
-    },
+    fetch,
   };
   return { ctx, entry, calls, state };
 }
@@ -207,4 +225,44 @@ test("throttling mid-scan returns the photos found so far marked partial", async
   assert.deepEqual(found.structuredContent.photos.map(p => p.name), ["a.jpg", "no-date.jpg"]);
   assert.deepEqual([found.structuredContent.partial, found.structuredContent.stoppedBy], [true, "throttled"]);
   assert.equal(kind, "microsoft");
+});
+
+// Catches two operations with an expired access token both spending the same rotating refresh token.
+test("concurrent searches with an expired access token refresh once and both succeed", async () => {
+  const stub = home({ state: new Map([...selected(), ["grant", { refreshToken: "RT0", accessToken: "AT0", expiresAt: start }]]) });
+  const results = await Promise.all([1, 2].map(async () =>
+    (await connect(stub)).callTool({ name: "find_photos", arguments: { query: "c.jpg" } })));
+  assert.deepEqual(results.map(result => [result.isError, result.structuredContent?.photos.length]), [[undefined, 1], [undefined, 1]]);
+  assert.equal(stub.calls.filter(call => call.url.href === tokenUrl).length, 1);
+  assert.equal(stub.state.get("grant").refreshToken, "RT1");
+});
+
+// Catches the provider missing from the home's registry, wrong classes at the home, or previews lost on the way to the person.
+test("the home serves the registered Microsoft built-in with its classes and previews", async t => {
+  const fake = microsoft(), realFetch = globalThis.fetch, db = new DatabaseSync(":memory:");
+  globalThis.fetch = fake.fetch;
+  process.env.NOSTREKA_TEST_MS_GRANT = JSON.stringify({ refreshToken: "RT0", subject: "SUB-K", folder: { driveId: "D1", id: "P", name: "Photos" } });
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.NOSTREKA_TEST_MS_GRANT;
+    db.close();
+  });
+  const integrations = createIntegrations([{ id: "onedrive", name: "OneDrive",
+    builtin: { kind: "microsoft", clientId, initialGrantEnv: "NOSTREKA_TEST_MS_GRANT" } }], { db, now: () => start, timeZone: "Europe/Warsaw" });
+  assert.deepEqual(integrations.list("personal").map(row => row.id), ["onedrive"]);
+  const { status, tools } = await integrations.inspect("personal", "onedrive");
+  assert.equal(status, "available");
+  assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.class])),
+    { list_folders: "read", select_photo_folder: "act", find_photos: "read" });
+
+  const args = { from: "2024-05-02", through: "2024-05-02" };
+  const show = async images => images.map((image, index) => ({ name: `photo-${index + 1}.jpg`, mime: image.mime, messageId: "integration/x" }));
+  const shown = await integrations.read("personal", "onedrive", "find_photos", args, undefined, show);
+  assert.deepEqual(shown.images, [{ name: "photo-1.jpg", mime: "image/jpeg", messageId: "integration/x" },
+    { name: "photo-2.jpg", mime: "image/jpeg", messageId: "integration/x" }]);
+  assert.deepEqual(shown.structuredContent.photos.map(photo => photo.name), ["a.jpg", "b.heic", "c.jpg"]);
+  assert.ok(!JSON.stringify(shown).includes(jpeg.toString("base64")));
+  const background = await integrations.read("personal", "onedrive", "find_photos", args);
+  assert.match(background.content[0].text, /2 images omitted because only a conversation can show them/);
+  assert.equal(fake.calls.find(call => call.url.hostname === "thumbs.storage.live.com").authorization, null);
 });

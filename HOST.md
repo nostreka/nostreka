@@ -432,9 +432,10 @@ Optional `integrations` connect your accounts to Tet. Each entry is one account 
   {
     "id": "house",
     "name": "House",
-    "builtin": { "kind": "<kind>", "tokenEnv": "HOUSE_TOKEN" },
+    "builtin": { "kind": "home-assistant", "url": "https://ha.example.org", "tokenEnv": "HOUSE_TOKEN",
+      "observed": ["binary_sensor.front_door"] },
     "spaces": ["personal", "garden"],
-    "tools": { "open_gate": "confirm" }
+    "observer": true
   }
 ]
 ```
@@ -453,6 +454,16 @@ A tool that advertises `readOnlyHint` is `read`, and any other tool is `confirm`
 The home's `catalog` lists pending actions and the receipts of actions resolved in the last day as `integrationActions`, each with its summary, exact arguments, Space, status (`pending`, `running`, `done`, `failed`, `declined`, `expired` or `unknown`) and, once resolved, the start of its result or its error. A client approves or declines one with `resolveIntegrationAction` and `{ id, approve }`. Before running the call, the home checks again that the integration is still enabled in the action's Space, that the tool may still act and that the integration's connection is unchanged. A token for another account in the same variable is a new connection: actions proposed under the old token never run, and the observer starts a new baseline. A second approval returns the recorded outcome without running anything. If the home restarts during the call, the outcome is unknown and the call is never retried. Tet sees the outcome in its next turn.
 
 Images in a result, up to four of 256 KiB each, appear in the Tet conversation as a notice from the home. Tet gets only their names and the notice's ID, which it can use to stage them onto a matter. The images open, and stage onto a matter, only from Spaces that can read the Space of the turn that showed them. Larger images, and images in background reads, are reported as omitted. Links to originals reach Tet as links.
+
+Nostreka ships these built-ins. Write each `kind` with its settings in `builtin`:
+
+| `kind` | Settings | Tools |
+| --- | --- | --- |
+| `weather` | `latitude`, `longitude`, `place` (a label), optional `imgw: { "teryt": "3024" }` with a four-digit Polish powiat code | `forecast` and `warnings` (`read`). Forecasts come from [Open-Meteo](https://open-meteo.com/) without a key, and its free API is for non-commercial use. Warnings come from [IMGW-PIB](https://danepubliczne.imgw.pl/). A failed check reports unknown coverage, never “no warnings”. With `imgw`, the warnings also offer a change feed |
+| `home-assistant` | `url` (an HTTPS origin, or HTTP on a private LAN host), `tokenEnv` for a non-admin user's long-lived token, optional `guarded` entity IDs, optional `observed` entity IDs for the change feed, optional `weather: { "forecast": "weather.…", "temperature": "sensor.…", "humidity": "sensor.…" }` | `find_entities`, `read_entity`, `read_history`, `review_home` and `read_weather` (`read`). `call_service` (`act`). `call_guarded_service` (`confirm`) for locks, the alarm, gate, garage and door covers, scripts, buttons, automations, notifications, cameras, sirens, updates, the `guarded` entities and calls without a target. Domains that run code on the Home Assistant host are refused |
+| `microsoft` | `clientId`, optional `clientSecretEnv` for a confidential client, `tenant` `consumers`, optional `initialGrantEnv` to seed a refresh grant once | `list_folders` and `find_photos` (`read`), `select_photo_folder` (`act`). Photo search stays inside the selected OneDrive folder and returns links to the originals and up to three previews |
+| `mail` | `protocol` `jmap`, `sessionUrl` (the HTTPS JMAP session resource), `tokenEnv`, optional `accountId` | `search_mail`, `read_mail`, `read_mail_thread` and `list_mail_senders` (`read`). `draft_mail` and `delete_draft` (`act`; deleting moves a draft to Trash). `send_mail` (`confirm`, bound to the saved draft's version). Messages carrying one-time codes or sign-in links are withheld from Tet. Offers a change feed for new mail |
+| `calendar` | `protocol` `jmap`, `sessionUrl`, `tokenEnv`, optional `accountId` | `list_calendars` and `list_calendar_events` (`read`). `create_calendar_event` without guests (`act`). `invite_calendar_guests` (`confirm`). Offers a change feed for changed events |
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 

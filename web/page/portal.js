@@ -108,13 +108,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return matches[0];
   }
 
-  const noTetAccess = t("This browser has no access to Tet. Unlock Fleet with your password to add access.",
+  const noTetAccess = () => t("This browser has no access to Tet. Unlock Fleet with your password to add access.",
     "Ta przeglądarka nie ma dostępu do Teta. Odblokuj Fleet hasłem, żeby go dodać.");
 
   function target(route) {
     const nav = navigation();
     if (serviceFor(route) === "tet") {
-      if (!grants("tet").length) throw failure(403, noTetAccess);
+      if (!grants("tet").length) throw failure(403, noTetAccess());
       if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
       route.environmentId = nav.homeId;
@@ -489,7 +489,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           "Rozmowa otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
     }
     if (saved.mode === "space" && !grants("tet").length) {
-      return gate(t("No access to Tet", "Brak dostępu do Teta"), noTetAccess, available(), exit());
+      return gate(t("No access to Tet", "Brak dostępu do Teta"), noTetAccess(), available(), exit());
     }
     if (ready) {
       if (!nav.home && !saved.operator && waitForHome !== null && grants("tet").length) {

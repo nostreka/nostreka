@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
 // Run the chrome handlers with a personal tab and optional agent tabs in a mocked Gecko window.
-function windowWithTab(remote) {
+function windowWithTab(remote, broker = async () => true) {
   function node() {
     const attrs = new Map(), children = [];
     return {
@@ -59,7 +59,7 @@ function windowWithTab(remote) {
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
     ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, setTimeout, clearTimeout,
-    isDevServerURI: () => false, releaseDevServer() {}, broker: async () => true,
+    isDevServerURI: () => false, releaseDevServer() {}, broker,
     async startBrowserAccess(target, threadId, runId, access, url, prepare, personalTab) {
       assert.equal(target, owner);
       assert.equal(url, undefined);
@@ -71,7 +71,7 @@ function windowWithTab(remote) {
   const source = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const api = runInNewContext(source("Diagnostics") + source("Browser") +
-    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, endBrowserAccess, browserParent })", sandbox);
+    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, browserParent })", sandbox);
   const receive = runInNewContext(source("Host").match(/^function receive\([\s\S]*?^}/m)[0] + "\nreceive",
     { ...sandbox, callbacks: api, notify() {} });
   api.initBrowser(win);
@@ -113,6 +113,61 @@ for (const isolated of [false, true]) {
     assert.equal(access.isolated, isolated);
   });
 }
+
+// A late launcher checkpoint must not restore a personal share revoked after approval.
+for (const reason of ["end access", "takeover", "turn change", "disconnect"]) {
+  test("pending personal share cannot outlive " + reason, async () => {
+    const resume = Promise.withResolvers();
+    let pending = false;
+    const { api, request, drop, choose, tab, parent, win, owner, actor, thread } = windowWithTab(false, method => {
+      pending = method === "resumeBrowserTabs";
+      return resume.promise;
+    });
+    await request("open");
+    drop();
+    await choose("Give control");
+    assert.ok(pending);
+    win.gBrowser.selectedTab = parent;
+    if (reason === "end access") api.browserAccess("local", "thread").end();
+    if (reason === "takeover") api.browserActions(parent).takeOver[1]();
+    if (reason === "turn change") {
+      thread.activeRunId = "next";
+      api.endBrowserAccess("thread", false, owner, "next");
+    }
+    if (reason === "disconnect") api.browserStopped({ environmentId: "local", direct: true });
+    win.gBrowser.selectedTab = tab;
+    resume.resolve(true);
+    await setImmediate();
+    await assert.rejects(request("snapshot", { pixelsRequired: false }));
+    assert.equal(actor.grant, undefined);
+    assert.equal(tab.hasAttribute("nostreka-access"), false);
+    assert.equal((await request("status")).tabs.length, 0);
+  });
+}
+
+// Revocation must free the tab immediately and an old reply cannot upgrade fresh watch-only consent.
+test("a fresh share in the same run ignores a revoked checkpoint", async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const replies = [first, second];
+  const { api, request, drop, choose, actor, owner } = windowWithTab(false, () => replies.shift().promise);
+  await request("open");
+  drop();
+  await choose("Give control");
+  api.browserAccess("local", "thread").end();
+  drop();
+  await choose("Let agent watch");
+  assert.equal(replies.length, 0);
+  api.endBrowserAccess("thread", false, owner, "run");
+  api.browserStopped({ environmentId: "other" });
+  first.resolve(true);
+  await setImmediate();
+  assert.equal(actor.grant, undefined);
+  second.resolve(true);
+  await setImmediate();
+  assert.equal(actor.grant.control, false);
+  assert.equal((await request("snapshot", { pixelsRequired: false })).visibleText, "Unsaved changes");
+  await assert.rejects(request("click"));
+});
 
 // The stopped channel cannot report a later route change while the owner signs in.
 test("replacing the local route during sign-in keeps the page and allows a fresh grant", async () => {

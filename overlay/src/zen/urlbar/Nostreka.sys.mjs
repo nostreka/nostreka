@@ -41,6 +41,7 @@ import {
   browserStopped,
   endBrowserAccess,
   browserAccess,
+  browserGrantEpoch,
   browserActions,
   notice as browserNotice,
 } from "./NostrekaBrowser.sys.mjs";
@@ -2888,7 +2889,9 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
   const { environmentId, account } = owner;
   const routeId = owner.browserRouteId ?? owner.routeId;
   const fleet = sync.fleet;
-  const current = () => sync.fleet === fleet && (owner.browserRouteId ?? owner.routeId) === routeId && owner.account === account &&
+  const epoch = browserGrantEpoch(owner, threadId, runId);
+  const current = () => epoch.current() && sync.fleet === fleet &&
+    (owner.browserRouteId ?? owner.routeId) === routeId && owner.account === account &&
     activeBrowserRun(owner, threadId, runId);
   if (!current()) throw new Error("Inactive browser request");
   const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, watchUrl, personalTab });
@@ -2905,7 +2908,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
       frame.scope?.threadId === threadId && frame.scope.runId === runId && frame.scope.access === access &&
       frame.watchUrl === watchUrl && frame.personalTab === personalTab);
     await broker("startBrowserTabs", target);
-    started = current();
+    started = startingBrowsers.has(browserId) && current();
     return started;
   } finally {
     startingBrowsers.delete(browserId);
@@ -3165,7 +3168,9 @@ function installBrowserAccess(win, locale) {
 
   async function request({ tab, owner, threadId, runId, title }, source, watchUrl) {
     if (browserPrompts.has(tab) || browserAccess(owner.environmentId, threadId)) return;
-    const current = () => !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
+    if (!activeBrowserRun(owner, threadId, runId)) return;
+    const epoch = browserGrantEpoch(owner, threadId, runId);
+    const current = () => epoch.current() && !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
       sharedReference(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId) &&
       (!source || (source.isConnected && !source.closing && source.linkedBrowser.currentURI.spec === watchUrl));
     if (!current()) return;
@@ -3365,7 +3370,10 @@ export function initWindow(win) {
       changed,
       browserStarted: frame => !!startingBrowsers.get(frame.browserId)?.(frame) && browserStarted(frame),
       browserRequest,
-      browserStopped,
+      browserStopped(frame) {
+        startingBrowsers.delete(frame?.browserId);
+        browserStopped(frame);
+      },
     });
     const locale = /^pl\b/i.test(Services.locale.requestedLocale)
       ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0];

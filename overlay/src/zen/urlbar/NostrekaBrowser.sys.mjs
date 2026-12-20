@@ -29,6 +29,29 @@ const resuming = new Map();
 const offers = new Map();
 const requests = new Map();
 const requestKey = (owner, threadId) => JSON.stringify([owner.environmentId, threadId]);
+// Approval can outlive its prompt while the launcher or Fleet connects. A new
+// approval in the same run must never make an earlier one valid again.
+const grantEpochs = new Map();
+export function browserGrantEpoch(owner, threadId, runId) {
+  const key = requestKey(owner, threadId);
+  const previous = grantEpochs.get(key);
+  if (previous?.owner === owner && previous.runId === runId) return previous;
+  if (previous) revokePending(previous);
+  const epoch = { owner, threadId, runId, direct: owner === host && !owner.browserRouteId,
+    connecting: new Set(), current: () => grantEpochs.get(key) === epoch };
+  grantEpochs.set(key, epoch);
+  return epoch;
+}
+
+function revokePending({ owner, threadId, runId }) {
+  const key = requestKey(owner, threadId);
+  const epoch = grantEpochs.get(key);
+  if (epoch?.owner !== owner || epoch.runId !== runId) return;
+  grantEpochs.delete(key);
+  requests.get(key)?.();
+  for (const cancel of epoch.connecting) cancel();
+}
+
 const requestByTab = new WeakMap();
 const byTab = new WeakMap();
 const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
@@ -303,6 +326,7 @@ function stopActor(item) {
 }
 
 function hold(item) {
+  revokePending(item);
   if (item.held) return item.stopping;
   item.held = true;
   item.tab.removeAttribute("nostreka-current");
@@ -355,7 +379,6 @@ async function pauseForLogin(item) {
   for (const row of members(group)) releaseDevServer(row);
   showGroup(group);
   if (group.browserId) stopped.push(stopChannel(group));
-  else requests.get(requestKey(group.owner, group.threadId))?.();
   try {
     await Promise.all(stopped);
   } catch {
@@ -396,8 +419,9 @@ async function giveBack(item) {
   try {
     if (!group.browserId) {
       // Discard requests queued before handoff, including open without a tab ID.
+      const epoch = browserGrantEpoch(owner, threadId, runId);
       const ready = await broker("resumeBrowserTabs", { environmentId: owner.environmentId, threadId, runId });
-      if (ready !== true || !current(group) || group.login !== login || !tabs.every(attached)) {
+      if (ready !== true || !epoch.current() || !current(group) || group.login !== login || !tabs.every(attached)) {
         return endGroup(group);
       }
       delete group.login;
@@ -441,6 +465,7 @@ function release(item) {
 
 function endGroup(group, notify = true, settled = false) {
   if (!groups.delete(group)) return;
+  revokePending(group);
   for (const item of members(group)) {
     release(item);
     if (settled && !item.personal && !item.held && item.control)
@@ -452,7 +477,10 @@ function endGroup(group, notify = true, settled = false) {
 
 function endAccess(item) {
   if (item.group) endGroup(item.group);
-  else release(item);
+  else if (pages.has(item.id)) {
+    revokePending(item);
+    release(item);
+  }
 }
 
 function createGroup(parent, owner, threadId, runId, access, browserId) {
@@ -598,8 +626,6 @@ function ask(parent, request, uri, existingOwner) {
       ? "Agent będzie mógł czytać i obsługiwać tę kartę" : "Let the agent read and interact with this tab";
     parent.setAttribute("nostreka-request", "true");
     const timer = setTimeout(cancel, Math.max(1, timeoutMs - 500));
-    cancel.owner = owner;
-    cancel.runId = thread.activeRunId;
     requests.set(key, cancel);
     requestByTab.set(parent, cancel);
     win.addEventListener("unload", cancel, { once: true });
@@ -773,6 +799,7 @@ export function browserStarted({ environmentId, browserId, scope, watchUrl, pers
         offer.owner !== owner || offer.threadId !== threadId || offer.runId !== runId ||
         offer.access !== access || !offer.current()) return false;
     offers.delete(browserId);
+    offer.connected();
     const group = createGroup(offer.parent, owner, threadId, runId, access, browserId);
     group.personalTab = true;
     try {
@@ -880,8 +907,9 @@ export async function browserRequest(request, { environmentId, browserId }) {
     if (newTab) {
       if (list.length >= 12 || pages.size >= 36) failure();
       if (shared) {
+        const epoch = browserGrantEpoch(owner, threadId, runId);
         const control = await ask(parent, request, uri);
-        if (control === null || owner.threads.get(threadId)?.activeRunId !== runId ||
+        if (control === null || !epoch.current() || owner.threads.get(threadId)?.activeRunId !== runId ||
             groupFor(owner, threadId) !== group || group?.login || (tabId && !live(item))) failure();
         item = openChild(parent, request, uri, control);
       } else {
@@ -962,9 +990,12 @@ export function browserStopped(frame) {
     } else if (frame && group.owner.environmentId !== frame.environmentId) continue;
     endGroup(group, false);
   }
-  if (!frame?.browserId) {
-    for (const cancel of requests.values()) {
-      if (!frame || cancel.owner.environmentId === frame.environmentId) cancel();
+  if (frame?.browserId) {
+    offers.delete(frame.browserId);
+  } else {
+    for (const epoch of grantEpochs.values()) {
+      if (frame?.direct && !epoch.direct) continue;
+      if (!frame || epoch.owner.environmentId === frame.environmentId) revokePending(epoch);
     }
   }
   if (!frame || (!frame.browserId && frame.environmentId === host.environmentId)) {
@@ -977,8 +1008,8 @@ export function endBrowserAccess(threadId, settled = false, owner = host, active
   const thread = owner.threads.get(threadId);
   settled ||= !!(thread?.settledAt || thread?.archivedAt);
   if (group && (settled || group.runId !== activeRunId)) endGroup(group, true, settled);
-  const cancel = requests.get(requestKey(owner, threadId));
-  if (cancel && (settled || cancel.runId !== activeRunId)) cancel();
+  const epoch = grantEpochs.get(requestKey(owner, threadId));
+  if (epoch?.owner === owner && (settled || epoch.runId !== activeRunId)) revokePending(epoch);
   if (owner !== host) return;
   for (const item of pages.values()) {
     if (!item.group && item.threadId === threadId && (settled || item.runId !== activeRunId)) release(item);
@@ -988,7 +1019,8 @@ export function endBrowserAccess(threadId, settled = false, owner = host, active
 export function detachBrowserTabs(tab) {
   for (const group of groups) if (group.parent === tab) endGroup(group);
   const ref = sharedReference(tab);
-  if (ref?.threadId) requests.get(requestKey(ref, ref.threadId))?.();
+  const epoch = ref?.threadId && grantEpochs.get(requestKey(ref, ref.threadId));
+  if (epoch) revokePending(epoch);
   for (const row of pages.values()) if (row.parent === tab) endAccess(row);
 }
 
@@ -1055,9 +1087,11 @@ async function offer(tab, target) {
       document === browser.browsingContext?.currentWindowGlobal && uri.equals(browser.currentURI);
   };
   if (!current()) return;
+  const epoch = browserGrantEpoch(owner, threadId, runId);
   win.gBrowser.selectedTab = tab;
   let pending, connecting;
   const cancel = () => {
+    epoch.connecting.delete(cancel);
     connecting.remove();
     requestByTab.delete(tab);
     if (!pending) return;
@@ -1066,12 +1100,13 @@ async function offer(tab, target) {
   };
   try {
     const control = await ask(tab, { threadId, timeoutMs: 60_000 }, uri, owner);
-    if (control === null || !current() || win.gBrowser.selectedTab !== tab) return;
+    if (control === null || !epoch.current() || !current() || win.gBrowser.selectedTab !== tab) return;
     const access = control ? "control" : "watch";
     connecting = notice(tab, pl ? "Łączę z agentem…" : "Connecting to agent…", [[pl ? "Anuluj" : "Cancel", cancel]]);
     requestByTab.set(tab, cancel);
-    const selected = () => requestByTab.get(tab) === cancel && current() && win.gBrowser.selectedTab === tab;
-    const offer = { ...target, tab, access, current: selected };
+    epoch.connecting.add(cancel);
+    const selected = () => epoch.current() && requestByTab.get(tab) === cancel && current() && win.gBrowser.selectedTab === tab;
+    const offer = { ...target, tab, access, current: selected, connected: () => epoch.connecting.delete(cancel) };
     if (owner === host && !owner.browserRouteId) {
       // Discard queued local requests from before the user chose the tab.
       const ready = await broker("resumeBrowserTabs", { environmentId: owner.environmentId, threadId, runId });
@@ -1091,6 +1126,7 @@ async function offer(tab, target) {
       [["OK", () => bar.remove()]]);
     win.setTimeout(() => bar.remove(), 6000);
   } finally {
+    epoch.connecting.delete(cancel);
     if (requestByTab.get(tab) === cancel) requestByTab.delete(tab);
     connecting?.remove();
     offers.delete(pending);

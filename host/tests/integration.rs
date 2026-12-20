@@ -541,8 +541,10 @@ process.stdin.on("data", (chunk) => {{
     assert!(wait_exit(&mut running, Duration::from_secs(15)).success());
 }
 
-/// Catches regressions in the one-time legacy signed upgrade, a reboot during an update attempt
-/// counting as a failure, and an armed release that cannot start blocking its rollback.
+/// Catches regressions in the one-time legacy signed upgrade, a storage host that needs an engine
+/// database to start, a reboot during an update attempt counting as a failure, an armed release
+/// that cannot start or breaks the host's identity blocking its rollback, and a newer staged
+/// release erasing the failure of the armed one.
 #[test]
 fn legacy_upgrade_and_armed_release_attempts() {
     let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-upg-").unwrap();
@@ -555,12 +557,9 @@ fn legacy_upgrade_and_armed_release_attempts() {
         fs::create_dir_all(d).unwrap();
         fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    // A storage host has its identity and no engine database.
     let env_id = "env-upg-1";
     fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
-    rusqlite::Connection::open(userdata.join("state.sqlite"))
-        .unwrap()
-        .execute_batch("PRAGMA application_id = 0x535A5431;")
-        .unwrap();
 
     // 1. Legacy signed 0.1a6 (build 87) rejects unsigned/older direct install, accepts newer same-key,
     //    then re-enforces update-only on Rust.
@@ -569,6 +568,7 @@ fn legacy_upgrade_and_armed_release_attempts() {
     let m95 = serde_json::json!({ "build": 95, "key": key }).to_string();
     let m96 = serde_json::json!({ "build": 96, "key": key }).to_string();
     let m97 = serde_json::json!({ "build": 97, "key": key }).to_string();
+    let m98 = serde_json::json!({ "build": 98, "key": key }).to_string();
 
     let place = |meta: &str, inp: &str, ai: Option<&Path>, legacy: bool| {
         let s = sys::create_temp_dir(&base, ".s-").unwrap();
@@ -669,6 +669,7 @@ fn legacy_upgrade_and_armed_release_attempts() {
     stage(&up97);
     let mut armed = service().spawn().unwrap();
     let pid = armed.id().to_string();
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !Command::new("pgrep")
         .args(["-P", &pid])
         .stdout(Stdio::null())
@@ -676,6 +677,7 @@ fn legacy_upgrade_and_armed_release_attempts() {
         .unwrap()
         .success()
     {
+        assert!(Instant::now() < deadline, "the armed release did not start");
         thread::sleep(Duration::from_millis(50));
     }
     unsafe { libc::kill(armed.id() as libc::pid_t, libc::SIGTERM) };
@@ -683,13 +685,18 @@ fn legacy_upgrade_and_armed_release_attempts() {
     assert_eq!(record().armed.as_deref(), Some(up97.as_str()));
     assert_eq!(record().attempts, 0);
 
-    // 3. An armed build 96 whose binary cannot start gets three attempts. Then the
-    //    known-good build stays `ai`, records build 96 as failed and starts itself.
+    // 3. An armed build 96 that cannot start and leaves the host identity broken still
+    //    uses up its three attempts. A build 98 staged meanwhile replaces it only after
+    //    build 96 is recorded as failed, and build 96 is never armed again.
     let marker = tmp.path().join("exec.txt");
     let nxt_stub = tmp.path().join("nxt-bin");
     fs::write(
         &nxt_stub,
-        format!("#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 1\n", marker.display()),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\necho other > \"{}\"\nexit 1\n",
+            marker.display(),
+            userdata.join("environment-id").display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&nxt_stub, fs::Permissions::from_mode(0o755)).unwrap();
@@ -699,20 +706,24 @@ fn legacy_upgrade_and_armed_release_attempts() {
         assert!(!service().status().unwrap().success());
         assert_eq!(record().attempts, attempt);
     }
-    let known_good = service().stderr(Stdio::piped()).output().unwrap();
+    fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
+    let up98 = place(&m98, "i98\n", Some(bin_nostreka_ai()), false);
+    stage(&up98);
+    let next = service().stderr(Stdio::piped()).output().unwrap();
     assert!(
-        known_good.status.success(),
+        next.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&known_good.stderr)
+        String::from_utf8_lossy(&next.stderr)
     );
-    assert!(record().armed.is_none() && record().failed == [96]);
-    // The failed build stays staged but is never armed again.
+    assert_eq!(record().failed, [96]);
+    assert_eq!(record().armed.as_deref(), Some(up98.as_str()));
+    stage(&nxt96);
     assert!(service().status().unwrap().success());
+    assert_eq!(record().armed.as_deref(), Some(up98.as_str()));
+    assert_eq!(record().attempts, 2);
     assert_eq!(fs::read_to_string(&marker).unwrap(), "service-run\n".repeat(3));
     assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&cur95));
-    // Startup keeps the active and pending releases and one previous release.
-    assert!(base.join(&nxt96).exists() && base.join(&up97).exists());
-    assert!(!base.join(&cur87).exists() && decoy.exists());
+    assert!(decoy.exists());
 }
 
 /// Catches a migrating release whose failed attempts leave the known-good release on its

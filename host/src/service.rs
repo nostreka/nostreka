@@ -289,10 +289,11 @@ fn available_port(home: &Path, mut port: Option<u16>, fresh: bool) -> AppResult<
 
 fn check_home(config: &ManagedConfig) -> AppResult<()> {
     let home = Path::new(&config.home);
-    if config.role != "storage" {
-        let _ = available_port(home, Some(config.port), false)?;
-    }
     let expected = &config.environment_id;
+    if config.role == "storage" {
+        return check_storage_home(home, expected);
+    }
+    let _ = available_port(home, Some(config.port), false)?;
     let initial = if config.initializing {
         Some(expected.as_str())
     } else {
@@ -303,6 +304,22 @@ fn check_home(config: &ManagedConfig) -> AppResult<()> {
         !expected.is_empty()
             && (actual.as_deref() == Some(expected.as_str())
                 || (initial.is_some() && actual.is_none())),
+        "Original host identity unavailable.",
+    )
+}
+
+/// A storage host has its identity but no engine database.
+fn check_storage_home(home: &Path, expected: &str) -> AppResult<()> {
+    let info = fs::metadata(home)?;
+    require(
+        info.uid() == sys::getuid() && (info.mode() & 0o022) == 0,
+        "Unsafe host directory.",
+    )?;
+    let data = home.join("userdata");
+    sys::private(&data, FileKind::Dir)?;
+    let actual = fs::read_to_string(data.join("environment-id")).unwrap_or_default();
+    require(
+        !expected.is_empty() && actual.trim() == expected,
         "Original host identity unavailable.",
     )
 }
@@ -1041,7 +1058,7 @@ fn enable(base: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn ready(base: &Path, config: &ManagedConfig) -> bool {
+pub(crate) fn ready(base: &Path, config: &ManagedConfig) -> bool {
     let home = PathBuf::from(&config.home);
     let Ok(state) = read_json_map(&home.join("service.json")) else {
         return false;
@@ -1129,8 +1146,9 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
 
     let config = read_managed_config(&path)?
         .ok_or_else(|| AppError::msg("Missing hosting configuration."))?;
-    check_home(&config)?;
+    // Count or give up an attempt before checking data the attempt may have left.
     let attempt = update::start(base, root, &config)?;
+    check_home(&config)?;
 
     for (k, v) in &config.env {
         unsafe { std::env::set_var(k, v) };
@@ -1157,16 +1175,7 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
         session_args.push(config.home.clone());
         session_args.push(root.join("seszat").to_string_lossy().into_owned());
         session_args.push(config.project.clone());
-        // An armed release that kept its children through the window must still pass readiness.
-        let check = config.clone();
-        let confirm = || ready(base, &check) && update::confirm(base, root, &check).is_ok();
-        let confirm: &dyn Fn() -> bool = &confirm;
-        session::run_session(
-            &session_args,
-            Some(config),
-            Some(&path),
-            attempt.then_some(confirm),
-        )
+        session::run_session(&session_args, Some(config), Some(&path), attempt)
     };
     if attempt && sys::is_stopping() {
         update::clean_stop(base, root)?;
@@ -1203,7 +1212,9 @@ fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) 
             return Ok(());
         }
         if confirm_at.is_some_and(|at| Instant::now() >= at) {
-            update::confirm(base, root, config)?;
+            // Unless confirmed, the process exited, the service is stopping or it is no longer armed.
+            let running = || !sys::any_ready(&[exit.raw_fd()]).unwrap_or(true);
+            update::confirm(base, root, config, &running)?;
             confirm_at = None;
         }
     }

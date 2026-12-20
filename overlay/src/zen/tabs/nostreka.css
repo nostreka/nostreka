@@ -394,15 +394,18 @@ nostreka-files {
   }
 }
 
-/* A default Zen Space follows the browser gradient until its first custom color. */
+/* Default Spaces share the same sky across all tabs and split panes. */
+:root[zen-default-theme="true"]:not([privatebrowsingmode]) {
+  --nostreka-scheme: env(-moz-content-preferred-color-scheme, light dark);
+}
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) .zen-browser-generic-background {
-  --nostreka-sky: radial-gradient(ellipse 102% 78% at -16% 1%, #535c74 0, #343b50 33%, transparent 64%),
-                  linear-gradient(165deg, #262d40, #171b28 63%, #1a1d2b);
+  color-scheme: var(--nostreka-scheme);
+  --nostreka-sky: light-dark(#eff5fe, #151c2d);
   --zen-main-browser-background: var(--nostreka-sky) !important;
   --zen-main-browser-background-toolbar: var(--nostreka-sky) !important;
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) :is(#navigator-toolbox, zen-workspace) {
-  --toolbar-color-scheme: var(--nostreka-scheme, dark) !important;
+  --toolbar-color-scheme: var(--nostreka-scheme) !important;
   color-scheme: var(--toolbar-color-scheme) !important;
   --nostreka-ink: light-dark(#19273f, #f4f6fd);
   color: var(--nostreka-ink);
@@ -419,7 +422,7 @@ nostreka-files {
   --toolbarbutton-background-color-hover: light-dark(#152c500e, #f1f5ff14);
   --toolbarbutton-background-color-active: light-dark(#152c5020, #e2ebff28);
 }
-:root[zen-default-theme="true"]:not([privatebrowsingmode]) #urlbar:not([breakout-extend]) #urlbar-background {
+:root[zen-default-theme="true"]:not([privatebrowsingmode]) #urlbar:not([breakout-extend]) .urlbar-background {
   background: light-dark(#ffffffa8, #0b0f2030) !important;
   box-shadow: inset 0 1px 1px #080f2312, inset 0 -1px #e6efff12 !important;
 }
@@ -444,16 +447,9 @@ nostreka-files {
 }
 
 @media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
-  :root[zen-default-theme="true"]:not([privatebrowsingmode]):has(
-    #tabbrowser-tabpanels .browserSidebarContainer:is(.deck-selected, [zen-split="true"]) browser[nostreka-surface]
-  ) {
-    --nostreka-scheme: env(-moz-content-preferred-color-scheme, light dark);
+  :root[zen-default-theme="true"]:not([privatebrowsingmode]) {
     & #tabbrowser-tabbox #tabbrowser-tabpanels browser[nostreka-surface] {
       background: transparent !important;
-    }
-    & .zen-browser-generic-background {
-      color-scheme: var(--nostreka-scheme);
-      --nostreka-sky: light-dark(#eff5fe, #151c2d);
     }
     & #zen-browser-background {
       --zen-main-browser-background: url("chrome://browser/content/zen-images/nostreka-horizon.svg")

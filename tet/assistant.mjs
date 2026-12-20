@@ -67,7 +67,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -85,10 +85,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       })
     : null;
   gitSources?.start();
-  const integrations = createIntegrations(config.integrations);
+  const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, ...(builtins && { builtins }) });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
-  const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const localTimeMinute = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "short" });
   const people = createPeople(db, { home, memory, conversation, deliver, localTime,
@@ -331,6 +331,23 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
   }
 
+  // Images an integration returns reach the person as one home notice in this conversation, never as model
+  // context. Tet gets their names and the notice's ID, which also stage them onto a matter.
+  async function showImages(s, ref, integration, tool, images, signal) {
+    const contact = conversation.contact();
+    if (!contact || !same(contact, ref)) return null;
+    const source = integrations.list(s).find(row => row.id === integration);
+    const eventId = "integration/" + digest([ref.messageId, integration, tool, images]).slice(0, 32);
+    const label = tool.replace(/[^\w.-]+/g, "_").slice(0, 60);
+    const files = images.map(({ mime, base64 }, index) =>
+      ({ id: "image-" + (index + 1), name: `${label}-${index + 1}.${mime.slice(6).replace("jpeg", "jpg")}`, mime, base64 }));
+    // The notice and its files belong to this turn's Space.
+    conversation.storeNotice(s, contact.threadId, eventId);
+    for (const file of files) conversation.storeFile(contact.threadId, eventId, file);
+    await deliver(s, eventId, `${source?.name ?? integration} · ${tool}`, signal);
+    return files.map(({ name, mime, base64 }) => ({ name, mime, bytes: Buffer.byteLength(base64, "base64"), messageId: eventId }));
+  }
+
   // Seszat has no event turn yet, so the home starts Tet's turn with a message only Tet reads.
   // Its command ID comes from the event, so a retry never wakes Tet twice. The turn may write only to this matter.
   function wake(s, id, text, signal, matterId) {
@@ -528,7 +545,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       }
     }
     for (const [index, found] of matches.entries()) {
-      const { name } = wanted[index];
+      const { name, messageId } = wanted[index];
+      // Integration images are kept at home under the notice that showed them.
+      if (messageId?.startsWith("integration/")) {
+        const image = conversation.jobFiles(ref.threadId, [messageId], s).find(file => file.name === name);
+        if (!image) fail(404, "No image named " + name + " in a notice readable here.");
+        files.push(conversation.jobFile(ref.threadId, messageId, image.id, s));
+        continue;
+      }
       if (!found.length) fail(404, "No attachment named " + name + " in a message readable here.");
       if (found.length > 1) fail(409, "Several attachments are named " + name + ". Pass the messageId of one: " + found.map(({ message }) =>
         message.messageId + " (" + String(message.createdAt?.toJSON?.() ?? message.createdAt).slice(0, 16) + " " + JSON.stringify(message.text.slice(0, 60)) + ")").join(", ") + ".");
@@ -593,10 +617,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     END`);
 
   // What Tet knows of Space s besides its pages and guidance, for a turn's context and the home tool.
+  // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
       integrations: integrations.list(s).map(({ id, name, observer }) => ({ id, name, observer })),
-      releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s) };
+      releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
+      actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
+        ({ id, summary, status, ...(outcome && { outcome: (outcome.error ?? outcome.text).slice(0, 300) }) })) };
   }
 
   async function snapshotState(s) {
@@ -630,6 +657,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       releaseFeeds: state.releaseFeeds,
       workHosts: state.workHosts,
       matters: state.matters,
+      actions: state.actions,
       openPromises: state.openPromises,
       ...(state.newModels?.length ? { newModels: state.newModels } : {}),
       ...(replay.length ? { recentConversation: [...replay] } : {}),
@@ -661,6 +689,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if (mattersDelta) delta.matters = mattersDelta;
     const promisesDelta = diffById(prev?.openPromises, next.openPromises);
     if (promisesDelta) delta.openPromises = promisesDelta;
+    const actionsDelta = diffById(prev?.actions, next.actions);
+    if (actionsDelta) delta.actions = actionsDelta;
     for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
@@ -969,6 +999,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return matters.write(s, { id: args.id, text: args.text, answers: args.answers, files, commandId, tell: args.tell }, ref, signal);
       case "stop_matter": return matters.stop(s, { id: args.id, commandId }, ref, signal);
       case "model_routing": return updateModelRouting(args, signal);
+      case "act_integration": {
+        const result = await integrations.act(s, args.integration, args.tool, args.args,
+          { threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null, messageId: ref.messageId }, signal,
+          images => showImages(s, ref, args.integration, args.tool, images, signal));
+        if (result.status === "pending") changed?.();
+        return result;
+      }
     }
   }
 
@@ -1142,7 +1179,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return memoryContext(result);
       }
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
-      case "read_integration": return integrations.read(s, args.integration, args.tool, args.args, signal);
+      case "read_integration": return integrations.read(s, args.integration, args.tool, args.args, signal,
+        post.kind === "event" ? undefined : images => showImages(s, ref, args.integration, args.tool, images, signal));
       case "read_skill": return guidance.lookup(args.name, args.path);
       case "run_skill": return skills.run(guidance.lookup(args.name), args, signal);
       case "find_helper": return watches.helpers.search(s, args.query);
@@ -1169,6 +1207,31 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   return {
     kata, taskReviews, inspectModelRouting, updateModelRouting,
     memoryRevision: skills.revision,
+    // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
+    // that something waits.
+    integrationActions(visible) {
+      return integrations.actions(visible).map(row => visible(row.spaceId) ? row
+        : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
+    },
+    // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
+    // be open and the action's Space visible from s, checked again just before anything changes. The integration
+    // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing.
+    async resolveIntegrationAction(s, id, approve, signal) {
+      const action = integrations.action(id);
+      const allowed = () => {
+        const spaces = lib.spaces();
+        const reader = spaces.find(space => space.id === s && !space.archived);
+        const source = spaces.find(space => space.id === action.spaceId && !space.archived);
+        return granted(home) && !!reader && !!source &&
+          (source.id === s || (!!reader.seesOthers && !!source.visibleToOthers));
+      };
+      if (!action || !allowed()) fail(404, "This action is unavailable here.");
+      try {
+        return await integrations.resolve(id, approve, signal, allowed);
+      } finally {
+        changed?.();
+      }
+    },
     contactMemory(s, undoRevision, viewContext) {
       if (undoRevision !== undefined) {
         skills.undo(s, undoRevision);

@@ -101,15 +101,26 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fail(410, "The conversation was removed.");
     }
   }
-  function jobFiles(threadId, eventIds) {
+  // A notice the home posts during a turn, such as integration images, belongs to that turn's Space like Tet's posts.
+  function storeNotice(s, threadId, eventId) {
+    sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId,delivered)
+      VALUES (${eventId},${s},'notice',${threadId},${eventId},1)`;
+  }
+  // Given a reading Space s, integration images show only where their notice's Space is readable.
+  const hidden = (s, threadId, eventId) => s !== undefined && eventId.startsWith("integration/") &&
+    !sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
+      WHERE a.reader=${s} AND p.kind='notice' AND p.threadId=${threadId} AND p.messageId=${eventId}`;
+  function jobFiles(threadId, eventIds, s) {
+    const shown = eventIds.filter(id => !hidden(s, threadId, id));
     return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}
-      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(eventIds)})) ORDER BY rowid`;
+      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY rowid`;
   }
   // A matter's result copies go with the matter.
   function forgetFiles(prefix) {
     sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
   }
-  function jobFile(threadId, eventId, fileId) {
+  function jobFile(threadId, eventId, fileId, s) {
+    if (hidden(s, threadId, eventId)) available(null);
     const { id, name, mime, bytes } = available(sql.get`SELECT * FROM tet_job_files
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
     return { id, name, mime, base64: Buffer.from(bytes).toString("base64") };
@@ -455,5 +466,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, personPost, storeFile, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

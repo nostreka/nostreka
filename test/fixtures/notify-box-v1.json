@@ -1,0 +1,27 @@
+{
+  "description": "Reference vector for the phone notification box (nostreka/notifications.md). box is the string Connect relays in the APNs payload field box: unpadded base64url of the UTF-8 JSON boxJson {v, epk, iv, ct}. ECDH P-256 between epk and the device key gives a 32-byte shared secret (the x coordinate). HKDF-SHA256 with an empty salt and info \"nostreka-notify-v1\" derives a 32-byte key. AES-256-GCM with the 12-byte iv and the UTF-8 eventId as additional data encrypts the UTF-8 JSON plaintext. ct is the ciphertext followed by the 16-byte tag. Every binary field is unpadded base64url. Keys are raw: privateKey is the 32-byte scalar, publicKey and epk are 65-byte uncompressed points.",
+  "device": {
+    "privateKey": "d8Cf4H04Fce5YtNO1vJoYUUVK8A6Du-ffYBfgZuzYD8",
+    "publicKey": "BAc622eQUt89MSv4gUJQL8mxys5YM6dgAfLRC8Xx6b9yhfxcYo77UyF_doNLGSvvxG713_P0CZ3aCetb43d6MEw"
+  },
+  "ephemeralPrivateKey": "-g-kWd-TEmBY6YErh9nTMeqoSxTsQq2cDqt5uo-KQcc",
+  "eventId": "XN6XBJ4ymfE_dXsNZgQ6AGlS3hOlT0wjDP3I8UMvEAw",
+  "plaintext": {
+    "kind": "question",
+    "title": "Napraw logowanie",
+    "body": "Którą gałąź mam wziąć jako bazę?\nmain czy release/2.4? 🚀",
+    "environmentId": "3f1c9a52-7d4e-4b8a-9c61-0e2d5b7f8a14",
+    "threadId": "b6e0d2f4-1a3c-4e5f-8d9b-7c2a4e6f8b10",
+    "requestId": "c4d7e9a1-3b5f-4c8d-9e2a-6f1b3d5c7e92",
+    "sentAt": "2026-12-20T12:00:00.000Z"
+  },
+  "sharedSecret": "uYk4pZOD7XwjbV4w3v2Ddqud00j-iOm_FTy94aHuNtg",
+  "key": "fFgSaSUh0RG5_IQS-ArMmkNNxQQsFocHKUFXSSzjv70",
+  "box": "eyJ2IjoxLCJlcGsiOiJCRHFqZFlmTGJONE05WUlRVUFfR3ZpQ01ZX2JPVm1JTXA3VDExUW1IY0N2UVk0OExqSDVCa0pqdDd4WEZWTERzVDNXNnprUVA0eU9FUUtZYzBfdndRVkEiLCJpdiI6IkFBRUNBd1FGQmdjSUNRb0wiLCJjdCI6InhUY05OcHI0bldabUIxdUVoVjUtYkp2Tm5VVmt6Y25RV2hWSmY2R3VId0NIMmZyUXBjNHc1QVBfRDJSREliVEcwZW8xenZPUjRDZFdlN2JJTWxNMlk4QzJKdUdoUDVGYUQ1QWtqS2VteXJES1dQYUJjTl9rRVJTWnZQd191MVRjdzVxSUtIMnFGNkJYNE9nZm5vWXpfVjR5WHp3d0RaWU9kTnp2ZkVOZHY2WDdmVW02YjZDZ0ViR21mUzBnWFU1QzJNQ0k4VTVRdGR5ZEEwUHI4RW5zSmw4Zl9RcUZvd3E0X05WNWVtUE1DbTZNTW5pNnhNUUNPMGJEOUNTbjhIT2lqaldZRTNPTC1jb19EYUo5cjZPbWM2cnJ4NE0zXzB2d1YtYmpBYlh6eU0tclo0MjZldjN0VmlfWGRoRHhvUFVUOGd6S2tiNVZZUHJNUUl4MUpOZnlYYVZXVVNid0hxSy15d0ZxUFRCNHhiVzlBd3EwLTlDOU15dEpXRnk1Z29rS1NBeHFHeG5RUEF2S0VsZFNpaTNISzliSkViVXZBamY1U0wtZmhPSVZkTkNxU2NwbEJMVlFVcjB5YVZrIn0",
+  "boxJson": {
+    "v": 1,
+    "epk": "BDqjdYfLbN4M9YIQUA_GviCMY_bOVmIMp7T11QmHcCvQY48LjH5BkJjt7xXFVLDsT3W6zkQP4yOEQKYc0_vwQVA",
+    "iv": "AAECAwQFBgcICQoL",
+    "ct": "xTcNNpr4nWZmB1uEhV5-bJvNnUVkzcnQWhVJf6GuHwCH2frQpc4w5AP_D2RDIbTG0eo1zvOR4CdWe7bIMlM2Y8C2JuGhP5FaD5AkjKemyrDKWPaBcN_kERSZvPw_u1Tcw5qIKH2qF6BX4OgfnoYz_V4yXzwwDZYOdNzvfENdv6X7fUm6b6CgEbGmfS0gXU5C2MCI8U5QtdydA0Pr8EnsJl8f_QqFowq4_NV5emPMCm6MMni6xMQCO0bD9CSn8HOijjWYE3OL-co_DaJ9r6Omc6rrx4M3_0vwV-bjAbXzyM-rZ426ev3tVi_XdhDxoPUT8gzKkb5VYPrMQIx1JNfyXaVWUSbwHqK-ywFqPTB4xbW9Awq0-9C9MytJWFy5gokKSAxqGxnQPAvKEldSii3HK9bJEbUvAjf5SL-fhOIVdNCqScplBLVQUr0yaVk"
+  }
+}

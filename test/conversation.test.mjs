@@ -95,6 +95,16 @@ test("an answer keeps its message ID and file without exposing a provider path",
   assert.doesNotMatch(transcript(projection, "host").messages[0].text, /userdata/);
 });
 
+// A matter check the home sends to Tet must never show as the person's message.
+test("a matter check stays out of the visible conversation and Tet's reply stays", () => {
+  const thread = { id: "tet", modelSelection: { model: "test" } };
+  const items = [{ type: "user_message", messageId: "tet-event:check", text: "[Matter check from the home, not a message from the person]" },
+    { type: "assistant_message", messageId: "reply", text: "Pomocnik nie uwzględnił nowego adresu, poprawiam to." }];
+  const projection = { thread, runs: [], runtimeRequests: [], messages: [], turnItems: items,
+    visibleTurnItems: items.map(item => ({ sourceThreadId: thread.id, item: { ...item, updatedAt: "2026-01-01T00:00:00Z" } })) };
+  assert.deepEqual(transcript(projection, "home").messages.map(m => m.id), ["reply"]);
+});
+
 // Opening the live tail must not expand earlier tools or the settled turn.
 test("commentary separates work groups and the live group keeps its own disclosure", () => {
   const thread = { id: "local", modelSelection: { model: "test" } };

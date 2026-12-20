@@ -2,10 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, send } from "../shared/seszat.mjs";
 import { readHosts } from "../shared/transport.mjs";
-import { outgoing, replySelection } from "../client/transcript.mjs";
+import { eventPrefix, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, reportSchema, settledJob, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
+import { jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -82,13 +82,25 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
   // Application notifications carry text only. Keep the actual bytes at home
   // so a contact can reopen the result after the worker goes offline.
-  function storeFile(threadId, eventId, { id, name, mime, base64 }) {
-    sql.run`INSERT OR IGNORE INTO tet_job_files VALUES
-      (${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")})`;
+  // A copy is kept only while its sources exist: the Tet conversation and, for a matter, its thread.
+  // The check and the insert are one statement, so a removal during the fetch always wins.
+  function storeFile(threadId, eventId, { id, name, mime, base64 }, source) {
+    const keys = JSON.stringify([liveRef(home.environmentId, threadId), ...(source ? [liveRef(source.environmentId, source.threadId)] : [])]
+      .map(ref => JSON.stringify(ref)));
+    const stored = sql.run`INSERT OR IGNORE INTO tet_job_files
+      SELECT ${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")}
+      WHERE NOT EXISTS (SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys})))`;
+    if (!stored.changes && sql.get`SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys}))`) {
+      fail(410, "The conversation was removed.");
+    }
   }
   function jobFiles(threadId, eventIds) {
     return sql.all`SELECT eventId,id,name,mime FROM tet_job_files WHERE threadId=${threadId}
       AND eventId IN (SELECT value FROM json_each(${JSON.stringify(eventIds)})) ORDER BY rowid`;
+  }
+  // A matter's result copies go with the matter.
+  function forgetFiles(prefix) {
+    sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
   }
   function jobFile(threadId, eventId, fileId) {
     const { id, name, mime, bytes } = available(sql.get`SELECT * FROM tet_job_files
@@ -140,7 +152,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return { ...page, live, cursor };
   }
 
-  function reserve(s, kind, commandId, origin, preparing = false) {
+  function reserve(s, kind, commandId, origin, preparing = false, event = false) {
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
     if (kind === "archive") {
       available(["chatgpt", "backup"].includes(origin?.source) && lib.spaceOf(origin) === s);
@@ -163,7 +175,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (kind === "archive") ref = lib.linkContinuation(origin, ref);
       lib.assign(ref, s);
     }
-    post = { commandId, threadId: ref.threadId, messageId: randomUUID() };
+    // A matter check has its own message ID prefix, so clients never show it as the person's message.
+    // It names the one matter the check is about.
+    post = { commandId, threadId: ref.threadId, messageId: (event ? eventPrefix + event + ":" : "") + randomUUID() };
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
       VALUES (${commandId},${s},${kind},${ref.threadId},${post.messageId})`;
     return post;
@@ -218,7 +232,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, ownerRequest) {
+  async function post(s, kind, params, signal, assistant, ownerRequest, event) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
@@ -229,7 +243,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const targetRunId = kind === "archive" ? params.targetRunId : undefined;
     const asking = params.askMemory;
     if (asking) memory.requireGeneration();
-    const receipt = reserve(s, kind, commandId, origin);
+    const receipt = reserve(s, kind, commandId, origin, false, event);
     const { threadId, messageId } = receipt;
     const ref = liveRef(home.environmentId, threadId);
     const check = () => {
@@ -255,7 +269,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle;
-      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest);
+      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest,
+        event ? "event" : "person");
       check();
     }
     // A reminder may already have opened the thread without a user turn.
@@ -302,7 +317,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
     }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
-    if (kind === "tet") assistant.afterMessage(s, { ...ref, messageId });
+    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId });
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;
     }
@@ -322,8 +337,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  function submit(s, kind, params, signal, assistant, ownerRequest = false) {
-    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest));
+  // A matter check from the home passes its matter ID as event. Client requests never set it.
+  function submit(s, kind, params, signal, assistant, ownerRequest = false, event = undefined) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest, event));
   }
 
   // A message-mode choice is dispatched by Seszat, with a deterministic message ID.
@@ -420,10 +436,17 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       changed();
       return result;
     }
-    const current = await job(s, ref);
-    available(current?.running && current.runId && (!runId || current.runId === runId) && lib.spaceOf(ref) === s);
-    await host.client.threads.interruptRun(ref.threadId, current.runId, commandId ? { commandId } : undefined);
+    const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
+      WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work'`);
+    const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);
+    available(lib.spaceOf(ref) === s);
+    if (current.status === "unknown") fail(503, "Could not confirm work on this host.");
+    // The same answer as a work host: a question that outlived its run is closed by the home instead.
+    if (!["working", "waiting"].includes(current.status) || !current.runId || (runId && current.runId !== runId)) {
+      fail(409, "This job is no longer running.");
+    }
+    await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, storeFile, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

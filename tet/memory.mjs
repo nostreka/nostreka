@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { granted } from '../shared/seszat.mjs';
 import { readHosts } from '../shared/transport.mjs';
+import { eventPrefix } from '../client/transcript.mjs';
 import { listThreads, listed, loadThreads, ownsThread } from './lineage.mjs';
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ł', 'l');
@@ -166,7 +167,7 @@ async function context(host, ref, canRead, around, posts) {
   }
   // System wake prompts have no message item to open from a citation.
   const nearby = rows => rows.filter(row => !row.streaming && (row.role !== 'user' || row.turnItemId != null) &&
-    canRead({ ...ref, messageId: row.messageId })).map(message);
+    !row.messageId.startsWith(eventPrefix) && canRead({ ...ref, messageId: row.messageId })).map(message);
   return passage(thread.title, host.name, message(target), nearby(before), nearby(after));
 }
 
@@ -204,7 +205,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
         (inContact(ref) ? !!lib.spaceOf(ref) : lib.canRead(spaceId, ref));
     }
     function candidate(ref, rank, date, index = 0, snippet) {
-      if (ref.messageId && canRead(ref) && (candidates.get(key(ref))?.rank ?? -1) < rank) {
+      // A matter check from the home is never shown, so it is never found either.
+      if (ref.messageId && !ref.messageId.startsWith(eventPrefix) && canRead(ref) && (candidates.get(key(ref))?.rank ?? -1) < rank) {
         candidates.set(key(ref), { ref, rank, index, date: Date.parse(date), snippet });
       }
     }

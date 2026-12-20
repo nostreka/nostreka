@@ -9,11 +9,11 @@ import { fail, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
 import {
-  answerWork, jobRows, jobSummary, reportSchema, settledJob, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  answerWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
-const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "unknown"]);
+const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "deleted", "unknown"]);
 
 function validCommandId(value) {
   return typeof value === "string" && /^[\da-f-]{36}$/i.test(value);
@@ -23,6 +23,7 @@ function normalizeResult(value, threadId) {
   if (!value || typeof value !== "object" || !RESULT_STATUSES.has(value.status)) {
     return { runId: null, status: "unknown" };
   }
+  if (value.status === "deleted") return { runId: null, status: "deleted" };
   const runId = validId(value.runId) ? value.runId : null;
   if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
   const result = { runId, status: value.status };
@@ -37,6 +38,10 @@ function normalizeResult(value, threadId) {
     if (!validId(value.userMessageId, 1024) || typeof value.asked !== "boolean") return { runId, status: "unknown" };
     result.userMessageId = value.userMessageId;
     result.asked = value.asked;
+  }
+  if (value.continues !== undefined) {
+    if (!validId(value.continues)) return { runId, status: "unknown" };
+    result.continues = value.continues;
   }
   if (value.runs !== undefined) {
     if (!Array.isArray(value.runs) || value.runs.length > 1000 || !value.runs.every(id => validId(id))) {
@@ -274,7 +279,7 @@ export function serveWork(channel, path, grant, host) {
           (runId != null && result.runId !== runId)) {
         fail(409, "This job is no longer running.");
       }
-      await client.threads.interruptRun(record.threadId, result.runId, commandId != null ? { commandId } : undefined);
+      await stopWork(host, record.threadId, result, commandId);
       return;
     }
     // An older home still steers. Writes replaced it, and the home is updated first.

@@ -437,6 +437,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
     return files ? files.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...message.ref, fileId: id } })) : message.files;
   }
+  // A card's result files come with the card. The home keeps them under its result ID.
+  function matterFiles(v, matter) {
+    return matter.files?.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...v.ref, messageId: matter.result, fileId: id } }));
+  }
+  function matterResult(v, messageId) {
+    const matter = contactWork(v)?.matters?.find(matter => matter.result === messageId);
+    if (matter) return { id: messageId, ref: { ...v.ref, messageId }, files: matterFiles(v, matter) };
+  }
 
   function canManageStorage(v) {
     return !!catalog?.canManageStorage && !homeOffline && !readOnly(v);
@@ -470,7 +478,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
-    const matters = contactWork(v)?.matters;
+    const matters = contactWork(v)?.matters?.map(matter => matter.result
+      ? { ...matter, files: matterFiles(v, matter) } : matter);
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
     const pages = native && jobThreads && jobThreads.flatMap(job => {
       const worker = hosts.get(job.environmentId);
@@ -1112,7 +1121,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function visibleFile(v, ref) {
     if (!ref?.messageId || !ref.fileId) fail(404, "This attachment is unavailable.");
     const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
-    const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches);
+    const message = v.live.messages.find(matches) ?? v.prefix?.messages.find(matches) ??
+      (same(ref, v.ref) && ref.source === v.ref.source ? matterResult(v, ref.messageId) : undefined);
     const match = message && messageFiles(v, message)?.find(f => !f.missing && (f.ref?.fileId ?? f.id) === ref.fileId);
     if (!match || !(readable(ref) || (v.contactOnly && contactRef(ref)))) fail(404, "This attachment is unavailable.");
     return { ...match, ref: match.ref ?? { ...message.ref, fileId: match.id } };

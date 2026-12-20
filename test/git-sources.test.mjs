@@ -335,6 +335,7 @@ test("scoped import grant isolates repository namespace and propagates downgrade
   const homeDb = new DatabaseSync(":memory:");
   const workerDb = new DatabaseSync(":memory:");
   t.after(() => { homeDb.close(); workerDb.close(); });
+  homeDb.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
 
   const homeHost = { environmentId: "home-env", name: "athena", ready: true };
   const assistant = createAssistant(homeDb, {

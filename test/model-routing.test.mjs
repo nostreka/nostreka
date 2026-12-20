@@ -378,6 +378,7 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
 test("Tet keeps offline targets and boosts, validates edits and checks resets against the latest Fleet revision", async t => {
   const db = new DatabaseSync(":memory:");
   let document = null, connect, disconnect;
+  db.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   const config = { environment: { capabilities: { threadModelRouting: true } }, providers: [codexProvider] };
   const home = { environmentId: "home", name: "Home", ready: true, config, client: {
     getConfig: async () => config,

@@ -21,12 +21,12 @@ export const reportSchema = {
   required: ["summary", "verified", "notVerified", "files", "revision"],
   properties: {
     summary: { type: "string", minLength: 1, maxLength: 2000,
-      description: "Two to four sentences for the person, in their language: what you did and what came of it." },
+      description: "Two to four sentences for the person, in their language and plain everyday words: what you did and what came of it." },
     verified: notes("What you checked yourself."),
     notVerified: notes("What you could not check or only assumed."),
-    files: notes("Names of the files you published in this thread for the person."),
+    files: notes("Names of the final files you published in this thread for the person, one per deliverable."),
     question: { type: "string", minLength: 1, maxLength: 2000,
-      description: "Only when you stopped because the person must answer before you can continue: that question." },
+      description: "Only when you stopped because the person must answer before you can continue: that question, in plain everyday words." },
     revision: { type: "integer", minimum: 0,
       description: "The highest revision number from Tet's messages in this thread that you have applied. The brief is 1." },
   },
@@ -86,15 +86,21 @@ export async function verifyAccess(host, expectedGeneration, signal) {
 }
 
 export function workBrief(text, messageId, files) {
-  return text + "\n\nAsk questions or seek exact approval through a pending request. Never act on an unanswered request. " +
+  return text + "\n\nAsk the person through a pending request and never act on an unanswered one. Write every question " +
+    "and message to them in plain everyday language for someone who is not technical: say what you need and why. Never name " +
+    "buttons, panels, tabs, tools or modes; their card already shows the right controls. " +
+    "Get exact approval through a pending request only before mail or messages to people outside the household, payments " +
+    "and card use, purchases, bookings and form submissions with outside effects, deleting the person's data, and changing " +
+    "account access or sharing. Reading public pages and price lists and searching never need permission. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
-    "Stop before submitting a form and ask for approval. When a page needs the person, for example to sign in, ask them " +
-    "through a pending request with the header Takeover to take control, use Private sign-in and hand back the tab. " +
-    "Never ask for credentials. Pause during takeover. Check preview_status and get a fresh " +
-    "snapshot after hand-back. If the shared browser is unavailable, tell the person. " +
+    "When a page needs the person, for example to sign in, ask through a pending request whose question starts with the " +
+    "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
+    "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
+    "If the shared browser is unavailable, tell the person. " +
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
-    "Publish each finished file here: use seszat_attachment_prepare_upload, POST the bytes " +
-    "to uploadUrl, then seszat_attachment_publish with the same metadata and attachmentId as id. Keep URLs private." +
+    "Publish one final file per deliverable here, only once it is final; drafts and intermediate files stay out. Use " +
+    "seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish with the same metadata " +
+    "and attachmentId as id. Keep URLs private." +
     (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +
       messageId + " and its zero-based index." : "");
 }
@@ -114,8 +120,27 @@ function pendingRequest(projection, run) {
     if (!card) continue;
     // A contact may authorize one action, never a standing grant.
     if (card.options) card.options = card.options.filter(o => ["accept", "decline"].includes(o.decision));
+    // A message-mode question has no header of its own, so a helper marks a takeover with a first line Takeover.
+    if (card.questions) card.questions = card.questions.map(question => {
+      const [first, ...rest] = question.question.split("\n");
+      return first.trim() === "Takeover" && rest.join("\n").trim()
+        ? { ...question, header: "Takeover", question: rest.join("\n").trim() } : question;
+    });
     return card;
   }
+}
+
+// Interrupt the run, then dismiss its question asked in message mode. Such a question outlives
+// the run and would keep the stopped work waiting for the person. A refused stop never gets here.
+export async function stopWork(host, threadId, result, commandId) {
+  const { client } = host;
+  const question = result.request?.kind === "question" && result.request.dismissible && result.request;
+  // Close the question first. If that fails while it still waits, nothing is interrupted and Stop can be retried.
+  if (question) await client.threads.dismissUserInput(threadId, question.id).catch(async error => {
+    const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+    if (projection.runtimeRequests.some(request => request.id === question.id && request.status === "pending")) throw error;
+  });
+  await client.threads.interruptRun(threadId, result.runId, commandId != null ? { commandId } : undefined);
 }
 
 export function requestKey(result) {
@@ -317,6 +342,10 @@ export async function workResult(host, target = {}, signal) {
     const { client } = host;
     const snapshot = await interruptible(client.threads.getSnapshot(threadId, { bounded: true }), signal);
     const projection = snapshot?.projection;
+    // A deleted matter thread takes its result copies and card with it.
+    if (projection?.thread?.id === threadId && projection.thread.deletedAt != null && ownsThread(host, projection.thread)) {
+      return { runId: null, status: "deleted" };
+    }
     if (!projection || projection.thread?.id !== threadId || projection.thread.deletedAt != null ||
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
@@ -342,7 +371,11 @@ export async function workResult(host, target = {}, signal) {
     const report = owner?.id === run.id && workReport(asked.output.value);
     // The home learns every run after the last one it knows, so none is skipped between checks.
     const known = runs.findIndex(candidate => candidate.id === target.after);
+    // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
+    const previous = runs[runs.indexOf(run) - 1];
+    const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     const identity = { runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+      ...(continues && { continues }),
       ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
@@ -368,7 +401,8 @@ export async function workResult(host, target = {}, signal) {
       if (target.statusOnly) {
         const { archivedAt, lineage, title } = projection.thread;
         if (archivedAt || !isListedThreadLineage(lineage)) return unknown();
-        return { runId: run.id, status, title };
+        // The request lets a stop dismiss a question that would outlive the run. Lists keep only the summary.
+        return { runId: run.id, status, title, ...(request && { request }) };
       }
       return { ...identity, status, ...(requestId && { requestId, request }) };
     }
@@ -404,7 +438,8 @@ export async function workResult(host, target = {}, signal) {
     if (cursor && !reachedStart()) return unknown(run.id);
 
     const runRows = rows.filter(row => row.item.runId === run.id);
-    const hasUserMessage = messagesById.get(run.userMessageId)?.role === "user" ||
+    // After a restart Seszat continues an interrupted run in a new one whose message is a system notice.
+    const hasUserMessage = messagesById.get(run.userMessageId)?.role === "user" || run.restartContinuationOfRunId != null ||
       runRows.some(row => row.item.type === "user_message" && row.item.messageId === run.userMessageId);
     if (!hasUserMessage) return unknown(run.id);
 

@@ -171,6 +171,9 @@ export function validPoint(point) {
     width > 0 && height > 0 && x >= 0 && y >= 0 && x <= width && y <= height && offsetY >= 0;
 }
 
+// The home's matter checks start Tet's turn with a message only Tet reads.
+export const eventPrefix = "tet-event:";
+
 export function replySelection(value) {
   const { messageId, text } = value ?? {};
   if (typeof messageId === "string" && messageId.trim() && !messageId.includes("\0") &&
@@ -494,6 +497,7 @@ export function transcript(projection, environmentId, subject) {
       group.entries.push(row.step);
       previous = row;
     } else {
+      if (row.role === "user" && row.id.startsWith(eventPrefix)) continue;
       const queued = row.ref.threadId === thread.id && pending.get(row.id);
       if (queued?.status === "cancelled") continue;
       for (const group of groups) group.before = row.ref;

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { requestKey } from "./jobs.mjs";
-import { investigate, review, reviewWork } from "./observer.mjs";
+import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
 const minute = 60_000;
@@ -41,12 +41,6 @@ function scheduleReminder(data, now, quietHours) {
   return { ...data, at: iso(due) };
 }
 
-function jobLink(data, target) {
-  const { environmentId, threadId } = data.work.ref;
-  return "[" + data.title.replace(/[\[\]\\\r\n]/g, "") + "](t3-thread://v2/" +
-    environmentId + "/" + threadId + "#" + target + ")";
-}
-
 const day = 24 * 60 * minute;
 const runStatuses = ["working", "waiting", "completed", "failed", "cancelled"];
 const settled = status => ["completed", "failed", "cancelled"].includes(status);
@@ -54,8 +48,11 @@ const settled = status => ["completed", "failed", "cancelled"].includes(status);
 const running = data => !settled(data.runs?.find(run => run.runId === data.runId)?.status);
 const unsettled = change => !change.acknowledged && !change.returned;
 const openWrites = data => (data.changes ?? []).some(change => !change.stop && unsettled(change));
+// Nothing is judged while a write or a stop may still change the outcome.
+const openChanges = data => (data.changes ?? []).some(unsettled);
 // A confirmed stop of the current run. Until its cancellation is read, nothing more is written.
-const stopped = data => (data.changes ?? []).some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === data.runId);
+const stoppedRun = (data, runId) => (data.changes ?? []).some(change => change.stop && change.acknowledged && (change.runId ?? data.runId) === runId);
+const stopped = data => stoppedRun(data, data.runId);
 // Only messages to the helper carry a revision. The brief is 1.
 const nextRevision = changes => 1 + Math.max(1, ...changes.map(change => change.revision ?? 0));
 // A work host refuses (4xx) only before it sends anything. Anything else may have been sent.
@@ -73,30 +70,45 @@ function stateOf(result) {
   return result.status;
 }
 
-function waitingMessage(data) {
-  return data.waiting ?? (data.language === "pl" ? "Pomocnik czeka na Twoją odpowiedź." : "The helper is waiting for your answer.");
+// A run's files are kept at home under this ID, so its card opens them after the work host goes offline.
+export const resultPrefix = id => "matter/" + id + "/";
+const resultEvent = (id, runId) => resultPrefix(id) + runId;
+
+// The home wakes Tet only when a settled run needs its judgment. Every other result reaches
+// Tet in its next turn's context. A stopped or cancelled run never wakes it. A correction is
+// checked, and the person's wish to be told is spent, only on the matter's final result.
+function wakeReasons(data, run, status, stopping, final) {
+  if (stopping || status === "cancelled") return [];
+  const reasons = [];
+  if (status === "failed") reasons.push("The helper's turn failed.");
+  else if (run.reportRequired && !run.report) reasons.push("The helper's turn ended without the required report.");
+  // A delivered write reaches the run it was bound to and every later one. The brief is revision 1.
+  const runs = new Set(data.runs.slice(0, data.runs.indexOf(run) + 1).map(entry => entry.runId));
+  const writes = (data.changes ?? []).filter(change => change.revision && change.acknowledged && runs.has(change.runId));
+  const latest = Math.max(1, ...writes.map(change => change.revision));
+  // A correction to a run this one continues is checked against this run's result.
+  const chain = new Set([run.runId]);
+  for (let at = run; at?.continues && !chain.has(at.continues); at = data.runs.find(entry => entry.runId === at.continues)) {
+    chain.add(at.continues);
+  }
+  if (run.report && run.report.revision < latest) {
+    reasons.push("Its report acknowledges revision " + run.report.revision + ", but revision " + latest + " reached it.");
+  } else if (final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
+    reasons.push("It finished after your correction. A matching revision proves receipt, not compliance: check the result against it.");
+  }
+  if (final && data.tell) reasons.push("The person asked to be told when it finishes.");
+  return reasons;
 }
 
-function statusMessage(data, result, stopping) {
-  const pl = data.language === "pl";
-  if (result.status === "cancelled") return pl ? "Zadanie zostało przerwane." : "The job was interrupted.";
-  if (result.status === "failed") return pl ? "Zadanie zakończyło się błędem." : "The job failed.";
-  if (stopping) return pl
-    ? "Praca skończyła się, zanim zdołałem potwierdzić zatrzymanie."
-    : "Work finished before I could confirm it stopped.";
-  if (result.files?.length) return pl
-    ? "Załączam pliki z zadania. Nie sprawdziłem jeszcze ich zawartości."
-    : "The files are attached. I haven't checked their contents yet.";
-  if (result.document) return pl
-    ? "Możesz otworzyć tę wersję dokumentu. Nie sprawdziłem jej jeszcze."
-    : "You can open this revision. I haven't checked it yet.";
-  return pl ? "Praca się zakończyła. Nie sprawdziłem jeszcze wyniku."
-    : "Work finished. I haven't checked the result yet.";
+function wakeText(id, title, reasons) {
+  return "[Matter check from the home, not a message from the person] " + JSON.stringify(title) + " (matter " + id + "): " +
+    reasons.join(" ") + " Check it with read_matter and fix what you can with write_to_matter. " +
+    "Tell the person only what needs them, in at most two sentences that never repeat the card, and point to its card.";
 }
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, ownerWords, deliver, allowed, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, wake, allowed, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -116,17 +128,21 @@ export function createMatters(db, {
   CREATE INDEX IF NOT EXISTS tet_due ON tet_matters(status,nextCheck);
   CREATE TABLE IF NOT EXISTS tet_delivered (id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS tet_paused (spaceId TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY)`);
+  CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS tet_card_use (id INTEGER PRIMARY KEY CHECK(id=1))`);
   const get = id => sql.get`SELECT * FROM tet_matters WHERE id=${id}`;
   function current(row) {
     return get(row.id)?.revision === row.revision;
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, state } = JSON.parse(row.data);
+    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, state, runs, runId } = JSON.parse(row.data);
     if (repeat) delete repeat.language;
+    const report = runs?.find(run => run.runId === runId)?.report;
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
       ...(kind === "job" && { state: state ?? (status === "delivered" ? "done" : "working") }),
+      // The person reads the whole report on the card. Tet's context carries its gist; read_matter has the rest.
+      ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
   function list(s) {
@@ -202,8 +218,9 @@ export function createMatters(db, {
       const waiting = ["approval", "question", "takeover"].includes(state);
       Object.assign(card, { title, thread: work.ref, runId, stopping,
         request: waiting && !stopping ? JSON.parse(row.checkpoint)?.card : undefined,
-        report: current?.report, files: current?.files,
-        missingReport: settled(current?.status) && current.reportRequired && !current.report,
+        report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
+        // A stopped run owes nothing; only a run that ended on its own can miss its report.
+        missingReport: ["completed", "failed"].includes(current?.status) && current.reportRequired && !current.report,
         log: changes.filter(c => !c.stop).map(c => ({
           text: c.text, files: c.files, tet: !!c.origin,
           status: c.acknowledged ? "delivered" : c.returned ? "returned" : "unconfirmed",
@@ -223,13 +240,15 @@ export function createMatters(db, {
     const previous = data.changes?.find(c => c.commandId === commandId);
     if (previous) return receipt(previous);
     if (!await allowed(spaceId, JSON.parse(row.origin)) || !current(row)) fail(409, "This matter changed.");
+    // Once the person uses a card directly, Tet stops explaining its helper.
+    sql.run`INSERT OR IGNORE INTO tet_card_use VALUES (1)`;
     if (stopping) return stop(spaceId, { id, commandId }, undefined, signal);
     if (runId !== data.runId || requestId !== card?.id)
       fail(409, "This matter changed.");
     if (decision !== undefined) {
       if (card?.kind !== "approval" || !["accept", "decline"].includes(decision) || text || answers || files?.length)
         fail(409, "This approval changed.");
-      return respond({ requestId, decision }, signal);
+      return serial(id, () => respond({ requestId, decision }, signal));
     }
     return write(spaceId, { id, commandId, text, answers, files }, undefined, signal);
   }
@@ -251,17 +270,6 @@ export function createMatters(db, {
       soon(row.id);
       return result;
     } finally { answering.delete(requestId); }
-  }
-
-  async function instructions(s, row, data) {
-    const request = await ownerWords(s, JSON.parse(row.origin));
-    const changes = [];
-    for (const change of data.changes ?? []) {
-      if (change.returned || change.stop) continue;
-      const words = change.origin ? await ownerWords(s, change.origin) : change.text;
-      changes.push({ revision: change.revision, words, acknowledged: !!change.acknowledged });
-    }
-    return { request, brief: data.brief, changes };
   }
 
   // What Tet and the matter card read: the ledger's state, every run with its report and every write.
@@ -301,114 +309,136 @@ export function createMatters(db, {
       ...(change.answer && { answered: true }), ...(change.runId && { runId: change.runId }) };
   }
 
+  const queues = new Map();
+  function serial(id, action) {
+    const run = (queues.get(id) ?? Promise.resolve()).then(action);
+    const tail = run.catch(() => {});
+    queues.set(id, tail);
+    void tail.then(() => { if (queues.get(id) === tail) queues.delete(id); });
+    return run;
+  }
+
   // Record each write, answer and stop with its command ID before the first side effect, so a
   // retry returns the receipt and a lost acknowledgement is reconciled, never sent again.
   const sending = new Set();
   async function write(s, params, origin, signal) {
-    const { text, files = [], answers, commandId = randomUUID() } = params;
+    const { text, files = [], answers, commandId = randomUUID(), tell } = params;
     if (typeof text !== "string" || !text.trim() || text.length > 64000) fail(400, "Write a message.");
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
-    let row = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
-    if (!row) return control(s, "write", { ref: params.ref, text, files, commandId }, signal);
-    const data = JSON.parse(row.data);
-    const changes = data.changes ??= [];
-    const previous = changes.find(change => change.commandId === commandId);
-    if (previous) return receipt(previous);
-    if (row.status === "cancelled" || data.state === "cancelled" || (running(data) && stopped(data))) {
-      fail(409, "This matter was stopped. Start a new matter.");
-    }
-    if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
-    const card = JSON.parse(row.checkpoint)?.card;
-    const question = card?.kind === "question" && card;
-    if (answers && !question) fail(409, "The helper is not waiting for an answer.");
-    if (question && !question.dismissible) {
-      // A live question is answered in its own turn, with text only.
-      const ids = question.questions.map(item => item.id);
-      if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
-      if (files.length) fail(400, "A waiting question takes a text answer. Send the files in your next write.");
-      changes.push({ commandId, origin, text, answer: question.id, acknowledged: false });
-      row = saveJob(row, data, row.risk);
+    const found = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
+    if (!found) return control(s, "write", { ref: params.ref, text, files, commandId }, signal);
+    // One write, answer or stop of a matter at a time, so none overtakes another.
+    return serial(found.id, async () => {
+      let row = get(found.id);
+      const data = JSON.parse(row.data);
+      const changes = data.changes ??= [];
+      const previous = changes.find(change => change.commandId === commandId);
+      if (previous) return receipt(previous);
+      if (row.status === "cancelled" || data.state === "cancelled" || (running(data) && stopped(data))) {
+        fail(409, "This matter was stopped. Start a new matter.");
+      }
+      if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
+      if (tell) data.tell = true;
+      const card = JSON.parse(row.checkpoint)?.card;
+      const question = card?.kind === "question" && card;
+      if (answers && !question) fail(409, "The helper is not waiting for an answer.");
+      if (question && !question.dismissible) {
+        // A live question is answered in its own turn, with text only.
+        const ids = question.questions.map(item => item.id);
+        if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
+        if (files.length) fail(400, "A waiting question takes a text answer. Send the files in your next write.");
+        changes.push({ commandId, origin, text, answer: question.id, acknowledged: false });
+        row = saveJob(row, data, row.risk);
+        changed();
+        sending.add(commandId);
+        try { await respond({ requestId: question.id, answers: answers ?? { [ids[0]]: text } }, signal); }
+        catch (error) {
+          if (!refused(error)) return { accepted: false, pending: true, answered: true };
+          settle(row.id, commandId, { returned: true });
+          throw error;
+        } finally { sending.delete(commandId); }
+        settle(row.id, commandId, { acknowledged: true });
+        return { accepted: true, answered: true };
+      }
+      // The turn that asked has ended, and Seszat would answer it in a run that owes no report.
+      // The answer, with every answered question, goes out as a write that starts a reported run.
+      const replies = question ? question.questions.filter(item => answers?.[item.id] !== undefined)
+        .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")) : [];
+      // Card text is the person's answers, already in replies. Tet may add separate instructions.
+      const words = replies.length ? (origin ? [...replies, text] : replies).join("\n") : text;
+      const revision = nextRevision(changes);
+      // The card's log shows the chosen answers and Tet's words, never the helper's question again.
+      const chosen = question ? question.questions.filter(item => answers?.[item.id] !== undefined).map(item => [answers[item.id]].flat().join(", ")) : [];
+      // A write while the helper's report asks a question answers it, so it never counts as a correction.
+      changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,
+        ...((question || data.state === "question") && { answer: question?.id ?? true }),
+        ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
+      row = saveJob(row, data, "Write unconfirmed.");
       changed();
+      const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
       sending.add(commandId);
-      try { await respond({ requestId: question.id, answers: answers ?? { [ids[0]]: text } }, signal); }
-      catch (error) {
-        if (!refused(error)) return { accepted: false, pending: true, answered: true };
+      let sent;
+      try {
+        if (question) await respond({ requestId: question.id, dismiss: true }, signal);
+        sent = await control(s, "write", { ref: data.work.ref, text: message, files, commandId, report: true }, signal);
+      } catch (error) {
+        if (!refused(error)) {
+          soon(row.id);
+          return { accepted: false, pending: true, revision };
+        }
         settle(row.id, commandId, { returned: true });
         throw error;
       } finally { sending.delete(commandId); }
-      settle(row.id, commandId, { acknowledged: true });
-      return { accepted: true, answered: true };
-    }
-    // The turn that asked has ended, and Seszat would answer it in a run that owes no report.
-    // The answer, with every answered question, goes out as a write that starts a reported run.
-    const replies = question ? question.questions.filter(item => answers?.[item.id] !== undefined)
-      .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")) : [];
-    // Card text is the person's answers, already in replies. Tet may add separate instructions.
-    const words = replies.length ? (origin ? [...replies, text] : replies).join("\n") : text;
-    const revision = nextRevision(changes);
-    changes.push({ revision, commandId, origin, text: origin ? words : text, ...(question && { answer: question.id }),
-      ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
-    row = saveJob(row, data, "Write unconfirmed.");
-    changed();
-    const message = "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
-    sending.add(commandId);
-    let sent;
-    try {
-      if (question) await respond({ requestId: question.id, dismiss: true }, signal);
-      sent = await control(s, "write", { ref: data.work.ref, text: message, files, commandId, report: true }, signal);
-    } catch (error) {
-      if (!refused(error)) {
-        soon(row.id);
-        return { accepted: false, pending: true, revision };
-      }
-      settle(row.id, commandId, { returned: true });
-      throw error;
-    } finally { sending.delete(commandId); }
-    settle(row.id, commandId, { acknowledged: true, runId: sent?.runId ?? null });
-    soon(row.id);
-    return { accepted: true, revision, runId: sent?.runId ?? null };
+      settle(row.id, commandId, { acknowledged: true, runId: sent?.runId ?? null });
+      soon(row.id);
+      return { accepted: true, revision, runId: sent?.runId ?? null };
+    });
   }
 
   async function stop(s, params, origin, signal) {
     const { commandId = randomUUID() } = params;
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
-    let row = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
-    if (!row) return control(s, "stop", { ref: params.ref, runId: params.runId, commandId }, signal);
-    const data = JSON.parse(row.data);
-    const changes = data.changes ??= [];
-    const previous = changes.find(change => change.commandId === commandId);
-    if (previous) return receipt(previous);
-    if (!running(data) || row.status !== "active") fail(409, "Nothing is running in this matter.");
-    if (stopped(data)) fail(409, "Stop already requested.");
-    const card = JSON.parse(row.checkpoint)?.card;
-    changes.push({ commandId, origin, stop: true, runId: data.runId, acknowledged: false });
-    row = saveJob(row, data, "Stop unconfirmed.");
-    changed();
-    try {
-      await control(s, "stop", { ref: data.work.ref, runId: data.runId, commandId }, signal);
-    } catch (error) {
-      if (!refused(error)) {
-        if (!origin) throw error;
-        return { accepted: false, pending: true };
-      }
-      // A question can outlive the turn that asked it. With nothing left to interrupt,
-      // stopping the matter cancels that question. Any other refusal keeps it answerable.
-      if (error.status === 409 && card?.kind === "question" && card.dismissible) {
-        try { await respond({ requestId: card.id, dismiss: true }, signal); }
-        catch (dismissal) {
-          settle(row.id, commandId, { returned: true });
-          throw dismissal;
+    const found = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
+    if (!found) return control(s, "stop", { ref: params.ref, runId: params.runId, commandId }, signal);
+    return serial(found.id, async () => {
+      let row = get(found.id);
+      const data = JSON.parse(row.data);
+      const changes = data.changes ??= [];
+      const previous = changes.find(change => change.commandId === commandId);
+      if (previous) return receipt(previous);
+      if (!running(data) || row.status !== "active") fail(409, "Nothing is running in this matter.");
+      if (stopped(data)) fail(409, "Stop already requested.");
+      const card = JSON.parse(row.checkpoint)?.card;
+      changes.push({ commandId, origin, stop: true, runId: data.runId, acknowledged: false });
+      row = saveJob(row, data, "Stop unconfirmed.");
+      changed();
+      sending.add(commandId);
+      try {
+        await control(s, "stop", { ref: data.work.ref, runId: data.runId, commandId }, signal);
+      } catch (error) {
+        if (!refused(error)) {
+          if (!origin) throw error;
+          return { accepted: false, pending: true };
         }
-        settle(row.id, commandId, { acknowledged: true });
-        cancel(row.id);
-        return { accepted: true };
-      }
-      settle(row.id, commandId, { returned: true });
-      throw error;
-    }
-    settle(row.id, commandId, { acknowledged: true });
-    soon(row.id);
-    return { accepted: true };
+        // A question can outlive the turn that asked it. With nothing left to interrupt,
+        // stopping the matter cancels that question. Any other refusal keeps it answerable.
+        if (error.status === 409 && card?.kind === "question" && card.dismissible) {
+          try { await respond({ requestId: card.id, dismiss: true }, signal); }
+          catch (dismissal) {
+            settle(row.id, commandId, { returned: true });
+            throw dismissal;
+          }
+          settle(row.id, commandId, { acknowledged: true });
+          cancel(row.id);
+          return { accepted: true };
+        }
+        settle(row.id, commandId, { returned: true });
+        throw error;
+      } finally { sending.delete(commandId); }
+      settle(row.id, commandId, { acknowledged: true });
+      soon(row.id);
+      return { accepted: true };
+    });
   }
 
   // Look up each write whose acknowledgement was lost. A write the host never
@@ -433,7 +463,8 @@ export function createMatters(db, {
 
   // Track every run on the matter thread in order, its report and the matter's state.
   // A run the home started owes a report even when Seszat did not ask it for one,
-  // such as a steer that came too late and started its own run.
+  // such as a steer that came too late and started its own run. A run that continues
+  // another, after a restart or with the answer to its question, owes what that run owed.
   function record(data, result, subject) {
     let updated = false;
     const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
@@ -442,7 +473,11 @@ export function createMatters(db, {
     const sent = new Set([data.work.messageId, ...(data.changes ?? []).map(change => change.commandId)]);
     for (const item of [subject, result]) {
       const run = entry(item.runId);
-      const next = { ...run, status: item.status, reportRequired: !!item.asked || sent.has(item.userMessageId),
+      const answered = (data.changes ?? []).some(change => change.answer && change.commandId === item.userMessageId);
+      const continues = item.continues ?? (answered ? runs[runs.indexOf(run) - 1]?.runId : undefined);
+      const owed = !!runs.find(entry => entry.runId === continues)?.reportRequired;
+      const next = { ...run, status: item.status, reportRequired: !!item.asked || sent.has(item.userMessageId) || owed,
+        ...(continues && { continues }),
         ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
         ...(item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
@@ -709,11 +744,11 @@ export function createMatters(db, {
       return;
     }
     if (!await valid()) return advance(row, "active", heartbeat ? period : 5 * minute, heartbeat ? now() : previous, unknown);
-    const post = async (id, message, verify, delivery) => {
+    const post = async (id, message, verify) => {
       if (sql.get`SELECT 1 FROM tet_delivered WHERE id=${id}`) return;
       if (!await valid() || quiet()) throw new Error("Delivery deferred.");
       await deliver(s, id, message, signal, async () =>
-        (!verify || await verify()) && active() && !quiet(), delivery);
+        (!verify || await verify()) && active() && !quiet());
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
     if (kind === "reminder") {
@@ -747,32 +782,54 @@ export function createMatters(db, {
       }
       // The host names every run after the last one the ledger knows, so none is skipped between checks.
       const result = await jobResult(s, data.work, signal, { after: data.runs?.at(-1)?.runId ?? data.runId });
+      // A deleted matter thread takes its result copies and card with it.
+      if (result.status === "deleted") {
+        forgetFiles(row.id);
+        return advance(row, "deleted", 0, null);
+      }
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
       const key = result.status === "waiting" && result.request && requestKey(result);
       const waitingId = key ? hash([row.id, key]) : null;
       let updated = await reconcile(s, data, signal, waitingId);
       updated = record(data, result, result) || updated;
-      // A run that ended before the current one reaches the person only when it ended with its own
-      // report or files; a run that a newer one continued, such as a question answered in a new
-      // turn, does not. A run that cannot be read is retried, never skipped.
-      let subject = result;
-      for (const past of data.runs.slice(0, data.runs.findIndex(run => run.runId === result.runId)).filter(run => !run.delivered)) {
-        const ended = await jobResult(s, data.work, signal, { runId: past.runId });
-        if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) throw new Error("Missing work result.");
-        record(data, result, ended);
-        if (settled(ended.status) && (ended.report || ended.files?.length)) {
-          subject = ended;
-          break;
-        }
-        past.delivered = updated = true;
+      // A stop whose acknowledgement was lost is settled by its run: a cancelled run means it landed,
+      // any other end means it came too late. A stop still in flight keeps waiting.
+      for (const change of data.changes ?? []) {
+        const target = change.stop && unsettled(change) && !sending.has(change.commandId) && data.runs.find(run => run.runId === change.runId);
+        if (!target || !settled(target.status)) continue;
+        Object.assign(change, target.status === "cancelled" ? { acknowledged: true } : { returned: true });
+        updated = true;
       }
-      // Publish the current request with its state, even while Tet is busy or posting an older result.
+      // A run that ended before the current one reaches the person when it ended with its own report
+      // or files, and wakes Tet like the current one would. A run that a newer one continued, such as a
+      // question answered in a new turn, is judged through that run. A run that cannot be read is retried,
+      // never skipped, and nothing is judged while a write or a stop it may concern is unsettled.
+      let subject = result;
+      if (!openChanges(data)) {
+        const earlier = [];
+        for (const past of data.runs.slice(0, data.runs.findIndex(run => run.runId === result.runId)).filter(run => !run.delivered)) {
+          const ended = await jobResult(s, data.work, signal, { runId: past.runId });
+          if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) throw new Error("Missing work result.");
+          record(data, result, ended);
+          earlier.push([past, ended]);
+        }
+        for (const [past, ended] of earlier) {
+          // A run another one continues is judged and delivered only through that one.
+          const continued = data.runs.some(run => run.continues === past.runId);
+          if (!continued && settled(ended.status) && (ended.report || ended.files?.length ||
+              wakeReasons(data, past, ended.status, stoppedRun(data, past.runId), false).length)) {
+            subject = ended;
+            break;
+          }
+          past.delivered = updated = true;
+        }
+      }
+      // The card is the only place a matter's requests and results appear. Publish the current request with its state.
       const pending = waitingId && !stopped(data) ? { key, card: { ...result.request, id: waitingId, job: data.title } } : null;
       const requestChanged = pending?.card.id !== previous?.card?.id;
       if (requestChanged && pending) data.cardAt = now();
-      const checkpoint = previous?.signature ? { ...previous, key: pending?.key, card: pending?.card } : pending;
       if (updated || requestChanged || subject !== result) {
-        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null, checkpoint));
+        Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null, pending));
         changed();
       }
       const run = data.runs.find(run => run.runId === subject.runId);
@@ -786,64 +843,29 @@ export function createMatters(db, {
         const delay = idle(data);
         return delay == null ? advance(row, "delivered", 0, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
       }
-      const waiting = subject.status === "waiting";
-      // Polling and deferred notices must not invalidate an in-flight answer.
-      const poll = () => {
+      // A result is judged against every write and stop it concerns, so it waits until they settle.
+      if (subject.status === "working" || subject.status === "waiting" || openChanges(data)) {
+        if (row.risk && !openChanges(data)) return advance(row, "active", jobInterval, pending);
+        // Polling must not invalidate an in-flight answer.
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
-      };
-      if (subject.status === "working" || (waiting && (!pending || sql.get`SELECT 1 FROM tet_delivered WHERE id=${waitingId}`))) {
-        if (row.risk && !openWrites(data)) return advance(row, "active", jobInterval, pending);
-        return poll();
+        return;
       }
-      const history = await recent(s);
-      if (history.busy) return poll();
-      const assignment = await instructions(s, row, data);
-      // The run list comes only with the current run's read, so it is not part of the result.
-      const evidence = ({ runs, ...rest }) => rest;
-      const signature = hash([subject.runId, assignment, evidence(subject), stopping]);
-      const verify = async () => {
-        if (!await valid()) return false;
-        const updated = await instructions(s, row, data);
-        const fresh = await jobResult(s, data.work, signal, { runId: subject.runId });
-        const latest = await recent(s);
-        return !latest.busy && latest.version === history.version &&
-          hash([subject.runId, updated, evidence(fresh), stopping]) === signature;
-      };
-      if (waiting) {
-        await post(waitingId, jobLink(data, data.work.messageId) + " · " + waitingMessage(data), verify);
-        poll();
-        return true;
+      if (!await valid()) return false;
+      // Store the files and wake Tet before the run counts as delivered. Both repeat safely after a failure.
+      if (subject.status === "completed" && subject.files?.length) {
+        await storeFiles(s, resultEvent(row.id, subject.runId), { work: data.work, runId: subject.runId, files: subject.files }, signal);
       }
-      const completed = subject.status === "completed" && !stopping;
-      const link = jobLink(data, completed
-        ? subject.document?.messageId ?? subject.messageId ?? data.work.messageId : data.work.messageId);
-      // Reuse a prepared event after an uncertain acknowledgement. The SDK
-      // deduplicates by ID and requires the same text on every retry.
-      let event = previous?.signature === signature ? previous : null;
-      if (!event) {
-        let review;
-        const reviewDue = completed && allowBackgroundInference && !!(subject.answer || subject.document?.text);
-        if (reviewDue && await valid()) {
-          try {
-            review = await reviewWork(home, { ...assignment, result: subject, recent: history.messages }, signal);
-          } catch { signal.throwIfAborted(); }
-        }
-        const retry = !!reviewDue && !review;
-        const id = hash([row.id, signature, review ? "review" : "status"]);
-        const warning = review?.meetsRequirements === false
-          ? (data.language === "pl" ? "Do sprawdzenia. " : "Needs review. ") : "";
-        const message = link + "\n\n" + warning + (review?.message ?? statusMessage(data, subject, stopping));
-        event = { id, signature, message, retry };
-        if (!await verify() || !advance(row, "active", 5 * minute, { ...event, ...pending })) return false;
-        Object.assign(row, get(row.id));
-      }
-      await post(event.id, event.message, verify, completed && subject.files?.length ?
-        { work: data.work, runId: subject.runId, files: subject.files } : undefined);
-      if (event.retry) return advance(row, "active", 5 * minute, pending, "Result review pending.");
-      const delivered = JSON.parse(row.data);
-      if (subject.runId === delivered.runId) delivered.cardAt = now();
-      delivered.runs.find(entry => entry.runId === subject.runId).delivered = true;
-      Object.assign(row, saveJob(row, delivered, row.risk));
+      // The matter's final result: its current run failed or completed without asking anything.
+      const final = subject.runId === data.runId && (subject.status === "failed" || (subject.status === "completed" && !run.report?.question));
+      const reasons = wakeReasons(data, run, subject.status, stopping, final);
+      // A write or stop that arrived while the files were fetched is judged on the next check.
+      if (!current(row)) return false;
+      if (reasons.length) await wake(s, hash(["wake", row.id, subject.runId]), wakeText(row.id, data.title, reasons), signal, row.id);
+      if (!current(row)) return false;
+      if (final && reasons.length) data.tell = false;
+      if (subject.runId === data.runId) data.cardAt = now();
+      run.delivered = true;
+      Object.assign(row, saveJob(row, data, row.risk));
       return advance(row, "active", 0, pending, row.risk);
     }
     if (!allowBackgroundInference) return advance(row, "paused");
@@ -976,6 +998,8 @@ export function createMatters(db, {
 
   return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
     onCard, contactWork,
+    // Tet explains its helper with the first three matters, until the person uses a card directly.
+    explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,
     waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;

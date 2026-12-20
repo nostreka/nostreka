@@ -332,7 +332,7 @@ Choose an option in the conversation to answer Tet. Pending questions and the cu
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 
-To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
+To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For web search, the proxy must also forward Codex's search endpoint, `/alpha/search` under `base_url`. Most current models search only through that endpoint, and Codex calls it for a proxy only with `supports_standalone_web_search`. Without it, Tet has no web search and hands lookups to a job. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
 
 ```toml
 model_provider = "cliproxyapi"
@@ -342,6 +342,7 @@ name = "My proxy"
 base_url = "https://proxy.example.org/v1"
 wire_api = "responses"
 requires_openai_auth = false
+supports_standalone_web_search = true
 env_key = "CLIPROXY_API_KEY"
 ```
 

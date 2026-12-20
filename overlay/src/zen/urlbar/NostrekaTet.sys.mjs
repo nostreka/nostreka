@@ -125,7 +125,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     if (event.key === "." && accel && !button.hidden) {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) toggle();
+      if (!event.repeat) button.click();
     } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
       // The remote client handles its own dialogs before requesting dismissal.
       if (event.target === browser) return;
@@ -158,7 +158,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     element.addEventListener("mousedown", (event) => event.preventDefault());
   }
   button.addEventListener("click", toggle);
-  review.addEventListener("click", toggle);
+  review.addEventListener("click", () => button.click());
   close.addEventListener("click", () => {
     prompt.hidden = true;
   });

@@ -12,7 +12,7 @@ function makeHarness(db, {
   clock = () => Date.parse("2026-12-18T14:25:42Z"),
   usedTokens = () => 4_000,
   threadMessages = [],
-  runs = [], registration = {},
+  runs = [], turnItems = [], registration = {},
   openWatches = [],
   threads = new Map(),
   peerHost = null,
@@ -34,7 +34,7 @@ function makeHarness(db, {
         getSnapshot: async id => ({
           projection: {
             thread: { id, ...threads.get(id), activeProviderThreadId: "pt-1" },
-            runs, runtimeRequests: [], turnItems: [],
+            runs, runtimeRequests: [], turnItems,
             providerThreads: [{ id: "pt-1", contextUsage: { lastUsedTokens: usedTokens() } }],
             messages: [...threadMessages],
           },
@@ -532,13 +532,13 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   agent.close();
 });
 
-// A cross-Space event used to exhaust its silent retry on a stale session, and a lost acknowledgement must never repeat its say.
-test("a private event rotates Spaces and only a completed silent turn spends its retry", async () => {
+// A queued person or event could rotate into another Space after the next message had already chosen a warm session.
+test("queued messages, events and choice answers rotate Spaces and only an uninterrupted silent turn spends its retry", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = Date.parse("2026-12-18T21:40:00Z");
-  const runs = [], threadMessages = [];
-  const h = makeHarness(db, { clock: () => now, runs, threadMessages,
+  const runs = [], threadMessages = [], turnItems = [];
+  const h = makeHarness(db, { clock: () => now, runs, threadMessages, turnItems,
     config: { allowBackgroundInference: true, initiativeSpaces: [{ spaceId: "personal" }],
       quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" } },
     registration: {
@@ -553,25 +553,45 @@ test("a private event rotates Spaces and only a completed silent turn spends its
     },
   });
   let agent = h.makeAgent();
+  const work = h.lib.createSpace({ name: "Praca" });
+  const askWork = async text => {
+    const { messageId, ref } = await h.conversation.submit(work.id, "tet", { commandId: randomUUID(), text }, signal, agent);
+    threadMessages.push({ id: messageId, threadId: ref.threadId, role: "user", text, createdAt: new Date(now).toISOString() });
+    assert.equal(h.sends.at(-1).freshContext, true);
+    const context = () => h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name: "seszat_turn_context",
+      arguments: { sessionState: "fresh" }, signal });
+    return { messageId, context };
+  };
   const text = "Zostały deski.";
   const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent);
   const { threadId } = ref;
   threadMessages.push({ id: messageId, threadId, role: "user", text, createdAt: new Date(now).toISOString() });
   const person = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+  const firstWork = await askWork("Kiedy raport?");
   await person("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(person("say", { text }), /Only an event/);
-  const work = h.lib.createSpace({ name: "Praca" });
-  const question = { commandId: randomUUID(), text: "Kiedy raport?" };
-  const other = await h.conversation.submit(work.id, "tet", question, signal, agent);
-  threadMessages.push({ id: other.messageId, threadId, role: "user", text: question.text, createdAt: new Date(now).toISOString() });
-  await h.invoke({ threadId, runId: other.messageId, userMessageId: other.messageId, name: "seszat_turn_context",
-    arguments: { sessionState: "fresh" }, signal });
+  await firstWork.context();
   // A check that missed Tet's reply asked for information Tet had already given.
   const reply = "Po ławce zostały dwie deski.";
   const answer = (runId, text) => threadMessages.push({ id: randomUUID(), role: "assistant", threadId, runId, text,
     createdAt: new Date(now).toISOString() });
   answer(messageId, reply);
-  answer(other.messageId, "Raport w piątek.");
+  answer(firstWork.messageId, "Raport w piątek.");
+  // Replaying W1's lost receipt after a Personal event must not send W2 warm into the Personal session.
+  const w1 = { commandId: randomUUID(), text: "Co z terminem?" };
+  const send = h.home.client.threads.send;
+  let accepted;
+  h.home.client.threads.send = async (id, payload) => {
+    if (payload.commandId !== w1.commandId) return send(id, payload);
+    if (accepted) return; // Seszat replays the original receipt without queueing W1 again.
+    await send(id, payload);
+    accepted = payload.messageId;
+    throw Error("Lost acknowledgement.");
+  };
+  await assert.rejects(h.conversation.submit(work.id, "tet", w1, signal, agent), /could not confirm/);
+  assert.equal(h.sends.at(-1).freshContext, false);
+  await agent.close();
+  agent = h.makeAgent();
   const inputs = [];
   h.home.client.rpc = async (_, { prompt }) => {
     inputs.push(JSON.parse(prompt.split("\n").at(-1)));
@@ -582,10 +602,12 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   now += 11 * 60_000;
   await Promise.all([check(), check()]);
   assert.equal(runs.length, 1);
-  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 2);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 3);
   const use = (name, args, run = runs.at(-1)) => h.invoke({ threadId, runId: run.id, event: run.applicationEvent,
     name, arguments: args, signal });
   assert.equal(runs[0].freshContext, true);
+  assert.equal((await h.conversation.submit(work.id, "tet", w1, signal, agent)).messageId, accepted);
+  const queuedWork = await askWork("A spotkanie?");
   await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
@@ -594,6 +616,7 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   await use("defer", { reason: "Później", nextCheck });
   await assert.rejects(use("say", { text }), /no longer active/);
   runs[0].status = "completed";
+  await queuedWork.context();
   now = Date.parse(nextCheck);
   await check();
   assert.equal(agent.background.nextTimer(), Date.parse("2026-12-19T06:00:00Z"));
@@ -616,16 +639,23 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   assert.equal(runs.length, 3);
   await use("seszat_turn_context", { sessionState: "fresh" });
   runs[2].status = "completed";
+  runs[2].completedAt = new Date(now).toISOString();
+  // A message after the event ended cannot interrupt it retroactively.
+  now += 1000;
+  const laterWork = await askWork("Co z raportem?");
+  await laterWork.context();
+  now += 11 * 60_000;
   await check();
+  assert.equal(db.prepare("SELECT status FROM tet_events WHERE eventId=?").get(runs[2].applicationEvent.eventId).status, "seen");
   assert.equal(runs.length, 4);
   assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 4);
-  await use("seszat_turn_context", { sessionState: "warm" });
+  await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text: "Zrób karmnik." }));
   runs[3].status = "completed";
   await check();
   await check();
   assert.equal(runs.length, 4);
-  assert.equal(threadMessages.length, 5);
+  assert.equal(threadMessages.length, 7);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);
@@ -638,5 +668,23 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   await check();
   assert.deepEqual(inputs.at(-1).conversation.map(m => [m.role, m.text]),
     [["assistant", threadMessages.at(-2).text], ["user", "Dlaczego?"]]);
+
+  // Answering a Personal question after switching to Praca used to reuse the work session.
+  const question = { threadId, runId: runs[3].id, requestId: "choice", type: "user_input_request",
+    questions: [{ id: "build", question: "Zrobić karmnik?" }] };
+  turnItems.push(question);
+  const workTurn = await askWork("Poufne dane raportu");
+  await workTurn.context();
+  h.home.config.environment.capabilities.freshContextOnAnswer = true;
+  const id = "async-answer:choice";
+  h.home.client.threads.respondToRequest = async (_, response) => {
+    assert.equal(response.freshContext, true);
+    threadMessages.push({ id, threadId, runId: id, role: "user", text: "Zrobić karmnik?\nTak", createdAt: new Date(now).toISOString() });
+  };
+  await h.conversation.answer(ref, question, { requestId: question.requestId, answers: { build: "Tak" } }, signal, agent, true);
+  const choice = await h.invoke({ threadId, runId: id, userMessageId: id, name: "seszat_turn_context",
+    arguments: { sessionState: "fresh" }, signal });
+  assert.deepEqual(JSON.parse(choice.context).recentConversation.at(-1), { role: "assistant", text: "Zrobić karmnik?" });
+  assert.doesNotMatch(choice.context, /Poufne dane raportu/);
   await agent.close();
 });

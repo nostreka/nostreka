@@ -315,14 +315,16 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;
     message.attachments = await outgoing(files, home, signal);
     check();
-    let freshContext = false;
+    let fresh = false;
     if (kind === "tet" && !create) {
-      freshContext = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
+      fresh = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
       check();
     }
+    const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
+      freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
-      await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-        freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+      if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch, { commandId });
+      else await dispatch(false);
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;
@@ -370,10 +372,16 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       const messageId = "async-answer:" + response.requestId;
       sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
         VALUES (${messageId},${source.spaceId},'tet',${threadId},${messageId})`;
-      await assistant.prepare(source.spaceId, { ...ref, messageId }, false, null, [], signal, ownerRequest, "answer");
-      await home.client.threads.respondToRequest(threadId, response);
+      const origin = { ...ref, messageId };
+      await assistant.prepare(source.spaceId, origin, false, null, [], signal, ownerRequest, "answer");
+      const fresh = await assistant.shouldStartFresh(source.spaceId, origin, { signal });
+      signal.throwIfAborted();
+      const canRotate = home.config?.environment.capabilities.freshContextOnAnswer === true;
+      await assistant.dispatchTurn(source.spaceId, fresh, freshContext =>
+        home.client.threads.respondToRequest(threadId, freshContext ? { ...response, freshContext } : response),
+        { commandId: messageId, canRotate });
       sql.run`UPDATE tet_posts SET delivered=1 WHERE messageId=${messageId}`;
-      assistant.afterMessage(source.spaceId, { ...ref, messageId });
+      assistant.afterMessage(source.spaceId, origin);
     });
   }
 

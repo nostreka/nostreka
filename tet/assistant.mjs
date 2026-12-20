@@ -175,6 +175,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   function writeSession(state) {
     sql.run`INSERT OR REPLACE INTO tet_session VALUES (1,${JSON.stringify(state)})`;
   }
+  // The contact queue serializes dispatches, but earlier contexts can still be building.
+  async function dispatchTurn(s, freshContext, send, { commandId, canRotate = true } = {}) {
+    // A post starts reserved (0). Mark delivery unknown (NULL) before sending, until confirmed (1).
+    // A retry can replay an older receipt without moving the turn to the end of the queue.
+    const retry = commandId !== undefined && sql.run`UPDATE tet_posts SET delivered=NULL
+      WHERE commandId=${commandId} AND delivered=0`.changes === 0;
+    const state = readSession();
+    if (!retry && !freshContext && state.dispatchedSpaceId === s) return send(false);
+    writeSession({ ...state, dispatchedSpaceId: null });
+    await send(true);
+    if (!retry && canRotate) writeSession({ ...readSession(), dispatchedSpaceId: s });
+  }
   function invalidateSession() {
     const state = readSession();
     if (!state.invalidationDigest) return;
@@ -361,7 +373,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
-      const freshContext = await shouldStartFresh(s, ref, { signal });
+      const fresh = await shouldStartFresh(s, ref, { signal });
       const history = await recent(s, event.kind === "idea");
       check(s, ref, signal);
       if (!claim(ref.threadId, history)) return;
@@ -369,7 +381,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // intervening person messages, without ever replacing a bound run.
       sql.run`DELETE FROM tet_runs WHERE messageId=${event.eventId} AND kind='event' AND runId IS NULL`;
       sql.run`INSERT OR IGNORE INTO tet_runs(messageId,kind) VALUES (${event.eventId},'event')`;
-      await agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event);
+      await dispatchTurn(s, fresh, freshContext =>
+        agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event));
     });
   }
 
@@ -386,7 +399,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const run = snapshot.runs.find(matches);
     if (!run) return "missing";
     if (!["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status)) return { runId: run.id };
-    if (newerMessage({ threadId, messageId: eventId })) return "interrupted";
+    const next = newerMessage({ threadId, messageId: eventId });
+    if (next) {
+      if (!run.completedAt) return "interrupted";
+      const message = snapshot.messages.find(item => item.id === next.messageId) ??
+        (await messageContext(home, { threadId, messageId: next.messageId }).catch(() => null))?.target;
+      // A rolled-back message may be gone. Only a known later message can rule out interruption.
+      const sent = Date.parse(message?.createdAt?.toJSON?.() ?? message?.createdAt);
+      if (!(sent > Date.parse(run.completedAt.toJSON?.() ?? run.completedAt))) return "interrupted";
+    }
     return run.status === "completed" ? "completed" : "failed";
   }
 
@@ -404,7 +425,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return notify(await register(), spaceId, destination, event, signal, current);
   }
 
-  async function recent(s, scoped = false, since = 0) {
+  async function recent(s, scoped = false, since = 0, answerId) {
     const ref = conversation.contact();
     if (!ref || !lib.spaces().some(space => space.id === s && !space.archived)) {
       fail(404, "Conversation unavailable.");
@@ -473,6 +494,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // The message ID tells apart two attachments with the same name.
       messages.push({ id: row.id, role, text: text.slice(-2000), ...(event && { eventId: event }), ...(files?.length && { files }),
         ...(row.role === "user" && { version: requests.get(row.id).digest }) });
+    }
+    if (answerId) {
+      // The question is a turn item, separate from the messages in the replay.
+      const card = projection.turnItems.find(item => item.type === "user_input_request" &&
+        item.threadId === ref.threadId && "async-answer:" + item.requestId === answerId);
+      if (card) messages.push({ role: "assistant", text: card.questions.map(q => q.question).join("\n").slice(0, 2000) });
     }
     const running = projection.runs.find(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
@@ -965,9 +992,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   function newerMessage(ref) {
     // Order by dispatch, not by draft reservation. Withdrawn posts leave the registry.
     // Only the person's messages are newer requests; a matter check waits its turn.
-    return sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+    return sql.get`SELECT r.messageId FROM tet_runs r JOIN tet_posts p USING(messageId)
       WHERE p.threadId=${ref.threadId} AND p.delivered=1 AND r.kind!='event' AND r.rowid >
-        (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) LIMIT 1`;
+        (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) ORDER BY r.rowid LIMIT 1`;
   }
 
   function checkLatest(ref) {
@@ -1074,7 +1101,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const before = readSession();
     const digestBefore = invalidationDigest(s);
     const messageTail = `[Local time: ${localTimeMinute.format(now())} (${timeZone})]`;
-    const [currentSnapshot, history] = await Promise.all([snapshotState(s), recent(s)]);
+    const answering = fresh && messageId.startsWith("async-answer:");
+    const [currentSnapshot, history] = await Promise.all([snapshotState(s), answering ? recent(s, true, 0, messageId) : recent(s)]);
     const { notifications } = history;
     const replay = [];
     let newEvents = [];
@@ -1107,6 +1135,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       : buildWarmDelta(before.lastSnapshot, snapshot, newEvents, messageTail, followUp);
     const latest = readSession();
     writeSession({
+      dispatchedSpaceId: latest.dispatchedSpaceId,
       lastSpaceId: fresh ? s : (latest.lastSpaceId ?? s),
       invalidationDigest: fresh ? digestBefore : (latest.invalidationDigest ?? digestBefore),
       readThreads: fresh ? mergeThreadMaps({}, turn.readThreads) : mergeThreadMaps(latest.readThreads, turn.readThreads),
@@ -1595,7 +1624,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    deliver, people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
+    deliver, people, pages, prepare, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
     afterMessage(s, origin, text, correction) {
       matters.afterMessage(s, origin);

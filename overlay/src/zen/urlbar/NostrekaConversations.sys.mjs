@@ -440,7 +440,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     expiryTimer = pending.timer;
     const count = pending.count + (partial ? "+" : "");
     for (const b of [waitingButton, waitingToggle]) {
-      b.replaceChildren(icon("waiting"), count);
+      b.replaceChildren(icon("waiting"), b === waitingButton && pending.count > 9 ? "9+" : count);
       b.setAttribute("aria-label", waitingLabel + " · " + count);
       b.setAttribute("tooltiptext", waitingLabel + " · " + count);
       b.setAttribute("aria-pressed", waiting);
@@ -456,9 +456,13 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
     const byId = new Map(all.map(space => [space.id, space]));
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
+    const filtered = !waiting && selected.size || "";
+    const label = filtered ? filterLabel + " · " + filtered : filterLabel;
     for (const b of [filterButton, filterToggle]) {
-      b.replaceChildren(icon("filter"), !waiting && selected.size || "");
-      b.setAttribute("aria-pressed", !waiting && !!selected.size);
+      b.replaceChildren(icon("filter"), b === filterButton && filtered > 9 ? "9+" : filtered);
+      b.setAttribute("aria-label", label);
+      b.setAttribute("tooltiptext", label);
+      b.setAttribute("aria-pressed", !!filtered);
     }
     filterToggle.hidden = !!picking || all.length < 2;
     if (filterToggle.hidden) showChoices(false);

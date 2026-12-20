@@ -24,7 +24,6 @@ export function installTet(win, button, { locale, created, removed, opened, focu
   let browser = null;
   let previousFocus = null;
   let waiting = false;
-  let unread = false;
   const listeners = new win.AbortController();
   const { signal } = listeners;
 
@@ -47,15 +46,13 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     button.setAttribute("tooltiptext", labels.join(" · ") + (mac ? " (⌘.)" : " (Ctrl+.)"));
     button.dataset.status = state.waiting ? "waiting" : state.unread ? "unread" :
       state.offline ? "offline" : state.running ? "working" : "idle";
-    badge.dataset.count = state.unread || 0;
-    const newAttention = (state.waiting && !waiting) || (state.unread && !unread);
-    if (button.hidden || (!state.waiting && !state.unread)) prompt.hidden = true;
-    else if (newAttention && (!browser || browser.hidden)) {
+    badge.dataset.count = state.unread > 9 ? "9+" : state.unread || 0;
+    if (button.hidden || !state.waiting) prompt.hidden = true;
+    else if (!waiting && (!browser || browser.hidden)) {
       prompt.hidden = false;
       position();
     }
     waiting = !!state.waiting;
-    unread = !!state.unread;
   }
 
   function prepare() {

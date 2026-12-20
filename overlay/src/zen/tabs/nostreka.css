@@ -533,12 +533,14 @@ nostreka-files {
   src: url("chrome://browser/content/nostreka/SchibstedGrotesk-Latin.woff2") format("woff2");
   font-weight: 100 900;
 }
+#nostreka-conversations, #nostreka-conversations + .zen-workspace-normal-tabs-section {
+  --floor: light-dark(#f5f8fc, #232c40);
+}
 #nostreka-conversations {
   container: conversations / inline-size;
   font-family: NostrekaInter, system-ui;
   flex: none; margin: 5px var(--zen-toolbox-padding) 0;
   color: light-dark(#142748, #f1f6ff);
-  --floor: light-dark(#fafcff, #26324c);
   --rim: light-dark(#889fce54, #b7ccff34);
   --blue: light-dark(#245aea, #90b3ff);
   --amber: light-dark(#945008, #ffc879);
@@ -557,7 +559,7 @@ nostreka-files {
   & .bridge::before {
     content: ""; position: absolute; inset: 16px 0 0; z-index: -1;
     border-radius: 15px 15px 0 0;
-    background: linear-gradient(105deg, light-dark(#cfdefe, #263e73), var(--floor) 65%);
+    background: linear-gradient(105deg, light-dark(#dce5f4, #25334e), var(--floor) 65%);
     box-shadow: inset 0 1px var(--rim);
     mask: linear-gradient(black 0 0) exclude,
       url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 66'%3E%3Cpath d='M0 16 C14 16 18 18 18 32 A32 32 0 0 0 82 32 C82 18 86 16 100 16 V0H0Z'/%3E%3C/svg%3E")
@@ -605,7 +607,7 @@ nostreka-files {
     --face: url("chrome://browser/content/zen-images/tet.svg");
     position: absolute; left: var(--pivot); top: 4px; transform: translateX(-50%);
     width: 56px; height: 56px; border-radius: 50%;
-    background: radial-gradient(ellipse at 50% 20%, light-dark(white, #476dc2), light-dark(#c8ddff, #1d315c));
+    background: radial-gradient(ellipse at 50% 20%, light-dark(white, #3c537e), light-dark(#dbe6f7, #202e49));
     box-shadow: inset 0 0 0 1px #bad6ff4a, 0 1px 4px #08163238;
   }
   & .tet:hover { filter: brightness(1.13); }
@@ -642,7 +644,7 @@ nostreka-files {
   }
 }
 #nostreka-conversations + .zen-workspace-normal-tabs-section {
-  background: linear-gradient(to bottom, color-mix(in srgb, light-dark(#f7faff, #26314a) 64%, transparent), transparent 145px);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--floor) 64%, transparent), transparent 145px);
   padding-top: 2px;
 }
 @container conversations (max-width: 350px) {
@@ -650,7 +652,8 @@ nostreka-files {
     & .bridge { --pivot: 118px; }
     & .spaces { padding-inline: 4px; gap: 4px; }
     & .threadbar { right: 3px; }
-    & .threadbar button { margin: 0; min-width: 32px; }
+    & .threadbar button { min-width: 32px; }
+    & .create { margin-left: 0; }
     & .threads { padding-inline: 2px; font-size: 14px; }
     & .waiting-filter { padding-inline: 2px; }
   }
@@ -676,11 +679,15 @@ nostreka-files {
 }
 /* Zen can start with a 176px-wide group. Keep the four actions inside the rail. */
 @container conversations (max-width: 250px) {
-  #nostreka-conversations .threadbar {
-    display: grid; grid-template-columns: repeat(2, 1fr); bottom: 0; height: 56px;
-    & button { min-width: 0; min-height: 28px; padding: 0; }
-    & .waiting-filter { gap: 1px; }
-    & .create::before { inset-inline: max(0px, 50% - 14px); }
+  #nostreka-conversations {
+    & .bridge { --pivot: 70px; }
+    & .spaces { left: 4px; width: 34px; }
+    & .threadbar {
+      display: grid; grid-template-columns: repeat(2, 1fr); bottom: 0; height: 56px;
+      & button { min-width: 0; min-height: 28px; padding: 0; margin: 0; }
+      & .waiting-filter { gap: 1px; }
+      & .create::before { inset-inline: max(0px, 50% - 14px); }
+    }
   }
 }
 @container conversations (max-width: 173px) {
@@ -694,7 +701,7 @@ nostreka-files {
   & .bridge {
     display: flex; flex-direction: column; align-items: center; justify-content: space-between;
     box-sizing: border-box; height: 122px; padding: 2px 0; border-radius: 12px 12px 0 0;
-    background: linear-gradient(180deg, light-dark(#bdd7ff, #294787), var(--floor) 86%);
+    background: linear-gradient(180deg, light-dark(#d3e1f6, #293b5c), var(--floor) 86%);
     border-top: 1px solid var(--rim);
   }
   & .bridge::before, & .tet::before, & .threadbar button:not(.threads) { display: none; }

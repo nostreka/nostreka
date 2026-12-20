@@ -7,7 +7,7 @@ dialog.integration-dialog {
 .integration-dialog .integrations { overflow-y: auto; padding: 3px; margin: -3px; }
 .integrations { min-width: 0; overflow-wrap: anywhere; }
 .integrations .integration-stack { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
-.integrations .integration-stack:empty, .integrations p:empty { display: none; }
+.integrations .integration-stack:empty, .integrations [role=status]:empty { display: none; }
 .integrations .integration-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .integrations :is(label, button, details, summary) { margin: 0; }
 .integrations label:not(.integration-row) { display: grid; gap: 5px; }
@@ -26,4 +26,7 @@ dialog.integration-dialog {
 .integrations input[type=checkbox] { width: auto; }
 .integrations input[role=switch] { width: 34px; }
 .integrations button { min-height: 36px; }
-.integrations p { margin: 0 0 10px; }
+.integrations [role=status] { margin-bottom: 12px; }
+.integration-review { padding: 14px; background: var(--tint); border-radius: 10px; }
+.integration-review .integration-row { margin-top: 12px; }
+.integration-review + [inert] { opacity: .45; }

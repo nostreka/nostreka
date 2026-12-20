@@ -70,7 +70,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
   const availableSpaces = spaces.filter(space => !space.archived)
     .sort((a, b) => Number(b.id === "personal") - Number(a.id === "personal"));
   root.classList.add("integrations");
-  const status = el("p", "muted");
+  const status = el("div", "muted");
   status.role = "status";
   const content = stack();
   root.replaceChildren(status, content);
@@ -202,11 +202,43 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       needsToken && el("label", "", "Token", token));
   }
 
+  function confirmHosts(issuerHost, host) {
+    const decision = Promise.withResolvers();
+    const proceed = el("button", "primary", t("Continue", "Kontynuuj"));
+    const stop = el("button", "secondary", cancel);
+    proceed.onclick = () => decision.resolve(true);
+    stop.onclick = () => decision.resolve(false);
+    status.className = "integration-review";
+    status.replaceChildren(el("strong", "", t(
+      "You'll sign in at " + issuerHost + ". " + host + " gets the access.",
+      "Zalogujesz się w " + issuerHost + ". Dostęp otrzyma " + host + ".")), row(proceed, stop));
+    status.scrollIntoView({ block: "nearest" });
+    stop.focus();
+    return decision.promise;
+  }
+
   async function signIn(entry, client) {
-    const result = await authorize(async () => {
+    let result = await authorize(async () => {
       if (client) await call({ op: "update", id: entry.id, revision: entry.revision, client });
-      return call({ op: "signIn", id: entry.id, redirectUri });
+      const start = await call({ op: "signIn", id: entry.id, redirectUri });
+      if (start.authorizationUrl && entry.source !== "catalog") {
+        const host = new URL(entry.url).host;
+        const issuerHost = new URL(start.authorizationUrl).host;
+        if (issuerHost !== start.issuerHost) throw new Error(t("Invalid sign-in host", "Błędny host logowania"));
+        // Release the blank popup before asking. Continue opens a fresh one from the click.
+        if (issuerHost !== host) return { review: start, host };
+      }
+      return start;
     }, signal);
+    if (result.review) {
+      const { review, host } = result;
+      const approved = await confirmHosts(review.issuerHost, host);
+      signal.throwIfAborted();
+      status.className = "muted";
+      status.textContent = t("Working…", "Proszę czekać…");
+      if (!approved) return load(entry.id);
+      result = await authorize(() => review, signal);
+    }
     if (result.entry) return load(entry.id);
     await call({ op: "completeSignIn", ...result });
     await load(entry.id);

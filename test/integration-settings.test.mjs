@@ -36,13 +36,12 @@ test("desktop sign-in intercepts only its own return and detaches both listeners
   assert.equal(intercept, null);
 });
 
-// Editing public settings must neither expose a stored secret nor overwrite it with an empty password.
-test("a saved built-in secret is write-only across settings edits", async t => {
+async function editor(t) {
   function element(tag) {
     return { tag, children: [], classList: { add() {} }, value: "",
       append(...items) { this.children.push(...items); },
       replaceChildren(...items) { this.children = items; },
-      scrollIntoView() {},
+      scrollIntoView() {}, focus() {},
     };
   }
   globalThis.document = { createElement: element, documentElement: {} };
@@ -53,6 +52,12 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   function find(node, tag) {
     return node.tag === tag || node.type === tag ? node : node.children?.map(child => find(child, tag)).find(Boolean);
   }
+  return { integrations, root, find };
+}
+
+// Editing public settings must neither expose a stored secret nor overwrite it with an empty password.
+test("a saved built-in secret is write-only across settings edits", async t => {
+  const { integrations, root, find } = await editor(t);
   const entry = { id: "mail", name: "Mail", source: "builtin", kind: "mail", secrets: { tokenEnv: "set" },
     spaces: ["personal"], tools: {}, status: { state: "connected" }, revision: "a" };
   const fields = [{ name: "tokenEnv", type: "secret", required: true, label: { en: "Token", pl: "Token" } }];
@@ -84,4 +89,36 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   assert.equal(update.secrets.tokenEnv, "fixture");
   assert.equal(replacement.value, "");
   assert.equal(find(root, "password").value, "");
+});
+
+// A third-party integration must not send the person to another host until they accept the handoff.
+test("cross-host sign-in can be cancelled before opening the authorization URL", async t => {
+  const { integrations, root, find } = await editor(t);
+  const entry = { id: "notes", source: "url", name: "Notes", url: "https://notes.example/mcp",
+    spaces: ["personal"], tools: {}, secrets: {}, status: { state: "needs_sign_in" } };
+  const calls = [];
+  integrations(root, { spaces: [{ id: "personal", name: "Personal" }], signal: new AbortController().signal,
+    async call({ op }) {
+      calls.push(op);
+      if (op === "list") return { entries: [entry], builtins: [] };
+      if (op === "signIn") return { entry, issuerHost: "login.example", authorizationUrl: "https://login.example/start" };
+    },
+    async authorize(begin) {
+      const start = await begin();
+      if (!start.authorizationUrl) return start;
+      calls.push("open");
+      return { state: "fixture" };
+    },
+  });
+  await setImmediate();
+  for (const accept of [false, true]) {
+    const pending = find(find(root, "details"), "button").onclick();
+    await setImmediate();
+    const status = root.children[0];
+    assert.match(find(status, "strong").children[0], /login\.example.*notes\.example/);
+    assert.equal(calls.at(-1), "signIn");
+    status.children[1].children[accept ? 0 : 1].onclick();
+    await pending;
+  }
+  assert.deepEqual(calls, ["list", "signIn", "list", "signIn", "open", "completeSignIn", "list"]);
 });

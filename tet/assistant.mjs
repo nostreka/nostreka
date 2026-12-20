@@ -175,6 +175,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   function writeSession(state) {
     sql.run`INSERT OR REPLACE INTO tet_session VALUES (1,${JSON.stringify(state)})`;
   }
+  // The contact queue serializes dispatches, but earlier contexts can still be building.
+  // Leave the Space unknown across a lost acknowledgement so either next Space starts fresh.
+  async function dispatchTurn(s, freshContext, send) {
+    const state = readSession();
+    if (state.dispatchedSpaceId === s) return send(freshContext);
+    writeSession({ ...state, dispatchedSpaceId: null });
+    await send(true);
+    writeSession({ ...readSession(), dispatchedSpaceId: s });
+  }
   function invalidateSession() {
     const state = readSession();
     if (!state.invalidationDigest) return;
@@ -361,7 +370,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
-      const freshContext = await shouldStartFresh(s, ref, { signal });
+      const fresh = await shouldStartFresh(s, ref, { signal });
       const history = await recent(s, event.kind === "idea");
       check(s, ref, signal);
       if (!claim(ref.threadId, history)) return;
@@ -369,7 +378,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // intervening person messages, without ever replacing a bound run.
       sql.run`DELETE FROM tet_runs WHERE messageId=${event.eventId} AND kind='event' AND runId IS NULL`;
       sql.run`INSERT OR IGNORE INTO tet_runs(messageId,kind) VALUES (${event.eventId},'event')`;
-      await agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event);
+      await dispatchTurn(s, fresh, freshContext =>
+        agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event));
     });
   }
 
@@ -386,7 +396,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const run = snapshot.runs.find(matches);
     if (!run) return "missing";
     if (!["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status)) return { runId: run.id };
-    if (newerMessage({ threadId, messageId: eventId })) return "interrupted";
+    const next = newerMessage({ threadId, messageId: eventId });
+    if (next) {
+      if (!run.completedAt) return "interrupted";
+      const message = snapshot.messages.find(item => item.id === next.messageId) ??
+        (await messageContext(home, { threadId, messageId: next.messageId })).target;
+      const sent = Date.parse(message.createdAt.toJSON?.() ?? message.createdAt);
+      if (sent <= Date.parse(run.completedAt.toJSON?.() ?? run.completedAt)) return "interrupted";
+    }
     return run.status === "completed" ? "completed" : "failed";
   }
 
@@ -955,9 +972,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   function newerMessage(ref) {
     // Order by dispatch, not by draft reservation. Withdrawn posts leave the registry.
     // Only the person's messages are newer requests; a matter check waits its turn.
-    return sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+    return sql.get`SELECT r.messageId FROM tet_runs r JOIN tet_posts p USING(messageId)
       WHERE p.threadId=${ref.threadId} AND p.delivered=1 AND r.kind!='event' AND r.rowid >
-        (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) LIMIT 1`;
+        (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) ORDER BY r.rowid LIMIT 1`;
   }
 
   function checkLatest(ref) {
@@ -1092,6 +1109,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       : buildWarmDelta(before.lastSnapshot, snapshot, newEvents, messageTail, followUp);
     const latest = readSession();
     writeSession({
+      dispatchedSpaceId: latest.dispatchedSpaceId,
       lastSpaceId: fresh ? s : (latest.lastSpaceId ?? s),
       invalidationDigest: fresh ? digestBefore : (latest.invalidationDigest ?? digestBefore),
       readThreads: fresh ? mergeThreadMaps({}, turn.readThreads) : mergeThreadMaps(latest.readThreads, turn.readThreads),
@@ -1577,7 +1595,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    deliver, people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
+    deliver, people, pages, prepare, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
     afterMessage(s, origin, text, correction) {
       matters.afterMessage(s, origin);

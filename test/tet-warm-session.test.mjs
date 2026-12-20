@@ -532,8 +532,8 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   agent.close();
 });
 
-// A cross-Space event used to exhaust its silent retry on a stale session, and a lost acknowledgement must never repeat its say.
-test("a private event rotates Spaces and only a completed silent turn spends its retry", async () => {
+// A queued person or event could rotate into another Space after the next message had already chosen a warm session.
+test("queued turns rotate Spaces at dispatch and only an uninterrupted silent turn spends its retry", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = Date.parse("2026-12-18T21:40:00Z");
@@ -553,19 +553,23 @@ test("a private event rotates Spaces and only a completed silent turn spends its
     },
   });
   let agent = h.makeAgent();
+  const work = h.lib.createSpace({ name: "Praca" });
+  const askWork = async text => {
+    const { messageId, ref } = await h.conversation.submit(work.id, "tet", { commandId: randomUUID(), text }, signal, agent);
+    threadMessages.push({ id: messageId, threadId: ref.threadId, role: "user", text, createdAt: new Date(now).toISOString() });
+    assert.equal(h.sends.at(-1).freshContext, true);
+    return () => h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name: "seszat_turn_context",
+      arguments: { sessionState: "fresh" }, signal });
+  };
   const text = "Zostały deski.";
   const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent);
   const { threadId } = ref;
   threadMessages.push({ id: messageId, threadId, role: "user", text, createdAt: new Date(now).toISOString() });
   const person = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+  const firstWork = await askWork("Kiedy raport?");
   await person("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(person("say", { text }), /Only an event/);
-  const work = h.lib.createSpace({ name: "Praca" });
-  const question = { commandId: randomUUID(), text: "Kiedy raport?" };
-  const other = await h.conversation.submit(work.id, "tet", question, signal, agent);
-  threadMessages.push({ id: other.messageId, threadId, role: "user", text: question.text, createdAt: new Date(now).toISOString() });
-  await h.invoke({ threadId, runId: other.messageId, userMessageId: other.messageId, name: "seszat_turn_context",
-    arguments: { sessionState: "fresh" }, signal });
+  await firstWork();
   let calls = 0;
   h.home.client.rpc = async () => ({ output: ++calls === 1 ? { question: "Deski?", historyQuery: "", checkSource: false }
     : { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" } });
@@ -577,6 +581,7 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   const use = (name, args, run = runs.at(-1)) => h.invoke({ threadId, runId: run.id, event: run.applicationEvent,
     name, arguments: args, signal });
   assert.equal(runs[0].freshContext, true);
+  const queuedWork = await askWork("A spotkanie?");
   await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
@@ -585,6 +590,7 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   await use("defer", { reason: "Później", nextCheck });
   await assert.rejects(use("say", { text }), /no longer active/);
   runs[0].status = "completed";
+  await queuedWork();
   now = Date.parse(nextCheck);
   await check();
   assert.equal(agent.background.nextTimer(), Date.parse("2026-12-19T06:00:00Z"));
@@ -603,16 +609,23 @@ test("a private event rotates Spaces and only a completed silent turn spends its
   assert.equal(runs.length, 3);
   await use("seszat_turn_context", { sessionState: "fresh" });
   runs[2].status = "completed";
+  runs[2].completedAt = new Date(now).toISOString();
+  // A message after the event ended cannot interrupt it retroactively.
+  now += 1000;
+  const laterWork = await askWork("Co z raportem?");
+  await laterWork();
+  now += 11 * 60_000;
   await check();
+  assert.equal(db.prepare("SELECT status FROM tet_events WHERE eventId=?").get(runs[2].applicationEvent.eventId).status, "seen");
   assert.equal(runs.length, 4);
   assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 4);
-  await use("seszat_turn_context", { sessionState: "warm" });
+  await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text: "Zrób karmnik." }));
   runs[3].status = "completed";
   await check();
   await check();
   assert.equal(runs.length, 4);
-  assert.equal(threadMessages.length, 3);
+  assert.equal(threadMessages.length, 5);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);

@@ -315,14 +315,16 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;
     message.attachments = await outgoing(files, home, signal);
     check();
-    let freshContext = false;
+    let fresh = false;
     if (kind === "tet" && !create) {
-      freshContext = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
+      fresh = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
       check();
     }
+    const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
+      freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
-      await send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-        freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+      if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch);
+      else await dispatch(false);
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;
@@ -371,7 +373,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
         VALUES (${messageId},${source.spaceId},'tet',${threadId},${messageId})`;
       await assistant.prepare(source.spaceId, { ...ref, messageId }, false, null, [], signal, ownerRequest, "answer");
-      await home.client.threads.respondToRequest(threadId, response);
+      await assistant.dispatchTurn(source.spaceId, false, () => home.client.threads.respondToRequest(threadId, response));
       sql.run`UPDATE tet_posts SET delivered=1 WHERE messageId=${messageId}`;
       assistant.afterMessage(source.spaceId, { ...ref, messageId });
     });

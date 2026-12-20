@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 export const notificationKinds = ["question", "approval", "failed", "finished", "tet-message", "tet-card", "tet-reminder"];
 export const hostNotificationKinds = notificationKinds.slice(0, 4);
+export const tetNotificationKinds = notificationKinds.slice(4);
 const info = "nostreka-notify-v1";
 // A reservation outlives the oldest event a source still announces, so a pruned
 // one can never let an event through a second time.

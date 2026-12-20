@@ -14,7 +14,7 @@ import { serveGuidance } from "./guidance.mjs";
 
 // Each channel owns a separate scoped session. The monitor verifies the
 // running installation and revokes that session on EOF, including a crash.
-export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver) {
+export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver, notifications) {
   const { hostOnly, environmentId, credentials } = saved;
   if (!current() || route.side !== "host" || (existing && route.service === "manage") ||
       !(hostOnly ? ["host", "tools", "manage"] : ["host", "tet", "guidance", "manage"]).includes(route.service)) {
@@ -32,7 +32,7 @@ export async function serve(home, saved, existing, route, channel, current, onHo
   if (!current()) return release();
   try {
     await serveHost({ home, saved, route, channel, current, host, tet, external: !!existing,
-      release, onHostHello, receiver });
+      release, onHostHello, receiver, notifications });
   } catch (error) {
     if (existing && current()) existing.release(route.id)?.catch(() => {});
     channel.close();
@@ -88,10 +88,11 @@ export async function serveHost({ home, saved, route, channel, current, host, te
         return value;
       };
     }
-    const service = route.service === "tet" ? { tet, client: probe, current } : { host, client: probe, current,
-      // Only a device that stays paired can receive notifications. Its key goes with its route.
-      ...(notifications && !route.web && route.expires === undefined &&
-        { notifications: key => notifications(route.device, key) }) };
+    // Only a device that stays paired can receive notifications. Its key goes with its route.
+    const notify = notifications && !route.web && route.expires === undefined
+      ? { notifications: key => notifications(route.device, key) } : {};
+    const service = route.service === "tet" ? { tet, client: probe, current, ...notify }
+      : { host, client: probe, current, ...notify };
     // Only a permanent host grant can bind a native session. Neither the
     // hello frame nor the directory supplies the identity or lifetime.
     const device = route.device;

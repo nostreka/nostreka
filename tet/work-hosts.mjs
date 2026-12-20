@@ -19,7 +19,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db, jobSettled, onStatus } = {}) {
+  { readers = new Map(), db, jobSettled, onStatus, notifications } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -153,6 +153,9 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     }
     if (remembered) remembered.run`DELETE FROM tet_work_hosts WHERE seen<${Date.now() - expiry}
       OR routeId NOT IN (SELECT value FROM json_each(${JSON.stringify(live)}))`;
+    notifications?.retain([...new Set(wanted
+      .filter(r => r.side === "host" && r.service === "tet" && !r.web && r.expires === undefined)
+      .map(r => r.device))]);
   }
   function idleStorage(target) {
     clearTimeout(target.idle);
@@ -177,13 +180,14 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   const update = connectRoutes(async (route, channel, current) => {
     if (route.side === "host") {
-      if (local) return serve(local, saved, null, route, channel, current);
+      if (local) return serve(local, saved, null, route, channel, current, undefined, undefined,
+        route.service === "tet" ? notifications?.register : undefined);
       if (route.service === "manage") {
         // A --tet-only launch stores its operator one directory below the combined binding.
         if (!home.tetOnly || home.person || !tet?.operatorHome) return channel.close();
         return serve(tet.operatorHome, saved, null, route, channel, current);
       }
-      return serveContact(channel, route, home, tet, current);
+      return serveContact(channel, route, home, tet, current, notifications?.register);
     }
     if (route.service === "storage") {
       const client = storageClient(channel);
@@ -371,6 +375,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    notify(event) { return !!directory?.notify(event); },
     // The directory calls this with each confirmed snapshot of the grants.
     reconcile,
     get routingHostVersion() { return routingHostVersion; },

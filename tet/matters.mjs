@@ -975,6 +975,7 @@ export function createMatters(db, {
         Object.assign(row, saveJob(row, data, row.risk));
         advance(row, "active", 0, pending, row.risk);
       });
+      changed();
       return true;
     }
     if (!allowBackgroundInference) return advance(row, "paused");
@@ -1133,6 +1134,20 @@ export function createMatters(db, {
 
   return { list, add, launch, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
+    cardStates() {
+      const result = [];
+      for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered') ORDER BY rowid`) {
+        const data = JSON.parse(row.data);
+        if (!data.work || !jobInSpace(row.spaceId, data.work.ref)) continue;
+        const state = data.state ?? (row.status === "active" ? "working" : "done");
+        const stopping = stopped(data);
+        const run = data.runs?.find(entry => entry.runId === data.runId);
+        const request = ["approval", "question", "takeover"].includes(state) && !stopping
+          ? JSON.parse(row.checkpoint)?.card : undefined;
+        result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run });
+      }
+      return result;
+    },
     jobSettled(space, ref) {
       const row = jobRow(space, ref);
       if (row?.status === "active") soon(row.id);

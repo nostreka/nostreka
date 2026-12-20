@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: MPL-2.0
+// Tells the person's paired phones when Tet sends a message, a matter card
+// waits for an answer or approval or delivers a result, or a reminder comes
+// due. Sends through Tet's Connect control socket; Connect relays only the
+// encrypted box.
+import { setTimeout as delay } from "node:timers/promises";
+import { eventPrefix } from "../client/transcript.mjs";
+import {
+  notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
+} from "../shared/notify.mjs";
+import { granted } from "../shared/seszat.mjs";
+
+const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
+const silentEvents = ["integration/", "integration-setup/", "sent-ask:", "sent-answer:"];
+const silentEvent = id => id.startsWith(eventPrefix) || silentEvents.some(prefix => id.startsWith(prefix));
+
+// Events from Tet's contact thread projection: Tet replies, explicit `say`
+// messages from event turns, due reminders, other Tet notices and pending
+// questions. Wake messages (`tet-event:`) and private event turns stay silent.
+export function contactEvents(projection, { isEventRun } = {}) {
+  const thread = projection?.thread;
+  if (!thread?.id || thread.deletedAt || thread.archivedAt) return [];
+  const threadId = thread.id;
+  const runs = new Map((projection.runs ?? []).filter(run => run.threadId === threadId).map(run => [run.id, run]));
+  const internalRun = runId => {
+    if (!runId) return false;
+    const run = runs.get(runId);
+    return Boolean(run?.applicationEvent || run?.userMessageId?.startsWith(eventPrefix) || isEventRun?.(runId));
+  };
+  const messages = new Map((projection.messages ?? []).filter(m => m.threadId === threadId).map(m => [m.id, m]));
+  const itemized = new Set((projection.turnItems ?? [])
+    .filter(item => item.type === "user_message" || item.type === "assistant_message")
+    .map(item => item.messageId));
+  const seen = new Set();
+  const events = [];
+
+  for (const row of projection.visibleTurnItems ?? []) {
+    const { item, sourceThreadId } = row;
+    if (sourceThreadId !== threadId || item?.type !== "assistant_message") continue;
+    const id = item.messageId;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (id.startsWith(eventPrefix)) continue;
+    const message = messages.get(id);
+    if (message?.notification || message?.delegatedCompletion) continue;
+    if (message?.streaming || item.streaming || (item.status && item.status !== "completed")) continue;
+    if (item.phase === "commentary") continue;
+    const appEvent = message?.applicationEvent?.agentId === "tet" ? message.applicationEvent.eventId : null;
+    if (appEvent?.startsWith(eventPrefix)) continue;
+    if (!appEvent && internalRun(message?.runId ?? item.runId)) continue;
+    const text = (message?.text ?? item.text ?? "").trim();
+    if (!text) continue;
+    const at = time(item.completedAt) || time(item.updatedAt) || time(message?.createdAt) || time(item.startedAt);
+    const key = appEvent ? "event:" + appEvent : "message:" + id;
+    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body: text });
+  }
+
+  for (const message of messages.values()) {
+    const { id } = message;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (id.startsWith(eventPrefix) || message.notification || message.delegatedCompletion || message.streaming) continue;
+    const appEvent = message.applicationEvent?.agentId === "tet" ? message.applicationEvent.eventId : null;
+    if (message.role === "system" && message.createdBy === "system" && message.creationSource === "sdk" && appEvent) {
+      if (silentEvent(appEvent)) continue;
+      const text = (message.text ?? "").trim();
+      if (!text) continue;
+      const at = time(message.createdAt);
+      if (appEvent.startsWith("reminder/")) {
+        const key = "reminder:" + appEvent;
+        events.push({ kind: "tet-reminder", subject: key, key, at, title: "Reminder", body: text });
+      } else {
+        const key = "event:" + appEvent;
+        events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body: text });
+      }
+      continue;
+    }
+    if (message.role !== "assistant") continue;
+    if (itemized.has(id) && !appEvent) continue;
+    if (appEvent?.startsWith(eventPrefix)) continue;
+    if (!appEvent && internalRun(message.runId)) continue;
+    const text = (message.text ?? "").trim();
+    if (!text) continue;
+    const at = time(message.updatedAt) || time(message.createdAt);
+    const key = appEvent ? "event:" + appEvent : "message:" + id;
+    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body: text });
+  }
+
+  for (const request of projection.runtimeRequests ?? []) {
+    const mode = request.responseCapability?.type;
+    if (request.kind !== "user_input" || request.status !== "pending" || (mode !== "message" && mode !== "live")) continue;
+    const item = (projection.turnItems ?? []).find(row => row.threadId === threadId &&
+      row.type === "user_input_request" && row.requestId === request.id);
+    if (!item?.questions?.length || item.questionAnswer) continue;
+    const body = item.questions.map(q => q.question).filter(Boolean).join("\n") || item.title || "Waiting for your answer.";
+    const at = time(request.createdAt) || time(item.startedAt) || time(item.updatedAt);
+    const key = "question:" + request.id;
+    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body, requestId: request.id });
+  }
+
+  return events;
+}
+
+// The event a matter card's current state announces: waiting for an approval or
+// answer, or delivering a completed result.
+export function matterCardEvent(card, canSee = true) {
+  if (!card || card.stopping) return null;
+  const at = card.cardAt || 0;
+  const title = canSee && card.title ? card.title : "Tet";
+  const withTitle = detail => canSee && card.title && detail && !detail.startsWith(card.title)
+    ? `${card.title}\n${detail}` : detail;
+  if (["approval", "question", "takeover"].includes(card.state) && card.request?.id) {
+    const detail = !canSee
+      ? (card.state === "approval" ? "Approval needed." : "Waiting for your answer.")
+      : card.request.kind === "approval"
+        ? ([card.request.prompt, card.request.detail].filter(Boolean).join("\n") || "Approval needed.")
+        : (card.request.questions?.map(q => q.question).filter(Boolean).join("\n") || card.request.prompt || "Waiting for your answer.");
+    return {
+      kind: "tet-card",
+      subject: "card:" + card.id,
+      key: `${card.id}:request:${card.request.id}`,
+      at,
+      title,
+      body: withTitle(detail),
+      ...(canSee && { requestId: card.request.id }),
+    };
+  }
+  if (card.state === "question" && !card.request && card.run?.delivered && card.run.report?.question) {
+    const detail = canSee ? card.run.report.question : "Waiting for your answer.";
+    return {
+      kind: "tet-card",
+      subject: "card:" + card.id,
+      key: `${card.id}:result:${card.run.runId}`,
+      at,
+      title,
+      body: withTitle(detail),
+    };
+  }
+  if (card.state === "done" && card.run?.delivered && (card.run.report || card.run.files?.length || !card.run.reportRequired)) {
+    const detail = canSee ? (card.run.report?.summary || "Result ready.") : "Result ready.";
+    return {
+      kind: "tet-card",
+      subject: "card:" + card.id,
+      key: `${card.id}:result:${card.run.runId}`,
+      at,
+      title,
+      body: withTitle(detail),
+    };
+  }
+  return null;
+}
+
+const sameEvent = (a, b) => !!a && !!b && a.kind === b.kind && a.key === b.key && a.at === b.at &&
+  a.title === b.title && a.body === b.body && a.requestId === b.requestId;
+
+// `file` keeps the registered phone keys and reserved events. `send(message)`
+// resolves true once the Connect control socket took the message. `log`
+// receives fixed, content-free lines.
+export function tetNotifier({ file, home, contact, cards, visible, isEventRun, send,
+  log = console.error, retryEvery = 30_000, now = Date.now }) {
+  const store = notificationStore(file);
+  let started = false;
+  let closed = false;
+  let session = null;
+  let retryTimer = null;
+  // The event per subject whose reservation failed: only a change of its subject tries it again.
+  const stuck = new Map();
+  let seenContact = new Map();
+  let seenCards = new Map();
+  let logged = new Set();
+
+  const report = line => {
+    if (logged.has(line)) return;
+    logged.add(line);
+    log(line);
+  };
+
+  // Retries go only through a released reservation, so they stay within its tries.
+  // `retry` is that event's ID: a subject that has moved on to another event is left alone.
+  async function consider(threadId, event, retry) {
+    const since = store.since;
+    if (!event || since === null || event.at < since || event.at < now() - notificationWindow) return;
+    const eventId = notificationEventId(store.secret, home.environmentId, threadId, event.kind, event.key);
+    if (retry && eventId !== retry) return;
+    // Reserved before the first await: another session, or this one after a restart, skips it.
+    let reserved;
+    try {
+      reserved = store.reserve(eventId, event.at, event.subject, now());
+    } catch {
+      stuck.set(event.subject, eventId);
+      return report("Could not record a phone notification. It was not sent.");
+    }
+    if (stuck.get(event.subject) === eventId) stuck.delete(event.subject);
+    if (!reserved) return;
+    const plaintext = notificationPlaintext({
+      kind: event.kind,
+      title: event.title,
+      body: event.body,
+      sender: "tet",
+      environmentId: home.environmentId,
+      threadId,
+      ...(event.requestId && { requestId: event.requestId }),
+      sentAt: new Date(now()).toISOString(),
+    });
+    if (!plaintext) return report("Skipped a phone notification that does not fit Connect's limit.");
+    // Read the keys right before sealing: a phone may have rotated its key or lost its route.
+    const message = notifyMessage({
+      eventId,
+      kind: event.kind,
+      conversation: notificationConversation(store.secret, home.environmentId, threadId),
+      plaintext,
+      keys: store.keys(),
+    });
+    if (!message) return;
+    let ok = false;
+    try { ok = !!(await send(message)); } catch {}
+    if (!ok && !closed) {
+      try { store.release(eventId); } catch {}
+    }
+  }
+
+  const check = (threadId, event, retry) => consider(threadId, event, retry).catch(() => {
+    if (retry) stuck.set(event.subject, retry);
+    report("Could not prepare a phone notification. It was not sent.");
+  });
+
+  function scanCards() {
+    if (!started || closed) return;
+    const ref = contact?.();
+    if (!ref?.threadId) return;
+    try {
+      if (!store.keys().length) return;
+      const next = new Map();
+      for (const card of cards?.() ?? []) {
+        const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
+        if (!event) continue;
+        next.set(event.subject, event);
+        if (!sameEvent(seenCards.get(event.subject), event)) void check(ref.threadId, event);
+      }
+      seenCards = next;
+    } catch {
+      report("Could not read matter cards for phone notifications.");
+    }
+  }
+
+  function retryReleased() {
+    if (!started || closed) return;
+    const ref = contact?.();
+    if (!ref?.threadId || !store.keys().length) return;
+    try {
+      for (const { eventId, subject } of store.released()) {
+        if (stuck.get(subject) === eventId) continue;
+        const event = seenContact.get(subject) ?? seenCards.get(subject);
+        if (event) void check(ref.threadId, event, eventId);
+      }
+    } catch {
+      report("Could not read the phone notification record.");
+    }
+  }
+
+  async function watch(threadId, generation, signal) {
+    logged = new Set();
+    while (!signal.aborted) {
+      try {
+        for await (const { state } of home.client.threads.subscribe(threadId, { signal, acceptBoundedSnapshot: true })) {
+          if (signal.aborted || !home.ready || !granted(home) || home.generation !== generation) return;
+          if (!state?.projection || !store.keys().length) continue;
+          const current = new Map();
+          for (const event of contactEvents(state.projection, { isEventRun })) {
+            current.set(event.subject, event);
+            if (!sameEvent(seenContact.get(event.subject), event)) void check(threadId, event);
+          }
+          seenContact = current;
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      await delay(5000, undefined, { signal }).catch(() => {});
+    }
+  }
+
+  function stopSession() {
+    session?.controller.abort();
+    session = null;
+    seenContact = new Map();
+  }
+
+  function sync() {
+    if (!started || closed) return;
+    let hasKeys = false;
+    try { hasKeys = store.keys().length > 0; }
+    catch { return report("Could not read the phone notification record."); }
+    if (!hasKeys) {
+      stopSession();
+      clearInterval(retryTimer);
+      retryTimer = null;
+      seenCards = new Map();
+      stuck.clear();
+      return;
+    }
+    if (!retryTimer) {
+      retryTimer = setInterval(retryReleased, retryEvery);
+      retryTimer.unref?.();
+    }
+    scanCards();
+    const ref = contact?.();
+    const ready = home.ready && granted(home) && !!ref?.threadId && !!home.client?.threads?.subscribe;
+    if (!ready) {
+      stopSession();
+      return;
+    }
+    if (session && (session.generation !== home.generation || session.threadId !== ref.threadId)) {
+      stopSession();
+    }
+    if (!session) {
+      const controller = new AbortController();
+      session = { controller, generation: home.generation, threadId: ref.threadId };
+      void watch(ref.threadId, home.generation, controller.signal);
+    }
+  }
+
+  return {
+    register(device, key) {
+      if (closed) return;
+      store.register(device, key, now());
+      sync();
+    },
+    retain(devices) {
+      if (closed) return;
+      store.retain(devices);
+      sync();
+    },
+    start() {
+      if (closed || started) return;
+      started = true;
+      sync();
+    },
+    sync,
+    close() {
+      if (closed) return;
+      closed = true;
+      stopSession();
+      clearInterval(retryTimer);
+      retryTimer = null;
+      store.close();
+    },
+  };
+}

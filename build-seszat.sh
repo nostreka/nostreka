@@ -234,7 +234,7 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
-  cp shared/{seszat,providers,answer,remote,media,routes,transport,control,channel,storage-protocol}.mjs "$stage/shared/"
+  cp shared/{seszat,providers,answer,remote,media,routes,transport,control,channel,storage-protocol,notify}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {

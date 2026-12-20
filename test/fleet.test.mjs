@@ -224,6 +224,25 @@ test("local Fleet discovery checks the personal service and external Seszat inde
   assert.deepEqual(await localOperators(root, operator), []);
 });
 
+// The household label must survive a rename and remembered unlock without leaking into the directory or changing access.
+test("household sharing is private computer metadata", async t => {
+  const { owner, host, phrase } = await fleet(t);
+  let remembered;
+  const { devices } = await owner.unlockFleet(phrase, undefined, { remember: key => { remembered = key; } });
+  const meta = devices[host.id];
+  const before = await owner.status();
+  await owner.setFleetDevice(host.id, { ...meta, household: true });
+  await owner.setFleetDevice(host.id, { name: "Shared", kind: "host" });
+  owner.lock();
+  const status = await owner.status();
+  assert.ok(status.devices.every(d => !("household" in d)));
+  assert.deepEqual(status.routes, before.routes);
+  const restored = await owner.unlockFleet(undefined, undefined, { remembered });
+  assert.equal(restored.devices[host.id].household, true);
+  await owner.setFleetDevice(host.id, { ...restored.devices[host.id], household: false });
+  assert.equal(owner.fleetDevices[host.id].household, undefined);
+});
+
 // Only locally verified pins may share a browser's encrypted group, including after rename and remembered unlock.
 test("computer grouping survives vault writes without enrolling or granting access", async t => {
   const setup = await fleet(t);

@@ -91,6 +91,7 @@
           <section id="fleetLocked" hidden="hidden">
             <div class="box">
               <h2 id="lockTitle" data-pl="Odblokuj Flotę">Unlock Fleet</h2>
+              <p data-pl="Odblokuj Flotę, aby zobaczyć nazwy komputerów, role i sesje.">Unlock to see computer names, roles and sessions.</p>
               <label for="passphrase" data-pl="Fraza Floty">Fleet passphrase</label>
               <input type="password" id="passphrase" autocomplete="off" spellcheck="false"/>
               <div id="repeat" hidden="hidden">
@@ -111,17 +112,26 @@
             <button id="assignment" aria-describedby="assignmentHint verified"></button>
           </section>
           <p id="revocations" role="status"></p>
+          <section id="hostRoles" class="box" hidden="hidden"></section>
+          <section id="thisComputer" hidden="hidden">
+            <h2><span data-pl="Ten komputer">This computer</span> <span class="muted" id="computerName"></span></h2>
+            <div id="serviceStatus"></div>
+          </section>
           <section id="hardware" hidden="hidden">
             <div class="row">
-              <h2 data-pl="Urządzenia i hosty">Devices and hosts</h2>
+              <h2 id="devicesTitle"></h2>
               <div class="actions">
                 <button id="refreshLoad" class="plain" data-pl="Odśwież">Refresh</button>
                 <button id="addComputer" data-pl="＋ Dodaj komputer">＋ Add computer</button>
               </div>
             </div>
-            <div id="hostRoles"></div>
             <ul id="devices"></ul>
           </section>
+          <section id="sessions" hidden="hidden">
+            <h2 data-pl="Sesje">Sessions</h2>
+            <div id="sessionList"></div>
+          </section>
+          <div id="missingHosts"></div>
           <section id="homeChoice" class="row" hidden="hidden">
             <h2><label for="home" data-pl="Dom Teta">Tet home</label></h2>
             <div class="actions">

@@ -425,7 +425,12 @@ class SidebarSync {
       delete local.pair;
       modified = true;
     }
-    if (this.fleet) this.#fleet.syncAvailable = result.syncAvailable === true;
+    if (this.fleet) {
+      this.#fleet.syncAvailable = result.syncAvailable === true;
+      // A browser may see its own routes without seeing the operators in its roster.
+      this.#fleet.onlineRoutes = (result.routes ?? []).filter(r => r.device === this.#client.id &&
+        !r.pending && r.mode === "control").map(r => r.id);
+    }
     // A grant can arrive after pairing or while the browser is closed.
     // Only the profile that created the sidebar has already accepted its data.
     if (!local.sidebar && result.sidebar && this.#client.credentials().owner !== this.#client.id) {

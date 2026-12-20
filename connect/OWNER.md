@@ -37,6 +37,7 @@ For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostrek
 2. Before setting up Fleet, compare the incoming request's words and digits with the terminal and approve the offered services. If Fleet is already set up, unlock it, choose **Add computer** and paste the full **Host ID** from the trusted host terminal. Confirm the services and private name.
 3. Paste the full **Owner ID** from the trusted profile into the host terminal. When setting up Fleet for the first time, verify the full **Host ID** before sealing the list.
 4. Unlock Fleet in the installed app. Review and confirm the proposed host roles once. Every subsequent unlock applies those choices, including for newly paired computers. **Tet may run agents here** controls access from the Tet home. Switching it off or choosing **Revoke** withdraws that access. Storage hosts serve all paired Tet, conversation and tools hosts. The terminal manager only sets up Fleet.
+5. Unlock on each [receiving profile](README.md#add-another-profile) or [web browser](README.md#open-a-personal-host-on-the-web) to connect to the new host.
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 

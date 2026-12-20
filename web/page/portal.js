@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { device } from "./device.js";
-import { browserSlot, forgetDevice } from "./profile.js";
+import { device, leaveDevice } from "./device.js";
+import { browserSlot, forgetDevice, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
@@ -20,7 +20,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const revokedStorage = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let client, names, trusted, saved, opening, timer, expiry, waitForHome, control, watching, dirty;
+  let client, names, trusted, saved, opening, timer, waitForHome, control, watching, dirty;
   const waiting = [];
   let working = 0;
   let revision = 0;
@@ -54,14 +54,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!document.hidden) timer = setTimeout(watch, 0);
   }
   function stop() {
-    clearTimeout(expiry);
     controller.abort();
     disconnect();
   }
   function end() {
     if (signal.aborted) return;
     document.documentElement.hidden = true;
-    if (trusted && localStorage.getItem(browserSlot) === client.id) void forgetDevice(client.id, true);
+    if (client) void forgetDevice(client.id, trusted);
     stop();
     if (client) forget();
     document.documentElement.hidden = false;
@@ -70,16 +69,22 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       button(t("Start again", "Zacznij ponownie"), () => location.reload(), "primary"));
   }
   async function leave() {
-    const id = trusted ? client.id : !client && localStorage.getItem(browserSlot);
-    if (trusted) void client.leaveTab().catch(() => {});
+    const remember = client ? trusted : !!localStorage.getItem(browserSlot);
+    const id = client?.id ?? (remember ? localStorage.getItem(browserSlot) : sessionStorage.getItem(signInSlot));
     stop();
     forget();
-    if (id) await forgetDevice(id, true);
+    if (id) await leaveDevice(id, remember, client);
     location.replace("/app/");
   }
   const lockLabel = () => trusted || !client && localStorage.getItem(browserSlot)
     ? t("Lock this browser", "Zablokuj przeglądarkę") : t("Lock this tab", "Zablokuj kartę");
   const exit = () => button(lockLabel(), leave);
+  function denied() {
+    document.documentElement.hidden = false;
+    gate(t("Couldn’t verify access", "Nie udało się potwierdzić dostępu"),
+      t("Your sign-in is still saved. Try again or lock this device.",
+        "Dane logowania są nadal zapisane. Spróbuj ponownie lub zablokuj dostęp na tym urządzeniu."), retry(), exit());
+  }
   const retry = host => button(t("Try again", "Spróbuj ponownie"), () => {
     if (!host) return location.reload();
     host.blockedUntil = 0;
@@ -309,6 +314,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const host = await storageHost(space.storageHostId, signal);
     return host.request(async exchange => {
       check();
+      host.channel.recordUse?.();
       const { path, uploadId, revisionId } = params;
       switch (method) {
         case "spaceFilesList": return exchange.list(space, params, signal);
@@ -342,7 +348,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   async function post(action, data, signal) {
-    const { operator, contact, grant, ...body } = data;
+    const { operator, contact, grant, reconnect, ...body } = data;
     const view = views.get(data.id);
     if (action === "call" && body.method === "resolveTask" && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
@@ -409,7 +415,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     let value;
     try {
       // Old links retain the original Seszat IDs. The home checks only its contact and archive.
-      if (!link || host.route.service === "tet") value = await request(action, body, signal);
+      if (!link || host.route.service === "tet") value = await request(action, body, signal, reconnect);
     } catch (error) {
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
       if (!link || error.status !== 404) throw error;
@@ -497,7 +503,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return;
       }
       const initial = nav.home ? { mode: "tet" } : {};
-      const request = opening = open(saved.operator || (nav.home && saved.mode === "space") ? saved : initial).catch(() => {
+      const request = opening = open(saved.operator || (nav.home && saved.mode === "space") ? saved : initial, !!saved.operator).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
         gate(t("Conversation unavailable", "Rozmowa niedostępna"),
           t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
@@ -508,7 +514,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         t("Your conversations will open when a computer comes online.",
           "Rozmowy otworzą się, gdy któryś z komputerów będzie dostępny."), exit());
     } else {
-      end();
+      // Losing the last host does not prove that the device was removed.
+      denied();
     }
   }
 
@@ -594,7 +601,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const ready = Promise.withResolvers();
     let channel;
     const options = {
-      control, brief,
+      // Opening a channel may just refresh navigation or storage status.
+      control, brief, background: true,
       onopen(c) {
         if (hosts.get(host.route.id) !== host || host.channel !== c) return c.close();
         host.blockedUntil = 0;
@@ -670,7 +678,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function service(host) {
-    return async function request(action, body, requestSignal) {
+    return async function request(action, body, requestSignal, reconnect = false) {
       requestSignal?.throwIfAborted();
       if (request !== host.request || hosts.get(host.route.id) !== host) throw ended();
       const brief = ["navigation", "search", "resolve"].includes(action);
@@ -680,6 +688,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         const opening = connect(host, brief);
         const invoke = await opening;
         if (request !== host.request || opening !== host.opening) throw ended();
+        if (!reconnect && !["navigation", "hostLoad", "poll", "close"].includes(action) &&
+            !["spaceStorageStatus", "spaceStorageBindings"].includes(body.method)) host.channel.recordUse?.();
         if (action === "search") return { session: host.session, value: await invoke(action, body, requestSignal) };
         if (!brief && host.channel.binary && action === "open") host.channel.relayOnly(false);
         return await invoke(action, body, requestSignal);
@@ -740,15 +750,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
       if (!routes.some(navigable) || routes.some(r => !r.web ||
-          r.expires <= Date.now() || (!trusted || r.service === "guidance") && !r.expires)) return end();
-      // Status requests can be stalled. Never extend the local deadline.
-      if (!trusted) expiry ??= setTimeout(end, Math.min(...routes.map(r => r.expires)) - Date.now());
+          r.expires <= Date.now() || r.service === "guidance" && !r.expires)) return end();
       const initial = !control;
       if (!control) {
         const info = await client.attach(signal);
         if (signal.aborted || current !== revision) return;
         const endpoint = await attachControl(location.origin, info, {
-          signal, web: trusted, onchange: changed,
+          signal, web: true, onchange: changed,
           onhint(id, source) {
             const host = hosts.get(id);
             if (source === control && !document.hidden && host && navigable(host.route) && !selected(host)) readNavigation(host);
@@ -769,7 +777,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {
       if (signal.aborted || current !== revision) return;
-      if ([401, 403, 409, 410].includes(error.status)) return end();
+      if (error.code === "revoked" || [409, 410].includes(error.status)) return end();
+      if ([401, 403].includes(error.status)) {
+        disconnect();
+        return denied();
+      }
       if (error.status === 426) {
         stop();
         document.documentElement.hidden = false;
@@ -813,7 +825,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       await watch();
     } catch (error) {
       if (signal.aborted) return;
-      if ([401, 409, 410].includes(error.status)) return end();
+      if (error.code === "revoked" || [409, 410].includes(error.status)) return end();
+      if (error.code === "unauthorized") return denied();
+      if (error.code === "no-fleet-host") {
+        return gate(t("No host available yet", "Nie ma jeszcze dostępnego hosta"),
+          t("Add a host to Fleet on an approved computer and try again.",
+            "Dodaj hosta do Floty na zatwierdzonym komputerze i spróbuj ponownie."), retry(), exit());
+      }
       if (["SecurityError", "QuotaExceededError", "InvalidStateError"].includes(error.name)) {
         return gate(t("Browser storage unavailable", "Brak dostępu do pamięci przeglądarki"),
           t("Allow this site to save data and try again.",

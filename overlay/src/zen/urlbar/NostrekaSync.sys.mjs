@@ -141,12 +141,13 @@ class SidebarSync {
     const unlocked = !!this.fleet;
     const active = this.#roster.filter(d => !d.pending);
     const canRotate = this.sidebar && !this.protectedSidebar && active.filter(d => d.sidebar).length > 1;
-    return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online }) => ({
+    return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online, session, lastUsed }) => ({
       id,
       name: unlocked ? name : id.slice(0, 12),
       ...(unlocked ? { computer: this.fleet.devices[id]?.computer ?? id } : {}),
       ...(unlocked && kind ? { kind } : {}),
       sidebar, manager, operator, blocked, services, approvedBy, online,
+      ...(session === true && { session, lastUsed }),
       here: id === this.#client.id, shared: !!this.#local.issued[id],
       canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || canRotate) &&
         (!manager || active.some(d => d.manager && d.id !== id)),
@@ -295,7 +296,7 @@ class SidebarSync {
       try {
         result = await this.#client.status(signal);
       } catch (error) {
-        if (error.status === 401) error.status = 410;
+        if (error.code === "revoked") error.status = 410;
         throw error;
       }
       if (result.status === "connected") await this.#activate(result);
@@ -394,7 +395,7 @@ class SidebarSync {
       if (!this.fleet) await connectRoutes(await this.initialRoutes()).catch(() => {});
       await this.#save();
     }
-    if (this.#remembered && !this.fleet) await this.#resumeFleet();
+    if (this.#remembered && !this.fleet) result = await this.#resumeFleet() ?? result;
     if (this.#stopping) return;
     this.#setRoster(result.devices);
     // Direct invitations from the previous release are no longer authority.
@@ -472,7 +473,7 @@ class SidebarSync {
       } catch (error) {
         this.#attached = false;
         this.routeError = true;
-        if ([401, 403].includes(error.status)) {
+        if (error.code !== "unauthorized" && [401, 403].includes(error.status)) {
           this.#localGrant = null;
           delete local.localGrant;
           await this.#save();
@@ -521,7 +522,7 @@ class SidebarSync {
       try {
         status = await client.status();
       } catch (error) {
-        if (error.status !== 401) throw error;
+        if (error.code !== "revoked") throw error;
         if (client !== this.#client) return;
         return this.#run(() => {
           if (client === this.#client && this.status !== "denied") return this.#deny();
@@ -535,7 +536,7 @@ class SidebarSync {
       try {
         await this.#members(status ?? await this.#client.status());
       } catch (error) {
-        if (error.status === 401) return this.#deny();
+        if (error.code === "revoked") return this.#deny();
         throw error;
       }
     });
@@ -757,21 +758,17 @@ class SidebarSync {
       return this.#forgetUnlock();
     }
     try {
-      const fleet = await this.#client.unlockFleet(undefined, this.#unlock.signal, { remembered, localOperators });
-      if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
-        const updated = await this.#client.setFleetDevice(this.#client.id, {
-          name: this.name.trim().slice(0, 60), kind: "browser",
-        }).catch(() => null);
-        if (updated) fleet.devices = updated.devices;
-      }
-      this.#fleet = fleet;
-      await this.#reconcileFleetRoles();
+      const { signal } = this.#unlock;
+      const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators });
+      const status = await this.#enroll(fleet, signal);
       this.#remembered = null;
+      return status;
     } catch (error) {
+      this.#client.lock();
       if (!this.#remembered || this.#stopping) return;
       // A revoked vault owner need not be this profile. Keep the device and
       // its sidebar connected. Transient errors use the regular sync retry.
-      if (error.status === 401 && remembered?.owner === this.#client.id) throw error;
+      if (error.code === "unauthorized" || error.code === "revoked" && remembered?.owner === this.#client.id) throw error;
       if (![400, 401, 403, 404, 409, 410].includes(error.status)) throw error;
       await this.#forgetUnlock();
     }
@@ -803,6 +800,18 @@ class SidebarSync {
     this.#status("offline");
   }
 
+  async #enroll(fleet, signal) {
+    signal.throwIfAborted();
+    const status = await this.#client.allowFleet({ recipient: fleet.recipient });
+    signal.throwIfAborted();
+    if (status.status !== "connected") throw new Error("Expected an approved device");
+    fleet.devices = this.#client.fleetDevices;
+    this.#fleet = fleet;
+    await this.#reconcileFleetRoles();
+    signal.throwIfAborted();
+    return status;
+  }
+
   async #unlockFleet(passphrase, remember, signal) {
     signal.throwIfAborted();
     if (this.#local.denied) throw new Error("Fleet locked.");
@@ -821,31 +830,20 @@ class SidebarSync {
       if (!offline || !this.canUnlockLocal) throw error;
       return this.#unlockLocal(passphrase, signal);
     }
-    if (this.name?.trim() && !fleet.devices?.[this.#client.id]) {
-      const updated = await this.#client.setFleetDevice(this.#client.id, {
-        name: this.name.trim().slice(0, 60), kind: "browser",
-      }).catch(() => null);
-      if (updated) fleet.devices = updated.devices;
-    }
     if (!remember) await this.#forgetUnlock();
-    await this.#save();
     let status;
-    if (this.connected) {
-      try {
-        status = await this.#client.status(signal);
-        if (status.status !== "connected") throw new Error("Expected an approved device");
-      } catch (error) {
-        this.#client.lock();
-        if (error.status === 401) await this.#deny();
-        throw error;
-      }
+    try {
+      status = await this.#enroll(fleet, signal);
+    } catch (error) {
+      this.#client.lock();
+      throw error;
     }
-    signal.throwIfAborted();
     this.#remembered = saved;
-    this.#fleet = fleet;
-    await this.#reconcileFleetRoles();
-    signal.throwIfAborted();
-    if (status) await this.#members(status);
+    if (!this.connected) await this.#activate(status);
+    else {
+      await this.#save();
+      await this.#members(status);
+    }
     if (this.connected && this.#failures) {
       this.#failures = 0;
       this.#schedule(0);
@@ -861,7 +859,7 @@ class SidebarSync {
 
   allowFleet(selection) {
     return this.#run(async () => {
-      if (selection.services?.some(s => s.service === "manage") && !this.#client.canManageProviders) {
+      if (selection.manage && !this.#client.canManageProviders) {
         throw new Error("Unlock Fleet to manage providers.");
       }
       if (selection.sidebar) checkSidebar();
@@ -1158,7 +1156,7 @@ class SidebarSync {
         delay = 350;
       } else if (error.status === 409) {
         this.#dirty = true;
-      } else if (error.status === 401) {
+      } else if (error.code === "revoked") {
         this.#schedule(5000);
         await this.#deny();
         return;

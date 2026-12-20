@@ -82,7 +82,7 @@ A usage reading of 100% is informational. You can still send with the selected m
 
 Open **⋯** → **Rules & Skills** in Tet or a Personal coding thread. **What applies here?** shows the rules and skill descriptions for your next message. **Show all** includes inactive entries. For the full list, open **Settings** → **Rules & Skills** in the browser or **Account** → **Rules & Skills** on the web.
 
-Choose **+** to add an entry or select an entry to edit, disable, enable or remove it. Work already in progress won’t change. On a remote Tet home you can inspect the preview, decide on a proposal and undo the last change without enabling editing. To edit directly, allow editing when prompted. On the web this requires your Fleet passphrase and lasts at most as long as this tab’s access to Tet. Choose **End editing in this tab…** to keep talking to Tet without the editor.
+Choose **+** to add an entry or select an entry to edit, disable, enable or remove it. Work already in progress won’t change. On a remote Tet home you can inspect the preview, decide on a proposal and undo the last change without enabling editing. To edit directly, allow editing when prompted. On the web this requires your Fleet passphrase and lasts up to 30 minutes in this tab. Choose **End editing in this tab…** to keep talking to Tet without the editor.
 
 If the connection drops while editing, keep the tab open. The browser marks pending edits as local drafts and retries when the connection returns. If the same entry changed elsewhere, compare the two versions before replacing it or discarding the draft. To sync with a paired computer, choose **Start syncing** in Fleet or **Sync with computers** in Tet’s editor. Keeping a dated offline copy is optional. Choose **Stop syncing** to end sync.
 
@@ -224,7 +224,7 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 ### Connect and shared hosts
 
-[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Grant access to each host and Tet separately. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
+[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Unlock Fleet to connect to Tet and all paired conversation and storage hosts. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
 
 To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
@@ -507,7 +507,7 @@ Use a matching [Connect server](https://github.com/nostreka/connect) and extract
 
 Operators register on `/v2/control`. An idle operator needs no inbound port. Preserve WebSocket upgrades for control and `/v2/relay`, the complete binary `/v2/` API and unrelated proxy routes. Clients try WebRTC and can use an encrypted relay.
 
-[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web), sign in and unlock Fleet in the same tab. Choose access to Tet or the original work hosts. Remember the selection on a private browser profile or use only this tab for up to 30 minutes. No approval on the first computer is required. Drafts and attachments stay in memory until the tab is closed, locked, reloaded or access ends.
+[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web), sign in and unlock Fleet in the same tab. You get access to Tet, conversations and Space files. Choose **Remember this browser** on a private profile or **Don’t remember** for access that survives reloads until you close the tab. No approval on the first computer is required. Drafts and attachments stay in memory until the tab is closed, locked, reloaded or access ends.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 

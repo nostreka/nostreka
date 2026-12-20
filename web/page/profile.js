@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// Web Storage carries only public device IDs. Keep the receiver's credential
-// sealed with a non-exportable key in this browser profile. Same-origin code
-// can use the key, so the origin and its scripts must be trusted.
+// Only device IDs and (for a tab session) ciphertext go into Web Storage.
+// The non-exportable wrapping keys stay in IndexedDB. Same-origin code can
+// use them, so the origin and its scripts must be trusted.
 export const browserSlot = "nostreka.browser";
 export const signInSlot = "nostreka.sign-in";
 const utf8 = new TextEncoder();
@@ -40,25 +40,41 @@ export function forgetDevice(id, trusted) {
   const slot = trusted ? browserSlot : signInSlot;
   const storage = trusted ? localStorage : sessionStorage;
   if (storage.getItem(slot) === id) storage.removeItem(slot);
+  if (!trusted) sessionStorage.removeItem(slot + id);
   return access(store => store.delete(slot + id)).catch(() => {});
 }
+
+// Share only a wrapping key across tabs. Closing the tab discards its entire
+// sealed profile, so even a known device ID cannot restore it from IndexedDB.
+async function tabKey() {
+  const fresh = await newKey();
+  return await access(store => {
+    const request = store.get("tab-key");
+    request.onsuccess = () => { if (!request.result) store.put(fresh, "tab-key"); };
+    return request;
+  }) ?? fresh;
+}
+
+const newKey = () => crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 
 export async function saveDevice(client, trusted, signal) {
   const slot = trusted ? browserSlot : signInSlot;
   const name = slot + client.id;
-  const profile = trusted ? client.webProfile() : { credentials: client.credentials() };
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const profile = trusted || client.unlocked ? client.webProfile() : { credentials: client.credentials() };
+  const tab = !trusted && !!profile.hosts;
+  const key = tab ? await tabKey() : await newKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8.encode(name) },
     key, utf8.encode(JSON.stringify(profile)));
-  const expires = trusted ? undefined : profile.credentials.expires;
   signal.throwIfAborted();
-  await access(store => store.put({ key, iv, box, expires }, name));
+  if (tab) await access(store => store.delete(name)); // Discard the pending credential.
+  else await access(store => store.put({ key, iv, box, expires: trusted ? undefined : profile.credentials.expires }, name));
   try {
     signal.throwIfAborted();
-    if (trusted && (sessionStorage.getItem(signInSlot) !== client.id || localStorage.getItem(browserSlot))) {
+    if (profile.hosts && (sessionStorage.getItem(signInSlot) !== client.id || localStorage.getItem(browserSlot))) {
       throw new DOMException("Sign-in changed.", "AbortError");
     }
+    if (tab) sessionStorage.setItem(name, JSON.stringify({ iv: iv.toBase64(), box: new Uint8Array(box).toBase64() }));
     (trusted ? localStorage : sessionStorage).setItem(slot, client.id);
   } catch (error) {
     await forgetDevice(client.id, trusted);
@@ -68,10 +84,14 @@ export async function saveDevice(client, trusted, signal) {
 
 export async function loadDevice(id, trusted) {
   const name = (trusted ? browserSlot : signInSlot) + id;
-  const row = await access(store => store.get(name));
+  const tab = !trusted && sessionStorage.getItem(name);
+  const row = tab ? JSON.parse(tab) : await access(store => store.get(name));
   if (!row || row.expires <= Date.now()) return null;
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData: utf8.encode(name) },
-    row.key, row.box);
+  const key = tab ? await access(store => store.get("tab-key")) : row.key;
+  if (!key) return null;
+  const iv = tab ? Uint8Array.fromBase64(row.iv) : row.iv;
+  const box = tab ? Uint8Array.fromBase64(row.box) : row.box;
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: utf8.encode(name) }, key, box);
   return JSON.parse(new TextDecoder().decode(plain));
 }
 

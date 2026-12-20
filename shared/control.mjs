@@ -209,8 +209,15 @@ export async function attachControl(origin, info, {
         previous = performance.now();
         leaseTimer = setInterval(renew, 250);
       }
-    } else pending.set(link.nonce, link);
-    send({ type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token, nonce: link.nonce, channel: offer });
+    } else {
+      pending.set(link.nonce, link);
+      // Only a live recipient can report content use on a reused direct channel.
+      if (route.session) channel.recordUse = () => {
+        if (link.accepted && link.alive()) send({ type: "use", channel: link.id });
+      };
+    }
+    send({ type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token,
+      nonce: link.nonce, channel: offer, ...(!offer && options.background && { background: true }) });
     return channel;
   }
 

@@ -30,7 +30,7 @@ const passphrase = "a long fixture passphrase";
 await owner.createFleetVault(passphrase, [{ id: a.id, name: "a", services: ["host", "tools"] },
   { id: b.id, name: "b", services: ["host", "tet"] }]);
 await owner.unlockFleet(passphrase);
-await owner.allowFleet({ recipient: owner.id, services: [{ host: a.id, service: "host" }, { host: a.id, service: "manage" }] });
+await owner.allowFleet({ recipient: owner.id, manage: a.id });
 await owner.saveFleetRoles({ home: b.id, agents: [a.id] });
 await owner.reconcileFleetRoles();
 await owner.shareGuidance({ host: b.id, recipient: a.id, guidance: { access: "use", homeEnvironmentId: "home",

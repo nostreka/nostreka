@@ -5,6 +5,16 @@ import { browserSlot, forgetDevice, loadDevice, saveDevice, signInSlot } from ".
 
 const service = document.querySelector('meta[name="public-service"]')?.content;
 
+function browserName() {
+  const ua = navigator.userAgent;
+  const browser = /Edg(e|A|iOS)?\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox"
+    : /OPR\//.test(ua) ? "Opera" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Web";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || /Macintosh/.test(ua) && navigator.maxTouchPoints > 1 ? "iPad"
+    : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Macintosh/.test(ua) ? "macOS"
+    : /CrOS/.test(ua) ? "ChromeOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? browser + " · " + os : browser;
+}
+
 function signIn(gate, signal) {
   const error = el("p", "warning");
   error.role = "alert";
@@ -13,7 +23,7 @@ function signIn(gate, signal) {
     let client;
     try {
       if (localStorage.getItem(browserSlot)) return location.reload();
-      client = await Connect.begin(location.origin, "Web", signal);
+      client = await Connect.begin(location.origin, browserName(), signal);
       await saveDevice(client, false, signal);
       location.replace("/login?app");
     } catch {
@@ -51,39 +61,20 @@ function chooseAccess(gate, client, signal) {
     const pending = client.unlockFleet(input.value, signal);
     input.value = "";
     try {
-      const { hosts, recipient } = await pending;
+      const { recipient } = await pending;
       signal.throwIfAborted();
-      const choices = [];
-      for (const { id, name, services } of hosts) {
-        for (const service of services) {
-          if (!["host", "tet", "storage"].includes(service)) continue;
-          const check = Object.assign(el("input"), { type: "checkbox" });
-          check.onchange = () => { error.textContent = ""; };
-          const scope = service === "tet" ? t("Tet and its allowed tools", "Tet i jego dozwolone narzędzia")
-            : service === "storage" ? t("Space files", "Pliki Spaces") : t("Conversations and agents", "Wątki i agenci");
-          choices.push({ node: el("label", "access", check, el("span", "", el("strong", "", name),
-            el("small", "", scope)), el("code", "", id.slice(0, 12))),
-            check, grant: { host: id, service, allowTools: service === "tet" } });
-        }
-      }
       function allow(trusted) {
-        const services = choices.filter(c => c.check.checked).map(c => c.grant);
-        if (!services.some(s => s.service === "host" || s.service === "tet")) {
-          error.textContent = t("Choose a conversation host or Tet.", "Wybierz hosta rozmów lub Teta.");
-          return;
-        }
         gate(t("Connecting…", "Łączenie…"), "");
-        ready.resolve({ recipient, services, trusted, hosts });
+        ready.resolve({ recipient, trusted });
       }
-      gate(t("Choose access", "Wybierz dostęp"),
-        t("Anyone using this browser profile can use remembered access, including reading and writing Space files if selected. On a shared computer, choose just this tab.",
-          "Każdy, kto używa tego profilu, może korzystać z zapamiętanego dostępu, w tym czytać i zapisywać pliki Spaces, jeśli wybierzesz tę opcję. Na wspólnym komputerze wybierz „Tylko ta karta”."),
-        ...choices.map(c => c.node), error,
-        button(t("Allow and remember", "Zezwól i zapamiętaj"), () => allow(true), "primary"),
-        button(t("Just this tab · 30 min", "Tylko ta karta · 30 min"), () => allow(false), "secondary"), cancel);
-      choices[0]?.check.focus();
+      const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "primary");
+      gate(t("Remember access?", "Zapamiętać dostęp?"),
+        t("Anyone using this profile can open Tet and conversations and read or change Space files. On a shared computer, choose Don’t remember to keep access only until you close this tab.",
+          "Każdy, kto używa tego profilu, może otwierać Teta i rozmowy oraz czytać i zmieniać pliki Spaces. Na wspólnym komputerze wybierz „Nie zapamiętuj”. Dostęp wygaśnie po zamknięciu karty."),
+        remember, button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary"), cancel);
+      remember.focus();
     } catch (e) {
-      if (e.status !== 403) return ready.reject(e);
+      if (e.status !== 403 || e.code === "unauthorized") return ready.reject(e);
       error.textContent = t("Passphrase doesn’t match. Try again.", "Hasło nie pasuje. Spróbuj ponownie.");
       input.focus();
     }
@@ -100,18 +91,24 @@ function chooseAccess(gate, client, signal) {
   return ready.promise;
 }
 
+export async function leaveDevice(id, trusted, client) {
+  // A failed status check may have prevented the portal from starting.
+  if (!client) {
+    const profile = await loadDevice(id, trusted).catch(() => null);
+    if (profile?.hosts && profile.credentials.origin === location.origin) {
+      client = await Connect.restore({ ...profile.credentials, web: true }).catch(() => null);
+    }
+  }
+  if (client?.id === id) void client.leaveTab().catch(() => {});
+  await forgetDevice(id, trusted);
+}
+
 async function finishSignOut() {
   const slot = "nostreka.sign-out";
   const id = localStorage.getItem(slot);
   if (!id) return;
-  const profile = await loadDevice(id, true).catch(() => null);
-  if (localStorage.getItem(slot) !== id) return;
   localStorage.removeItem(slot);
-  await forgetDevice(id, true);
-  if (profile?.credentials.origin === location.origin) {
-    const client = await Connect.restore({ ...profile.credentials, web: true });
-    if (client.id === id) void client.leaveTab().catch(() => {});
-  }
+  await leaveDevice(id, true);
 }
 
 export async function device(gate, signal) {
@@ -144,17 +141,10 @@ export async function device(gate, signal) {
   if (client.id !== id) throw new Error();
   let trusted = !!remembered;
   let approved = false;
-  function close() {
-    client.lock();
-    if (approved && !trusted) {
-      approved = false;
-      void client.leaveTab().catch(() => {});
-    }
-  }
-  signal.addEventListener("abort", close, { once: true });
+  signal.addEventListener("abort", () => client.lock(), { once: true });
   try {
     let hosts = profile.hosts;
-    if (trusted) {
+    if (hosts) {
       await client.resumeWeb(hosts, signal);
     } else {
       const { status } = await client.status(signal);
@@ -177,34 +167,35 @@ export async function device(gate, signal) {
       }
       const choice = await chooseAccess(gate, client, signal);
       signal.throwIfAborted();
-      const { recipient, services } = choice;
+      const { recipient } = choice;
       if (localStorage.getItem(browserSlot)) {
         void client.cancel().catch(() => {});
         await forgetDevice(id, false);
         return location.reload();
       }
-      const state = await client.allowFleet({ recipient, services, web: true, temporary: !choice.trusted });
+      const state = await client.allowFleet({ recipient, web: true });
       approved = true;
       signal.throwIfAborted();
+      hosts = client.webProfile().hosts;
       const routes = await client.routes(state);
-      if (routes.length !== services.length || !services.every(s =>
-        routes.some(r => r.web && s.host === r.host && s.service === r.service))) {
+      if (!hosts.every(h => h.services.every(s => routes.some(r => r.web && r.host === h.id && r.service === s)))) {
         throw Object.assign(new Error(), { status: 403 });
       }
-      if (choice.trusted) {
-        await saveDevice(client, true, signal);
-        trusted = true;
-      }
-      await forgetDevice(id, false);
-      hosts = choice.hosts.filter(h => services.some(s => s.host === h.id));
+      await saveDevice(client, choice.trusted, signal);
+      trusted = choice.trusted;
+      approved = false;
+      if (trusted) await forgetDevice(id, false);
     }
     signal.throwIfAborted();
     if (trusted && localStorage.getItem(browserSlot) !== id) throw Object.assign(new Error(), { status: 401 });
     return { client, trusted, names: new Map(hosts.map(h => [h.id, h.name])) };
   } catch (error) {
-    if (approved && !trusted) void forgetDevice(id, false);
-    close();
-    if (!signal.aborted && [401, 403, 409, 410].includes(error.status)) await forgetDevice(id, trusted);
+    client.lock();
+    if (approved) {
+      void client.leaveTab().catch(() => {});
+      await forgetDevice(id, false);
+    }
+    if (!signal.aborted && (error.code === "revoked" || [409, 410].includes(error.status))) await forgetDevice(id, trusted);
     throw error;
   }
 }

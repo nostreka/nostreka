@@ -585,8 +585,8 @@ function showSearch(query) {
 
 function executorHelp() {
   if (!portal) return t("No computer is available.", "Żaden komputer nie jest dostępny.");
-  return t("To open agent threads, choose Account → " + portal.lockLabel() + ". Sign in again and select Conversations and agents for a computer.",
-    "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się ponownie i zaznacz Wątki i agenci przy wybranym komputerze.");
+  return t("To open agent threads, choose Account → " + portal.lockLabel() + ". Sign in and unlock Fleet again to reach newly added computers.",
+    "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się i odblokuj Fleet ponownie, żeby uzyskać dostęp do nowych komputerów.");
 }
 
 function newConversation(spaceId) {
@@ -938,7 +938,7 @@ async function open(route, reconnect = false) {
   opening.hidden = !view || reconnect;
   let value;
   try {
-    ({ value } = await post("open", { ...route, choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
+    ({ value } = await post("open", { ...route, ...(portal && reconnect && { reconnect }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
     if (choice === generation) {
       portal?.reconnect();

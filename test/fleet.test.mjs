@@ -31,6 +31,20 @@ test("a protected profile keeps directory access but stops sidebar transfers", a
   await assert.rejects(restored.read(0), { status: 423 });
 });
 
+// A proxy denial or a different installation must not make a client discard a saved session.
+test("only the pinned status endpoint can confirm revocation", async t => {
+  const { owner } = await fleet(t);
+  const revoked = { code: "revoked", instance: "test" };
+  for (const [status, reason, code] of [
+    [401, null, "unauthorized"], [403, revoked, "unauthorized"],
+    [401, { ...revoked, instance: "other" }, "unauthorized"], [401, revoked, "revoked"],
+  ]) {
+    fetch.mock.mockImplementation(async () => reason ? Response.json(reason, { status }) : new Response(null, { status }));
+    await assert.rejects(owner.status(), { status, code });
+    await assert.rejects(owner.attach(), { status, code: "unauthorized" });
+  }
+});
+
 async function fleet(t, services = ["host"], peers = []) {
   const origin = "https://connect.example.org";
   const info = { fleet: 1, wire: 2, salt: origin, instance: "test" };
@@ -71,14 +85,17 @@ async function fleet(t, services = ["host"], peers = []) {
         }
         for (const grant of grants.filter(r => r.service === "manage")) {
           const device = devices.find(d => d.id === grant.device);
-          if (!here.manager || !device || device.operator || device.temporary || body.temporary || grant.tetRouteId ||
+          if (!here.manager || !device || device.operator || device.session || body.session || grant.tetRouteId ||
               !devices.some(d => d.id === grant.host && d.operator && d.services.some(s => s === "host" || s === "tet"))) {
             return new Response(null, { status: 403 });
           }
           if ([...routes, ...grants].some(r => r !== grant && r.service === grant.service &&
               r.host === grant.host && r.device === grant.device)) return new Response(null, { status: 409 });
         }
-        if (approve) Object.assign(devices.find(d => d.id === body.id), { pending: false, temporary: body.temporary });
+        if (approve) {
+          assert.equal(body.temporary, undefined);
+          Object.assign(devices.find(d => d.id === body.id), { pending: false, session: body.session });
+        }
         route = grants[0];
         routes.push(...grants);
         break;
@@ -229,28 +246,84 @@ test("native host access reopens without Connect by key or passphrase", async t 
   assert.equal(restored.canManageProviders, false);
 });
 
-// A locked, temporary, web or mobile client must not inherit management from conversation access.
+// Only a vault unlock may add a new pin, and repeating it must preserve existing route IDs.
+test("desktop unlock fills missing roles while resuming a session keeps its original hosts", async t => {
+  const { origin, owner, host, phrase, devices } = await fleet(t, ["host", "tet", "tools"]);
+  const browser = await Connect.begin(origin, "Safari · iPhone");
+  await browser.unlockFleet(phrase);
+  await browser.allowFleet({ recipient: browser.id, web: true });
+  const profile = browser.webProfile();
+  const desktop = await Connect.begin(origin, "Desktop");
+  let remembered;
+  const opened = await desktop.unlockFleet(phrase, undefined, { remember: key => { remembered = key; } });
+  assert.deepEqual(opened.devices[browser.id], { name: "Safari · iPhone", kind: "browser" });
+  const first = await desktop.routes(await desktop.allowFleet({ recipient: desktop.id }));
+  assert.deepEqual(first.map(r => r.service), ["host", "tet"]);
+  assert.equal(devices.find(d => d.id === desktop.id).session, undefined);
+  await owner.unlockFleet(phrase);
+  const work = await Connect.begin(origin, "Work", undefined, { operator: true, services: ["host", "storage"] });
+  await owner.addFleetHost({ id: work.id, name: "Work", services: ["host", "storage"] });
+  const stale = await Connect.begin(origin, "Gone", undefined, { operator: true, services: ["storage"] });
+  await owner.addFleetHost({ id: stale.id, name: "Gone", services: ["storage"] });
+  devices.splice(devices.findIndex(d => d.id === stale.id), 1);
+  const fake = await Connect.begin(origin, "Other", undefined, { operator: true, services: ["host"] });
+  devices.find(d => d.id === fake.id).pending = false;
+  const resumed = await Connect.restore(profile.credentials);
+  assert.deepEqual((await resumed.routes(await resumed.resumeWeb(profile.hosts))).map(r => r.host), [host.id, host.id]);
+  const restored = await Connect.restore(desktop.credentials());
+  await restored.status();
+  await restored.unlockFleet(undefined, undefined, { remembered });
+  const all = await restored.routes(await restored.allowFleet({ recipient: desktop.id }));
+  assert.deepEqual(all.map(r => [r.host, r.service]), [
+    [host.id, "host"], [host.id, "tet"], [work.id, "host"], [work.id, "storage"],
+  ]);
+  assert.deepEqual(all.slice(0, 2).map(r => r.id), first.map(r => r.id));
+  const fresh = await Connect.begin(origin, "Chrome · Android");
+  await fresh.unlockFleet(phrase);
+  await fresh.allowFleet({ recipient: fresh.id, web: true });
+  assert.deepEqual(fresh.webProfile().hosts.map(h => h.id), [host.id, work.id]);
+});
+
+// The directory cannot decide which of two pinned Tet hosts is the owner's home.
+test("owner content grants follow only the confirmed Tet home when several hosts offer Tet", async t => {
+  const { owner, phrase, pins: [first, second] } = await fleet(t, ["host", "tet"], [["tet"]]);
+  await owner.unlockFleet(phrase);
+  const enroll = async () => (await owner.routes(await owner.allowFleet({ recipient: owner.id }))).map(r => [r.host, r.service]);
+  assert.deepEqual(await enroll(), [[first.id, "host"]]);
+  await owner.saveFleetRoles({ home: second.id, agents: [] });
+  assert.deepEqual(await enroll(), [[first.id, "host"], [second.id, "tet"]]);
+});
+
+// An orphan pin must not lead to an empty approval or an entry in the encrypted device list.
+test("enrollment waits for a verified content host in the roster", async t => {
+  const setup = await fleet(t);
+  const { origin, host, phrase, devices, box } = setup;
+  devices.splice(devices.findIndex(d => d.id === host.id), 1);
+  const tab = await Connect.begin(origin, "Firefox · Linux");
+  await tab.unlockFleet(phrase);
+  await assert.rejects(tab.allowFleet({ recipient: tab.id, web: true }), { code: "no-fleet-host" });
+  assert.equal((await tab.status()).status, "pending");
+  assert.equal(setup.box, box);
+});
+
+// A locked, web or mobile client must not inherit management from conversation access.
 test("only an unlocked native Fleet manager can grant and use provider management", async t => {
   const { owner, host, phrase, origin } = await fleet(t, ["tet"]);
-  const grant = (options = {}, fields = {}) => owner.allowFleet({ recipient: owner.id,
-    services: [{ host: host.id, service: "manage", ...fields }], ...options });
+  const grant = (options = {}) => owner.allowFleet({ recipient: owner.id, manage: host.id, ...options });
   await assert.rejects(grant(), { status: 403 });
   await owner.unlockFleet(phrase);
-  for (const options of [{ temporary: true }, { web: true }, { mobile: true }]) {
+  for (const options of [{ web: true }, { mobile: true }, { expires: Date.now() + 10000 }, { tetRouteId: "other" }]) {
     await assert.rejects(grant(options), { status: 403 });
-  }
-  for (const fields of [{ web: true }, { expires: Date.now() + 10000 }, { tetRouteId: "other" }]) {
-    await assert.rejects(grant({}, fields), { status: 403 });
   }
   const web = await Connect.restore({ ...(await Connect.begin(origin, "Web")).credentials(), web: true });
   await web.unlockFleet(phrase);
-  await assert.rejects(web.allowFleet({ recipient: web.id, services: [{ host: host.id, service: "manage" }] }), { status: 403 });
+  await assert.rejects(web.allowFleet({ recipient: web.id, manage: host.id }), { status: 403 });
   const storage = await Connect.begin(origin, "Files", undefined, { operator: true, services: ["storage"] });
   await owner.addFleetHost({ id: storage.id, name: "Files", services: ["storage"] });
-  await assert.rejects(grant({}, { host: storage.id }), { status: 403 });
-  await owner.allowFleet({ recipient: owner.id, services: [{ host: host.id, service: "tet", allowTools: true }] });
+  await assert.rejects(grant({ manage: storage.id }), { status: 403 });
+  await owner.allowFleet({ recipient: owner.id });
   const granted = await grant();
-  const [tet, manage] = await owner.routes(granted);
+  const [tet, files, manage] = await owner.routes(granted);
   const served = await host.routes(await host.status(), owner.id);
   assert.equal(manage.service, "manage");
   assert.notEqual(manage.id, tet.id);
@@ -261,7 +334,7 @@ test("only an unlocked native Fleet manager can grant and use provider managemen
   await owner.unlockFleet(phrase);
   await assert.rejects(owner.revokeManagement(tet.id), { status: 403 });
   await owner.revokeManagement(manage.id);
-  assert.deepEqual((await owner.routes(await owner.status())).map(r => r.id), [tet.id]);
+  assert.deepEqual((await owner.routes(await owner.status())).map(r => r.id), [tet.id, files.id]);
 });
 
 // A directory that controls all responses must not substitute a recipient, scope, host or issuer.
@@ -270,21 +343,26 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
   const { origin, owner, host, phrase } = setup;
   const tab = await Connect.begin(origin, "Tab");
   const other = await Connect.begin(origin, "Other");
-  const allow = (recipient, service) => tab.allowFleet({ recipient, temporary: true,
-    services: [{ host: host.id, service, allowTools: true }] });
-  await assert.rejects(allow(tab.id, "host"));
+  const allow = recipient => tab.allowFleet({ recipient, web: true });
+  await assert.rejects(allow(tab.id));
   await assert.rejects(tab.unlockFleet(phrase + "!"));
   await tab.unlockFleet(phrase);
-  await assert.rejects(allow(other.id, "host"));
-  await assert.rejects(allow(tab.id, "tet"));
+  await assert.rejects(allow(other.id));
+  const recipient = setup.devices.find(d => d.id === tab.id);
+  recipient.publicKey = other.credentials().publicKey;
+  await assert.rejects(allow(tab.id));
   assert.equal(setup.route, undefined);
-  const status = await allow(tab.id, "host");
+  recipient.publicKey = tab.credentials().publicKey;
+  setup.devices.find(d => d.id === host.id).services.push("tet");
+  const status = await allow(tab.id);
+  assert.deepEqual(status.routes.map(r => r.service), ["host"]);
+  assert.equal(recipient.session, true);
   const offered = setup.grant("device");
   const [accepted] = await tab.routes({ ...status, routes: [offered] });
   const directory = await host.status();
   const open = changes => host.routes({ ...directory, routes: [{ ...setup.grant("host"), ...changes }] }, owner.id);
   const [served] = await open({});
-  assert.ok(served.secret === accepted.secret && served.expires === accepted.expires && served.expires > Date.now());
+  assert.ok(served.secret === accepted.secret && served.expires === undefined && accepted.expires === undefined);
   await assert.rejects(open({ device: other.id }));
   await assert.rejects(open({ service: "tet" }));
   await assert.rejects(open({ sender: other.credentials().publicKey, issuer: other.id }));
@@ -297,9 +375,9 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
   tab.lock();
   assert.deepEqual(await tab.routes({ ...status, routes: [offered] }), []);
 
-  // Reopening a remembered browser must restore only its chosen routes, never the owner's authority.
+  // Reopening a remembered browser must restore only its saved routes, never the owner's authority.
   await other.unlockFleet(phrase);
-  const state = await other.allowFleet({ recipient: other.id, web: true, services: [{ host: host.id, service: "host" }] });
+  const state = await other.allowFleet({ recipient: other.id, web: true });
   const profile = other.webProfile();
   other.lock();
   const reopened = await Connect.restore(profile.credentials);
@@ -312,24 +390,24 @@ test("only the chosen local key can receive a Fleet grant for the verified host"
 });
 
 // Reopening a phone must not recover manager or sidebar authority, or make a web grant native.
-test("a mobile recipient retains only selected native services, while web rejects a remote hello", async t => {
+test("a mobile recipient retains all native content services, while web rejects a remote hello", async t => {
   const { serveDevice } = await import("../build/seszat/web/channel.mjs");
   const { origin, owner, host, phrase, devices, grant } = await fleet(t, ["host", "tet"]);
   const phone = await Connect.begin(origin, "Phone");
   const own = phone.credentials();
-  const services = [{ host: host.id, service: "host" }];
-  const selection = { recipient: phone.id, mobile: true, services };
+  const selection = { recipient: phone.id, mobile: true };
   const denied = { status: 403 };
   await phone.unlockFleet(phrase, undefined, { remember() {} });
   await assert.rejects(phone.allowFleet(selection), denied);
   await phone.unlockFleet(phrase);
   await assert.rejects(phone.allowFleet({ ...selection, sidebar: true }), denied);
   await assert.rejects(phone.allowFleet({ ...selection, web: true }), denied);
-  await assert.rejects(phone.allowFleet({ ...selection, services: [{ host: host.id, service: "tet" }] }), denied);
+  await assert.rejects(phone.allowFleet({ ...selection, manage: host.id }), denied);
   await phone.allowFleet(selection);
+  assert.equal(devices.find(d => d.id === phone.id).session, true);
   const profile = phone.mobileProfile();
   assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true });
-  assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host"] }]);
+  assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
   await assert.rejects(phone.inspectFleetHost(host.id), denied);
   assert.throws(() => phone.webProfile(), denied);
   phone.lock();
@@ -342,6 +420,8 @@ test("a mobile recipient retains only selected native services, while web reject
   const served = async () => (await host.routes({ ...await host.status(), routes: [grant("host")] }, owner.id))[0];
   const native = await served();
   assert.ok(!native.web && native.secret === received.secret);
+  assert.equal(received.session, true);
+  assert.equal(native.session, undefined);
   function hello(route) {
     let result;
     const channel = { async send(data) { result = data; }, close() { result = "closed"; } };
@@ -353,7 +433,7 @@ test("a mobile recipient retains only selected native services, while web reject
   assert.equal(hello(native).host.environmentId, "one");
   const tab = await Connect.begin(origin, "Tab");
   await tab.unlockFleet(phrase);
-  await tab.allowFleet({ recipient: tab.id, web: true, services });
+  await tab.allowFleet({ recipient: tab.id, web: true });
   assert.equal(hello(await served()), "closed");
   devices.find(d => d.id === phone.id).manager = true;
   await assert.rejects(reopened.resumeMobile(profile.hosts), denied);

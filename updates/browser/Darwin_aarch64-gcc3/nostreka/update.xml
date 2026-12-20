@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <updates>
-  <update type="minor" appVersion="0.1a16" displayVersion="0.1a16" platformVersion="162.0" buildID="20261220143721">
-    <patch type="complete" URL="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.16/nostreka-0.1a16-20261220143721-darwin-arm64-b12cea123cc7.mar" hashFunction="sha512" hashValue="b12cea123cc74a5e851db6fcccfb4c4caf7d678a234d71957bbd2a2e02f03a093ed0d222e6b7782f32cfa60671e7685bdeda642480620bfd80b3f9180b7860df" size="139812787" />
+  <update type="minor" appVersion="0.1a17" displayVersion="0.1a17" platformVersion="162.0" buildID="20261220193528">
+    <patch type="complete" URL="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.17/nostreka-0.1a17-20261220193528-darwin-arm64-23d52b2e0df8.mar" hashFunction="sha512" hashValue="23d52b2e0df8834a3b52e8bdfabbb3c635b2a5d5964368a62a83047adb2d0fa937f0482bf308685125ed82cdeeb82bbc66499603cc947a14696a33e3555ebac6" size="139821424" />
   </update>
 </updates>

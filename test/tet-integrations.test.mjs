@@ -255,8 +255,7 @@ test("ctx.lock serializes concurrent operations on one integration", async t => 
   assert.deepEqual((await integrations.read("personal", "house", "refresh", {})).structuredContent, { grant: 4 });
 });
 
-// Catches act_integration skipping the card, an approval not reaching Tet's next turn, or images missing the person.
-test("Tet acts through the home: a pending card, one run on approval and the receipt in the next turn", async t => {
+function conversationFixture(t, builtins = {}) {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE tet_posts(spaceId, kind, threadId, messageId, delivered); CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
@@ -285,7 +284,7 @@ test("Tet acts through the home: a pending card, one run on approval and the rec
     storeFile: (threadId, eventId, file) => stored.push({ threadId, eventId, ...file }),
   };
   const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, changed() {}, work: { list: () => [] }, conversation,
-    config: { integrations: [{ id: "house", name: "House", builtin: { kind: "fake" } }] }, builtins: { fake: module } });
+    config: { integrations: [{ id: "house", name: "House", builtin: { kind: "fake" } }] }, builtins: { fake: module, ...builtins } });
   agent.attach({ feeds: [], list: async () => [] });
   t.after(async () => { await agent.close(); db.close(); });
   async function turn(messageId) {
@@ -296,7 +295,12 @@ test("Tet acts through the home: a pending card, one run on approval and the rec
     return context ? JSON.parse(context) : {};
   }
   const use = (messageId, name, args) => invoke({ threadId: "tet", runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+  return { agent, signal, calls, events, notices, stored, turn, use };
+}
 
+// Catches act_integration skipping the card, an approval not reaching Tet's next turn, or images missing the person.
+test("Tet acts through the home: a pending card, one run on approval and the receipt in the next turn", async t => {
+  const { agent, signal, calls, events, notices, stored, turn, use } = conversationFixture(t);
   await turn("first");
   const pending = await use("first", "act_integration", { integration: "house", tool: "open_gate", args: { gate: "front" } });
   assert.equal(pending.status, "pending");
@@ -324,4 +328,38 @@ test("Tet acts through the home: a pending card, one run on approval and the rec
   assert.deepEqual(stored.map(file => [file.eventId, file.name, file.mime]), [[messageId, "photos-1.png", "image/png"]]);
   assert.deepEqual(notices, [["personal", messageId]]);
   assert.ok(!JSON.stringify(photos).includes(stored[0].base64));
+});
+
+// Catches Tet using a setup entry before the person finishes it or reading a managed credential for the new account.
+test("a connection card waits for the person, then read_integration uses the private JMAP field", async t => {
+  const calendar = await import("../build/seszat/tet/integration-calendar.mjs");
+  const { agent, events, turn, use } = conversationFixture(t, { calendar });
+  await turn("connect");
+  assert.deepEqual(await use("connect", "connect_integration", { source: "builtin", kind: "calendar" }),
+    { status: "waiting_for_person" });
+  const { entries, builtins } = await agent.integrations.rpc({ op: "list" });
+  const { id, revision, setup } = entries.find(entry => entry.kind === "calendar");
+  assert.equal(setup, true);
+  assert.deepEqual(events.map(event => [event.eventId, event.text]), [["integration-setup/" + id, "Calendar · połącz"]]);
+  const args = { integration: id, tool: "list_calendars", args: {} };
+  await assert.rejects(use("connect", "read_integration", args));
+  const field = builtins[0].fields.find(field => field.name === "tokenEnv");
+  const token = "private-calendar-test";
+  const headers = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    headers.push(init.headers.Authorization);
+    return Response.json(init.body
+      ? { methodResponses: [["Calendar/get", { accountId: "me", list: [{ name: "Family" }] }, "0"]] }
+      : { apiUrl: "/jmap", primaryAccounts: { "urn:ietf:params:jmap:calendars": "me" } });
+  });
+  const entry = await agent.integrations.rpc({ op: "update", id, revision,
+    settings: { protocol: "jmap", sessionUrl: "https://calendar.example/session" }, secrets: { [field.name]: token } });
+  assert.equal(entry.setup, false);
+  assert.equal(entry.secrets.tokenEnv, "set");
+  assert.ok(!JSON.stringify(entry).includes(token));
+  assert.equal((await use("connect", "read_integration", args)).structuredContent.calendars[0].name, "Family");
+  assert.deepEqual(headers, ["Bearer " + token, "Bearer " + token]);
+  assert.equal((await agent.integrations.rpc({ op: "test", id })).status.state, "working");
+  await agent.integrations.rpc({ op: "disconnect", id });
+  await assert.rejects(use("connect", "read_integration", args));
 });

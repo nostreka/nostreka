@@ -5,6 +5,18 @@ import { caldavSettings, createCaldavServer, createIcsServer, icsSettings } from
 import { clip, JmapError, provider, settings as jmapSettings } from "./integration-jmap.mjs";
 
 export const kind = "calendar";
+export const fields = [
+  { name: "protocol", label: { en: "Protocol", pl: "Protokół" }, type: "select", options: ["jmap", "caldav", "ics"], required: true },
+  { name: "sessionUrl", label: { en: "JMAP session URL", pl: "Adres sesji JMAP" }, type: "text" },
+  { name: "accountId", label: { en: "JMAP account ID", pl: "Identyfikator konta JMAP" }, type: "text" },
+  { name: "tokenEnv", label: { en: "JMAP access token", pl: "Token dostępu JMAP" }, type: "secret" },
+  { name: "serverUrl", label: { en: "CalDAV server URL", pl: "Adres serwera CalDAV" }, type: "text" },
+  { name: "username", label: { en: "CalDAV username", pl: "Nazwa użytkownika CalDAV" }, type: "text" },
+  { name: "passwordEnv", label: { en: "CalDAV app password", pl: "Hasło aplikacji CalDAV" }, type: "secret" },
+  { name: "carddavUrl", label: { en: "CardDAV server URL", pl: "Adres serwera CardDAV" }, type: "text" },
+  { name: "email", label: { en: "CalDAV organizer email", pl: "E-mail organizatora CalDAV" }, type: "text" },
+  { name: "urlEnv", label: { en: "Private ICS URL", pl: "Prywatny adres ICS" }, type: "secret" },
+];
 
 export function settings(input) {
   if (input?.protocol === "caldav") return caldavSettings(input);

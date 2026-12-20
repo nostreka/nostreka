@@ -5,6 +5,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 export const kind = "weather";
+export const fields = [
+  { name: "place", label: { en: "Place", pl: "Miejscowość" }, type: "text", required: true },
+  { name: "latitude", label: { en: "Latitude", pl: "Szerokość geograficzna" }, type: "number", required: true },
+  { name: "longitude", label: { en: "Longitude", pl: "Długość geograficzna" }, type: "number", required: true },
+  { name: "imgw.teryt", label: { en: "County TERYT code for IMGW warnings", pl: "Kod TERYT powiatu do ostrzeżeń IMGW" }, type: "text" },
+];
 
 const OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast";
 const IMGW_FEED_URL = "https://danepubliczne.imgw.pl/api/data/warningsmeteo";

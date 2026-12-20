@@ -202,10 +202,11 @@ async function command(method, args, transfer) {
       if (online(pool.hosts, args.environmentId) !== host) fail(409, "Host changed.");
       return tiers;
     }
+    case "integrations":
     case "routingSettings":
     case "updateModelRouting":
     case "resetModelRouting": {
-      if (args.homeEnvironmentId) {
+      if (method === "integrations" || args.homeEnvironmentId) {
         if (managed || (args.remote ? !updateRoutes.routingAllowed(args.homeEnvironmentId) :
             !localOwner(pool.hosts.get(args.homeEnvironmentId), true))) fail(403, "Routing access unavailable.");
         return app.routingSettings(method, args);

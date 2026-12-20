@@ -593,6 +593,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         }
         return { claims, revision, canCorrect, previous: assistant.pages.visit(s, claims) };
       }
+      case "integrations":
+        if (!ownerRequest || s !== "personal") fail(403, "Use your own Tet home.");
+        return assistant.integrations.rpc(p, signal);
       case "searchSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return embeddings.settings(p, signal);
@@ -960,6 +963,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "resolveIntegrationAction":
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
         if (typeof p.id !== "string" || typeof p.approve !== "boolean") fail(400, "Choose an action to approve or decline.");
         return assistant.resolveIntegrationAction(s, p.id, p.approve, signal);
       case "contactMemory": {

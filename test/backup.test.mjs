@@ -11,6 +11,7 @@ import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createBackup } from "../build/seszat/tet/backup.mjs";
+import { createIntegrationStore } from "../build/seszat/tet/integration-store.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 
@@ -46,6 +47,11 @@ test("a paired home exports and restores visible history even when an attachment
   db.prepare("INSERT INTO tet_search VALUES (?)").run(secret);
   // Integration state holds rotated OAuth grants, which never belong in a backup.
   db.prepare("INSERT INTO tet_integration_state VALUES (?, ?, ?)").run("onedrive", "grant", JSON.stringify({ refreshToken: secret }));
+  // Catches an export retaining any person settings, access credentials, OAuth client or pending sign-in.
+  const integrations = createIntegrationStore(db);
+  integrations.write("private", { entry: { id: "private", name: secret }, setup: false, generation: 1, secrets: { token: secret } });
+  integrations.clients.put({ issuer: "example", source: "own", clientId: "test", clientSecret: secret });
+  integrations.signins.put({ state: "pending", integration: "private", verifier: secret, expiresAt: Date.now() + 60_000 });
   using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
   ledger.exec("PRAGMA journal_mode=WAL; CREATE TABLE issues(title); INSERT INTO issues VALUES ('Research')");
   const lib = createLibrary(db, undefined, { storage: { tetDir: dir, localHostId: "home" } });

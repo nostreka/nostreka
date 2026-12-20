@@ -6,6 +6,27 @@ import * as jmap from "./integration-jmap.mjs";
 import { clip, JmapError, SignIn } from "./integration-jmap.mjs";
 
 export const kind = "mail";
+export const fields = [
+  { name: "protocol", label: { en: "Protocol", pl: "Protokół" }, type: "select", options: ["jmap", "imap"], required: true },
+  { name: "sessionUrl", label: { en: "JMAP session URL", pl: "Adres sesji JMAP" }, type: "text" },
+  { name: "accountId", label: { en: "JMAP account ID", pl: "Identyfikator konta JMAP" }, type: "text" },
+  { name: "tokenEnv", label: { en: "JMAP access token", pl: "Token dostępu JMAP" }, type: "secret" },
+  { name: "imapHost", label: { en: "IMAP server", pl: "Serwer IMAP" }, type: "text" },
+  { name: "imapPort", label: { en: "IMAP port", pl: "Port IMAP" }, type: "number" },
+  { name: "imapTls", label: { en: "IMAP encryption", pl: "Szyfrowanie IMAP" }, type: "select", options: ["tls", "starttls"] },
+  { name: "username", label: { en: "IMAP username", pl: "Nazwa użytkownika IMAP" }, type: "text" },
+  { name: "passwordEnv", label: { en: "IMAP app password", pl: "Hasło aplikacji IMAP" }, type: "secret" },
+  { name: "smtpHost", label: { en: "SMTP server", pl: "Serwer SMTP" }, type: "text" },
+  { name: "smtpPort", label: { en: "SMTP port", pl: "Port SMTP" }, type: "number" },
+  { name: "smtpTls", label: { en: "SMTP encryption", pl: "Szyfrowanie SMTP" }, type: "select", options: ["tls", "starttls"] },
+  { name: "smtpUsername", label: { en: "SMTP username if different", pl: "Nazwa użytkownika SMTP, jeśli inna" }, type: "text" },
+  { name: "smtpPasswordEnv", label: { en: "SMTP password if different", pl: "Hasło SMTP, jeśli inne" }, type: "secret" },
+  { name: "address", label: { en: "SMTP sender address", pl: "Adres nadawcy SMTP" }, type: "text" },
+  { name: "name", label: { en: "SMTP sender name", pl: "Nazwa nadawcy SMTP" }, type: "text" },
+  { name: "draftsMailbox", label: { en: "IMAP drafts folder", pl: "Folder wersji roboczych IMAP" }, type: "text" },
+  { name: "sentMailbox", label: { en: "IMAP sent folder", pl: "Folder wysłanych IMAP" }, type: "text" },
+  { name: "trashMailbox", label: { en: "IMAP trash folder", pl: "Folder kosza IMAP" }, type: "text" },
+];
 
 export function settings(input) {
   return input?.protocol === "imap" ? imap.settings(input) : jmap.settings(input);

@@ -1735,6 +1735,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "memoryPages":
         if (v.mode !== "tet" || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { id: params.id, replacement: params.replacement, language: params.language, commandId: params.commandId });
+      case "integrations":
+        if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
+        return library(method, "personal", params, signal);
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });

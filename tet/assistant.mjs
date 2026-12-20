@@ -86,7 +86,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, ...(builtins && { builtins }) });
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }) });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
@@ -620,7 +620,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
-      integrations: integrations.list(s).map(({ id, name, observer }) => ({ id, name, observer })),
+      integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
       actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
         ({ id, summary, status, ...(outcome && { outcome: (outcome.error ?? outcome.text).slice(0, 300) }) })) };
@@ -999,6 +999,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return matters.write(s, { id: args.id, text: args.text, answers: args.answers, files, commandId, tell: args.tell }, ref, signal);
       case "stop_matter": return matters.stop(s, { id: args.id, commandId }, ref, signal);
       case "model_routing": return updateModelRouting(args, signal);
+      case "connect_integration": {
+        const entry = integrations.setup({ spaces: [s], ...args });
+        await deliver(s, "integration-setup/" + entry.id, entry.name + " · połącz", signal);
+        return { status: "waiting_for_person" };
+      }
       case "act_integration": {
         const result = await integrations.act(s, args.integration, args.tool, args.args,
           { environmentId: home.environmentId, threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null,
@@ -1109,6 +1114,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
     // A cold start cannot grant an older message access to new skills or sources.
     const thisTurn = turn?.space === s && turn.runId === runId;
+    if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
+      fail(403, "Only the owner can start connecting an integration.");
+    }
     if (name === "model_routing") {
       if (target.context?.guest) fail(403, "Use your own Tet home.");
       if (args.action === "inspect") return inspectModelRouting(signal);

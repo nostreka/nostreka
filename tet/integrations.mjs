@@ -7,6 +7,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { builtins as registry } from "./integration-builtins.mjs";
+import { createIntegrationStore } from "./integration-store.mjs";
+import { integrationSettings } from "./integration-settings.mjs";
+import { plainText } from "./integration-catalog.mjs";
 
 const TIMEOUT_MS = 30_000; // One deadline for a whole operation, including every page.
 const MAX_RESPONSE_BYTES = 2_000_000; // Per HTTP response from a remote server, error bodies included. Four images fit.
@@ -58,7 +61,7 @@ function trusted(url) {
     (url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname)));
 }
 
-function declare(entry, index, builtins) {
+function declare(entry, index, builtins, setup = false) {
   const { id, name, url, tokenEnv, builtin, spaces = ["personal"], tools = {}, readTools = [], observer = false } = entry ?? {};
   const invalid = () => fail(400, `Integration ${index + 1} needs an id, a name and either an HTTPS or loopback MCP url ` +
     "with optional tokenEnv or a builtin with its kind, plus optional spaces, tools, readTools (without observer tools) and observer only.");
@@ -88,7 +91,7 @@ function declare(entry, index, builtins) {
   if (!module) fail(400, `Integration ${index + 1} names an unknown built-in kind.`);
   let settings;
   try {
-    settings = JSON.parse(JSON.stringify(module.settings(input)));
+    settings = setup ? input : JSON.parse(JSON.stringify(module.settings(input)));
   } catch (error) {
     fail(400, `Integration ${index + 1} has invalid built-in settings: ${String(error?.message || "invalid").slice(0, 300)}`);
   }
@@ -99,17 +102,27 @@ function declare(entry, index, builtins) {
   return { ...bank, kind, module, settings, identity: ["builtin", kind, settings] };
 }
 
-// The secret values an entry's configuration names, read from the service environment.
+function secret(bank, field) {
+  if (bank.person) return bank.person.secrets[field];
+  const name = field === "token" ? bank.tokenEnv : bank.settings?.[field];
+  return name ? process.env[name]?.trim() : undefined;
+}
+
 function secretValues(bank) {
+  if (bank.person) {
+    const { grant, ...values } = bank.person.secrets;
+    return Object.values(values);
+  }
   const names = bank.module ? Object.entries(bank.settings).filter(([field]) => field.endsWith("Env")).map(([, name]) => name)
     : bank.tokenEnv ? [bank.tokenEnv] : [];
   return names.map(name => process.env[name]?.trim()).filter(Boolean);
 }
 
-// The connection: where the entry points and, through a short fingerprint of its secrets, which account they
-// select. A token for another account under the same variable is a new revision. The values are never kept.
+// Signing in changes the generation. Refreshing a grant for the same account keeps its pending approvals valid.
+// Managed credentials can change without a configuration edit, so their fingerprint also identifies the connection.
 function revisionOf(bank) {
   const values = secretValues(bank);
+  if (bank.person) return hex([bank.identity, bank.person.generation, bank.grant?.account, hex(values)]).slice(0, 16);
   return hex(values.length ? [...bank.identity, hex(values.sort()).slice(0, 16)] : bank.identity).slice(0, 16);
 }
 
@@ -147,18 +160,44 @@ function limited(response, max, over) {
 }
 
 // Requests stay on the configured origin, carry the credential only there and never follow redirects.
-function guardedFetch(origin, secret, scope, stop) {
+function guardedFetch(bank, scope, stop, secrets, deps) {
   const refuse = message => {
     stop.abort(new IntegrationError(502, message));
     scope.throwIfAborted();
   };
   return async (input, init = {}) => {
     const url = new URL(input?.url ?? input);
-    if (url.origin !== origin) refuse("The integration tried to leave its trusted origin.");
-    const headers = new Headers(init.headers);
-    if (secret) headers.set("authorization", `Bearer ${secret}`);
+    if (url.origin !== bank.origin) refuse("The integration tried to leave its trusted origin.");
     const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
-    const response = await fetch(url, { ...init, headers, signal, redirect: "manual" });
+    const lock = (name, fn) => deps.lock(bank.id, name, fn, signal);
+    const bearer = async rejected => {
+      try {
+        return await deps.settings.token(bank, lock, rejected);
+      } catch (error) {
+        if (error.status === 401) stop.abort(new IntegrationError(401, "This integration needs sign-in."));
+        throw error;
+      }
+    };
+    const send = token => {
+      deps.settings.current(bank);
+      const headers = new Headers(init.headers);
+      if (token) {
+        secrets.add(token);
+        headers.set("authorization", `Bearer ${token}`);
+      }
+      return deps.request(url, { ...init, headers, signal, redirect: "manual" });
+    };
+    const token = bank.grant ? await bearer() : secret(bank, "token");
+    let response = await send(token);
+    if (response.status === 401 && bank.grant) {
+      await response.body?.cancel().catch(() => {});
+      response = await send(await bearer(token));
+    }
+    if ([401, 403].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      stop.abort(new IntegrationError(401, "This integration needs sign-in."));
+      scope.throwIfAborted();
+    }
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => {});
       refuse("The integration answered with a redirect.");
@@ -167,12 +206,10 @@ function guardedFetch(origin, secret, scope, stop) {
   };
 }
 
-function remote(bank, scope, stop, secrets) {
-  const secret = bank.tokenEnv ? process.env[bank.tokenEnv]?.trim() ?? "" : "";
-  if (bank.tokenEnv && !secret) fail(401, "This integration needs sign-in.");
-  if (secret) secrets.add(secret);
+function remote(bank, scope, stop, secrets, deps) {
+  if (bank.tokenEnv && !secret(bank, "token")) fail(401, "This integration needs sign-in.");
   const transport = new StreamableHTTPClientTransport(new URL(bank.url), {
-    fetch: guardedFetch(bank.origin, secret, scope, stop),
+    fetch: guardedFetch(bank, scope, stop, secrets, deps),
     reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000,
       reconnectionDelayGrowFactor: 1 },
   });
@@ -190,11 +227,12 @@ function remote(bank, scope, stop, secrets) {
 // settings name is redacted, whether or not it asks for it. Its state and locks belong to this id and kind.
 async function builtin(bank, scope, secrets, deps) {
   for (const value of secretValues(bank)) secrets.add(value);
-  const owner = `${bank.kind}:${bank.id}`;
+  const owner = bank.person ? "person:" + bank.id : `${bank.kind}:${bank.id}`;
   const ctx = {
     secret(field) {
-      if (typeof field !== "string" || !field.endsWith("Env") || !Object.hasOwn(bank.settings, field)) return undefined;
-      const value = process.env[bank.settings[field]]?.trim();
+      if (typeof field !== "string" || !field.endsWith("Env")) return undefined;
+      let value = secret(bank, field);
+      if (bank.person && bank.settings.protocol === "imap" && field === "smtpPasswordEnv") value ??= secret(bank, "passwordEnv");
       if (!value) return undefined;
       secrets.add(value);
       return value;
@@ -203,7 +241,8 @@ async function builtin(bank, scope, secrets, deps) {
     lock: (name, fn) => deps.lock(owner, name, fn, scope),
     async fetch(input, init = {}) {
       const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
-      return limited(await fetch(input, { ...init, signal }), MAX_FETCH_BYTES);
+      deps.settings.current(bank);
+      return limited(await deps.request(input, { ...init, signal }), MAX_FETCH_BYTES);
     },
     now: deps.now,
     timeZone: deps.timeZone,
@@ -226,7 +265,7 @@ async function session(bank, signal, deps, work) {
   const options = { signal: scope, timeout: TIMEOUT_MS };
   let opened;
   try {
-    opened = bank.module ? await builtin(bank, scope, secrets, deps) : remote(bank, scope, stop, secrets);
+    opened = bank.module ? await builtin(bank, scope, secrets, deps) : remote(bank, scope, stop, secrets, deps);
     await client.connect(opened.transport, options);
     return await work({
       hide,
@@ -236,14 +275,31 @@ async function session(bank, signal, deps, work) {
         for (let page = 0; page < MAX_TOOL_PAGES; page++) {
           const result = await client.listTools(cursor ? { cursor } : undefined, options);
           tools.push(...result.tools);
-          if (!(cursor = result.nextCursor)) return tools;
+          if (!(cursor = result.nextCursor)) {
+            // Redact the complete untrusted description before clipping it, even when a secret crosses the limit.
+            const rows = hide(tools.slice(0, 200).filter(tool => offered(tools, tool.name))
+              .map(tool => [tool.name, classOf(bank, tool), tool.description]));
+            deps.settings.report(bank, "listed", {
+              tools: Object.fromEntries(rows),
+              toolDescriptions: Object.fromEntries(rows.map(([name, , description]) => [name, plainText(description, 300)])),
+              observable: OBSERVER_TOOLS.every(name => readOnly(tools, name)),
+            });
+            return tools;
+          }
         }
         fail(502, "The integration lists too many tools.");
       },
-      call: async (name, args) => hide(await client.callTool({ name, arguments: args }, undefined, options)),
+      call: async (name, args) => {
+        deps.settings.current(bank);
+        const result = hide(await client.callTool({ name, arguments: args }, undefined, options));
+        if (result.isError && result._meta?.["nostreka/status"] === "needs_sign_in") deps.settings.report(bank, "needs_sign_in");
+        return result;
+      },
     });
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
+    if (stop.signal.reason?.status === 401 || error.status === 401 ||
+        error instanceof StreamableHTTPError && [401, 403].includes(error.code)) deps.settings.report(bank, "needs_sign_in");
     if (stop.signal.aborted) throw stop.signal.reason;
     if (error instanceof IntegrationError) throw error;
     if (error instanceof StreamableHTTPError && (error.code === 401 || error.code === 403)) {
@@ -397,15 +453,13 @@ function matches(query, ...texts) {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => haystack.includes(word));
 }
 
-export function createIntegrations(config = [], { db, builtins = registry, now = Date.now,
+export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, createOAuth,
+  changed = () => {}, fetch: request = (...args) => fetch(...args),
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
-  const banks = config.map((entry, index) => declare(entry, index, builtins));
+  let banks = config.map((entry, index) => declare(entry, index, builtins));
   if (new Set(banks.map(bank => bank.id)).size !== banks.length) fail(400, "Integration IDs must be unique.");
-  db.exec(`CREATE TABLE IF NOT EXISTS tet_integration_state (
-    integration TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(integration, key)
-  );
-  CREATE TABLE IF NOT EXISTS tet_integration_actions (
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_integration_actions (
     id TEXT PRIMARY KEY, integration TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT NOT NULL,
     summary TEXT NOT NULL, spaceId TEXT NOT NULL, threadId TEXT, runId TEXT, messageId TEXT,
     createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, status TEXT NOT NULL, resolvedAt INTEGER, outcome TEXT,
@@ -423,7 +477,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
 
   const locks = new Map();
   const deps = {
-    now, timeZone,
+    now, timeZone, request,
     // Runs fn alone among the operations of one integration that lock the same name, for example a refresh with a
     // rotating grant. The home is one process. The lock is held until fn settles, even if its caller is aborted and
     // stops waiting. A caller aborted while queued leaves the queue.
@@ -477,6 +531,26 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       };
     },
   };
+
+  store ??= createIntegrationStore(db, now);
+  const oauth = createOAuth?.({ fetch: request, now, clients: store.clients, signins: store.signins });
+  deps.settings = integrationSettings({ store, managed: banks, builtins, revisionOf, secret, now, request, changed, oauth,
+    declare: (entry, setup) => declare(entry, 0, builtins, setup),
+    reload: next => { banks = next; },
+    test: (bank, probe, signal, accountField) => session(bank, signal, deps, async ({ tools, call }) => {
+      const listed = await tools();
+      if (probe) {
+        const tool = offered(listed, probe.tool);
+        if (!tool) fail(403, "The integration does not offer a test read.");
+        permit(classOf(bank, tool), "read");
+        const result = await readResult(await call(probe.tool, probe.args));
+        if (accountField) {
+          const data = result.structuredContent ?? JSON.parse(result.content[0].text);
+          if (short(data?.[accountField], 320)) return data[accountField];
+        }
+      }
+    }),
+  });
 
   function find(spaceId, id) {
     const bank = banks.find(bank => bank.id === id);
@@ -542,12 +616,14 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   }
 
   const api = {
+    rpc: deps.settings.rpc,
+    setup: deps.settings.setup,
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
         .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer, revision: revisionOf(bank),
           // The configured classes. An allowlist entry reads only the tools it names.
           tools: Object.fromEntries([...(bank.readTools ?? []).map(tool => [tool, "read"]), ...bank.classes]),
-          ...(bank.readTools && { allowlist: true }) }));
+          needsSignIn: deps.settings.needsSignIn(bank), ...(bank.readTools && { allowlist: true }) }));
     },
 
     async inspect(spaceId, id, signal) {
@@ -651,6 +727,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         if (!found) fail(403, "The integration no longer offers this tool.");
         permit(classOf(bank, found), "act");
         access();
+        const latest = banks.find(entry => entry.id === bank.id);
+        if (!latest || actionDigest(latest, pending.tool, pending.args) !== pending.digest) {
+          fail(409, "This integration changed since the action was proposed. Ask Tet again.");
+        }
         // Only the approval that moves the action out of pending runs it.
         if (!sql.run`UPDATE tet_integration_actions SET status='running'
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {

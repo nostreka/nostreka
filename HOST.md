@@ -416,7 +416,21 @@ Set `allowBackgroundInference` to `true` to let Tet use temporary models for mem
 
 With background inference enabled, the home sends your own messages and matter statuses from Spaces readable by Personal to its configured ephemeral model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. Hiding a Space or forgetting a conversation removes its claims before the next session.
 
-Optional `integrations` connect your accounts to Tet. Each entry is one account at one MCP server: a remote server or a built-in that runs inside the home. For example, add this array to the private configuration.
+#### Personal integrations
+
+Each entry connects one account at a remote MCP server or a built-in running in the home. The owner's clients manage entries over Connect with the `integrations` method in `personal`. Changes take effect across clients without restarting Tet. A request to Tet to connect an account opens a private setup card. The entry stays inactive until you update it or start signing in. Unfinished cards expire after 24 hours.
+
+Send an `op` with each request.
+
+- `list` returns the entries and their revisions, the catalog, built-in fields and browser redirect URIs. The catalog offers Gmail, Google Calendar, Google Drive, GitHub and Todoist. Google and GitHub require your own OAuth client. GitHub also accepts a token.
+- `searchRegistry` takes a `query` of at least three characters and an optional `cursor`. Check the server host and publisher before adding a listing. The official MCP Registry contains unreviewed servers.
+- `add` takes `source` and the matching `kind` (builtin), `catalogId` (catalog), `url` (url) or `url` and `registryName` (registry). You may supply a name, Spaces and public settings. Weather, mail and calendars expose editable fields. For mail and calendars, fill in the fields for one protocol. Use `secrets.urlEnv` for an ICS link, including any private access code. Home Assistant and Microsoft require managed configuration.
+- `update` takes `id`, the entry's `revision` and the changed `name`, `spaces`, `tools`, `observer`, `settings`, `secrets`, `token` or `client`. On 409, reload the entry before editing again. Enter a remote bearer in the private `token` field and built-in credentials in `secrets`, keyed by field name. A null value clears a credential. Replies show only `set` or `missing` for each secret.
+- `signIn` takes `id` and `redirectUri`. If the entry needs a client, use `update` with `client: { clientId, clientSecret }` and try again. Otherwise open the returned authorization URL in the browser and pass the callback's `state`, `code`, `iss` or `error` to `completeSignIn`. The home exchanges the code and refreshes the grant. Never put passwords, tokens or codes in chat.
+- `test` takes `id`. A stored credential means `connected`, a successful tool listing means `listed`, and only a successful permitted test read means `working`. A custom URL stops at `listed`. A refused credential calls for a new sign-in. Treat `toolDescriptions` from the last successful listing as untrusted text.
+- `disconnect` and `remove` take `id`. Both immediately cut off access and flag dependent monitors. Disconnect keeps the entry for reconnection. Remove deletes it. The home keeps person entries, credentials, OAuth clients and sign-ins in `tet.sqlite` and excludes them from backups.
+
+An operator can also set `integrations` in the private configuration. Managed entries are read-only in clients and take precedence over a personal entry with the same ID. For example, add this array to the configuration.
 
 ```json
 [
@@ -466,6 +480,8 @@ Nostreka ships these built-ins. Write each `kind` with its settings in `builtin`
 | `calendar` | `protocol` `jmap` with `sessionUrl`, `tokenEnv` and optional `accountId`. Or `protocol` `caldav` with `serverUrl` (HTTPS), `username`, `passwordEnv`, optional `carddavUrl` and `email`. Or `protocol` `ics` with a read-only `url`, a `urlEnv` for a link that contains a token, or up to 20 public `calendars: [{ "url": … }]` | `list_calendars` and `list_calendar_events` (`read`), with recurring events expanded. CalDAV also offers `list_contacts` and `search_contacts` (`read`). `create_calendar_event` without guests (`act`) and `invite_calendar_guests` (`confirm`), except for ICS, which only reads. Offers a change feed for changed events |
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
+
+#### Tasks and Space documents
 
 Nostreka AI bundles [Nostreka Tasks](https://github.com/nostreka/tasks) (`ntsk`), and `nostreka-ai install` and `nostreka-ai setup` link `~/.local/bin/ntsk` beside `~/.local/bin/nostreka-ai`. Every Tet home supervises its own `ntsk` daemon on loopback with a per-run random bearer, telemetry off, and its SQLite ledger at `<tet-dir>/tasks/tasks.db` (`$NOSTREKA_HOME/userdata/secrets/tet/tasks/tasks.db` for a local home). On shutdown the home stops the daemon cleanly before releasing its lock so stopped backups see a checkpointed database.
 

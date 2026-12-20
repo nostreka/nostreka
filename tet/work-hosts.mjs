@@ -11,7 +11,7 @@ import { workClient } from "../connect/work.mjs";
 import { routes } from "../shared/routes.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
-import { fail } from "../shared/seszat.mjs";
+import { fail, liveRef } from "../shared/seszat.mjs";
 import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
@@ -19,7 +19,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db } = {}) {
+  { readers = new Map(), db, jobSettled } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -206,7 +206,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       idleStorage(target);
       return;
     }
-    const request = workClient(channel);
+    const request = workClient(channel, (space, threadId) => {
+      const target = targets.get(route.id);
+      if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
+    });
     const { environmentId, name, result, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||

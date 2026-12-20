@@ -112,11 +112,14 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const signal = AbortSignal.timeout(5000);
   const space = "personal", environmentId = "work", commandId = crypto.randomUUID();
   const url = "https://synthetic.invalid", inputs = [], outputs = new Map(), replies = [], events = [];
-  let sent, now = 0;
+  let sent, now = 0, armed;
+  const updates = new TransformStream();
+  const shell = updates.writable.getWriter();
   const server = { onclose() {}, async send(data) { peer.onmessage(data); }, sendBinary: (id, bytes) => peer.onbinary(id, bytes) };
   const peer = { async send(data) { server.onmessage(data); }, sendBinary: (id, bytes) => server.onbinary(id, bytes) };
   const client = {
     httpBaseUrl: url,
+    shell: { subscribe: () => updates.readable },
     getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
     getDescriptor: async () => ({ environmentId }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
@@ -137,7 +140,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
       return new Response(null, { status: 204 });
     } });
   t.after(() => server.onclose());
-  const call = workClient(peer);
+  const call = workClient(peer, (s, id) => matters.jobSettled(s, { ...ref, threadId: id }));
   const { ref, messageId } = await call("prepare", { space, commandId });
   const { threadId } = ref;
   const target = { space, threadId, messageId };
@@ -145,7 +148,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
     ({ name: i ? "bill.pdf" : "photo.png", mime, base64: Buffer.from(mime).toString("base64") }));
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "request" };
   const matters = createMatters(db, {
-    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    home: { ready: true }, changed() {}, now: () => now,
+    updateWake() { armed = matters.nextTimer(); return new Date(now + 60000).toISOString(); },
     allowed: () => true, jobInSpace: () => true, recent: () => ({}),
     jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
     respondJob: (_, __, response) => call("answer", { ...target, response }), wake() {},
@@ -156,6 +160,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
     () => call("start", { space, commandId, text, requireResult: true, files }));
   const contact = () => matters.contactWork(() => true);
   const card = () => contact().matters[0];
+  // A launch must replace the minute-long recovery timer even when no hint arrives.
+  assert.equal(armed, 3000);
   assert.equal(card().title, "Report");
   assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
   assert.match(sent.text, /form submissions with outside effects.*preview_open with open=true/);
@@ -200,6 +206,9 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await check();
   await answer(card(), { decision: "decline" });
   assert.deepEqual(replies.map(r => r.answers ?? r.decision), [answers, "decline"]);
+  await check();
+  now += 100;
+  assert.ok(matters.nextTimer() > now);
   next.status = "completed";
   projection.runtimeRequests = [];
   const createdAt = new Date().toISOString();
@@ -214,8 +223,21 @@ test("a tools grant carries the brief, exact requests and finished files back to
       toolName: "mcp__seszat__seszat_attachment_publish", output: { publishedFile: { id, name, mimeType, sizeBytes: bytes.length } } };
     projection.visibleTurnItems.push({ visibility: "local", sourceItemId: name, sourceThreadId: threadId, item });
   }
-  await check();
+  // A settled run moves the check forward, but editing the same idle thread must not poll again.
+  const update = activeRunId => shell.write({ item: { kind: "thread.updated", thread: { ...projection.thread,
+    activeRunId, latestRunId: next.id, status: activeRunId ? "running" : "completed" } } });
+  await update(next.id);
+  await update(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(armed, now);
+  await matters.check(signal, true);
   assert.equal(card().state, "done");
+  await check();
+  const idleDue = matters.nextTimer();
+  assert.ok(idleDue > now);
+  await update(null);
+  await shell.close();
+  assert.equal(matters.nextTimer(), idleDue);
   const delivery = events.at(-1);
   assert.equal(delivery.files.length, 3);
   assert.equal(card().result, delivery.eventId);

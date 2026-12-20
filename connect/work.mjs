@@ -5,7 +5,7 @@ import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts"
 import { publishRouting, routingCatalog, routingDocument } from "../client/model-routing.mjs";
 import { outgoing } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
-import { fail, liveRef, send } from "../shared/seszat.mjs";
+import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import {
@@ -205,6 +205,26 @@ export function serveWork(channel, path, grant, host) {
     db.close();
     close();
   };
+  // A hint only moves the home's normal result check forward. Ignore snapshots and idle edits.
+  async function notifySettled() {
+    const jobs = db.prepare("SELECT space FROM jobs WHERE grantId=? AND threadId=?");
+    const active = new Set();
+    for await (const { item } of client.shell.subscribe({ signal, omitOlderSettled: true })) {
+      if (signal.aborted || !granted(host)) return;
+      if (item.kind === "snapshot") {
+        active.clear();
+        for (const thread of item.snapshot.threads) if (thread.activeRunId) active.add(thread.id);
+      }
+      if (item.kind !== "thread.updated") continue;
+      const { thread } = item;
+      if (thread.activeRunId) active.add(thread.id);
+      else if (active.delete(thread.id) && settledJob(thread.latestRunId, thread) && ownsThread(host, thread)) {
+        const job = jobs.get(grant, thread.id);
+        if (job) await channel.send({ settled: thread.id, space: job.space });
+      }
+    }
+  }
+  if (client.shell) void notifySettled().catch(() => {}); // Polling also covers a lost subscription.
   const uploads = new Map();
   const writing = new Set();
   function receive(id, files) {
@@ -378,11 +398,14 @@ export function serveWork(channel, path, grant, host) {
   };
 }
 
-export function workClient(channel) {
+export function workClient(channel, onSettled) {
   let next = 0;
   const waiting = new Map();
   channel.onbinary = (id, bytes) => waiting.get(id)?.write?.(bytes);
-  channel.onmessage = reply => waiting.get(reply.id)?.(reply);
+  channel.onmessage = reply => {
+    if (reply.id === undefined && validId(reply.settled) && validId(reply.space)) onSettled?.(reply.space, reply.settled);
+    else waiting.get(reply.id)?.(reply);
+  };
   channel.onclose = () => { for (const finish of waiting.values()) finish(); };
   return (action, fields, signal) => new Promise((resolve, reject) => {
     signal?.throwIfAborted();

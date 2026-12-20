@@ -175,7 +175,7 @@ A reaction stays with the original message. It starts no work and grants no perm
 
 ## Thread tabs
 
-Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
+Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, open its files, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
 
 Open a file link to preview it. The next file replaces that preview unless you pin it. On desktop you can also double-click the temporary tab to keep it. File references stay with the client. The host checks access whenever you reopen a file.
 

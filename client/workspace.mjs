@@ -289,8 +289,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       host?.ready && granted(host) && host.readThreadResource && host.threadReadSignal && !host.threadReadSignal.aborted &&
       (thread.ownerSubject == null || thread.ownerSubject === host.person?.subject) &&
       host.config?.providers.some(p => p.instanceId === instanceId && supportedProvider(p)) &&
-      host.threads.has(thread.id) && !host.threads.get(thread.id).nested &&
-      !v.contactOnly && !v.live.modelLocked && !v.live.archived && !v.live.error && !readOnly(v) &&
+      host.threads.has(thread.id) &&
+      !v.contactOnly && !v.live.archived && !v.live.error && !readOnly(v) &&
       !thread.applicationAgent && !thread.workflowRun && (!thread.linkOrigin || thread.linkOrigin.adopted) &&
       (!needsHome(v) || (catalog && !homeOffline));
     const key = allowed && JSON.stringify([host.generation, currentSpace(v), thread.id, thread.ownerSubject,

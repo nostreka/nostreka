@@ -341,6 +341,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const label = tool.replace(/[^\w.-]+/g, "_").slice(0, 60);
     const files = images.map(({ mime, base64 }, index) =>
       ({ id: "image-" + (index + 1), name: `${label}-${index + 1}.${mime.slice(6).replace("jpeg", "jpg")}`, mime, base64 }));
+    // The notice and its files belong to this turn's Space.
+    conversation.storeNotice(s, contact.threadId, eventId);
     for (const file of files) conversation.storeFile(contact.threadId, eventId, file);
     await deliver(s, eventId, `${source?.name ?? integration} · ${tool}`, signal);
     return files.map(({ name, mime, base64 }) => ({ name, mime, bytes: Buffer.byteLength(base64, "base64"), messageId: eventId }));
@@ -546,9 +548,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       const { name, messageId } = wanted[index];
       // Integration images are kept at home under the notice that showed them.
       if (messageId?.startsWith("integration/")) {
-        const image = conversation.jobFiles(ref.threadId, [messageId]).find(file => file.name === name);
-        if (!image) fail(404, "No image named " + name + " in this conversation.");
-        files.push(conversation.jobFile(ref.threadId, messageId, image.id));
+        const image = conversation.jobFiles(ref.threadId, [messageId], s).find(file => file.name === name);
+        if (!image) fail(404, "No image named " + name + " in a notice readable here.");
+        files.push(conversation.jobFile(ref.threadId, messageId, image.id, s));
         continue;
       }
       if (!found.length) fail(404, "No attachment named " + name + " in a message readable here.");
@@ -620,7 +622,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
       integrations: integrations.list(s).map(({ id, name, observer }) => ({ id, name, observer })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
-      actions: integrations.actions().filter(row => row.spaceId === s).slice(0, 10).map(({ id, summary, status, outcome }) =>
+      actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
         ({ id, summary, status, ...(outcome && { outcome: (outcome.error ?? outcome.text).slice(0, 300) }) })) };
   }
 
@@ -1208,18 +1210,24 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
     // that something waits.
     integrationActions(visible) {
-      return integrations.actions().map(row => visible(row.spaceId) ? row
+      return integrations.actions(visible).map(row => visible(row.spaceId) ? row
         : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
     },
-    // The person's approval or decline from a card. The Space must still be open and visible here; the
-    // integration rechecks its grant, the tool's class and the digest before it runs the call.
-    async resolveIntegrationAction(visible, id, approve) {
+    // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
+    // be open and the action's Space visible from s, checked again just before anything changes. The integration
+    // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing.
+    async resolveIntegrationAction(s, id, approve, signal) {
       const action = integrations.action(id);
-      if (!action || !visible(action.spaceId) || !lib.spaces().some(space => space.id === action.spaceId && !space.archived)) {
-        fail(404, "This action is unavailable here.");
-      }
+      const allowed = () => {
+        const spaces = lib.spaces();
+        const reader = spaces.find(space => space.id === s && !space.archived);
+        const source = spaces.find(space => space.id === action.spaceId && !space.archived);
+        return granted(home) && !!reader && !!source &&
+          (source.id === s || (!!reader.seesOthers && !!source.visibleToOthers));
+      };
+      if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {
-        return await integrations.resolve(id, approve);
+        return await integrations.resolve(id, approve, signal, allowed);
       } finally {
         changed?.();
       }

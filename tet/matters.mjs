@@ -120,8 +120,8 @@ export function createMatters(db, {
     const entry = spaces.get(s);
     if (!entry?.integration) return;
     const source = sourceFor(s, entry.integration);
-    // The read itself checks the tool's class. Here only a configured override can rule it out.
-    if (source?.observer && (Object.hasOwn(source.tools, entry.tool) ? source.tools[entry.tool] : "read") === "read") {
+    // The read itself checks the tool's class. Here only the configuration can rule it out.
+    if (source?.observer && (Object.hasOwn(source.tools, entry.tool) ? source.tools[entry.tool] === "read" : !source.allowlist)) {
       return source.revision;
     }
   }

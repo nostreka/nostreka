@@ -738,7 +738,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         // Only older notifications name their files here. A card's result files come with the card,
         // which carries a result only in a Space visible here.
         const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
-        return { ...work, files: conversation.jobFiles(targetThreadId, legacy),
+        return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s),
           matters: work.matters.map(matter => matter.result
             ? { ...matter, files: conversation.jobFiles(targetThreadId, [matter.result]) } : matter) };
       }
@@ -947,7 +947,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "resolveIntegrationAction":
         if (typeof p.id !== "string" || typeof p.approve !== "boolean") fail(400, "Choose an action to approve or decline.");
-        return assistant.resolveIntegrationAction(visibleMatter, p.id, p.approve);
+        return assistant.resolveIntegrationAction(s, p.id, p.approve, signal);
       case "contactMemory": {
         const ref = conversation.contact();
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");

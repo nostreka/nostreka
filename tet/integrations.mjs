@@ -71,14 +71,15 @@ function declare(entry, index, builtins) {
       [...readTools, ...Object.keys(tools)].some(tool => OBSERVER_TOOLS.includes(tool)) ||
       readTools.some(tool => Object.hasOwn(tools, tool) && tools[tool] !== "read") ||
       typeof observer !== "boolean") invalid();
-  // The configuration overrides the class a server declares. readTools is the older form of read overrides.
-  const classes = new Map([...readTools.map(tool => [tool, "read"]), ...Object.entries(tools)]);
-  const bank = { id, name: name.trim(), spaces: [...spaces], classes, observer };
+  // The configuration overrides the class a server declares. An entry with the older readTools list keeps it as
+  // an allowlist, so an update never widens a saved configuration.
+  const classes = new Map(Object.entries(tools));
+  const bank = { id, name: name.trim(), spaces: [...spaces], classes, observer,
+    readTools: Object.hasOwn(entry, "readTools") ? [...readTools] : null };
   if (url !== undefined) {
     const target = URL.parse(url);
     if (!trusted(target) || (tokenEnv !== undefined && !envName(tokenEnv))) invalid();
-    return { ...bank, url: target.href, origin: target.origin, tokenEnv,
-      revision: hex([target.href, tokenEnv ?? null]).slice(0, 16) };
+    return { ...bank, url: target.href, origin: target.origin, tokenEnv, identity: [target.href, tokenEnv ?? null] };
   }
   if (tokenEnv !== undefined || !plain(builtin)) invalid();
   const { kind, ...input } = builtin;
@@ -94,7 +95,21 @@ function declare(entry, index, builtins) {
   if (!plain(settings) || Object.entries(settings).some(([field, value]) => field.endsWith("Env") && !envName(value))) {
     fail(400, `Integration ${index + 1} has invalid built-in settings.`);
   }
-  return { ...bank, kind, module, settings, revision: hex(["builtin", kind, settings]).slice(0, 16) };
+  return { ...bank, kind, module, settings, identity: ["builtin", kind, settings] };
+}
+
+// The secret values an entry's configuration names, read from the service environment.
+function secretValues(bank) {
+  const names = bank.module ? Object.entries(bank.settings).filter(([field]) => field.endsWith("Env")).map(([, name]) => name)
+    : bank.tokenEnv ? [bank.tokenEnv] : [];
+  return names.map(name => process.env[name]?.trim()).filter(Boolean);
+}
+
+// The connection: where the entry points and, through a short fingerprint of its secrets, which account they
+// select. A token for another account under the same variable is a new revision. The values are never kept.
+function revisionOf(bank) {
+  const values = secretValues(bank);
+  return hex(values.length ? [...bank.identity, hex(values.sort()).slice(0, 16)] : bank.identity).slice(0, 16);
 }
 
 // Removes every resolved secret from anything that came back, in its plain, JSON-escaped and URL-encoded forms.
@@ -170,8 +185,11 @@ function remote(bank, scope, stop, secrets) {
   };
 }
 
-// A built-in is the home's own code: a fresh MCP server for this operation, reached in memory.
+// A built-in is the home's own code: a fresh MCP server for this operation, reached in memory. Every secret its
+// settings name is redacted, whether or not it asks for it. Its state and locks belong to this id and kind.
 async function builtin(bank, scope, secrets, deps) {
+  for (const value of secretValues(bank)) secrets.add(value);
+  const owner = `${bank.kind}:${bank.id}`;
   const ctx = {
     secret(field) {
       if (typeof field !== "string" || !field.endsWith("Env") || !Object.hasOwn(bank.settings, field)) return undefined;
@@ -180,8 +198,8 @@ async function builtin(bank, scope, secrets, deps) {
       secrets.add(value);
       return value;
     },
-    state: deps.state(bank.id),
-    lock: (name, fn) => deps.lock(bank.id, name, fn, scope),
+    state: deps.state(owner),
+    lock: (name, fn) => deps.lock(owner, name, fn, scope),
     async fetch(input, init = {}) {
       const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
       return limited(await fetch(input, { ...init, signal }), MAX_FETCH_BYTES);
@@ -249,11 +267,14 @@ function offered(tools, name) {
   return found.length === 1 && !OBSERVER_TOOLS.includes(name) ? found[0] : null;
 }
 
-// The configuration decides first. A read-only tool is a read. Only a built-in may declare act;
-// every other tool needs the person's confirmation.
+// The configuration decides first. Under the older readTools allowlist only a listed read-only tool is a read and
+// every other tool is off. Otherwise a read-only tool is a read, only a built-in may declare act, and every other
+// tool needs the person's confirmation.
 function classOf(bank, tool) {
   if (bank.classes.has(tool.name)) return bank.classes.get(tool.name);
-  if (tool.annotations?.readOnlyHint === true) return "read";
+  const readOnly = tool.annotations?.readOnlyHint === true;
+  if (bank.readTools) return readOnly && bank.readTools.includes(tool.name) ? "read" : "off";
+  if (readOnly) return "read";
   return bank.module && tool._meta?.["nostreka/class"] === "act" ? "act" : "confirm";
 }
 
@@ -360,7 +381,7 @@ function resumed(previous, revision) {
 const recordDigest = ({ id, version }) => createHash("sha256").update(`${id}\n${version}`).digest("hex").slice(0, 16);
 
 // A pending action is bound to the integration's current connection, the tool and its exact arguments.
-const actionDigest = (bank, tool, json) => hex([bank.id, bank.revision, tool, json]);
+const actionDigest = (bank, tool, json) => hex([bank.id, revisionOf(bank), tool, json]);
 
 function view(row) {
   return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args: JSON.parse(row.args),
@@ -393,7 +414,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   const deps = {
     now, timeZone,
     // Runs fn alone among the operations of one integration that lock the same name, for example a refresh with a
-    // rotating grant. The home is one process. The lock is released when fn settles or the operation is aborted.
+    // rotating grant. The home is one process. The lock is held until fn settles, even if its caller is aborted and
+    // stops waiting. A caller aborted while queued leaves the queue.
     async lock(integration, name, fn, signal) {
       if (!short(name, 200) || typeof fn !== "function") throw new Error("An integration lock takes a name and a function.");
       const key = JSON.stringify([integration, name]);
@@ -403,6 +425,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       // The next caller waits for this one, and through it for every caller before.
       const tail = previous.then(() => turn);
       locks.set(key, tail);
+      void tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
       const stopped = new Promise((_, reject) => {
         if (signal.aborted) reject(signal.reason);
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -410,13 +433,14 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       stopped.catch(() => {});
       try {
         await Promise.race([previous, stopped]);
-        const running = Promise.resolve().then(fn);
-        running.catch(() => {});
-        return await Promise.race([running, stopped]);
-      } finally {
+        signal.throwIfAborted();
+      } catch (error) {
         release();
-        void tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
+        throw error;
       }
+      const running = Promise.resolve().then(fn);
+      void running.then(release, release);
+      return Promise.race([running, stopped]);
     },
     state(integration) {
       const name = key => {
@@ -453,13 +477,14 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   function preset(bank, tool, use) {
     if (typeof tool !== "string" || OBSERVER_TOOLS.includes(tool)) fail(403, "This tool is not offered for direct use.");
     if (bank.classes.has(tool)) permit(bank.classes.get(tool), use);
+    else if (bank.readTools && !bank.readTools.includes(tool)) permit("off", use);
   }
 
   const expire = () => sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=expiresAt
     WHERE status='pending' AND expiresAt<=${now()}`;
   const row = id => typeof id === "string" ? sql.get`SELECT * FROM tet_integration_actions WHERE id=${id}` : undefined;
 
-  function propose(bank, spaceId, tool, json, origin) {
+  function propose(bank, spaceId, tool, json, origin, hide) {
     const digest = actionDigest(bank, tool.name, json);
     const at = now();
     expire();
@@ -467,7 +492,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     // Asking again for the same call while it waits shows the same card.
     let pending = sql.get`SELECT * FROM tet_integration_actions WHERE digest=${digest} AND spaceId=${spaceId} AND status='pending'`;
     if (!pending) {
-      const label = [tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name;
+      // A title comes from the server, so it is redacted like a result.
+      const label = hide([tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name);
       let summary = `${bank.name} · ${label}${json === "{}" ? "" : " " + json}`;
       if (summary.length > 500) summary = summary.slice(0, 499) + "…";
       const id = randomUUID();
@@ -489,7 +515,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   return {
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
-        .map(({ id, name, observer, revision, classes }) => ({ id, name, observer, revision, tools: Object.fromEntries(classes) }));
+        .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer, revision: revisionOf(bank),
+          // The configured classes. An allowlist entry reads only the tools it names.
+          tools: Object.fromEntries([...(bank.readTools ?? []).map(tool => [tool, "read"]), ...bank.classes]),
+          ...(bank.readTools && { allowlist: true }) }));
     },
 
     async inspect(spaceId, id, signal) {
@@ -529,20 +558,27 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const bank = find(spaceId, id);
       preset(bank, tool, "act");
       const json = argument(args);
-      return session(bank, signal, deps, async ({ tools, call }) => {
+      return session(bank, signal, deps, async ({ tools, call, hide }) => {
         const found = offered(await tools(), tool);
         if (!found) fail(403, "The integration does not offer this tool.");
         const kind = classOf(bank, found);
         permit(kind, "act");
-        return kind === "act" ? readResult(await call(tool, JSON.parse(json)), show) : propose(bank, spaceId, found, json, origin);
+        if (kind === "act") return readResult(await call(tool, JSON.parse(json)), show);
+        // A stored action never holds a secret, so the call that runs is exactly the one stored.
+        if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
+        return propose(bank, spaceId, found, json, origin, hide);
       });
     },
 
-    // Pending actions and the receipts of those resolved in the last day, newest first.
-    actions() {
+    // Every pending and running action, newest first, then the receipts of actions resolved in the last day in
+    // the Spaces visible accepts, newest first and at most limit.
+    actions(visible = () => true, limit = 50) {
       expire();
-      return sql.all`SELECT * FROM tet_integration_actions WHERE status IN ('pending','running') OR resolvedAt>${now() - RECEIPT_MS}
-        ORDER BY createdAt DESC, rowid DESC LIMIT 50`.map(view);
+      const open = sql.all`SELECT * FROM tet_integration_actions WHERE status IN ('pending','running')
+        ORDER BY createdAt DESC, rowid DESC`;
+      const resolved = sql.all`SELECT * FROM tet_integration_actions WHERE status NOT IN ('pending','running')
+        AND resolvedAt>${now() - RECEIPT_MS} ORDER BY resolvedAt DESC, rowid DESC`;
+      return [...open, ...resolved.filter(row => visible(row.spaceId)).slice(0, limit)].map(view);
     },
 
     action(id) {
@@ -552,13 +588,19 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     },
 
     // Approving runs the exact call once. A second approval, an expired or a declined action returns the
-    // recorded state without running anything.
-    async resolve(id, approve, signal) {
+    // recorded state without running anything. allowed() rechecks the caller's access just before any change,
+    // and an aborted request changes nothing.
+    async resolve(id, approve, signal, allowed = () => true) {
       expire();
       const pending = row(id);
       if (!pending) fail(404, "This action is unavailable.");
       if (pending.status !== "pending") return view(pending);
+      const access = () => {
+        signal?.throwIfAborted();
+        if (!allowed()) fail(404, "This action is unavailable here.");
+      };
       if (!approve) {
+        access();
         sql.run`UPDATE tet_integration_actions SET status='declined', resolvedAt=${now()} WHERE id=${id} AND status='pending'`;
         return view(row(id));
       }
@@ -571,6 +613,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         const found = offered(await tools(), pending.tool);
         if (!found) fail(403, "The integration no longer offers this tool.");
         permit(classOf(bank, found), "act");
+        access();
         // Only the approval that moves the action out of pending runs it.
         if (!sql.run`UPDATE tet_integration_actions SET status='running'
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {
@@ -595,7 +638,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     async changes(spaceId, id, previous, signal) {
       const bank = find(spaceId, id);
       if (!bank.observer) fail(403, "This integration is not observed.");
-      const last = resumed(previous, bank.revision);
+      const revision = revisionOf(bank);
+      const last = resumed(previous, revision);
       return session(bank, signal, deps, async ({ tools, call }) => {
         const listed = await tools();
         if (!OBSERVER_TOOLS.every(name => readOnly(listed, name))) {
@@ -605,7 +649,6 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         if (!short(changeToken, 512)) fail(502, "The integration change feed is invalid.");
         // Taken after the token, so a window ending here covers everything the token reflects.
         const at = new Date().toISOString();
-        const { revision } = bank;
         if (!last || (!last.cursor && last.changeToken === changeToken)) {
           return { records: [], checkpoint: { revision, changeToken, asOf: at, seen: last?.seen ?? [] } };
         }

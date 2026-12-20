@@ -269,7 +269,7 @@ test("IMGW change feed surfaces out-of-area skip, new warning, restart repeat sk
   assert.equal(ch3.records[0].data.change, "revised");
   assert.equal(ch3.records[0].data.level, "2");
 
-  // 5. Expiry (clock passes 22:00+01:00 = 21:00Z even if row is still in feed): surfaces once as unavailable.
+  // 5. Expiry (clock passes 22:00+01:00 = 21:00Z even if row is still in feed): surfaces as unavailable with a distinct version.
   h.setNow("2026-12-20T21:05:00Z");
   const tok4 = (await client.callTool({ name: "change_token", arguments: {} })).structuredContent.token;
   assert.notEqual(tok4, tok3);
@@ -280,9 +280,11 @@ test("IMGW change feed surfaces out-of-area skip, new warning, restart repeat sk
   assert.equal(ch4.records.length, 1);
   assert.equal(ch4.records[0].id, "W-3024-1");
   assert.equal(ch4.records[0].available, false);
+  assert.equal(ch4.records[0].version, `${ch3.records[0].version}:expired`);
   assert.equal(ch4.records[0].data.change, "expired");
 
-  // After another restart post-expiry, token stays stable and expiry does not repeat even with an overlap window.
+  // After another restart post-expiry, token stays stable; read_changes stays pure and returns the expiry in any
+  // overlapping window covering its timestamp, while home-level (id, version) dedup delivers it once.
   h.setNow("2026-12-20T21:10:00Z");
   client = await h.connect(t);
   const tok5 = (await client.callTool({ name: "change_token", arguments: {} })).structuredContent.token;
@@ -291,7 +293,17 @@ test("IMGW change feed surfaces out-of-area skip, new warning, restart repeat sk
     name: "read_changes",
     arguments: { since: "2026-12-20T21:04:00Z", asOf: "2026-12-20T21:10:00Z" },
   })).structuredContent;
-  assert.deepEqual(ch5.records, []);
+  assert.deepEqual(ch5.records, ch4.records);
+  const dedupedExpiries = new Map(
+    [...ch4.records, ...ch5.records].map(record => [`${record.id}\0${record.version}`, record]),
+  );
+  assert.equal(dedupedExpiries.size, 1);
+
+  const ch6 = (await client.callTool({
+    name: "read_changes",
+    arguments: { since: "2026-12-20T21:05:00Z", asOf: "2026-12-20T21:10:00Z" },
+  })).structuredContent;
+  assert.deepEqual(ch6.records, []);
 });
 
 // Catches regressions where an unavailable or invalid IMGW feed is misreported as "no warnings" instead of unknown coverage.

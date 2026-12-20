@@ -655,22 +655,11 @@ export function createServer(config, ctx) {
           return errorResult(`IMGW-PIB warning coverage is unknown: ${reason}`);
         }
         const matched = state.events.filter(event =>
-          (!event.delivered || event.available) &&
-          (sinceMs === asOfMs
+          sinceMs === asOfMs
             ? event.at === asOfMs
-            : event.at > sinceMs && event.at <= asOfMs),
+            : event.at > sinceMs && event.at <= asOfMs,
         );
         const slice = matched.slice(offset, offset + MAX_PAGE);
-        let markedDelivered = false;
-        for (const event of slice) {
-          if (!event.available && !event.delivered) {
-            event.delivered = true;
-            markedDelivered = true;
-          }
-        }
-        if (markedDelivered) {
-          ctx.state.set(STATE_KEY, state);
-        }
         const records = slice.map(({ id, version, available, url, data }) => ({
           id,
           version,

@@ -18,6 +18,7 @@ import { createFollowUps } from "./schedules.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
 import { filterAgentEntries } from "../shared/agent-files.mjs";
 import { parseCall } from "./tools.mjs";
+import { createUpdateMonitor } from "./updates.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
 // A home serves one person. The database, SDK credentials and schedules never
@@ -63,11 +64,14 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     fail(400, "Configure one owner and a unique home host.");
   }
   const db = openHomeDatabase(path, config);
-  let watches, assistant;
+  let watches, assistant, updates;
   const hostChanged = host => {
     if (host.environmentId === homeEnvironmentId) {
       assistant?.sync();
-      if (host.ready) void work.syncRouting();
+      if (host.ready) {
+        void work.syncRouting();
+        void updates?.flush();
+      }
       watches?.sync();
     }
     changed();
@@ -170,7 +174,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
     },
     undefined,
-    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref) },
+    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref), onStatus: (status, selfDeviceId) => updates?.observe(status, selfDeviceId) },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
   lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {
@@ -206,6 +210,12 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  updates = createUpdateMonitor(db, {
+    home,
+    work,
+    deliver: (eventId, text, signal) => assistant.deliver("personal", eventId, text, signal),
+    changed,
+  });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
@@ -1007,6 +1017,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       void backup?.start();
       void embeddings.sync();
       assistant.sync();
+      void updates.flush();
       watches.start();
       if (assistant.kata) void discoverProjects();
     },
@@ -1017,6 +1028,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       projectSync.abort();
       clearTimeout(projectTimer);
       work.close();
+      await updates.close();
       await watches.close();
       await assistant.close();
       await Promise.all([...hosts.values()].map(host => host.close()));

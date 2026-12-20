@@ -237,6 +237,13 @@ function viewMessage(message, environmentId, item, currentThreadId) {
         reminder: { late: Date.parse(iso(createdAt)) - due >= 60_000 },
         createdAt: iso(createdAt), files: [], streaming: false };
     }
+    if (eventId.startsWith("update/")) {
+      const [, rawBuild, state, deviceId] = eventId.split("/");
+      const build = /^\d+$/.test(rawBuild ?? "") ? Number(rawBuild) : null;
+      return { id, ref, role: "system", author: "Update", eventId, text: message.text,
+        update: { build, state: state || null, deviceId: deviceId || null },
+        createdAt: iso(createdAt), files: [], streaming: false };
+    }
     return { id, ref, role: "assistant", author: "Tet", text: message.text, eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }

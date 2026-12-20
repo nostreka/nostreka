@@ -1028,6 +1028,9 @@ fn connect_listener_reads_agent_env() {
     fs::create_dir_all(userdata.join("secrets")).unwrap();
     fs::create_dir_all(root.join("nostreka")).unwrap();
     fs::create_dir(&bin).unwrap();
+    for dir in [&home, &userdata] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     fs::write(userdata.join("secrets/connect.json"), "{}").unwrap();
 
     // An engine that is already running, so the session only starts the listener.
@@ -1087,7 +1090,7 @@ fn connect_listener_reads_agent_env() {
     .unwrap();
     fs::set_permissions(&agent_env, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let status = Command::new(bin_nostreka_ai())
+    let output = Command::new(bin_nostreka_ai())
         .args(["session", "--headless", "--host-only"])
         .arg(&home)
         .arg(bin.join("seszat"))
@@ -1095,10 +1098,13 @@ fn connect_listener_reads_agent_env() {
         .env("XDG_DATA_HOME", root)
         .env("NOSTREKA_HOME", &home)
         .env("GIT_SSH_COMMAND", "inherited")
-        .stdout(Stdio::null())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     let observed = loop {
         if let Ok(observed) = fs::read_to_string(root.join("observed")) {

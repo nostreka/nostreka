@@ -52,6 +52,7 @@ function icon(kind) {
   const paths = {
     fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
     providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
+    integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
     models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
@@ -76,6 +77,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const sections = {
     fleet: t("Fleet", "Flota"),
     providers: t("Providers", "Dostawcy"),
+    integrations: t("Integrations", "Integracje"),
     models: t("Models (Auto)", "Modele (Auto)"),
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
@@ -2325,6 +2327,36 @@ window.addEventListener("DOMContentLoaded", () => {
     return {};
   }
 
+  let integrationKey, integrationSession;
+  async function renderIntegrations() {
+    const access = modelAccess();
+    const focus = contextForTab()?.integrationId;
+    const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
+      Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
+    if (key === integrationKey) return;
+    integrationKey = key;
+    integrationSession?.abort();
+    const root = get("integrations");
+    root.replaceChildren();
+    if (!key) return;
+    if (!access?.homeEnvironmentId || !Hosts.catalog?.available) {
+      root.append(element("p", t("Unlock Fleet and connect to Tet to manage integrations.",
+        "Odblokuj Flotę i połącz się z Tetem, żeby zarządzać integracjami.")), button(sections.fleet, () => show("fleet")));
+      return;
+    }
+    integrationSession = new AbortController();
+    const signal = AbortSignal.any([controller.signal, integrationSession.signal]);
+    const { integrations } = await import("./integrations.js");
+    if (signal.aborted) return;
+    const { authorize, redirectUri } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");
+    integrations(root, { focus, signal, redirectUri, spaces: Hosts.catalog.spaces,
+      authorize: begin => authorize(win(), begin, signal, Nostreka.openProviderSignIn),
+      call(params) {
+        signal.throwIfAborted();
+        return Hosts.broker("integrations", { ...access, params });
+      } });
+  }
+
   function modelChoice(label, value, options, onChange) {
     const field = element("label", label);
     const select = element("select");
@@ -2844,6 +2876,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderLocalHost();
     renderHomes();
     renderModels();
+    renderIntegrations();
     renderLibrary();
     const warning = error || pollError || (sync.pairingError || sync.routeError
       ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
@@ -2858,6 +2891,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function clearSecrets() {
     clearPassphrase();
     get("credential").value = "";
+    for (const field of get("integrations").querySelectorAll('input[type="password"]')) field.value = "";
   }
   function show(panel) {
     if (!Object.hasOwn(sections, panel)) panel = "fleet";
@@ -2871,6 +2905,7 @@ window.addEventListener("DOMContentLoaded", () => {
     get("account").open = false;
     if (!busy) error = "";
     clearSecrets();
+    if (panel === "integrations") integrationKey = undefined;
     if (panel === "guidance") libraryTab(false);
     if (panel === "providers") {
       requestedProvider = contextForTab()?.providerEnvironmentId;

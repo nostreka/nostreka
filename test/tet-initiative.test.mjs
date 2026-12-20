@@ -44,10 +44,12 @@ test("the private check stays in its opted-in contact and rechecks the read befo
         }
         return { output: { message: "Build together?", evidence: [2, 3], hypothesis: "", repeats: 0 } };
       } } },
-    async deliver(s, id, message, signal, current) {
-      if (!await current()) throw new Error("Changed forecast");
-      assert.match(message, /home\/tet#bench/);
-      delivered++;
+    async startEvent(s, event, signal, claim) {
+      if (!claim("tet", hooks.recent(s))) return;
+      await matters.events.respond(event, "tet", "say", { text: "Build together?" }, ({ text }) => {
+        assert.match(text, /home\/tet#bench/);
+        delivered++;
+      });
     },
   };
   let matters = createMatters(db, hooks);
@@ -99,8 +101,10 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
         checks.push([reason, space]);
         return { output: { question: "Revisit?", historyQuery: space, checkSource: false } };
       } } },
-    async deliver(s, id, message, signal, current) {
-      if (await current()) deliveries.push([s, message.split("\n")[0]]);
+    async startEvent(s, event, signal, claim) {
+      if (!claim("tet", hooks.recent(s))) return;
+      const { message } = matters.ideas.read(s, event.eventId);
+      await matters.events.respond(event, "tet", "say", { text: message }, () => deliveries.push([s, message]));
     },
   };
   let matters = createMatters(db, hooks);
@@ -136,7 +140,7 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
 // twice with different text lengths, after a restart or among hundreds of refusals. It keeps only source references, and a
 // check whose first inference saw an idea that becomes unreadable before the second never runs the second, nor does one
 // whose history search found a passage from a Space hidden meanwhile. A stop given during the second inference holds, and
-// a suggestion whose delivery is rejected is not kept for any later prompt.
+// a suggestion whose access was revoked before the second inference finished never reaches a later prompt.
 test("the ledger holds snoozes and refusals and keeps only references", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -146,7 +150,7 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   const boards = "Zostały mi deski po ławce.";
   let now = Date.parse("2026-07-01T08:00:00Z");
   const hidden = new Set();
-  let hiding = false, hideShed = false, rejecting = false;
+  let hiding = false, hideShed = false;
   const plans = [], decisions = [], delivered = [];
   const feeder = { message: "Może zbudujecie ze Stasiem karmnik z desek po ławce?", evidence: [1, 2], hypothesis: "Wspólny poranny projekt.", repeats: 0 };
   const number = input => input.ideas.find(idea => idea.message.includes("karmnik")).number;
@@ -175,9 +179,10 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
         if (hiding) hidden.add("birds");
         return { output: { question: hiding ? "Czy wrócić do karmnika z desek po ławce?" : "Co zrobić z deskami?", historyQuery: "deski", checkSource: false } };
       } } },
-    async deliver(s, id, message, signal, current) {
-      if (rejecting || !await current()) throw Object.assign(new Error("Delivery deferred."), { status: 409 });
-      delivered.push(id);
+    async startEvent(s, event, signal, claim) {
+      if (!claim("tet", hooks.recent(s))) return;
+      const { message } = matters.ideas.read(s, event.eventId);
+      await matters.events.respond(event, "tet", "say", { text: message }, () => delivered.push(event.eventId));
     },
   };
   let matters = createMatters(db, hooks);
@@ -247,11 +252,10 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   await check();
   assert.equal(decisions.length, seen);
   hideShed = false;
-  // A suggestion whose delivery is rejected is not kept, so the next prompt never shows it.
-  rejecting = true;
-  answers.push({ message: "Zbudujcie budkę lęgową.", evidence: [2], hypothesis: "", repeats: 0 });
+  // Access revoked while the second inference runs keeps the suggestion out of the next prompt.
+  answers.push(() => (hidden.add("birds"), { message: "Zbudujcie budkę lęgową.", evidence: [2], hypothesis: "", repeats: 0 }));
   await check();
-  rejecting = false;
+  hidden.delete("birds");
   assert.equal(answers.length, 0);
   assert.equal(delivered.length, 3);
   // The Space is hidden while the first inference, whose question quotes the idea, runs: the second never runs.

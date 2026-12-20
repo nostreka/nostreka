@@ -2,13 +2,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
-import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
+import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { mergeRoutingPools, modelRouting, publishRouting, routingCatalog, routingDocument, routingSnapshot, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
-import { eventPrefix, readAttachment } from "../client/transcript.mjs";
+import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createPages } from "./pages.mjs";
@@ -348,11 +348,46 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return files.map(({ name, mime, base64 }) => ({ name, mime, bytes: Buffer.byteLength(base64, "base64"), messageId: eventId }));
   }
 
-  // Seszat has no event turn yet, so the home starts Tet's turn with a message only Tet reads.
-  // Its command ID comes from the event, so a retry never wakes Tet twice. The turn may write only to this matter.
-  function wake(s, id, text, signal, matterId) {
-    return conversation.submit(s, "tet", { commandId: command(id), text }, signal,
-      { prepare, shouldStartFresh, recordReadThreads }, false, { event: matterId });
+  // The contact queue serializes this last idle check with person submissions and choice answers.
+  async function startEvent(s, event, signal, claim) {
+    const agent = await register();
+    if (event.kind === "idea") {
+      // A lookup can cite a passage outside the recent window. Verify each signed original,
+      // including the ones a snoozed suggestion accumulated on earlier tellings.
+      const idea = matters.ideas.read(s, event.eventId);
+      const ref = conversation.contact();
+      if (!idea || !ref || (await readIdea(s, ref, idea, signal)).evidence.some(item => item.available === false)) return false;
+    }
+    return conversation.deliver(s, agentId, signal, async ref => {
+      check(s, ref, signal);
+      await agent.bind(ref.threadId);
+      const freshContext = await shouldStartFresh(s, ref, { signal });
+      const history = await recent(s, event.kind === "idea");
+      check(s, ref, signal);
+      if (!claim(ref.threadId, history)) return;
+      // Only a missing dispatch can reuse this ID. Order the new submission after any
+      // intervening person messages, without ever replacing a bound run.
+      sql.run`DELETE FROM tet_runs WHERE messageId=${event.eventId} AND kind='event' AND runId IS NULL`;
+      sql.run`INSERT OR IGNORE INTO tet_runs(messageId,kind) VALUES (${event.eventId},'event')`;
+      await agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event);
+    });
+  }
+
+  async function eventResult({ threadId, eventId, speech, legacy }) {
+    const { projection } = await home.client.threads.getSnapshot(threadId, { bounded: true });
+    const matches = item => item.applicationEvent?.agentId === agentId && item.applicationEvent.eventId === eventId;
+    let snapshot = projection;
+    if (!projection.runs.some(matches) || (speech && !projection.messages.some(matches))) {
+      // A silent turn has no timeline item and may have fallen out of the bounded snapshot.
+      snapshot = await home.client.threads.get(threadId);
+    }
+    if (legacy) return snapshot.messages.some(matches) ? "said" : "missing";
+    if (speech && snapshot.messages.some(item => matches(item) && item.role === "assistant" && item.text === speech)) return "said";
+    const run = snapshot.runs.find(matches);
+    if (!run) return "missing";
+    if (!["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status)) return { runId: run.id };
+    if (newerMessage({ threadId, messageId: eventId })) return "interrupted";
+    return run.status === "completed" ? "completed" : "failed";
   }
 
   async function ensureReleaseDestination(spaceId, signal) {
@@ -395,6 +430,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       .map(row => [row.messageId, row]));
     for (const row of rows) {
       if (row.threadId !== ref.threadId || row.streaming || row.notification || row.context?.guest) continue;
+      // A quiet spell is for the whole conversation, even when the excerpt below is Space-scoped.
+      if (row.role === "user" || row.role === "assistant") lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
       let text = row.text;
       if (row.role === "user") {
         const request = requests.get(row.id);
@@ -408,15 +445,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         const idea = matters.ideas.byEvent(event);
         if (!idea || !ideaReadable(s, idea.evidence)) text = "[A suggestion whose sources are no longer available here.]";
       }
-      if (row.applicationEvent?.agentId === agentId) {
+      if (event && row.role !== "assistant") {
         notifications.push({
           id: row.id,
           ...(row.applicationEvent.eventId && { eventId: row.applicationEvent.eventId }),
           createdAt: row.createdAt?.toJSON?.() ?? row.createdAt,
           text: text.slice(0, 300),
         });
-      } else {
-        lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
+      } else if (!event) {
         observed.push([row.id, text]);
       }
       const role = event?.startsWith("reminder/") ? "reminder"
@@ -425,13 +461,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
       // The message ID tells apart two attachments with the same name.
-      messages.push({ id: row.id, role, text: text.slice(-2000), ...(files?.length && { files }),
+      messages.push({ id: row.id, role, text: text.slice(-2000), ...(event && { eventId: event }), ...(files?.length && { files }),
         ...(row.role === "user" && { version: requests.get(row.id).digest }) });
     }
-    const running = projection.runs.some(run =>
+    const running = projection.runs.find(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
-    const waiting = projection.runtimeRequests.some(request => request.status === "pending");
-    return { messages, notifications, lastAt, busy: busy(thread) || running || waiting, version: digest(observed.slice(-2)) };
+    // An asynchronous question may still be open long after the turn that asked it.
+    const busyRun = running?.id ?? thread.activeRunId;
+    return { messages, notifications, lastAt, threadId: ref.threadId, busyRun, busy: !!busyRun, version: digest(observed.slice(-2)) };
   }
 
   async function allowed(s, ref) {
@@ -498,7 +535,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         try {
           const found = await catalog.message("personal", { ...ref, messageId: item.id });
           const words = found.text.slice(0, post?.length);
-          if (post && found.role === "user" && digest(words) === post.digest) text = words.slice(0, 2000);
+          if (post && found.role === "user" && digest(words) === post.digest && item.version === post.digest) text = words.slice(0, 2000);
         } catch { signal.throwIfAborted(); }
       }
       sources.push({ source: item.source, id: item.id, ...(item.source !== "conversation" || text ? text && { text } : { available: false }) });
@@ -591,7 +628,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   }
 
   const matters = createMatters(db, {
-    home, integrations, changed, deliver, storeFiles, wake, allowed, jobResult, recent, quietHours: config.quietHours,
+    home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
+    contact: () => conversation.contact(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
     async respondJob(s, { ref, messageId }, response, signal) {
@@ -663,7 +701,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ...(replay.length ? { recentConversation: [...replay] } : {}),
     };
     const sent = text => ({ text, matters: payload.matters.map(slimMatter),
-      eventId: payload.recentConversation?.findLast(entry => entry.eventId)?.eventId });
+      eventId: payload.recentConversation?.findLast(entry => entry.eventId && entry.role !== "assistant")?.eventId });
     // Drop the oldest replayed messages first, then shorten the matters and promises.
     let encoded = JSON.stringify(payload);
     while (payload.recentConversation && utf8Bytes(encoded) > budget) {
@@ -914,14 +952,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
   }
 
-  function checkLatest(ref) {
+  function newerMessage(ref) {
     // Order by dispatch, not by draft reservation. Withdrawn posts leave the registry.
     // Only the person's messages are newer requests; a matter check waits its turn.
-    const newer = sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+    return sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
       WHERE p.threadId=${ref.threadId} AND p.delivered=1 AND r.kind!='event' AND r.rowid >
         (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) LIMIT 1`;
-    if (newer) {
-      sql.run`UPDATE tet_runs SET deferred=1 WHERE messageId=${ref.messageId}`;
+  }
+
+  function checkLatest(ref) {
+    if (newerMessage(ref)) {
+      const { kind } = sql.get`UPDATE tet_runs SET deferred=1 WHERE messageId=${ref.messageId} RETURNING kind`;
+      if (kind === "event") fail(409, "A newer message is waiting. Use defer until after the person's turn.");
       fail(409, "A newer message is waiting. Stop here and handle both messages together on the next turn.");
     }
   }
@@ -1030,7 +1072,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         const notif = notifById.get(item.id);
         const entry = {
           role: item.role === "reminder" || item.role === "update" ? item.role : notif ? "notification" : item.role,
-          ...(notif?.eventId && { eventId: notif.eventId }),
+          ...(item.eventId && { eventId: item.eventId }),
           text: item.text,
           ...(item.files && { files: item.files, messageId: item.id }),
         };
@@ -1062,12 +1104,17 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return { context: delivered.text, messageTail };
   }
 
-  async function request({ threadId, runId, userMessageId: messageId, name, arguments: input, signal }, onSpace) {
+  async function request({ threadId, runId, event, userMessageId, name, arguments: input, signal }, onSpace) {
     const starting = name === "seszat_turn_context";
+    // An event has no user message. Its only authority is the registration's event callback
+    // matched to the event the gate submitted on this thread, and the run bound at dequeue.
+    const messageId = event ? event.eventId : userMessageId;
     if (!messageId || !runId) fail(403, "Unknown Tet run.");
-    const post = sql.get`SELECT p.spaceId, r.kind, r.runId, q.length, q.digest FROM tet_runs r
-      JOIN tet_posts p USING(messageId) LEFT JOIN tet_requests q USING(messageId)
-      WHERE p.threadId=${threadId} AND p.messageId=${messageId} AND p.kind='tet'`;
+    const post = event ? sql.get`SELECT e.spaceId,r.kind,r.runId FROM tet_runs r JOIN tet_events e ON e.eventId=r.messageId
+      WHERE r.kind='event' AND e.threadId=${threadId} AND e.eventId=${messageId} AND e.kind=${event.kind}`
+      : sql.get`SELECT p.spaceId, r.kind, r.runId, q.length, q.digest FROM tet_runs r
+        JOIN tet_posts p USING(messageId) LEFT JOIN tet_requests q USING(messageId)
+        WHERE r.kind!='event' AND p.threadId=${threadId} AND p.messageId=${messageId} AND p.kind='tet'`;
     if (!post || (post.runId === null ? !starting : post.runId !== runId)) {
       fail(403, "Unknown Tet run.");
     }
@@ -1075,12 +1122,22 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     onSpace(s);
     const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
-    const { target, thread } = await messageContext(home, ref);
-    const words = post.kind === "answer" ? target.text : target.text.slice(0, post.length);
-    if (!ownsThread(home, thread) || thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
-        target.runId !== runId || target.messageId !== messageId || target.role !== "user" ||
-        (post.digest !== null && digest(words) !== post.digest)) {
-      fail(403, "Message provenance changed.");
+    let target, words, subject;
+    if (event) {
+      subject = matters.events.active(event, threadId).subject;
+      if (starting && input?.sessionState === "warm" && await shouldStartFresh(s, ref, { signal })) {
+        fail(409, "This Space needs a fresh session.");
+      }
+    } else {
+      const context = await messageContext(home, ref);
+      target = context.target;
+      const { thread } = context;
+      words = post.kind === "answer" ? target.text : target.text.slice(0, post.length);
+      if (!ownsThread(home, thread) || thread.id !== threadId || thread.archivedAt || thread.deletedAt ||
+          target.runId !== runId || target.messageId !== messageId || target.role !== "user" ||
+          (post.digest !== null && digest(words) !== post.digest)) {
+        fail(403, "Message provenance changed.");
+      }
     }
     check(s, ref, signal);
     const turn = turns.get(messageId);
@@ -1102,10 +1159,20 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined);
     }
     const { args, change } = parseCall(name, input);
-    // A matter check is not the person's request. It may write to its own matter, never take on anything new.
-    if (post.kind === "event" && change && (name !== "write_to_matter" ||
-        args.id !== messageId.slice(eventPrefix.length).split(":")[0])) {
-      fail(403, "The person has not asked for this. Tell them and wait for their answer.");
+    // The run already identifies this matter. Resolve the reference before signing a write.
+    if (event?.kind === "matter" && args.id === "current" && (name === "read_matter" || name === "write_to_matter"))
+      args.id = subject;
+    if (name === "say" || name === "defer") {
+      if (!event) fail(403, "Only an event turn can say or defer.");
+      const agent = await register();
+      check(s, ref, signal);
+      if (name === "say") checkLatest(ref);
+      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message),
+        name === "defer" && newerMessage(ref));
+    }
+    if (event && change && name !== "write_to_matter" && name !== "answer_person" &&
+        !(name === "change_matter" && ["correct", "resolve"].includes(args.action) && matters.ideas.read(s, args.id))) {
+      fail(403, "This event cannot authorize a new commitment. Ask the person and wait for their answer.");
     }
     // A cold start cannot grant an older message access to new skills or sources.
     const thisTurn = turn?.space === s && turn.runId === runId;
@@ -1128,7 +1195,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
       checkLatest(ref);
-      const action = perform(s, ref, words, name, args, id, signal, target.attachments).then(result => {
+      const action = perform(s, ref, words, name, args, id, signal, target?.attachments).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;
       }).finally(() => pending.delete(id));
@@ -1150,14 +1217,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       case "read_matter": {
         const idea = matters.ideas.read(s, args.id);
         if (idea) return readIdea(s, ref, idea, signal);
-        const matter = matters.read(s, args.id, true);
+        const id = sql.get`SELECT subject FROM tet_events WHERE eventId=${args.id} AND spaceId=${s}
+          AND kind='matter' AND status='said'`?.subject ?? args.id;
+        const matter = matters.read(s, id, !event);
         recordReadThreads([matter.thread]);
         // Every read costs a model call. A third read of an unchanged matter in one turn only waits for it.
         if (thisTurn) {
           const key = digest(matter), reads = turn.reads ??= new Map();
           reads.set(key, (reads.get(key) ?? 0) + 1);
           if (reads.get(key) > 2) {
-            fail(409, "This matter has not changed since you read it. " + (matters.tell(s, args.id)
+            fail(409, "This matter has not changed since you read it. " + (!event && matters.tell(s, id)
               ? "Stop waiting for it: tell the person in one sentence that you will come back with the result and end your turn. The home wakes you when it settles."
               : "Use what you already read."));
           }
@@ -1189,7 +1258,17 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
   }
 
-  async function invoke(event) {
+  // Seszat can run several tool callbacks in parallel. A terminal tool must follow all earlier
+  // writes, and no later tool may start once it commits.
+  let eventCalls = Promise.resolve();
+  function invoke(event) {
+    if (!event.event) return handle(event);
+    const call = eventCalls.then(() => handle(event));
+    eventCalls = call.catch(() => {});
+    return call;
+  }
+
+  async function handle(event) {
     try {
       const generation = home.generation;
       let spaceId;
@@ -1559,6 +1638,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ownerLibraryClient = null;
       const agent = await registration?.catch(() => null);
       await agent?.close();
+      await eventCalls;
       await Promise.allSettled(pending.values());
     },
   };

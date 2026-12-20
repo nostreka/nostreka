@@ -7,7 +7,6 @@ const icons = {
   finished: "m5 12 4 4L19 6",
   chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
   offline: "M2 2l20 20M6 6a7 7 0 0 0-2 5 4 4 0 0 0 2 8h13M10 4a7 7 0 0 1 8 6 4.5 4.5 0 0 1 3 8",
-  spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
   filter: "M3 6h18M6 12h12M10 18h4",
   lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3",
   plus: "M5 12h14M12 5v14",
@@ -168,6 +167,16 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     const svg = doc.createElementNS(path, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
+    if (name === "spaces") {
+      svg.setAttribute("viewBox", "0 0 26 26");
+      for (const y of [18, 13, 8]) {
+        const plate = doc.createElementNS(path, "path");
+        plate.setAttribute("d", "m1 " + y + " 12-6 12 6-12 6z");
+        plate.setAttribute("fill", "var(--plate-" + y + ")");
+        svg.append(plate);
+      }
+      return svg;
+    }
     const line = doc.createElementNS(path, "path");
     line.setAttribute("d", icons[name]);
     svg.append(line);
@@ -182,8 +191,10 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     b.addEventListener("click", action);
     return b;
   }
-  const toggle = button("", "chats", title, () => shade.hidden ? show() : hide(), true);
-  toggle.append(icon("offline"));
+  const toggle = button("threads", "chats", title, () => shade.hidden ? show() : hide(), true);
+  const offline = icon("offline");
+  offline.classList.add("offline");
+  toggle.append(offline);
   const selected = new Set();
   const selectedActions = new Set();
   let waiting = false;
@@ -198,7 +209,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   }
   const waitingButton = button("waiting-filter", "waiting", waitingLabel, toggleWaiting);
   const filterLabel = pl ? "Filtruj wątki według Space" : "Filter threads by Space";
-  const filterButton = button("", "filter", filterLabel, () => {
+  const filterButton = button("filter", "filter", filterLabel, () => {
     if (shade.hidden || picking) {
       hide(false);
       show();
@@ -206,10 +217,13 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     showChoices(true);
   });
   filterButton.hidden = spaces().length < 2;
-  const spacesButton = button("", "spaces", "Spaces", openSpaces, true);
+  const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
   spacesButton.hidden = !hasHome();
-  const door = element("div", "", spacesButton,
-    element("div", "", toggle, waitingButton, filterButton, button("", "plus", compose, () => start())));
+  const tetButton = element("button", "tet", element("span", "avatar"), element("span", "badge", icon("offline")));
+  tetButton.addEventListener("click", () => hide(false));
+  tetButton.hidden = true;
+  const door = element("div", "", element("div", "bridge", spacesButton, tetButton,
+    element("div", "threadbar", toggle, waitingButton, filterButton, button("create", "plus", compose, () => start()))));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
@@ -708,7 +722,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     pick(id, row, beside.checked).catch(onError);
   }
 
-  return (quote, canCreate, pick) => {
+  function pickSelection(quote, canCreate, pick) {
     hide(false);
     picking = pick;
     heading.textContent = pl ? "Dodaj do szkicu" : "Add to draft";
@@ -717,5 +731,6 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     beside.checked = true;
     selection.hidden = false;
     show();
-  };
+  }
+  return { pickSelection, tetButton };
 }

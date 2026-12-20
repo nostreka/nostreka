@@ -159,7 +159,11 @@ subscribe(event => {
   }
   else if (event.type === "flushDraft") view.flushDraft?.();
   else if (event.type === "draft") view?.draft?.(event.draft);
-  else if (event.type === "focus") view?.focus?.();
+  else if (event.type === "focus") {
+    if (previous?.tetPopover && "tetSplitBlocked" in event)
+      render({ ...previous, tetSplitBlocked: event.tetSplitBlocked });
+    view?.focus?.();
+  }
 });
 
 async function ready() {

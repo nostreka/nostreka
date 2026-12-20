@@ -2,7 +2,7 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
@@ -32,6 +32,16 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const { mode, title, recordKind, host, offline, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
+  const splitLabel = t("Open in Split View", "Otwórz w podzielonym widoku");
+  const splitReason = {
+    pinned: t("Unpin the tabs to use Split View", "Odepnij karty, żeby podzielić widok"),
+    split: t("A tab is already in Split View", "Karta jest już w podzielonym widoku"),
+    workspace: t("Tet is in another workspace", "Tet jest w innym obszarze roboczym"),
+  }[state.tetSplitBlocked];
+  function openTetTab(beside) {
+    composer.current?.flushDraft();
+    return request("openTetTab", { beside });
+  }
   const chat = t("Chat", "Czat");
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
@@ -97,10 +107,11 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
       </Tool>}
     </>}
-    {tetPopover && <Tool icon={SquareArrowOutUpRight} label={t("Open in tab", "Otwórz w karcie")} action={() => {
-      composer.current?.flushDraft();
-      return request("openTetTab");
-    }} />}
+    {tetPopover && <>
+      <Tool icon={SquareArrowOutUpRight} label={t("Open in tab", "Otwórz w karcie")} action={() => openTetTab(false)} />
+      <Tool icon={Columns2} label={splitLabel} title={splitReason || splitLabel} aria-description={splitReason}
+        disabled={!!splitReason} action={() => openTetTab(true)} />
+    </>}
     <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
     {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;

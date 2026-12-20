@@ -101,9 +101,9 @@ If the connection drops while editing, keep the tab open. The browser marks pend
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
-Select **Tet** on the toolbar or press `Ctrl+.` or `⌘.` to open the popover. Click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
+Select **Tet** between **Spaces** and **Threads** in the sidebar or press `Ctrl+.` or `⌘.` to open the popover. If the Tet tab is visible, this focuses its composer. Press Escape, click outside the popover or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline.
 
-Choose **Open in tab** in the popover to open Tet in a regular tab. Each window has one Tet tab. If it’s already open, Zen switches to its saved tab set. The popover is available in every tab set and shares the same draft with the tab.
+Choose **Open in tab** in the popover to open Tet in a regular tab. Choose **Open in Split View** to put Tet beside the current page. Both tabs must be unpinned, in the same tab set and outside any existing split. Each window has one Tet tab. If it’s already open, Zen switches to its saved tab set. The popover is available in every tab set and shares the same draft with the tab.
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 

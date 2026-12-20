@@ -186,7 +186,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
   }
 
   async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question, workHosts,
-    terms = queries.map(fold) }, mode) {
+    terms = queries.map(fold), phrase }, mode) {
     const manual = mode === 'manual';
     signal?.throwIfAborted();
     const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
@@ -217,7 +217,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     // and resolve entry IDs through the same message reads as indexed hits.
     async function findInThreads(host, visible, gap, signal) {
       const { environmentId, client } = host;
-      const [query] = queries;
+      // Older hosts match a verbatim phrase with its accents, so they get the person's own words.
+      const query = phrase ?? queries[0];
       gaps.add(`${host.name} searches message text and titles only. Attachment details and author names are unavailable.`);
       if (visible.length > limit) {
         gaps.add(`Message search on ${host.name} covers the ${limit} most recent conversations.`);
@@ -356,10 +357,13 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       for (const list of [words.slice(0, limit), meaning ?? []]) {
         for (const [i, { ref }] of list.entries()) {
           const id = key(ref);
-          fused.set(id, { ref, rank: (fused.get(id)?.rank ?? 0) + 1 / (61 + i), semantic: list === meaning });
+          fused.set(id, { ref, rank: (fused.get(id)?.rank ?? 0) + 1 / (61 + i), semantic: list === meaning,
+            word: list !== meaning || !!fused.get(id)?.word });
         }
       }
-      shortlist = [...fused.values()].sort((a, b) => b.rank - a.rank).slice(0, manual ? limit : 8);
+      // A person sees every word match before passages found by meaning alone; meaning only reorders them.
+      shortlist = [...fused.values()].sort((a, b) => (manual ? b.word - a.word : 0) || b.rank - a.rank)
+        .slice(0, manual ? limit : 8);
       ranked = shortlist.filter(row => row.ref.source === 'seszat');
     }
     async function passageFor({ ref }, signal) {
@@ -397,13 +401,14 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     let hits;
     if (shortlist) {
       const byKey = new Map(results.map(hit => [key(hit.ref), hit]));
-      hits = [];
-      for (const { ref, semantic } of shortlist) {
+      const passages = [];
+      for (const { ref, semantic, word } of shortlist) {
         const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : localHit(lib.readHit(spaceId, ref, around), terms);
-        if (hit && (semantic || startsWithTerm(hit))) hits.push(hit);
+        if (hit && (semantic || startsWithTerm(hit))) passages.push({ hit, first: !manual || word });
       }
-      // Conversations matched only by title follow the passages.
-      hits.push(...results.filter(hit => !hit.ref.messageId).slice(0, limit - hits.length));
+      // Conversations matched only by title follow the word matches and precede passages found by meaning alone.
+      hits = [...passages.filter(row => row.first).map(row => row.hit), ...results.filter(hit => !hit.ref.messageId),
+        ...passages.filter(row => !row.first).map(row => row.hit)].slice(0, limit);
     } else {
       const local = localHits(lib, spaceId, queries, thread, around, terms);
       hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
@@ -429,13 +434,14 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     return { hits, gaps: [...gaps], terms, recheck };
   }
 
-  // A person's search matches every word in any Polish case form. With `meaning`, it also
-  // ranks passages by meaning. Tet's own conversation is then read like any other readable
-  // thread, as word matches already read it; only Tet's own lookups filter it by post.
+  // A person's search matches every word, also when a longer word differs by a final Polish case
+  // vowel. With `meaning`, passages close in meaning follow the word matches. Tet's own conversation
+  // is then read like any other readable thread, as word matches already read it; only Tet's own
+  // lookups filter it by post.
   async function search(spaceId, query, { meaning, ...options } = {}) {
     query = checkQuery(query);
     const terms = searchTerms(query);
-    const { hits, gaps } = await interruptible(retrieve(spaceId, [terms.join(' ')], { ...options, terms,
+    const { hits, gaps } = await interruptible(retrieve(spaceId, [terms.join(' ')], { ...options, terms, phrase: query,
       ...meaning && { question: query, canReadPost: () => true } }, 'manual'), options.signal);
     options.signal?.throwIfAborted();
     return { hits, gaps };

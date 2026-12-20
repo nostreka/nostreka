@@ -16,20 +16,23 @@ export function searchQuery(query) {
 const fold = text => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("ł", "l");
 // Fold like the library and drop a final Polish case vowel on longer words (światłowodu → światłowod).
 export const stem = word => fold(word).replace(/^(\p{L}{5,})[auiey]$/u, "$1");
-// Every word of a typed query must match, in any of its forms.
+// Every word of a typed query must match, also in a form with another final vowel.
 export const searchTerms = query => [...new Set(query.split(/\s+/u).filter(Boolean).map(stem))];
 
 // Archive hits carry the entire message. Match the library's accent folding,
 // keeping enough of the original text to recognize a passage deep in a reply.
-// Show the whole phrase where it occurs, otherwise the first word found.
+// Show the whole phrase where it occurs. Otherwise the text must hold every word;
+// a match in an author or attachment name alone has no excerpt.
 export function excerpt(text, query) {
   const body = text.normalize("NFC").replace(/\s+/gu, " ").trim();
   const folded = fold(body);
   let at = folded.indexOf(fold(query.replace(/\s+/gu, " "))), length = query.length;
   if (at < 0) {
-    for (const term of searchTerms(query)) {
+    const terms = searchTerms(query);
+    if (!terms.every(term => folded.includes(term))) return;
+    for (const term of terms) {
       const index = folded.indexOf(term);
-      if (index >= 0 && (at < 0 || index < at)) [at, length] = [index, term.length];
+      if (at < 0 || index < at) [at, length] = [index, term.length];
     }
   }
   if (at < 0) return;

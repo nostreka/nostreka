@@ -16,7 +16,8 @@ use serde_json::{Map, Value};
 use crate::error::{AppError, AppResult};
 use crate::install;
 use crate::session::{self, LocalHost, LocalTet, ManagedConfig};
-use crate::sys::{self, FileKind};
+use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
+use crate::update;
 
 #[cfg(target_os = "macos")]
 const LABEL: &str = "org.nostreka.ai";
@@ -1129,14 +1130,14 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
     let config = read_managed_config(&path)?
         .ok_or_else(|| AppError::msg("Missing hosting configuration."))?;
     check_home(&config)?;
-    install::activate(base)?;
+    let attempt = update::start(base, root)?;
 
     for (k, v) in &config.env {
         unsafe { std::env::set_var(k, v) };
     }
     unsafe { std::env::set_var("NOSTREKA_HOME", &config.home) };
 
-    if config.role == "storage" {
+    let result = if config.role == "storage" {
         let home = PathBuf::from(&config.home);
         fs::create_dir_all(&home)?;
         sys::write_state_atomic(
@@ -1147,25 +1148,64 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
                 "supervisor": std::process::id(),
             }),
         )?;
-        let status = Command::new(root.join("node"))
-            .arg(root.join("storage/main.mjs"))
-            .arg(&config.home)
-            .status()?;
-        if status.success() {
+        run_storage(base, root, &config.home, attempt)
+    } else {
+        let mut session_args = vec!["--headless".to_string()];
+        for flag in role_flags(&config.role)? {
+            session_args.push((*flag).to_string());
+        }
+        session_args.push(config.home.clone());
+        session_args.push(root.join("seszat").to_string_lossy().into_owned());
+        session_args.push(config.project.clone());
+        // An armed release that kept its children through the window must still pass readiness.
+        let check = config.clone();
+        let confirm = || ready(base, &check) && update::confirm(base, root).is_ok();
+        let confirm: &dyn Fn() -> bool = &confirm;
+        session::run_session(
+            &session_args,
+            Some(config),
+            Some(&path),
+            attempt.then_some(confirm),
+        )
+    };
+    if attempt && sys::is_stopping() {
+        update::clean_stop(base, root)?;
+    }
+    result
+}
+
+/// Run the storage host until it exits or the service stops. An armed release
+/// is confirmed once its storage process has stayed up through the window.
+fn run_storage(base: &Path, root: &Path, home: &str, attempt: bool) -> AppResult<()> {
+    let wakeup = SignalWakeup::install()?;
+    let mut storage = Command::new(root.join("node"))
+        .arg(root.join("storage/main.mjs"))
+        .arg(home)
+        .spawn()?;
+    let exit = ProcessExit::open(storage.id() as i32)?;
+    let mut confirm_at = attempt.then(|| Instant::now() + update::CONFIRM_AFTER);
+    loop {
+        let timeout = confirm_at.map(|at| {
+            at.saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32
+        });
+        if sys::poll_fds(&[exit.raw_fd(), wakeup.raw_fd()], timeout)?[0] {
+            break;
+        }
+        if sys::is_stopping() {
+            sys::terminate_child(&mut Some(storage));
             return Ok(());
         }
-        return Err(AppError::internal("storage host exited"));
+        if confirm_at.is_some_and(|at| Instant::now() >= at) {
+            update::confirm(base, root)?;
+            confirm_at = None;
+        }
     }
-
-    let mut session_args = vec!["--headless".to_string()];
-    for flag in role_flags(&config.role)? {
-        session_args.push((*flag).to_string());
+    if storage.wait()?.success() {
+        return Ok(());
     }
-    session_args.push(config.home.clone());
-    session_args.push(root.join("seszat").to_string_lossy().into_owned());
-    session_args.push(config.project.clone());
-
-    session::run_session(&session_args, Some(config), Some(&path))
+    Err(AppError::internal("storage host exited"))
 }
 
 fn parse_setup_args(raw: &[String]) -> AppResult<SetupArgs> {

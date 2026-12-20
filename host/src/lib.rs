@@ -7,3 +7,4 @@ pub mod service;
 pub mod seszat;
 pub mod session;
 pub mod sys;
+pub mod update;

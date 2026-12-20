@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::error::{AppError, AppResult};
 use crate::http::HttpConnection;
 use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
+use crate::update;
 
 pub const HOST: &str = "127.0.0.1";
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
@@ -1243,6 +1244,7 @@ fn serve_headless(
     launch_lock: File,
     pidfd: RawFd,
     host_only: bool,
+    confirm: Option<&dyn Fn() -> bool>,
 ) -> AppResult<()> {
     let mut listener: Option<Child> = None;
     let mut standalone_library: Option<Child> = None;
@@ -1291,16 +1293,21 @@ fn serve_headless(
             .ok_or_else(|| AppError::internal("Missing binary directory"))?
             .to_path_buf();
         let mut retry = Instant::now();
+        // An armed release keeps its required children through the window, then confirms.
+        let mut confirm_at = confirm.map(|_| Instant::now() + update::CONFIRM_AFTER);
 
         while !sys::is_stopping() {
             if let Some((operator, external, binding)) = managed_meta.as_ref()
                 && Instant::now() >= retry
             {
                 let mut started = false;
+                // Tet holds its lock while it runs, so starting it again means it was lost.
+                let mut lost = false;
                 if has_tet {
                     let tet = LocalTet::new(service, host, false)?;
                     if tet.start_if_idle()?.is_some() {
                         started = true;
+                        lost = true;
                     }
                 }
                 // Pairing can finish after startup. The listener also takes its
@@ -1309,6 +1316,17 @@ fn serve_headless(
                     None => true,
                     Some(proc) => proc.try_wait()?.is_some(),
                 };
+                lost |= listener.is_some() && listener_dead;
+                if lost && confirm_at.is_some() {
+                    return Err(AppError::msg(
+                        "A required process exited before the update was confirmed",
+                    ));
+                }
+                if confirm_at.is_some_and(|at| Instant::now() >= at)
+                    && confirm.is_some_and(|confirmed| confirmed())
+                {
+                    confirm_at = None;
+                }
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
                     sys::terminate_child(&mut standalone_library);
                     let mut cmd = Command::new(root.join("nostreka-ai"));
@@ -1375,10 +1393,13 @@ fn serve_headless(
     result
 }
 
+/// `confirm` is set for an attempt of an armed release. It runs after the
+/// confirmation window and returns whether the release was confirmed.
 pub fn run_session(
     raw_args: &[String],
     mut managed: Option<ManagedConfig>,
     config_path: Option<&Path>,
+    confirm: Option<&dyn Fn() -> bool>,
 ) -> AppResult<()> {
     let wakeup = SignalWakeup::install()?;
     let mut args: Vec<&str> = raw_args.iter().map(String::as_str).collect();
@@ -1677,7 +1698,14 @@ pub fn run_session(
 
     let pidfd = ProcessExit::open(service.pid)?;
     if headless {
-        return serve_headless(&mut service, &host, launch_lock, pidfd.raw_fd(), host_only);
+        return serve_headless(
+            &mut service,
+            &host,
+            launch_lock,
+            pidfd.raw_fd(),
+            host_only,
+            confirm,
+        );
     }
 
     {

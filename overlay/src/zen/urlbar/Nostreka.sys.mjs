@@ -41,7 +41,8 @@ import {
   browserStopped,
   endBrowserAccess,
   browserAccess,
-  stopBrowserAccess,
+  browserGrantEpoch,
+  browserActions,
   notice as browserNotice,
 } from "./NostrekaBrowser.sys.mjs";
 
@@ -201,6 +202,8 @@ function forget(tab) {
   SessionStore.deleteCustomTabValue(tab, sessionKey);
   setBrowserHistory(tab, true);
   notice(tab, null, false);
+  browserEntries.get(tab)?.bar.remove();
+  browserEntries.delete(tab);
   tab.removeAttribute("nostreka-view");
   tab.removeAttribute("nostreka-thread");
   tab.removeAttribute("nostreka-thread-tab");
@@ -472,6 +475,7 @@ function mark(tab) {
   const thread = threadFor(view);
   const owner = ownerOf(view);
   const item = view.threadTab && threadTabDescriptor(view);
+  browserUpdates.get(tab.ownerDocument.defaultView)?.(tab);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
   const hostName = owner?.name || view.hostName || "Host";
   if (offline && !owner?.setup && !view.attachmentId && !view.mode) {
@@ -2856,20 +2860,38 @@ const connectAction = {
   extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Połącz urządzenia" : "Connect your devices"; } },
 };
 
-// Only a user action in browser chrome can start a remote browser channel.
+const browserEntries = new WeakMap();
+const browserUpdates = new WeakMap();
+
+function browserReason(owner, threadId) {
+  if (!owner?.ready || hostFor(owner.environmentId) !== owner) return "offline";
+  const thread = owner.threads.get(threadId);
+  if (!thread?.activeRunId || thread.archivedAt || thread.settledAt) {
+    if (thread?.runningSubagentCount) return "subagents";
+    if (thread?.pendingBackgroundTasks?.length) return "background";
+    return "idle";
+  }
+  const routeId = owner.browserRouteId ?? owner.routeId;
+  if (owner.staleBrowserRoute) return "stale";
+  if (!routeId) return "no-route";
+  if (owner.loopback || owner.browserRouteId) return sync.hasLocalHost(routeId) ? null : "stale";
+  const fleet = sync.fleet;
+  return fleet && sync.services.some(route => route.id === routeId && route.service === "host" &&
+    !route.pending && route.device === fleet.recipient) ? null : "no-route";
+}
+
+// Only a user action in browser chrome can start a scoped browser channel.
 export function activeBrowserRun(owner, threadId, runId) {
-  const thread = owner?.threads.get(threadId);
-  return !!runId && owner?.ready && owner.routeId && hostFor(owner.environmentId) === owner &&
-    thread?.activeRunId === runId && !thread.archivedAt && !thread.settledAt &&
-    (owner.loopback ? sync.hasLocalHost(owner.routeId) :
-      sync.fleet && sync.services.some(route => route.id === owner.routeId && route.service === "host" &&
-        !route.pending && route.device === sync.fleet.recipient));
+  return !!runId && !browserReason(owner, threadId) && owner.threads.get(threadId).activeRunId === runId;
 }
 
 export async function startBrowserAccess(owner, threadId, runId, access, watchUrl, onPrepared, personalTab = false) {
-  const { environmentId, routeId, account } = owner;
+  const { environmentId, account } = owner;
+  const routeId = owner.browserRouteId ?? owner.routeId;
   const fleet = sync.fleet;
-  const current = () => sync.fleet === fleet && owner.routeId === routeId && owner.account === account &&
+  const epoch = browserGrantEpoch(owner, threadId, runId);
+  const current = () => epoch.current() && sync.fleet === fleet &&
+    (owner.browserRouteId ?? owner.routeId) === routeId && owner.account === account &&
     activeBrowserRun(owner, threadId, runId);
   if (!current()) throw new Error("Inactive browser request");
   const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, watchUrl, personalTab });
@@ -2886,7 +2908,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
       frame.scope?.threadId === threadId && frame.scope.runId === runId && frame.scope.access === access &&
       frame.watchUrl === watchUrl && frame.personalTab === personalTab);
     await broker("startBrowserTabs", target);
-    started = current();
+    started = startingBrowsers.has(browserId) && current();
     return started;
   } finally {
     startingBrowsers.delete(browserId);
@@ -3122,11 +3144,16 @@ function installThreadMenu(win, locale) {
 function installBrowserAccess(win, locale) {
   const pl = /^pl\b|-PL$/i.test(locale);
   const doc = win.document;
-  const menu = doc.getElementById("tabContextMenu");
-  const command = doc.createXULElement("menuitem");
-  command.hidden = true;
-  command.id = "nostreka-agent-tabs";
-  menu.append(command);
+  const headingText = pl ? "Karty agenta" : "Agent tabs";
+  const reasons = {
+    offline: pl ? "Host jest offline." : "The host is offline.",
+    idle: pl ? "Rozpocznij turę, aby zezwolić na karty." : "Start a turn to allow tabs.",
+    subagents: pl ? "Pracują tylko subagenci." : "Only subagents are working.",
+    child: pl ? "Dostęp do kart ustawisz w głównej rozmowie." : "Manage tab access in the parent conversation.",
+    background: pl ? "Trwają tylko zadania w tle." : "Only background tasks are running.",
+    "no-route": pl ? "Brak połączenia z tym hostem we Flocie." : "Fleet has no connection to this host.",
+    stale: pl ? "Lokalny dostęp wygasł. Odblokuj Flotę ponownie." : "Local access expired. Unlock Fleet again.",
+  };
 
   function target(tab) {
     if (!tab || tab.closing || !tab.isConnected) return null;
@@ -3141,13 +3168,16 @@ function installBrowserAccess(win, locale) {
 
   async function request({ tab, owner, threadId, runId, title }, source, watchUrl) {
     if (browserPrompts.has(tab) || browserAccess(owner.environmentId, threadId)) return;
-    const current = () => !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
+    if (!activeBrowserRun(owner, threadId, runId)) return;
+    const epoch = browserGrantEpoch(owner, threadId, runId);
+    const current = () => epoch.current() && !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
       sharedReference(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId) &&
       (!source || (source.isConnected && !source.closing && source.linkedBrowser.currentURI.spec === watchUrl));
     if (!current()) return;
     const { promise, resolve } = Promise.withResolvers();
     const cancel = () => resolve(false);
     browserPrompts.set(tab, { current, cancel });
+    update(tab);
     const listeners = new win.AbortController();
     const { signal } = listeners;
     win.addEventListener("unload", cancel, { signal });
@@ -3188,23 +3218,77 @@ function installBrowserAccess(win, locale) {
       win.clearTimeout(timer);
       listeners.abort();
       browserPrompts.delete(tab);
+      update(tab);
     }
   }
 
-  let execute;
-  command.addEventListener("command", () => execute?.());
-  menu.addEventListener("popupshowing", event => {
-    if (event.target !== menu) return;
-    const row = target(win.TabContextMenu.contextTab);
-    command.hidden = !row;
-    execute = null;
-    if (!row) return;
-    const active = browserAccess(row.owner.environmentId, row.threadId);
-    command.disabled = browserPrompts.has(row.tab);
-    command.label = active ? (pl ? "Zakończ dostęp do kart" : "End tab access")
-      : (pl ? "Zezwól na karty agenta…" : "Allow agent tabs…");
-    execute = () => active ? stopBrowserAccess(active.browserId) : request(row);
-  });
+  function update(tab) {
+    const view = viewFor(tab);
+    const previous = browserEntries.get(tab);
+    if (!view || view.mode || view.attachmentId || view.item || view.originRef || view.fileRef ||
+        (view.threadTab && view.threadTab.kind !== "agent") || !tab.linkedPanel || tab.closing) {
+      previous?.bar.remove();
+      browserEntries.delete(tab);
+      return;
+    }
+    const owner = ownerOf(view);
+    const threadId = sharedReference(tab)?.threadId;
+    const reason = view.threadTab && owner?.ready ? "child" : browserReason(owner, threadId);
+    const connection = owner?.loopback || owner?.browserRouteId || owner?.staleBrowserRoute ? "loopback" : owner?.routeId ? "fleet"
+      : owner === host ? "local" : owner ? "direct" : "unknown";
+    if (reason && (previous?.reason !== reason || previous.connection !== connection)) {
+      console.debug("Nostreka agent tabs", { reason, connection });
+    }
+    const access = owner && threadId && browserAccess(owner.environmentId, threadId);
+    const actions = Object.values(browserActions(tab));
+    let destination;
+    if (access) {
+      destination = pl ? "Ta Nostreka" : "This Nostreka";
+      if (access.paused) destination += pl ? " · Dostęp wstrzymany" : " · Access paused";
+      else if (access.held) destination += pl ? " · Sterujesz kartą" : " · You control the tab";
+      else if (access.access === "watch") destination += pl ? " · Tylko podgląd" : " · View only";
+      else if (access.personal && access.isolated) destination += pl
+        ? " · Profil agenta i udostępnione karty" : " · Agent profile and shared tabs";
+      else if (access.personal) destination += pl ? " · Udostępniona karta" : " · Shared tab";
+      else destination += pl ? " · Profil agenta do końca tury" : " · Agent profile for this turn";
+      actions.push([pl ? "Zakończ dostęp" : "End access", access.end]);
+    } else {
+      destination = !reason || reason === "no-route" || reason === "stale"
+        ? (pl ? "Chromium na hoście" : "Host Chromium") : (pl ? "Niedostępne" : "Unavailable");
+      if (reason) destination += " · " + reasons[reason];
+      else actions.push([pl ? "Zezwól na karty…" : "Allow agent tabs…", () => {
+        const row = target(tab);
+        if (row) request(row);
+      }, browserPrompts.has(tab)]);
+    }
+    const key = JSON.stringify([destination, ...actions.map(([label, , disabled]) => [label, disabled])]);
+    if (previous?.bar.isConnected && previous.key === key) {
+      Object.assign(previous, { actions, reason, connection });
+      return;
+    }
+    previous?.bar.remove();
+    const entry = { key, actions, reason, connection };
+    const bar = entry.bar = browserNotice(tab, destination, actions.map(([label, , disabled], index) =>
+      [label, () => entry.actions[index][1](), disabled]));
+    bar.setAttribute("data-status", "true");
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", headingText);
+    const heading = doc.createElementNS(bar.namespaceURI, "strong");
+    heading.textContent = headingText;
+    bar.prepend(heading);
+    bar.parentNode.prepend(bar);
+    browserEntries.set(tab, entry);
+  }
+  browserUpdates.set(win, update);
+  const refresh = () => {
+    cancelBrowserPrompts();
+    for (const tab of win.gBrowser.visibleTabs) if (viewFor(tab) && (tab.selected || tab.splitView)) update(tab);
+  };
+  for (const topic of [hostsTopic, statusTopic]) Services.obs.addObserver(refresh, topic);
+  win.addEventListener("unload", () => {
+    for (const topic of [hostsTopic, statusTopic]) Services.obs.removeObserver(refresh, topic);
+  }, { once: true });
+  refresh();
 
   // A remote host can watch a fresh isolated tab, never the source tab.
   return (popup, source) => {
@@ -3286,7 +3370,10 @@ export function initWindow(win) {
       changed,
       browserStarted: frame => !!startingBrowsers.get(frame.browserId)?.(frame) && browserStarted(frame),
       browserRequest,
-      browserStopped,
+      browserStopped(frame) {
+        startingBrowsers.delete(frame?.browserId);
+        browserStopped(frame);
+      },
     });
     const locale = /^pl\b/i.test(Services.locale.requestedLocale)
       ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0];
@@ -3379,7 +3466,8 @@ export function initWindow(win) {
       onError: unavailable,
     });
     installPanel(win);
-    initBrowser(win, installBrowserAccess(win, locale));
+    const shareURL = installBrowserAccess(win, locale);
+    initBrowser(win, shareURL, browserUpdates.get(win));
     installThreadMenu(win, locale);
     keepSectionOrder(win);
     // A document title change must respect both offline labels and private Spaces.

@@ -71,6 +71,14 @@ export function draftAccount({ environmentId, url, person }) {
 export function connections({ emit, native, changed, openHost = connectHost }) {
   const hosts = new Map();
 
+  let localBrowser, staleBrowserRoute = false;
+  function setLocalBrowser(route, stale = false) {
+    if (localBrowser === route && staleBrowserRoute === stale) return;
+    localBrowser = route;
+    staleBrowserRoute = stale;
+    for (const host of hosts.values()) host.bindLocalBrowser?.();
+  }
+
   async function observeModels(host, signal) {
     for await (const event of host.client.subscribeConfig(signal)) {
       if (!["snapshot", "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched"].includes(event.type)) continue;
@@ -219,8 +227,27 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         changed(host, threads);
       });
       host.canReact = !!capabilities.threadReactions && typeof host.client.threads.react === "function";
-      if (browserProof && capabilities.browserTabs && WS_METHODS.subscribeBrowserTabs) {
-        void serveTabs(host, { proof: browserProof }, native, emit, signal);
+      if (browserProof && spec.personalHome) {
+        let direct;
+        host.bindLocalBrowser = () => {
+          if (signal.aborted) return;
+          const route = localBrowser;
+          const match = route && route.personalHome === spec.personalHome && route.environmentId === environmentId &&
+            route.url === url && host.personal && !host.person && route.authorized() && route.online();
+          host.browserRouteId = match ? route.id : undefined;
+          delete host.tabs;
+          direct?.abort();
+          if (match) {
+            const scope = AbortSignal.any([signal, route.stop.signal]);
+            host.tabs = browserTabs(host, native, emit, { routeId: route.id,
+              browserSocket: route.browserSocket(host, scope), browserAllowed: () => localBrowser === route }, scope);
+          } else if (!route && !staleBrowserRoute && capabilities.browserTabs && WS_METHODS.subscribeBrowserTabs) {
+            direct = new AbortController();
+            void serveTabs(host, { proof: browserProof }, native, emit, AbortSignal.any([signal, direct.signal]));
+          }
+          emit("localBrowser", { environmentId, browserRouteId: host.browserRouteId, stale: staleBrowserRoute || (!!route && !match) });
+        };
+        host.bindLocalBrowser();
       } else if (!browserProof && routeId && spec.browserSocket && spec.browserAllowed) {
         host.tabs = browserTabs(host, native, emit, spec);
       }
@@ -338,5 +365,5 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     }
     return result;
   }
-  return { hosts, register, park, suspend, detach, dispatch };
+  return { hosts, register, park, suspend, detach, dispatch, setLocalBrowser };
 }

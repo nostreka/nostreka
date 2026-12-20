@@ -217,11 +217,84 @@ test("local Fleet discovery checks the personal service and external Seszat inde
   const personal = bind("connect.json", "personal");
   const external = bind("seszat.json", "external", home);
   assert.deepEqual(await localOperators(root, operator), [personal, external]);
-  assert.equal(await localOperator(root, operator), external);
+  assert.equal(await localOperator(root), external);
   chmodSync(join(secrets, "connect.json"), 0o644);
   assert.deepEqual(await localOperators(root, operator), [external]);
   writeFileSync(join(home, "userdata/environment-id"), "other");
   assert.deepEqual(await localOperators(root, operator), []);
+});
+
+// A paired service-run host must use its verified route for per-turn tabs without replacing the personal shell.
+test("personal Fleet tabs work in either startup order and stop on local revocation", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { localOperator } = await import("../build/seszat/client/local-route.mjs");
+  const { connectedServices } = await import("../build/seszat/client/routes.mjs");
+  const { connections } = await import("../build/seszat/client/hosts.mjs");
+  const base = mkdtempSync(join(tmpdir(), "fleet-tabs-"));
+  t.after(() => rmSync(base, { recursive: true }));
+  const root = join(base, "ai"), home = join(base, "host"), environmentId = "personal";
+  symlinkSync(import.meta.dirname + "/..", root, "dir");
+  mkdirSync(join(home, "userdata/secrets"), { recursive: true });
+  const save = (path, data) => writeFileSync(path, JSON.stringify(data), { mode: 0o600 });
+  const file = join(home, "userdata/secrets/connect.json");
+  const managerId = randomBytes(32).toString("base64url"), publicKey = randomBytes(65).toString("base64url");
+  const origin = "https://connect.example.org", url = "http://127.0.0.1:9292";
+  save(join(base, "hosting.json"), { operator: home, home, role: "agent", port: 9292, environmentId });
+  save(join(home, "userdata/server-runtime.json"), { origin: url, ownerId: "service" });
+  save(file, { managerId, environmentId, credentials: { publicKey, origin, pinnedOrigin: origin, instance: "test", salt: origin } });
+  const host = createHash("sha256").update(publicKey).digest("base64url");
+  assert.equal(await localOperator(root), host);
+  const profile = { id: "route", host, owner: managerId, device: randomBytes(32).toString("base64url"), origin, instance: "test" };
+  using db = new DatabaseSync(file + ".fleet.sqlite");
+  db.exec("CREATE TABLE routes(id, operator, retired); CREATE TABLE blocked(id)");
+  db.prepare("INSERT INTO routes VALUES (?, ?, 0)").run(profile.id, host);
+  for (const localFirst of [true, false]) {
+    const events = [];
+    let direct = 0;
+    const pool = connections({ emit(type, frame) { if (type === "localBrowser") events.push(frame); }, changed() {},
+      openHost(spec, ready) {
+        const client = { threads: { listArchived: async () => ({ threads: [] }) }, async *stream() { direct++; },
+          async *subscribeConfig() {}, async *subscribe() { yield { kind: "snapshot", snapshot: {
+            snapshotSequence: 1, projects: [], threads: [{ id: "work", activeRunId: "run" }], archivedThreads: [] } }; } };
+        const shell = { ...spec, client, ready: true, close() {}, config: { environment: { capabilities: { browserTabs: true } } } };
+        queueMicrotask(() => ready(shell));
+        return shell;
+      },
+    });
+    const connect = connectedServices(pool, {}, () => false, () => {});
+    const refresh = () => connect([], null, null, null, profile, root, home);
+    t.after(() => pool.detach(environmentId));
+    if (!localFirst) await refresh();
+    pool.register({ environmentId, url, personalHome: home, browserProof: "launcher", personal: true });
+    const shell = pool.hosts.get(environmentId);
+    await new Promise(resolve => setImmediate(resolve));
+    await refresh();
+    assert.equal(events.at(-1).browserRouteId, profile.id);
+    assert.equal(pool.hosts.get(environmentId), shell);
+    const input = { threadId: "work", runId: "run", access: "control", routeId: profile.id };
+    assert.throws(() => shell.tabs.prepare({ ...input, runId: "old" }));
+    // An unreadable registry must suspend the opening immediately without starting a launcher stream.
+    const before = direct;
+    db.exec("BEGIN EXCLUSIVE");
+    await refresh();
+    db.exec("ROLLBACK");
+    assert.equal(direct, before);
+    assert.equal(events.at(-1).stale, true);
+    assert.equal(shell.tabs, undefined);
+    await refresh();
+    const tabs = shell.tabs;
+    assert.equal(tabs.prepare(input).routeId, profile.id);
+    db.exec("UPDATE routes SET retired=1");
+    await refresh();
+    assert.equal(events.at(-1).stale, true);
+    assert.throws(() => tabs.prepare(input));
+    assert.equal(shell.tabs, undefined);
+    assert.equal(shell.ready, true);
+    await refresh();
+    assert.equal(shell.tabs, undefined);
+    await connect([]);
+    db.exec("UPDATE routes SET retired=0");
+  }
 });
 
 // The household label must survive a rename and remembered unlock without leaking into the directory or changing access.

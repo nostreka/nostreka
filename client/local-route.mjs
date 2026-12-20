@@ -27,10 +27,8 @@ async function installationAt(root) {
   return { host, config, installation, file, binding, saved };
 }
 
-export async function localOperator(root, personalHome) {
-  const local = await installationAt(root);
-  if (!local || (!local.installation.external && personalHome === local.installation.home)) return;
-  return local.host;
+export async function localOperator(root) {
+  return (await installationAt(root))?.host;
 }
 
 // Presentation only. The personal service can be paired alongside the
@@ -94,7 +92,17 @@ export async function localRoute(root, profile) {
       return state.ownerId === server.ownerId && state.origin === url;
     } catch { return false; }
   }
-  if (!authorized()) return;
+  if (!authorized()) return { stale: true, personalHome: external ? undefined : home };
+
+  function browserSocket(grant, signal) {
+    const browser = browserOpening(home, id, grant, device, signal, () => !signal.aborted);
+    return approval => address => {
+      const target = new URL(address);
+      if (!browser || !authorized() || !online() ||
+          target.origin !== url.replace(/^http/, "ws") || target.pathname !== "/ws") throw new Error();
+      return browser.open(address, target.searchParams.get("wsTicket"), { ...approval, opening: browser.id });
+    };
+  }
 
   async function open(signal) {
     let grant, release;
@@ -123,17 +131,12 @@ export async function localRoute(root, profile) {
     }
     try {
       if (signal.aborted || !authorized() || !online() || grant.url !== url || grant.environmentId !== environmentId) throw new Error();
-      const browser = browserOpening(home, id, grant, device, signal, () => !signal.aborted);
       return { ...grant, release, threadReadSocket: threadReadSocket(home, grant, device),
-        browserSocket: approval => address => {
-          const target = new URL(address);
-          if (!browser || target.origin !== url.replace(/^http/, "ws") || target.pathname !== "/ws") throw new Error();
-          return browser.open(address, target.searchParams.get("wsTicket"), { ...approval, opening: browser.id });
-        } };
+        browserSocket: browserSocket(grant, signal) };
     } catch (error) {
       await release();
       throw error;
     }
   }
-  return { id, environmentId, online, authorized, open };
+  return { id, environmentId, online, authorized, open, url, personalHome: external ? undefined : home, browserSocket };
 }

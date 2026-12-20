@@ -18,8 +18,9 @@ and MAR signing run locally on Linux and Apple Silicon.
 
 Runs on `pull_request` and `push` to `main` (`contents: read`, no secrets) as
 two parallel jobs — `linux-x64` (`ubuntu-latest`) and `darwin-arm64`
-(`macos-15`) — with Rust, pnpm/npm and Docker layer caches and superseded runs
-cancelled on both PRs and `main`. Each job tests and builds the native Rust
+(`macos-15`) — with Rust, pnpm/npm and Docker layer caches. A newer push to a PR
+cancels its superseded run; every push to `main` runs to completion, so each
+`main` commit keeps the green run that releases require. Each job tests and builds the native Rust
 host binaries, packages `--package` and `--client` for its platform and runs
 native startup and SDK smoke checks. `linux-x64` also runs `./build.sh
 --prepare`, `./build-seszat.sh --smoke`, `*.test.{mjs,js}` if present, and a

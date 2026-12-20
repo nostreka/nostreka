@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Połącz Google Workspace — Nostreka</title>
+  <meta name="description" content="Jeden klient OAuth wystarczy do Gmaila, Kalendarza Google i Dysku Google. Zaloguj się osobno do każdej usługi, z której ma korzystać Tet.">
+  <link rel="canonical" href="https://nostreka.com/guides/google-pl">
+  <link rel="alternate" hreflang="en" href="https://nostreka.com/guides/google">
+  <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
+  <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    try {
+      if (localStorage.getItem("theme") === "light") document.documentElement.classList.add("light");
+    } catch { /* Storage is optional. */ }
+  </script>
+  <link rel="stylesheet" href="/style.css">
+  <style>main { overflow-wrap: anywhere; }</style>
+  <script defer src="/site.js"></script>
+</head>
+<body id="top">
+  <header>
+    <a class="brand" href="/" aria-label="Strona główna Nostreki">
+      <img class="on-dark" src="/assets/nostreka-dark-small.svg" alt="Nostreka">
+      <img class="on-light" src="/assets/nostreka-light-small.svg" alt="Nostreka">
+    </a>
+    <nav aria-label="Nawigacja">
+      <a href="/guides/google" lang="en">English</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Instrukcja hosta</a>
+    </nav>
+    <button id="theme" aria-label="Tryb jasny" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <section class="hero page" aria-labelledby="headline">
+      <h1 id="headline">Połącz Google Workspace<span>.</span></h1>
+      <p class="lead">Jeden klient OAuth wystarczy do Gmaila, Kalendarza Google i Dysku Google. Zaloguj się osobno do każdej usługi, z której ma korzystać Tet.</p>
+    </section>
+    <section class="details day">
+      <h2>1. Utwórz projekt</h2>
+      <ul>
+        <li>Zaloguj się na konto Google, które chcesz połączyć, i otwórz <a href="https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true">tryb osobisty w Google Cloud</a>. W sekcji <strong>Select Project</strong> wybierz <strong>Create a new project</strong> i wypełnij formularz.</li>
+        <li>W <a href="https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup">trybie osobistym</a> dostęp ma tylko Twoje konto. Możesz pominąć konfigurację ekranu zgody, dodawanie testerów i weryfikację aplikacji.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>2. Utwórz klienta</h2>
+      <ul>
+        <li>Nadaj klientowi nazwę. Wybierz <strong>Web application</strong> także dla aplikacji komputerowej. Sprawdź, czy zaznaczono <strong>Use this client for an AI-powered agent</strong>.</li>
+        <li>W sekcji <strong>Authorized redirect URIs</strong> dwukrotnie wybierz <strong>+ Add URI</strong>. Skopiuj oba adresy bez zmian, razem z końcowym ukośnikiem w drugim adresie.<br>Aplikacja komputerowa <code>https://nostreka.com/oauth/callback</code>
+            <br>Przeglądarka <code>https://ai.nos.re/app/</code></li>
+        <li>Przeczytaj i zaakceptuj zasady Google dotyczące danych. Kliknij <strong>Continue</strong>. Zachowaj <strong>Client ID</strong> i <strong>Client secret</strong> w bezpiecznym miejscu. Nie wklejaj sekretu na czacie.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>3. Sprawdź API</h2>
+      <ul>
+        <li>Tryb osobisty automatycznie włącza API. W <a href="https://console.cloud.google.com/apis/dashboard">APIs &amp; Services</a> sprawdź poniższe pary. Jeśli brakuje usługi, znajdź ją w <strong>Library</strong> i kliknij <strong>Enable</strong> w tym samym projekcie.</li>
+        <li><strong>Gmail</strong><br><code>gmail.googleapis.com</code><br><code>gmailmcp.googleapis.com</code></li>
+        <li><strong>Calendar</strong><br><code>calendar-json.googleapis.com</code><br><code>calendarmcp.googleapis.com</code></li>
+        <li><strong>Drive</strong><br><code>drive.googleapis.com</code><br><code>drivemcp.googleapis.com</code></li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>4. Zaloguj się</h2>
+      <ul>
+        <li>W aplikacji Nostreka otwórz <strong>Ustawienia → Integracje</strong>. Wybierz <strong>Dodaj integrację → Katalog → Gmail → Dodaj</strong>.</li>
+        <li>Gdy pojawi się formularz, wpisz identyfikator i sekret klienta. Kliknij <strong>Połącz</strong>, zaloguj się na to samo konto i sprawdź uprawnienia przed udzieleniem dostępu. Powtórz te kroki dla Kalendarza lub Dysku, używając tego samego klienta.</li>
+        <li>Kliknij <strong>Test</strong> i sprawdź, czy pojawi się status <strong>Działa</strong>. W Space z włączonym Gmailem poproś Tet o podsumowanie ostatniego wątku, podając temat wiadomości.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>Ograniczenia</h2>
+      <ul>
+        <li><strong>Gmail.</strong> Przez <a href="https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server#form-elicitation">serwer Google pod adresem /mcp/v1self</a> Tet może tworzyć wersje robocze, ale nie może ich wysyłać. Sprawdź je i wyślij w Gmailu.</li>
+        <li><strong>Bezpłatny limit.</strong> Domyślny <a href="https://developers.google.com/workspace/guides/quota-pricing#pricing-overview">Standard Tier</a> obejmuje 5000 żądań MCP dziennie na projekt dla każdej usługi osobno. Jedno użycie narzędzia może liczyć się jako kilka żądań.</li>
+        <li><strong>Od 1 lutego 2027 r.</strong> <a href="https://developers.google.com/workspace/guides/quota-pricing#pricing-overview">Google wymaga od zewnętrznych agentów AI</a> użycia MCP lub gwscli, aby przekroczyć limity Standard Tier. Bezpośrednie wywołania REST pozostają objęte limitem. Nostreka już korzysta z MCP.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>Poza trybem osobistym</h2>
+      <ul>
+        <li>W zwykłym projekcie dla prywatnego konta Google wybierz <a href="https://developers.google.com/workspace/guides/configure-oauth-consent">Google Auth Platform → Audience</a> i ustaw <strong>External</strong>. W trybie <strong>Testing</strong> dodaj swój adres w <strong>Test users</strong>. Przy tych uprawnieniach <a href="https://developers.google.com/identity/protocols/oauth2#expiration">tokeny odświeżania wygasają po siedmiu dniach</a>.</li>
+        <li><strong>Publish app</strong> zmienia status na <a href="https://support.google.com/cloud/answer/15549945?hl=en">In production</a> i udostępnia aplikację innym kontom Google. Przy niezatwierdzonych zakresach wrażliwych lub ograniczonych Google może wyświetlić <a href="https://support.google.com/cloud/answer/7454865?hl=en">ostrzeżenie o niezweryfikowanej aplikacji</a>. W całym okresie istnienia projektu dostęp może uzyskać do 100 nowych użytkowników.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

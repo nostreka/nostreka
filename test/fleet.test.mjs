@@ -425,6 +425,22 @@ test("a storage grant seals backup writing for a Tet home peer only", async t =>
   assert.equal(homeSide.backupWriter, undefined);
 });
 
+// Role migration and local discovery must not erase each other's encrypted metadata.
+test("host consent and computer grouping survive alternating vault writes", async t => {
+  const { owner, phrase, pins: [home, worker] } = await fleet(t, ["tet"], [["host", "tools"]]);
+  await owner.unlockFleet(phrase, undefined, { localOperators: async () => [worker.id] });
+  await owner.saveFleetRoles({ home: home.id, agents: [worker.id] });
+  const migrated = await owner.unlockFleet(phrase);
+  assert.equal(migrated.devices[worker.id].computer, owner.id);
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  await owner.unlockFleet(phrase, undefined, { localOperators: async () => [home.id] });
+  const restored = await owner.unlockFleet(phrase);
+  assert.equal(restored.devices[home.id].computer, owner.id);
+  assert.equal(restored.devices[worker.id].computer, undefined);
+  assert.equal(restored.hosts.find(h => h.id === home.id).roles.home, true);
+  assert.equal(restored.hosts.find(h => h.id === worker.id).roles.agents, false);
+});
+
 // A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.
 test("host role migration keeps working routes and persists withdrawals across unlocks", async t => {
   const { owner, phrase, pins, routes, devices } = await fleet(t, ["tet"],

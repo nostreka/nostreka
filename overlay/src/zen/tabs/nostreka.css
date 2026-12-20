@@ -260,7 +260,12 @@
 .tabbrowser-tab:is([nostreka-request],[nostreka-tab-attention]) .tab-content::after {
   background: light-dark(#a65002, #ffc889);
 }
-.browserContainer > .nostreka-agent-bar {
+.browserContainer > .nostreka-agent-notices {
+  grid-area: notificationbox;
+  min-width: 0;
+  &:empty { display: none; }
+}
+:is(.browserContainer, .nostreka-agent-notices) > .nostreka-agent-bar {
   grid-area: notificationbox;
   display: flex;
   flex-wrap: wrap;
@@ -282,7 +287,15 @@
     white-space: nowrap;
     unicode-bidi: plaintext;
   }
-  &:is([data-login], [data-approval]) span {
+  &[data-status] {
+    padding-block: 6px;
+    column-gap: 12px;
+    background: var(--background-color-canvas, Canvas);
+    border-block-end: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    & strong { font-weight: 600; }
+    & span { color: color-mix(in srgb, currentColor 76%, transparent); }
+  }
+  &:is([data-login], [data-approval], [data-status]) span {
     flex-basis: 300px;
     white-space: normal;
     overflow: visible;

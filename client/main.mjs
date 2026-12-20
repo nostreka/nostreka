@@ -181,7 +181,7 @@ async function command(method, args, transfer) {
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);
     case "localOperator":
       if (managed) throw new Error();
-      return localOperator(args.root, args.personalHome);
+      return localOperator(args.root);
     case "localOperators":
       if (managed) throw new Error();
       return localOperators(args.root, args.personalHome);
@@ -192,7 +192,7 @@ async function command(method, args, transfer) {
       if (managed) throw new Error();
       verified ??= args.verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-      return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root);
+      return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome);
     case "modelRouting": {
       const host = online(pool.hosts, args.environmentId);
       if (!host.config.environment.capabilities.threadModelRouting) return [];
@@ -247,7 +247,7 @@ async function command(method, args, transfer) {
       if (managed || verified?.hosts.some(h => h.environmentId === args.host.environmentId)) throw new Error();
       const local = args.home && args.root && args.host.browserProof && args.host.personal === true &&
         /^http:\/\/127\.0\.0\.1:\d+$/.test(args.host.url);
-      pool.register(local ? { ...args.host, threadReadSocket: threadReadSocket(args.home, args.host) } : args.host);
+      pool.register(local ? { ...args.host, personalHome: args.home, threadReadSocket: threadReadSocket(args.home, args.host) } : args.host);
       if (local) {
         const host = pool.hosts.get(args.host.environmentId);
         localService = { home: args.home, root: args.root, host };

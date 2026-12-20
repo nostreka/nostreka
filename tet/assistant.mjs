@@ -20,7 +20,7 @@ import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
-import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
+import { createSkills, evaluateAgentGuidanceEdit, remembering, role } from "./skills.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -289,7 +289,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if (!home.client.applicationAgents) fail(503, "Update the host and Tet to use personal agents.");
     registration ??= Promise.resolve().then(() => home.client.applicationAgents.register({ agentId, installationKey,
       turnContext: "application", idleTimeoutMs: sessionIdleMs,
-      webSearch: true, requestUserInput: true, instructions: role, tools }, invoke)).catch(() => {
+      webSearch: true, requestUserInput: true, tools,
+      instructions: role + "\n" + remembering[config.allowBackgroundInference === true ? "on" : "off"] }, invoke)).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
     });

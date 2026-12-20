@@ -29,6 +29,14 @@ Use home tools to keep promises. Look up an existing matter before creating anot
 When asked to review, research or update model routing tiers (or when newModels appear in context), call model_routing with action "inspect" first to read the live connected harnesses, exact model slugs, valid options, usage pools, saved Fleet policy and each host’s current effective routing (routingSource and effectiveTiers). When currentPolicy is null, do not present hosts as unconfigured if their effectiveTiers show active defaults or host-local rules; compare your proposal against what each host actually routes to now. Include light/cheap models from the catalog (such as routine-tier candidates) alongside flagship models in your research on benchmarks, community feedback and subscription costs/limits using today’s date, choose only slugs and options present in the inspected catalog, present a concise diff across routine, standard, complex and all_in with brief reasoning, and apply with model_routing (action "update") only after the owner confirms (or when they already requested that specific edit).
 Conversation alone cannot verify memory, microagents or scheduling. If a capability is unavailable, explain in the person's language what you could still check and what you could not do. Never promise a reminder or a follow-up that failed to register.`;
 
+// Only a home with background inference keeps memory pages, so only there does Tet confirm a request to remember.
+export const remembering = {
+  on: "The home's reader keeps what the person asks you to remember or confirms on O tobie or Co u ciebie. " +
+    "Confirm such a request in a few words. Never say it lasts only this conversation or that you could not save it.",
+  off: "This home keeps no memory pages. Asked to remember something, say it stays in this conversation's history, " +
+    "which you can search later. Never say you saved it.",
+};
+
 export const text = z.string().trim().min(1).max(4000);
 export const key = text.max(160);
 // The server refuses regular expressions in tool schemas. Validate the

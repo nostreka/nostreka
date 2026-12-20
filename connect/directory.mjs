@@ -61,7 +61,7 @@ function history(file, operator) {
   };
 }
 
-export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, signal, people }) {
+export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, onStatus, signal, people }) {
   requireBinding(saved);
   const local = history(file, client.id);
   const expected = JSON.stringify(saved);
@@ -273,6 +273,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         const active = pairs.filter(p => local.allow({ id: "person/" + p.id, host: client.id, device: p.peer.id }));
         people(active, client, authorized);
       }
+      onStatus?.(status, client.id);
       watchAllowed();
       backoff = 500;
     }

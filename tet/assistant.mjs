@@ -401,7 +401,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         lastAt = Date.parse(row.createdAt.toJSON?.() ?? row.createdAt);
         observed.push([row.id, text]);
       }
-      const role = row.applicationEvent?.eventId?.startsWith("reminder/") ? "reminder" : row.role === "user" ? "user" : "assistant";
+      const role = event?.startsWith("reminder/") ? "reminder"
+        : event?.startsWith("update/") ? "update"
+        : row.role === "user" ? "user" : "assistant";
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
       // The message ID tells apart two attachments with the same name.
@@ -906,7 +908,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         const item = prior[i];
         const notif = notifById.get(item.id);
         const entry = {
-          role: item.role === "reminder" ? "reminder" : notif ? "notification" : item.role,
+          role: item.role === "reminder" || item.role === "update" ? item.role : notif ? "notification" : item.role,
           ...(notif?.eventId && { eventId: notif.eventId }),
           text: item.text,
           ...(item.files && { files: item.files, messageId: item.id }),
@@ -1339,7 +1341,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
+    deliver, people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
     afterMessage(s, origin, text, correction) {
       matters.afterMessage(s, origin);

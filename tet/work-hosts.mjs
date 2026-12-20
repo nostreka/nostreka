@@ -19,7 +19,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db, jobSettled } = {}) {
+  { readers = new Map(), db, jobSettled, onStatus } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -257,7 +257,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     changed();
   });
   const stop = new AbortController();
-  let timer, watcher, directory, key, guidanceKey = null;
+  let timer, watcher, directory, key, guidanceKey = null, selfDeviceId = null;
   function syncGuidanceState() {
     if (stop.signal.aborted) return;
     const confirmed = directory?.guidanceFor("personal");
@@ -296,7 +296,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const current = stat && [stat.mtimeMs, stat.ino, stat.size, stat.ctimeMs].join(":");
       if (!stat || current !== key) {
         directory?.close();
-        directory = key = null;
+        directory = key = selfDeviceId = null;
         syncGuidanceState();
         if (!stat) return;
         saved = binding(file);
@@ -310,8 +310,9 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         const client = await Connect.restore(saved.credentials);
         if (stop.signal.aborted) return;
         key = current;
+        selfDeviceId = client.id;
         directory = operator(saved, client, update, {
-          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile, onStatus,
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;
@@ -410,6 +411,19 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         ({ environmentId, name, ready, result }));
       if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true });
       return hosts;
+    },
+    hostName(deviceId, routes) {
+      if (!deviceId) return null;
+      for (const target of targets.values()) if (target.device === deviceId && target.name) return target.name;
+      for (const target of storageTargets.values()) if (target.device === deviceId && target.name) return target.name;
+      if (deviceId === selfDeviceId && home.name) return home.name;
+      if (Array.isArray(routes)) {
+        const routeIds = new Set(routes.filter(r => r?.host === deviceId && r.id).map(r => r.id));
+        if (routeIds.size) {
+          for (const item of readers.values()) if (routeIds.has(item.routeId) && item.name) return item.name;
+        }
+      }
+      return deviceId;
     },
     async jobs(space, signal) {
       const pending = [...targets.values()].filter(t => t.ready);

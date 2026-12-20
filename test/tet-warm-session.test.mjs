@@ -141,6 +141,14 @@ test("Tet fresh turns send verified replay while warm turns send slim deltas acr
   const freshAgain = JSON.parse((await turnContext("m6", "fresh")).context);
   assert.deepEqual(freshAgain.recentConversation.at(-1), { role: "reminder", eventId: reminderEventId, text: "Kupić kawę" });
 
+  const updateEventId = "update/437/failed/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  threadMessages.push({ id: "notif-update-1", threadId: "tet", role: "system", text: "Host update to build 437 failed on Hephaistos. Rollout halted.",
+    applicationEvent: { agentId: "tet", eventId: updateEventId }, createdAt: "2026-12-18T14:27:00Z" });
+  const freshWithUpdate = JSON.parse((await turnContext("m7", "fresh")).context);
+  assert.deepEqual(freshWithUpdate.recentConversation.at(-1), {
+    role: "update", eventId: updateEventId, text: "Host update to build 437 failed on Hephaistos. Rollout halted.",
+  });
+
   await agent.close();
   agent = h.makeAgent();
   assert.equal(await agent.shouldStartFresh("personal", ref, { signal }), false);

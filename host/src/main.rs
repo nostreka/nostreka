@@ -17,6 +17,7 @@ Usage: nostreka-ai install
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai restore-threads BACKUP_ROOT [TET_DIR]
        nostreka-ai files spaces | list | stat | get | put | mkdir | mv | rm | mcp
+       nostreka-ai mcp
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
        nostreka-ai connect manage --origin ORIGIN [--person]
@@ -203,6 +204,12 @@ fn main() -> ExitCode {
             return finish(
                 exec_node(&root, "storage/files-cli.mjs", rest),
                 "Nostreka Space files unavailable",
+            );
+        }
+        "mcp" if rest.is_empty() => {
+            return finish(
+                exec_node(&root, "storage/files-cli.mjs", &["mcp".to_string()]),
+                "Nostreka MCP server unavailable",
             );
         }
         "web" => {

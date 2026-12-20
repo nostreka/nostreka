@@ -1001,7 +1001,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       case "model_routing": return updateModelRouting(args, signal);
       case "act_integration": {
         const result = await integrations.act(s, args.integration, args.tool, args.args,
-          { threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null, messageId: ref.messageId }, signal,
+          { environmentId: home.environmentId, threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null,
+            messageId: ref.messageId }, signal,
           images => showImages(s, ref, args.integration, args.tool, images, signal));
         if (result.status === "pending") changed?.();
         return result;
@@ -1205,7 +1206,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
   }
   return {
-    kata, taskReviews, inspectModelRouting, updateModelRouting,
+    kata, taskReviews, inspectModelRouting, updateModelRouting, integrations,
     memoryRevision: skills.revision,
     // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
     // that something waits.

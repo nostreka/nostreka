@@ -49,7 +49,8 @@ export function guidanceGrant(tet, { device, guidance, current, signal, permanen
     } else if (access === "sync") {
       // A sync route is held by a paired host operator, never an unlocked browser editor.
       // Only read-only filtered snapshots, authorize-gated agent edits and allowlisted Tasks RPCs are allowed.
-      if (!["syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp"].includes(method)) {
+      if (!["syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
+        "integrationsFind", "integrationsCall"].includes(method)) {
         return denied;
       }
       if (params.environmentId !== undefined && params.environmentId !== environmentId) {

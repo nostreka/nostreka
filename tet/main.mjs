@@ -74,7 +74,7 @@ async function main(path) {
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -300,7 +300,7 @@ async function main(path) {
       servers.push(server);
     }
 
-    // Single-computer local installs expose the same allowlisted /tasks/, /files/ and
+    // Single-computer local installs expose the same allowlisted /tasks/, /files/, /integrations/ and
     // widened /mcp proxy on an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
     let localTasksServer, localTasksToken;
     if (socket && config.tetOnly !== true) {
@@ -325,12 +325,15 @@ async function main(path) {
         },
         localSpaceFiles: home.spaceFiles,
         onLocalMutate: changed,
+        integrations: (method, params, signal) =>
+          call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true),
       });
       localTasksServer = createServer(
         { maxHeaderSize: 4096, requestTimeout: 0 },
         (req, res) => {
           const rawUrl = req.url ?? "";
-          if (rawUrl.startsWith("/files/") || rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
+          if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") || rawUrl === "/mcp" ||
+              rawUrl.startsWith("/mcp?")) {
             const controller = new AbortController();
             res.on("close", () => controller.abort());
             const { authorization } = req.headers;

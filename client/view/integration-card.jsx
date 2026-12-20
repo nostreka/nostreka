@@ -8,7 +8,7 @@ export function IntegrationCard({ action, state }) {
   const [sending, setSending] = useState(false);
   const [expired, setExpired] = useState(false);
   const row = receipt && ["pending", "running"].includes(action.status) ? receipt : action;
-  const { name, title, details, status, label, expiry, result } =
+  const { name, title, details, status, label, expiry, result, source, buttons } =
     describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   useEffect(() => {
@@ -16,11 +16,11 @@ export function IntegrationCard({ action, state }) {
     const timer = setTimeout(() => setExpired(true), Date.parse(row.expiresAt) - Date.now());
     return () => clearTimeout(timer);
   }, [status, row.expiresAt]);
-  async function choose(approve) {
+  async function choose(params) {
     if (disabled || Date.parse(row.expiresAt) <= Date.now()) return;
     setSending(true);
     try {
-      setReceipt(await request("resolveIntegrationAction", { id: row.id, approve }));
+      setReceipt(await request("resolveIntegrationAction", params));
     } finally { setSending(false); }
   }
   return <article className="matter stack integration" data-state={status}>
@@ -30,11 +30,13 @@ export function IntegrationCard({ action, state }) {
     </div>
     <p dir="auto">{title}</p>
     <p className="matter-log">{details}</p>
+    {row.input && <div><small>{source}</small><p className="passage" dir="auto">{row.input.message}</p></div>}
     {result && <p dir="auto">{result}</p>}
     {status === "pending" && <div className="row wrap">
-      <small className="grow">{expiry}</small>
-      <button className="primary" disabled={disabled} onClick={e => run(e.currentTarget, () => choose(true))}>{t("Yes", "Tak")}</button>
-      <button className="secondary" disabled={disabled} onClick={e => run(e.currentTarget, () => choose(false))}>{t("No", "Nie")}</button>
+      <small className={row.input ? "question-expiry" : "grow"}>{expiry}</small>
+      {buttons.map(({ text, params }, index) =>
+        <button key={index} className={params.approve ? "primary" : "secondary"} disabled={disabled}
+          onClick={e => run(e.currentTarget, () => choose(params))}>{text}</button>)}
     </div>}
   </article>;
 }

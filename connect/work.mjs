@@ -255,7 +255,10 @@ export function serveWork(channel, path, grant, host) {
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();
       if (!config.environment.capabilities.threadModelRouting) fail(426, "Model routing unavailable.");
-      const { document: current, effectiveTiers, pools } = await routingSnapshot(client, signal);
+      const includeRuntime = rest.includeRuntime === true;
+      const { document: current, effectiveTiers, pools } = includeRuntime
+        ? await routingSnapshot(client, signal)
+        : { document: await routingDocument(client, signal), effectiveTiers: null, pools: null };
       signal.throwIfAborted();
       const last = db.prepare("SELECT revision FROM routing_sync WHERE grantId=?").get(grant)?.revision;
       const override = !!current && current.revision !== last;
@@ -263,10 +266,12 @@ export function serveWork(channel, path, grant, host) {
         models: routingCatalog(config),
         revision: current?.revision ?? null,
         override,
-        routingSource: !current ? "default" : override ? "local" : "fleet",
-        ...(current?.policy ? { policy: current.policy } : {}),
-        ...(effectiveTiers ? { effectiveTiers } : {}),
-        pools,
+        ...(includeRuntime ? {
+          routingSource: !current ? "default" : override ? "local" : "fleet",
+          ...(current?.policy ? { policy: current.policy } : {}),
+          ...(effectiveTiers ? { effectiveTiers } : {}),
+          pools,
+        } : {}),
       };
     }
     if (action === "syncRouting" && routing) return syncRouting(rest);

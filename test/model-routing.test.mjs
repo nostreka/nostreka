@@ -639,35 +639,50 @@ test("Tet seeds work-host model baselines automatically and surfaces new work-ho
   t.after(async () => { work.close(); await agent.close(); db.close(); });
 
   const workerProviders = [structuredClone(codexProvider)];
+  let workerRuntimeCalls = 0;
   const pair = channelPair();
   const workerClient = {
     getConfig: async () => ({ environment: { capabilities: { threadModelRouting: true } }, providers: workerProviders }),
     async rpc(method) {
       if (method === "server.getModelRouting") return { document: null };
-      if (method === "server.previewModelRouting") return { source: "default", policyRevision: null, tiers: [] };
-      if (method === "server.getModelRoutingState") return { pools: [] };
+      if (method === "server.previewModelRouting") { workerRuntimeCalls++; return { source: "default", policyRevision: null, tiers: [] }; }
+      if (method === "server.getModelRoutingState") { workerRuntimeCalls++; return { pools: [] }; }
       throw new Error("Unexpected RPC: " + method);
     },
   };
   serveWork(pair.host, ":memory:", "tools-w", { client: workerClient, name: "Hephaistos", environmentId: "hephaistos", personal: true });
   await connect({ id: "route-w", side: "device", service: "tools" }, pair.device, () => true);
 
+  // Settings catalog fetch must not wait on runtime preview/pool RPCs on work hosts.
+  workerRuntimeCalls = 0;
+  await agent.inspectModelRouting(signal, true);
+  assert.equal(workerRuntimeCalls, 0);
+
   // First inspect seeds the baseline without spamming existing models as new, even with no policy saved yet.
   const first = await agent.inspectModelRouting(signal);
   assert.deepEqual(first.newModels, []);
+  assert.equal(workerRuntimeCalls, 2);
 
-  // A new non-legacy model added on the work host is flagged on both inspect and next turn context.
+  // A second harness authenticating later seeds its own per-harness baseline instead of flooding newModels,
+  // while a new non-legacy model on an already-seen harness surfaces in turn context and inspect.
+  workerProviders.push(structuredClone(claudeProvider));
   workerProviders[0].models.push({
     slug: "gpt-6.4-astra", name: "GPT 6.4 Astra", isDefault: false,
     capabilities: { modelFamily: "openai", optionDescriptors: [] },
   });
-  const second = await agent.inspectModelRouting(signal);
-  assert.deepEqual(second.newModels.map(m => [m.host, m.slug]), [["Hephaistos", "gpt-6.4-astra"]]);
+  await work.routingHosts(signal);
 
   db.prepare("INSERT INTO tet_posts VALUES ('personal','tet','tet','m1',1)").run();
   await agent.prepare("personal", { ...ref, messageId: "m1" }, false, "Hello", [], signal, true);
   const turn = await invoke({ threadId: "tet", runId: "m1", userMessageId: "m1", name: "seszat_turn_context", arguments: {}, signal });
   assert.match(turn.context, /gpt-6\.4-astra/);
+  assert.doesNotMatch(turn.context, /opus-5\.5/);
+
+  // Inspecting returns the new model once and marks it known so declined reviews do not repeat every session.
+  const second = await agent.inspectModelRouting(signal);
+  assert.deepEqual(second.newModels.map(m => [m.host, m.slug]), [["Hephaistos", "gpt-6.4-astra"]]);
+  const third = await agent.inspectModelRouting(signal);
+  assert.deepEqual(third.newModels, []);
 
   // Mixed timezone offsets in pool availableAt must compare instants chronologically, not lexicographically.
   const merged = mergeRoutingPools([

@@ -78,11 +78,11 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     target.routing = pending.catch(() => {});
     return pending;
   }
-  async function readRoutingHost(target, signal) {
+  async function readRoutingHost(target, signal, { includeRuntime = false } = {}) {
     await target.routing;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
     const { models, revision, override, routingSource, policy, effectiveTiers, pools } =
-      await invoke(target, "routingCatalog", {}, deadline);
+      await invoke(target, "routingCatalog", includeRuntime ? { includeRuntime: true } : {}, deadline);
     target.routingCatalog = { environmentId: target.environmentId, name: target.name, models, ready: true };
     return {
       environmentId: target.environmentId, name: target.name, models, revision, override, ready: true,
@@ -373,13 +373,13 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     // The directory calls this with each confirmed snapshot of the grants.
     reconcile,
     get routingHostVersion() { return routingHostVersion; },
-    async routingHosts(signal) {
+    async routingHosts(signal, options) {
       return Promise.all([...targets.values()].map(async target => {
         const { environmentId, name, modelRouting, ready } = target;
         let unsupported = !modelRouting;
         if (ready && modelRouting) {
           try {
-            return await readRoutingHost(target, signal);
+            return await readRoutingHost(target, signal, options);
           } catch (error) {
             signal.throwIfAborted();
             unsupported = error?.status === 426;

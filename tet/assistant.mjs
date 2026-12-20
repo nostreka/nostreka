@@ -658,10 +658,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if (mattersDelta) delta.matters = mattersDelta;
     const promisesDelta = diffById(prev?.openPromises, next.openPromises);
     if (promisesDelta) delta.openPromises = promisesDelta;
-    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts", "newModels"]) {
+    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
+    }
+    if (JSON.stringify(prev?.newModels ?? []) !== JSON.stringify(next.newModels ?? [])) {
+      delta.newModels = next.newModels ?? [];
     }
     if (newEvents.length) delta.newEvents = newEvents;
     if (!Object.keys(delta).length) return { text: followUp ? JSON.stringify({ followUp }) : "", matters };
@@ -710,7 +713,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   async function fleetCatalog(signal, { includeRuntime = false } = {}) {
     const [config, remote, homeSnap] = await Promise.all([
       home.client.getConfig(),
-      work.routingHosts(signal),
+      work.routingHosts(signal, { includeRuntime }),
       includeRuntime ? routingSnapshot(home.client, signal) : null,
     ]);
     signal.throwIfAborted();
@@ -727,7 +730,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ];
     }
     const localSnaps = await Promise.all(
-      localHosts.map(h => routingSnapshot(h.client, signal).catch(() => ({ document: null, effectiveTiers: null, pools: [] }))),
+      localHosts.map(h => routingSnapshot(h.client, signal).catch(() => null)),
     );
     signal.throwIfAborted();
     const homeRevision = homeSnap.document?.revision ?? null;
@@ -740,6 +743,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     };
     const localEntries = localHosts.map((h, i) => {
       const snap = localSnaps[i];
+      if (!snap) {
+        return {
+          environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true,
+          revision: null, override: false, routingSource: "unknown",
+        };
+      }
       const override = !!snap.document && snap.document.revision !== homeRevision;
       return {
         environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true,
@@ -751,7 +760,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     });
     const hostPools = [
       { host: home.name, pools: homeSnap.pools },
-      ...localHosts.map((h, i) => ({ host: h.name, pools: localSnaps[i].pools })),
+      ...localHosts.map((h, i) => ({ host: h.name, pools: localSnaps[i]?.pools ?? [] })),
       ...remote.map(r => ({ host: r.name, pools: r.pools })),
     ];
     return {
@@ -761,24 +770,44 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     };
   }
 
+  function rememberModels(catalog) {
+    const timestamp = now();
+    for (const host of catalog) {
+      if (!host.ready || !host.models?.length) continue;
+      for (const entry of host.models) {
+        sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
+          VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
+      }
+    }
+  }
+
   function detectNewModels(catalog = knownCatalog()) {
     const added = [];
     const timestamp = now();
     for (const host of catalog) {
       if (!host.ready || !host.models?.length) continue;
-      const hasBaseline = !!sql.get`SELECT 1 FROM tet_known_models WHERE environmentId=${host.environmentId} LIMIT 1`;
-      if (!hasBaseline) {
-        for (const entry of host.models) {
-          sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
-            VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
-        }
-        continue;
-      }
+      const byHarness = new Map();
       for (const entry of host.models) {
-        if (entry.isLegacy) continue;
-        const known = sql.get`SELECT 1 FROM tet_known_models
-          WHERE environmentId=${host.environmentId} AND harness=${entry.harness} AND slug=${entry.slug}`;
-        if (!known) added.push({ environmentId: host.environmentId, host: host.name, harness: entry.harness, slug: entry.slug, name: entry.name });
+        let list = byHarness.get(entry.harness);
+        if (!list) byHarness.set(entry.harness, list = []);
+        list.push(entry);
+      }
+      for (const [harness, entries] of byHarness) {
+        const hasBaseline = !!sql.get`SELECT 1 FROM tet_known_models
+          WHERE environmentId=${host.environmentId} AND harness=${harness} LIMIT 1`;
+        if (!hasBaseline) {
+          for (const entry of entries) {
+            sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
+              VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
+          }
+          continue;
+        }
+        for (const entry of entries) {
+          if (entry.isLegacy) continue;
+          const known = sql.get`SELECT 1 FROM tet_known_models
+            WHERE environmentId=${host.environmentId} AND harness=${entry.harness} AND slug=${entry.slug}`;
+          if (!known) added.push({ environmentId: host.environmentId, host: host.name, harness: entry.harness, slug: entry.slug, name: entry.name });
+        }
       }
     }
     return added;
@@ -796,10 +825,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       };
     }
     const { document, hosts: catalog, pools } = await fleetCatalog(signal, { includeRuntime: true });
+    const newModels = detectNewModels(catalog);
+    rememberModels(catalog);
     return {
       environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
       revision: document?.revision ?? null, hosts: catalog, pools,
-      newModels: detectNewModels(catalog),
+      newModels,
     };
   }
 
@@ -808,13 +839,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if ((document?.revision ?? null) !== args.expectedRevision) fail(409, "Model routing changed. Refresh before saving.");
     const policy = validateRouting(args.policy, catalog, document?.policy);
     const saved = await publishRouting(home.client, policy, args.expectedRevision, signal);
-    const timestamp = now();
-    for (const host of catalog) {
-      for (const entry of host.models) {
-        sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
-          VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
-      }
-    }
+    rememberModels(catalog);
     await work.syncRouting();
     changed?.();
     return { updated: true, environmentId: home.environmentId, revision: saved.revision, policy: saved.policy,

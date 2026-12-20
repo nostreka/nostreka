@@ -622,6 +622,13 @@ nostreka-files {
   font: 500 11px/1.3 system-ui, sans-serif; opacity: .8; pointer-events: none;
 }
 :root:not([zen-sidebar-expanded=true]) .tabbrowser-tab .nostreka-space { display: none; }
+#nostreka-recent .integration-row { margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+#nostreka-recent .integration-row .sheet-row { min-height: 36px; color: var(--blue); }
+#nostreka-recent .integration-details, #nostreka-recent .integration-buttons { padding: 4px 11px 10px; white-space: pre-wrap; font-size: 13px; }
+#nostreka-recent .integration-details div { color: var(--dim); margin-block: 4px; }
+#nostreka-recent .integration-buttons { display: flex; gap: 8px; }
+#nostreka-recent .integration-buttons button { padding: 8px 18px; background: var(--pale); }
+#nostreka-recent .integration-buttons button.primary { color: var(--blue); background: var(--tint); }
 #nostreka-recent .private-thread { display: flex; align-items: center; }
 #nostreka-recent .private-thread button + button { color: var(--blue); padding: 10px; }
 #nostreka-recent .sheet-query {

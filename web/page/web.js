@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
+import { waitingAction, waitingCount } from "./integration.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -61,6 +62,8 @@ let lastThread;
 let search;
 const selectedSpaces = new Set();
 let waiting = false;
+const selectedActions = new Set();
+let expiryTimer;
 const waitingLabel = t("Waiting for you · All Spaces", "Czeka na Ciebie · Wszystkie Spaces");
 const waitingFilter = tool(waitingLabel, "waiting", () => {
   waiting = !waiting;
@@ -94,6 +97,8 @@ function resetView() {
   view?.controller.abort();
   view = nav = current = null;
   selectedSpaces.clear();
+  selectedActions.clear();
+  clearTimeout(expiryTimer);
   waiting = false;
   threadSignature = shortcutSignature = listSignature = undefined;
   publish({ type: "clear", temporary: !!portal });
@@ -343,7 +348,14 @@ function recent() {
     return;
   }
   spaceFilter.hidden = nav.spaces.length < 2;
-  const count = nav.waiting.length + (nav.decisionsPartial ? "+" : "");
+  if (!waiting) selectedActions.clear();
+  clearTimeout(expiryTimer);
+  const pending = waitingCount(nav.waiting, window, () => {
+    listSignature = undefined;
+    recent();
+  });
+  expiryTimer = pending.timer;
+  const count = pending.count + (nav.decisionsPartial ? "+" : "");
   waitingFilter.ariaPressed = String(waiting);
   waitingFilter.title = waitingFilter.ariaLabel = waitingLabel + " · " + count;
   waitingFilter.replaceChildren(icon("waiting"), count);
@@ -359,7 +371,7 @@ function recent() {
   get("thread-head").querySelector("h2").textContent = threads;
   list.replaceChildren();
   if (waiting) {
-    appendThreads(list, nav.waiting);
+    appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)));
   } else {
     const pending = t("Waiting for you", "Czekają na Ciebie");
     const running = t("In progress", "W toku");
@@ -390,6 +402,19 @@ function appendThreads(list, rows) {
   function more() {
     for (const row of rows.slice(offset, offset + 40)) {
       const { environmentId, threadId, originRef, spaceId, space } = row;
+      if (row.action) {
+        const link = button(row.title || t("Open thread", "Otwórz wątek"), () =>
+          open({ environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
+        if (!environmentId) {
+          link.disabled = true;
+          link.textContent = t("Thread unavailable", "Wątek niedostępny");
+        }
+        list.append(waitingAction(row.action, link, el, t, async params => {
+          const { value } = await post("call", { id: view.id, method: "resolveIntegrationAction", params }, view.controller.signal);
+          return value;
+        }, selectedActions, report));
+        continue;
+      }
       const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : { environmentId, threadId, originRef, spaceId }));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
@@ -663,7 +688,7 @@ function renderNav(data) {
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
   const signature = JSON.stringify([hosts, data.spaces, data.threads, data.taskLinks, data.decisions, data.decisionsPartial,
-    data.contactWaiting, data.waitingJobs]);
+    data.contactWaiting, data.waitingJobs, data.integrationActions]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
@@ -674,7 +699,7 @@ function renderNav(data) {
       timestamp: Date.parse(row.date) || 0,
       searchTitle: normalize(row.title || t("Untitled", "Bez tytułu")) }));
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
-    nav.waiting = waitingRows(nav).map(row => row.spaceId && !row.space ? { ...row, space: spaces.get(row.spaceId) } : row);
+    nav.waiting = waitingRows(nav, selectedActions).map(row => row.spaceId && !row.space ? { ...row, space: spaces.get(row.spaceId) } : row);
   } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {

@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { clip, JmapError, provider } from "./integration-jmap.mjs";
-export { settings } from "./integration-jmap.mjs";
+import { caldavSettings, createCaldavServer, createIcsServer, icsSettings } from "./integration-calendar-dav.mjs";
+import { clip, JmapError, provider, settings as jmapSettings } from "./integration-jmap.mjs";
 
 export const kind = "calendar";
+
+export function settings(input) {
+  if (input?.protocol === "caldav") return caldavSettings(input);
+  if (input?.protocol === "ics") return icsSettings(input);
+  return jmapSettings(input);
+}
 const calendarId = z.string().min(1);
 const timeZone = z.string().refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; }
@@ -48,6 +54,8 @@ async function invitations(call, guests) {
 }
 
 export function createServer(config, ctx) {
+  if (config.protocol === "caldav") return createCaldavServer(config, ctx);
+  if (config.protocol === "ics") return createIcsServer(config, ctx);
   const { server, tool, feed } = provider(kind, config, ctx);
   tool("list_calendars", "read", "List calendars, time zones and permissions.", {
     offset: z.number().int().nonnegative().default(0),

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
 // A restart or a late OS lock must not let a data request escape while host discovery continues.
@@ -43,6 +44,31 @@ test("only the pinned status endpoint can confirm revocation", async t => {
     await assert.rejects(owner.status(), { status, code });
     await assert.rejects(owner.attach(), { status, code: "unauthorized" });
   }
+});
+
+// A 401 from another installation must leave the saved browser profile available for the next resume.
+test("web keeps the remembered session until its own Connect instance confirms removal", async t => {
+  const { origin, phrase } = await fleet(t);
+  const tab = await Connect.begin(origin, "Firefox · Linux");
+  await tab.unlockFleet(phrase);
+  await tab.allowFleet({ recipient: tab.id, web: true });
+  let saved = tab.webProfile();
+  const source = readFileSync(new URL("../web/page/device.js", import.meta.url), "utf8");
+  const device = runInNewContext(source.replace(/^import .*$/gm, "").replaceAll("export async", "async") + "\ndevice", {
+    Connect, location: { origin }, browserSlot: "browser", el: () => ({}), t: en => en,
+    document: { querySelector() {}, getElementById: () => ({ append() {} }) },
+    localStorage: { getItem: key => key === "browser" ? tab.id : null },
+    loadDevice: () => saved, forgetDevice() { saved = null; },
+  });
+  const resume = () => device(null, new AbortController().signal);
+  const deny = instance => fetch.mock.mockImplementationOnce(async () =>
+    Response.json({ code: "revoked", instance }, { status: 401 }));
+  deny("other");
+  await assert.rejects(resume(), { code: "unauthorized" });
+  assert.equal((await resume()).client.id, tab.id);
+  deny("test");
+  await assert.rejects(resume(), { code: "revoked" });
+  assert.equal(saved, null);
 });
 
 async function fleet(t, services = ["host"], peers = []) {
@@ -414,6 +440,10 @@ test("a mobile recipient retains all native content services, while web rejects 
   const reopened = await Connect.restore(profile.credentials);
   await assert.rejects(reopened.resumeWeb(profile.hosts), denied);
   await assert.rejects(reopened.unlockFleet(phrase), denied);
+  const deny = instance => fetch.mock.mockImplementationOnce(async () =>
+    Response.json({ code: "revoked", instance }, { status: 401 }));
+  deny("other");
+  await assert.rejects(reopened.resumeMobile(profile.hosts), { status: 401, code: "unauthorized" });
   const state = await reopened.resumeMobile(profile.hosts);
   await assert.rejects(reopened.allowFleet({ recipient: phone.id, sidebar: true }), denied);
   const [received] = await reopened.routes({ ...state, routes: [grant("device")] });
@@ -437,6 +467,8 @@ test("a mobile recipient retains all native content services, while web rejects 
   assert.equal(hello(await served()), "closed");
   devices.find(d => d.id === phone.id).manager = true;
   await assert.rejects(reopened.resumeMobile(profile.hosts), denied);
+  deny("test");
+  await assert.rejects(reopened.resumeMobile(profile.hosts), { status: 401, code: "blocked" });
 });
 
 // Catches regressions where Connect.syncGuidance rejects operator-to-operator sync routes in #route.

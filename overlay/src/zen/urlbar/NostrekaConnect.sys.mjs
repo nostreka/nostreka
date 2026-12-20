@@ -314,6 +314,12 @@ export class Connect {
     return { ...this.#credentials };
   }
 
+  #revoked() {
+    return Object.assign(new Error("Device access revoked."), {
+      status: 401, code: this.#credentials.mobile ? "blocked" : "revoked",
+    });
+  }
+
   async #request(action, body, signal, { revision, keepalive = false } = {}) {
     signal?.throwIfAborted();
     // Protection can change between blocks or during encryption. Check each
@@ -341,13 +347,12 @@ export class Connect {
       if (response.status === 401 || response.status === 403) {
         // A proxy can deny a request. Only the pinned Connect installation
         // can confirm removal of this device in a status response.
-        let code = "unauthorized";
         if (action === "status" && response.status === 401 && this.#credentials.instance && response.body) {
           const reason = await readBytes(response.body, 1024)
             .then(bytes => JSON.parse(decodeText.decode(bytes))).catch(() => null);
-          if (reason?.code === "revoked" && reason.instance === this.#credentials.instance) code = "revoked";
+          if (reason?.code === "revoked" && reason.instance === this.#credentials.instance) throw this.#revoked();
         }
-        throw Object.assign(new Error("Connect denied access."), { status: response.status, code });
+        throw Object.assign(new Error("Connect denied access."), { status: response.status, code: "unauthorized" });
       }
       requireValid(response.ok, response.status);
       if (response.status === 204) return null;
@@ -451,7 +456,7 @@ export class Connect {
       device.phrase = phrase(device.id);
     }
     const here = result.devices.find(d => d.id === this.id && !d.pending);
-    if (here?.blocked) throw Object.assign(new Error("Device blocked."), { status: 401, code: "revoked" });
+    if (here?.blocked) throw this.#revoked();
     requireValid(here && !here.blocked && here.publicKey === this.#credentials.publicKey && here.sidebar === !!result.key && here.manager === result.manager);
     if (this.#credentials.mobile || this.#credentials.web) requireValid(!here.manager && !here.sidebar && !here.operator &&
       (this.#credentials.web && !this.#credentials.owner || here.approvedBy === this.#credentials.owner), 403);

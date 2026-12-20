@@ -228,21 +228,62 @@ test("the current session retries an event an earlier session released, within t
   assert.equal(new Set(sends.map(m => m.eventId)).size, 1);
 });
 
-// Catches a record from the earlier layout failing every reservation, or its events going out again.
+// Catches a retry that sends a newer event of the same thread, one whose reservation failed,
+// instead of waiting for the thread to change.
+test("a retry sends only the released event, never a newer one whose reservation failed", async t => {
+  const { dir, notifier } = scratch(t);
+  const a = phone();
+  const sends = [], logged = [];
+  const send = async message => { sends.push(message); return sends.length > 1; };
+  const client = fakeClient({});
+  const current = notifier({ send, log: line => logged.push(line), createClient: () => client, retryEvery: 300 });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["finished"] });
+  current.setHost(local);
+  const at = Date.now() + 60_000;
+  const done = shell({ id: "done", latestRunCompletedAt: new Date(at).toISOString() });
+  client.push([done]);
+  await until(() => sends.length === 1);
+  // The hand-off of the first run failed. Recording the next run fails once too.
+  const db = new DatabaseSync(join(dir, "notifications.sqlite"));
+  db.exec(`CREATE TRIGGER fail BEFORE INSERT ON notification_sent WHEN NEW.eventId != '${sends[0].eventId}'
+    BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+  const next = { ...done, latestRunId: "run-2", latestRunCompletedAt: new Date(at + 1000).toISOString() };
+  client.push([next]);
+  await until(() => logged.length === 1);
+  db.exec("DROP TRIGGER fail");
+  db.close();
+  await delay(1000);
+  assert.equal(sends.length, 1);
+  // A change of the thread tries the new run again.
+  client.push([{ ...next, title: "Renamed" }]);
+  await until(() => sends.length === 2);
+  assert.notEqual(sends[1].eventId, sends[0].eventId);
+});
+
+// Catches a record from the earlier layout failing every reservation, its events going out again,
+// or a rebuild that fails halfway and leaves an empty record behind an old cursor.
 test("a record in the earlier layout is rebuilt and announces only new events", async t => {
   const { dir, notifier } = scratch(t);
   const a = phone();
+  const since = Date.now() - 3_600_000;
   const old = new DatabaseSync(join(dir, "notifications.sqlite"));
   old.exec(`CREATE TABLE notification_keys (device TEXT PRIMARY KEY, publicKey TEXT NOT NULL, kinds TEXT NOT NULL);
     CREATE TABLE notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE notification_state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`);
   old.prepare("INSERT INTO notification_keys VALUES ('phone-a', ?, '[\"finished\"]')").run(a.publicKey);
-  old.prepare("INSERT INTO notification_state VALUES ('since', ?)").run(Date.now() - 3_600_000);
+  old.prepare("INSERT INTO notification_state VALUES ('since', ?)").run(since);
   old.prepare("INSERT INTO notification_sent VALUES ('earlier', ?)").run(Date.now());
-  old.close();
+  // The cursor update fails between dropping and recreating the record.
+  old.exec("CREATE TRIGGER fail BEFORE UPDATE ON notification_state BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
   const sent = [];
   const client = fakeClient({});
-  const current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => client });
+  const options = { send: async message => { sent.push(message); return true; }, createClient: () => client };
+  assert.throws(() => notifier(options), /disk I\/O error/);
+  assert.deepEqual(old.prepare("SELECT eventId FROM notification_sent").all().map(({ eventId }) => eventId), ["earlier"]);
+  assert.equal(old.prepare("SELECT value FROM notification_state WHERE name='since'").get().value, since);
+  old.exec("DROP TRIGGER fail");
+  old.close();
+  const current = notifier(options);
   current.setHost(local);
   const done = shell({ id: "done", latestRunCompletedAt: new Date(Date.now() - 60_000).toISOString() });
   client.push([done]);

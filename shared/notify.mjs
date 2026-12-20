@@ -126,14 +126,25 @@ export function notificationStore(file) {
   db.exec(`CREATE TABLE IF NOT EXISTS notification_keys (device TEXT PRIMARY KEY, publicKey TEXT NOT NULL, kinds TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS notification_state (name TEXT PRIMARY KEY, value NOT NULL)`);
   // Reservations are only dedupe state. An older layout starts over, and so does the
-  // window of events still announced, so nothing it held goes out again.
+  // window of events still announced, so nothing it held goes out again. All or nothing:
+  // a failure keeps the old layout, and the next open tries again.
+  const create = `CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL,
+    tries INTEGER NOT NULL, released INTEGER NOT NULL, subject TEXT NOT NULL)`;
   const columns = db.prepare("PRAGMA table_info(notification_sent)").all().map(({ name }) => name).join();
   if (columns && columns !== "eventId,at,tries,released,subject") {
-    db.exec("DROP TABLE notification_sent");
-    db.prepare("UPDATE notification_state SET value=? WHERE name='since'").run(Date.now());
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("DROP TABLE notification_sent");
+      db.prepare("UPDATE notification_state SET value=? WHERE name='since'").run(Date.now());
+      db.exec(create);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      db.close();
+      throw error;
+    }
   }
-  db.exec(`CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL,
-    tries INTEGER NOT NULL, released INTEGER NOT NULL, subject TEXT NOT NULL)`);
+  db.exec(create);
   db.prepare("INSERT OR IGNORE INTO notification_state VALUES ('secret', ?)").run(randomBytes(32).toString("base64url"));
   const secret = Buffer.from(db.prepare("SELECT value FROM notification_state WHERE name='secret'").get().value, "base64url");
   const count = db.prepare("SELECT count(*) AS n FROM notification_keys");
@@ -176,10 +187,10 @@ export function notificationStore(file) {
     release(eventId) {
       db.prepare("UPDATE notification_sent SET released=1 WHERE eventId=?").run(eventId);
     },
-    // Subjects of released events with a try left, for whichever session runs now.
+    // Released events with a try left, for whichever session runs now.
     released() {
-      return db.prepare(`SELECT DISTINCT subject FROM notification_sent WHERE released=1 AND tries<${attempts}`).all()
-        .map(({ subject }) => subject);
+      return db.prepare(`SELECT eventId, subject FROM notification_sent WHERE released=1 AND tries<${attempts}`).all()
+        .map(({ eventId, subject }) => ({ eventId, subject }));
     },
     close: () => db.close(),
   };

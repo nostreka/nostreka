@@ -80,6 +80,8 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
   retryEvery = 30_000 }) {
   const store = notificationStore(file);
   let session = null;
+  // Events whose reservation failed: only a change of their thread tries them again.
+  const stuck = new Set();
 
   function delegated(threadId) {
     if (!existsSync(work)) return false;
@@ -88,15 +90,25 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
   }
 
   // Retries go only through a released reservation, so they stay within its tries.
+  // `retry` is that event's ID: a thread that has moved on to another event is left alone.
   // Any other failure is logged and waits for the thread to change.
-  async function consider(host, client, thread, signal, report) {
+  async function consider(host, client, thread, signal, report, retry) {
     const event = ownsThread(host, thread) ? threadEvent(thread) : null;
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow ||
         delegated(thread.id)) return;
     const eventId = notificationEventId(store.secret, environmentId, thread.id, event.kind, event.key ?? event.at);
+    if (retry && eventId !== retry) return;
     // Reserved before the first await: another session, or this one after a restart, skips it.
-    if (!store.reserve(eventId, event.at, thread.id)) return;
+    let reserved;
+    try {
+      reserved = store.reserve(eventId, event.at, thread.id);
+    } catch {
+      stuck.add(eventId);
+      return report("Could not record a phone notification. It was not sent.");
+    }
+    stuck.delete(eventId);
+    if (!reserved) return;
     let body;
     try {
       body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
@@ -132,13 +144,18 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
         log(line);
       };
       let seen = new Map();
-      const check = thread => consider(host, client, thread, signal, report)
-        .catch(() => report("Could not prepare a phone notification. It was not sent."));
+      const check = (thread, retry) => consider(host, client, thread, signal, report, retry).catch(() => {
+        if (retry) stuck.add(retry);
+        report("Could not prepare a phone notification. It was not sent.");
+      });
       // Released events, including those an earlier session released, are tried again here.
+      // One whose reservation failed waits for its thread to change.
       const timer = setInterval(() => {
         if (signal.aborted) return;
         try {
-          for (const id of store.released()) if (seen.has(id)) void check(seen.get(id));
+          for (const { eventId, subject } of store.released()) {
+            if (seen.has(subject) && !stuck.has(eventId)) void check(seen.get(subject), eventId);
+          }
         } catch {
           report("Could not read the phone notification record.");
         }

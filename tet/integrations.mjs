@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 // Remote servers use SDK 2.x: it speaks the stateless 2026-07-28 protocol after server/discover and falls back to the
 // 2025-11-25 initialize handshake. Built-ins stay on the 1.x client in memory, next to their 1.x servers.
 import { Client as RemoteClient, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { builtins as registry } from "./integration-builtins.mjs";
@@ -30,6 +31,7 @@ const MAX_FOUND = 20; // Tools one search returns.
 const MAX_REQUEST_STATE = 16 * 1024; // Bytes of a server's opaque continuation a pending action keeps.
 const MAX_ROUNDS = 3; // Questions from the server one call may chain.
 const MAX_CHOICES = 20;
+const MAX_MESSAGE = 2000; // Characters of the server's question a card shows.
 const ACTION_MS = 60 * 60_000; // A pending action expires after an hour.
 const RECEIPT_MS = 24 * 60 * 60_000; // Resolved actions stay listed for a day.
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -307,10 +309,18 @@ async function session(bank, signal, deps, work) {
       call: async (name, args, retry) => {
         deps.settings.current(bank);
         const params = { name, arguments: args, ...retry };
-        // The listed definition without its output schema: SDK 2.4.0 would validate a question as the tool's result.
         const tool = listed.find(tool => tool.name === name);
-        const result = hide(bank.module ? await client.callTool(params, undefined, options) : await client.callTool(params,
-          { ...options, allowInputRequired: true, ...(tool && { toolDefinition: { ...tool, outputSchema: undefined } }) }));
+        // On 2026-07-28 SDK 2.4.0 would validate a server's question as the tool's result. The home passes the
+        // definition without its output schema and checks a complete result itself. 2025 servers cannot ask a
+        // question, so the SDK validates their results as before.
+        const check = !bank.module && client.getProtocolEra() === "modern" && tool?.outputSchema && outputCheck(tool.outputSchema);
+        let result = bank.module ? await client.callTool(params, undefined, options) : await client.callTool(params,
+          { ...options, allowInputRequired: true, ...(check && { toolDefinition: { ...tool, outputSchema: undefined } }) });
+        if (check && result.resultType !== "input_required" && !result.isError &&
+            (result.structuredContent === undefined || !check(result.structuredContent).valid)) {
+          fail(502, "The integration answered outside its declared output schema.");
+        }
+        result = hide(result);
         if (result.isError && result._meta?.["nostreka/status"] === "needs_sign_in") deps.settings.report(bank, "needs_sign_in");
         if (!result.isError && result.resultType !== "input_required") deps.settings.report(bank, "listed");
         return result;
@@ -384,14 +394,16 @@ function question(requests) {
   if (request?.method !== "elicitation/create" || mode !== "form" || typeof message !== "string" ||
       fields.length !== 1 || requestedSchema.type !== "object") return null;
   const [field, schema] = fields[0];
-  if (schema?.type === "boolean") return { key, field, message, choices: [{ value: true }, { value: false }] };
+  const shown = message.length > MAX_MESSAGE ? message.slice(0, MAX_MESSAGE - 1) + "…" : message;
+  if (schema?.type === "boolean") return { key, field, message: shown, choices: [{ value: true }, { value: false }] };
   // The current titled form (oneOf) or the enum with its parallel enumNames.
   const options = schema?.type !== "string" ? []
     : Array.isArray(schema.oneOf) ? schema.oneOf.map(item => [item?.const, item?.title])
     : Array.isArray(schema.enum) ? schema.enum.map((value, index) => [value, schema.enumNames?.[index]]) : [];
   if (!options.length || options.length > MAX_CHOICES || !options.every(([value]) => short(value, 200)) ||
       new Set(options.map(([value]) => value)).size !== options.length) return null;
-  return { key, field, message, choices: options.map(([value, label]) => ({ value, ...(short(label, 200) && { label }) })) };
+  return { key, field, message: shown,
+    choices: options.map(([value, label]) => ({ value, ...(short(label, 200) && { label }) })) };
 }
 
 // What a card keeps of the server's question to retry the call once it is answered. Any other input it asks for is
@@ -403,6 +415,16 @@ function asked(result, round) {
     fail(502, "The integration asked for input that Nostreka does not support.");
   }
   return { requests, ...(requestState !== undefined && { requestState }), round };
+}
+
+// The SDK's validator for a tool's declared output schema. A schema it cannot compile fails the call before it runs,
+// as in the SDK.
+function outputCheck(schema) {
+  try {
+    return new AjvJsonSchemaValidator().getValidator(schema);
+  } catch {
+    fail(502, "The integration declares an output schema that cannot be checked.");
+  }
 }
 
 // A server's question reaches the person only as a card from a conversation. Anywhere else it ends the call.
@@ -631,38 +653,47 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     else if (bank.readTools && !bank.readTools.includes(tool)) permit("off", use);
   }
 
-  const expire = () => sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=expiresAt
-    WHERE status='pending' AND expiresAt<=${now()}`;
+  // The server's requestState is needed only to answer a pending question, so it goes when an action leaves pending.
+  const expire = () => sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=expiresAt,
+    input=json_remove(input,'$.requestState') WHERE status='pending' AND expiresAt<=${now()}`;
   const row = id => typeof id === "string" ? sql.get`SELECT * FROM tet_integration_actions WHERE id=${id}` : undefined;
 
-  // input is the server's question that the person answers on the card ({ requests, requestState, round }).
+  // A new card for one call. input is the server's question that the person answers on it
+  // ({ requests, requestState, round }).
+  function insert(bank, spaceId, tool, json, origin, hide, input) {
+    const at = now();
+    // A title comes from the server, so it is redacted like a result.
+    const label = hide([tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name);
+    let summary = `${bank.name} · ${label}${json === "{}" ? "" : " " + json}`;
+    if (summary.length > 500) summary = summary.slice(0, 499) + "…";
+    const id = randomUUID();
+    sql.run`INSERT INTO tet_integration_actions(id,integration,tool,args,digest,summary,spaceId,environmentId,threadId,
+        runId,messageId,createdAt,expiresAt,status,input)
+      VALUES (${id},${bank.id},${tool.name},${json},${actionDigest(bank, tool.name, json)},${summary},${spaceId},
+        ${origin?.environmentId ?? null},${origin?.threadId ?? null},${origin?.runId ?? null},${origin?.messageId ?? null},
+        ${at},${at + ACTION_MS},'pending',${input ? JSON.stringify(input) : null})`;
+    return row(id);
+  }
+
+  const proposed = action => ({ status: "pending", actionId: action.id, summary: action.summary, expiresAt: iso(action.expiresAt) });
+
   function propose(bank, spaceId, tool, json, origin, hide, input) {
     // A stored action never holds a secret, so the call that runs is exactly the one stored.
     if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
     const digest = actionDigest(bank, tool.name, json);
-    const at = now();
     expire();
-    sql.run`DELETE FROM tet_integration_actions WHERE status NOT IN ('pending','running') AND resolvedAt<${at - KEEP_MS}`;
-    // Asking again for the same call while it waits shows the same card.
-    let pending = sql.get`SELECT * FROM tet_integration_actions WHERE digest=${digest} AND spaceId=${spaceId} AND status='pending'`;
-    if (!pending) {
-      // A title comes from the server, so it is redacted like a result.
-      const label = hide([tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name);
-      let summary = `${bank.name} · ${label}${json === "{}" ? "" : " " + json}`;
-      if (summary.length > 500) summary = summary.slice(0, 499) + "…";
-      const id = randomUUID();
-      sql.run`INSERT INTO tet_integration_actions(id,integration,tool,args,digest,summary,spaceId,environmentId,threadId,
-          runId,messageId,createdAt,expiresAt,status,input)
-        VALUES (${id},${bank.id},${tool.name},${json},${digest},${summary},${spaceId},${origin?.environmentId ?? null},
-          ${origin?.threadId ?? null},${origin?.runId ?? null},${origin?.messageId ?? null},${at},${at + ACTION_MS},'pending',
-          ${input ? JSON.stringify(input) : null})`;
-      pending = row(id);
-    }
-    return { status: "pending", actionId: pending.id, summary: pending.summary, expiresAt: iso(pending.expiresAt) };
+    sql.run`DELETE FROM tet_integration_actions WHERE status NOT IN ('pending','running') AND resolvedAt<${now() - KEEP_MS}`;
+    // Asking again for the same call while it waits shows the same card. While its approval runs, the outcome is
+    // still unknown, so a second card could run it twice.
+    const open = sql.get`SELECT * FROM tet_integration_actions WHERE digest=${digest} AND spaceId=${spaceId}
+      AND status IN ('pending','running') ORDER BY status='running' DESC`;
+    if (open?.status === "running") fail(409, "This call is running after the person's approval. Wait for its outcome.");
+    return proposed(open ?? insert(bank, spaceId, tool, json, origin, hide, input));
   }
 
   // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
-  // the person. So does a server's question on a call from a conversation; a read without origin is a background read.
+  // the person. So does a server's question on a call from a conversation; a call without origin runs in the
+  // background, where a question fails.
   async function run(spaceId, id, tool, args, origin, signal, show, use) {
     const bank = find(spaceId, id);
     preset(bank, tool, use);
@@ -676,7 +707,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       permit(kind, use);
       if (kind === "confirm") return propose(latest, spaceId, found, json, origin, hide);
       const result = await call(tool, JSON.parse(json));
-      if (result.resultType !== "input_required" || (use === "read" && !origin)) return readResult(result, show);
+      if (result.resultType !== "input_required" || !origin) return readResult(result, show);
       return propose(latest, spaceId, found, json, origin, hide, asked(result, 1));
     });
   }
@@ -796,7 +827,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       };
       if (!approve) {
         access();
-        sql.run`UPDATE tet_integration_actions SET status='declined', resolvedAt=${now()} WHERE id=${id} AND status='pending'`;
+        sql.run`UPDATE tet_integration_actions SET status='declined', resolvedAt=${now()},
+          input=json_remove(input,'$.requestState') WHERE id=${id} AND status='pending'`;
         return view(row(id));
       }
       const bank = banks.find(bank => bank.id === pending.integration);
@@ -814,7 +846,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         }
         permit(classOf(latest, found), use);
         // Only the approval that moves the action out of pending runs it.
-        if (!sql.run`UPDATE tet_integration_actions SET status='running'
+        // input above still holds the requestState this run sends.
+        if (!sql.run`UPDATE tet_integration_actions SET status='running', input=json_remove(input,'$.requestState')
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {
           expire();
           return view(row(id));
@@ -828,15 +861,24 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           return settle(id, "unknown", { error: "The integration did not confirm the outcome. Check it before asking again." });
         }
         // The receipt keeps the start of the result. Clients list it with every pending action. A new question
-        // from the server becomes a new card for the same call, up to MAX_ROUNDS.
+        // from the server becomes a new card for the same call, up to MAX_ROUNDS. The answered card and the new
+        // one change together, so the question is never lost or attached to another card.
         try {
           if (result.resultType === "input_required") {
             const round = (input?.round ?? 0) + 1;
             if (round > MAX_ROUNDS) fail(502, `The integration kept asking after ${MAX_ROUNDS} answers.`);
+            const next = asked(result, round);
             const { environmentId, threadId, runId, messageId } = pending;
-            propose(latest, pending.spaceId, found, pending.args, { environmentId, threadId, runId, messageId }, hide,
-              asked(result, round));
-            return settle(id, "continued", { text: "The integration asked a question. Answer it on the new card." });
+            db.exec("BEGIN IMMEDIATE");
+            try {
+              insert(latest, pending.spaceId, found, pending.args, { environmentId, threadId, runId, messageId }, hide, next);
+              const answered = settle(id, "continued", { text: "The integration asked a question. Answer it on the new card." });
+              db.exec("COMMIT");
+              return answered;
+            } catch (error) {
+              db.exec("ROLLBACK");
+              throw error;
+            }
           }
           return settle(id, "done", { text: (await readResult(result)).content[0].text.slice(0, MAX_RECEIPT) });
         } catch (error) {

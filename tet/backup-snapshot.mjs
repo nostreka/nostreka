@@ -35,6 +35,9 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
     if (exists.get("tet_watches")) copy.exec(`
       UPDATE tet_watches SET ref=json_set(ref,'$.source','backup') WHERE ref->>'source'='seszat';
       UPDATE tet_watches SET delivery=json_remove(delivery,'$.destination') WHERE status IN ('active','paused')`);
+    // An integration's continuation state binds an approval to the live server. It never belongs in an export.
+    if (exists.get("tet_integration_actions")) copy.exec(`
+      UPDATE tet_integration_actions SET input=json_remove(input,'$.requestState') WHERE input IS NOT NULL`);
   } else if (exists.get("external_root_bindings")) {
     copy.exec("UPDATE external_root_bindings SET claim_token='', claim_started_at=NULL");
   }

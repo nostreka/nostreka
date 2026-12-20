@@ -184,10 +184,12 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question }, mode) {
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question, workHosts }, mode) {
     const manual = mode === 'manual';
     signal?.throwIfAborted();
     const allowed = visibleThreads && Map.groupBy(visibleThreads, ref => ref.environmentId);
+    // Tet reads work hosts through the home's own Connect grant, not the threads a device can open.
+    const ownGrant = host => workHosts && host.connect;
     const terms = queries.map(fold);
     // Brief progress updates can separate a question from the reply that resolves it.
     const around = manual ? { before: 1, after: 1 } : { before: 3, after: 3 };
@@ -245,11 +247,11 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     }
     const titles = [];
     const selected = thread ? [hosts.get(thread.environmentId)].filter(Boolean) :
-      [...hosts.values()].filter(host => !allowed || allowed.has(host.environmentId));
+      [...hosts.values()].filter(host => !allowed || allowed.has(host.environmentId) || ownGrant(host));
     const multiple = manual && selected.length > 1;
     async function discover(host, signal) {
       const { environmentId, client, auth, config } = host;
-      const permitted = allowed && new Set(allowed.get(environmentId)?.map(ref => ref.threadId));
+      const permitted = allowed && !ownGrant(host) && new Set(allowed.get(environmentId)?.map(ref => ref.threadId));
       if (permitted && !permitted.size) return;
       if (!granted(host)) return gaps.add('A source is unavailable.');
       sessions.set(environmentId, { host, client, auth, config });
@@ -260,7 +262,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       try {
         const shells = await listThreads(host);
         signal?.throwIfAborted();
-        await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+        // A delegated thread whose parent host is unreachable stays unreadable. The rest of this host is searched.
+        await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
         signal?.throwIfAborted();
         const visible = shells.filter(row => !row.deletedAt && (!thread || row.id === thread.threadId) &&
           (!permitted || permitted.has(row.id)) &&

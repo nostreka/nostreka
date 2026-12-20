@@ -192,6 +192,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   const stamps = new Map();
   // A thread's history read can time out on every try. Retrying it each pass loads its host.
   const snapshotRetries = new Map();
+  const visits = new WeakMap();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
   const sameModel = saved?.model === current.model && saved.provider === provider;
   // A configuration change also needs a successful probe before discarding a working index.
@@ -353,19 +354,39 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     let shells;
     try {
       shells = await listThreads(host);
-      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+      // A delegated thread whose parent host is unreachable stays unlisted. The rest of this host is indexed.
+      // A work host is listed only on its own visit, so its last listing resolves parents until the next one.
+      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])
+        .filter(ref => !hosts.get(ref.environmentId)?.connect)).catch(() => {});
     } catch (error) {
       skip(engine, pass, "list", error);
       return false;
     }
     engine.signal.throwIfAborted();
     const active = ref => host.config === config && listed(host, ref.threadId) && lib.spaceOf(ref);
+    // A parent on a host that is offline or not yet listed on this connection is unresolved, not gone.
+    // Its delegated thread keeps its vectors and stays out of results, as `sourceThread` fails closed.
+    function unresolved(id) {
+      const seen = new Set();
+      for (let parent = host.lineage.parents.get(id); parent && !seen.has(JSON.stringify(parent));) {
+        seen.add(JSON.stringify(parent));
+        const owner = hosts.get(parent.environmentId);
+        if (!owner || !granted(owner)) return false;
+        if (!owner.ready || owner.lineage?.config !== owner.config) return true;
+        parent = owner.lineage.parents.get(parent.threadId);
+      }
+      return false;
+    }
     const threads = new Set();
     for (const shell of shells) {
       const ref = liveRef(environmentId, shell.id);
       const tet = host === home && contact()?.threadId === shell.id;
-      if ((home.tetOnly && host === home && !tet) || !active(ref)) continue;
+      if (home.tetOnly && host === home && !tet) continue;
       const thread = JSON.stringify(ref);
+      if (!active(ref)) {
+        if (listed(host, shell.id) && unresolved(shell.id)) threads.add(thread);
+        continue;
+      }
       const parent = host.lineage.parents.get(shell.id);
       const stamp = JSON.stringify([shell.updatedAt, shell.itemCount, tet, parent]);
       if (stamps.get(thread) === stamp) { threads.add(thread); continue; }
@@ -395,6 +416,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       let page = { items: projection.visibleTurnItems, messages: projection.messages,
         nextCursor: snapshot.historyCursor, hasMoreHistory: snapshot.hasMoreHistory };
       let indexed = true, streaming = false, waiting = [];
+      const cursors = new Set();
       while (page) {
         const records = page.messages ?? [];
         const messages = new Map(records.filter(row => row.threadId === shell.id).map(row => [row.id, row]));
@@ -427,6 +449,13 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass) && indexed;
         engine.signal.throwIfAborted();
         if (!page.hasMoreHistory || !page.nextCursor) break;
+        // A repeated cursor would loop forever. Treat the thread as unread and back off.
+        if (cursors.has(page.nextCursor)) {
+          skip(engine, pass, "history", { reason: "cursor" });
+          page = null;
+          break;
+        }
+        cursors.add(page.nextCursor);
         page = await read(client.threads.getHistoryPage(shell.id, { cursor: page.nextCursor, view: "conversation" }));
         engine.signal.throwIfAborted();
       }
@@ -475,7 +504,12 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       for (const host of hosts.values()) {
         engine.signal.throwIfAborted();
         if (!host.ready || !granted(host)) continue;
-        if (await live(engine, host, pass)) reached++;
+        // Reading a work host dials it through Connect. Visit it when it connects, then every ten minutes.
+        const { config } = host;
+        if (host.connect && visits.get(config) > Date.now()) continue;
+        const done = await (host.hold ? host.hold(() => live(engine, host, pass)) : live(engine, host, pass));
+        if (host.connect) visits.set(config, Date.now() + 600_000);
+        if (done) reached++;
         else unreached++;
       }
       if (!engine.signal.aborted) {

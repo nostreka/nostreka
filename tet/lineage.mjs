@@ -46,7 +46,9 @@ export async function loadThreads(hosts, refs) {
     const host = hosts.get(ref.environmentId);
     if (host?.ready && granted(host) && !known(host, ref.threadId)) needed.add(host);
   }
-  await Promise.all([...needed].map(listThreads));
+  // Every host settles first, so one unreachable host leaves the others' lineage loaded.
+  const failed = (await Promise.allSettled([...needed].map(listThreads))).find(row => row.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 export function sourceThread(hosts, ref, removed) {

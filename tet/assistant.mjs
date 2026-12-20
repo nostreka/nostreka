@@ -66,7 +66,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -214,7 +214,14 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   async function hasDeletedReadThread(readThreads, signal) {
     for (const [envId, ids] of Object.entries(readThreads ?? {})) {
       if (!ids.length) continue;
-      const host = hosts.get(envId);
+      const host = readers.get(envId);
+      // Dialling a work host would delay the reply. Its latest listing lacks a deleted thread, and
+      // the index lists it at least every ten minutes.
+      if (host?.connect) {
+        const listed = host.lineage?.parents;
+        if (listed && ids.some(id => !listed.has(id) || listed.get(id) === null)) return true;
+        continue;
+      }
       if (!host?.ready || !granted(host)) continue;
       try {
         const rows = await host.client.threads.list({
@@ -1036,7 +1043,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       }
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {
-        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads,
+        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true,
           contact: ref, canReadPost: id => !!sql.get`SELECT 1 FROM tet_posts p
             JOIN lib_access a ON a.source=p.spaceId WHERE a.reader=${s}
             AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}` });
@@ -1044,7 +1051,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         return result;
       }
       case "ask_memory": {
-        const result = await memory.ask(s, args.question, { signal, visibleThreads,
+        const result = await memory.ask(s, args.question, { signal, visibleThreads, workHosts: true,
           thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined });
         recordReadThreads(result.citations?.map(c => c.ref));
         return memoryContext(result);

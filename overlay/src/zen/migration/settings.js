@@ -341,7 +341,6 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let fleetKey;
   const pins = [];
-  const scopes = [];
   function renderFleet() {
     const pending = step === "pending" && !!sync.signIn;
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
@@ -351,9 +350,8 @@ window.addEventListener("DOMContentLoaded", () => {
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
-    const routes = fleet ? sync.services.filter(r => r.device === id) : [];
     // Polling must preserve edits, but never carry consent to a changed recipient or offer.
-    const key = JSON.stringify([id, pending, setup, operators, fleet, routes]);
+    const key = JSON.stringify([id, pending, setup, operators, fleet]);
     if (key !== fleetKey) {
       fleetKey = key;
       clearPassphrase();
@@ -365,7 +363,7 @@ window.addEventListener("DOMContentLoaded", () => {
       get("addComputer").hidden = !fleet || pending;
       message("unlock", setup ? t("Set up Fleet", "Skonfiguruj Flotę") : t("Unlock Fleet", "Odblokuj Flotę"));
       get("fleetHosts").replaceChildren();
-      pins.length = scopes.length = 0;
+      pins.length = 0;
       for (const { id, services } of operators) {
         const check = element("input");
         const name = element("input");
@@ -381,35 +379,8 @@ window.addEventListener("DOMContentLoaded", () => {
         get("fleetHosts").append(label, element("p", services.map(s => serviceNames[s]).join(" · ")), title);
         pins.push({ id, services, check, name });
       }
-      get("offers").replaceChildren();
-      get("shareSidebar").checked = false;
-      if (fleet && fleet.recipient === id) {
-        for (const { id: host, name, services } of fleet.hosts) {
-          for (const service of ["host", "tet", "storage"]) {
-            if (!services.includes(service) || routes.some(r => r.host === host && r.service === service)) continue;
-            const check = element("input");
-            check.type = "checkbox";
-            const label = element("label");
-            label.className = "choice";
-            const title = service === "tet" ? t("Tet and its allowed tools", "Tet i dozwolone narzędzia") : serviceNames[service];
-            label.append(check, title + " · ", element("bdi", name), element("code", host));
-            get("offers").append(label);
-            scopes.push({ check, grant: service === "tet" ? { host, service, allowTools: true } : { host, service } });
-          }
-        }
-      }
     }
-    get("includeSidebar").hidden = !pending || !fleet?.syncAvailable || sync.protectedSidebar;
-    get("shareWarning").hidden = get("includeSidebar").hidden;
-    get("accessChoices").hidden = !fleet || (!scopes.length && get("includeSidebar").hidden);
-    if (get("includeSidebar").hidden) get("shareSidebar").checked = false;
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
-    const selected = scopes.filter(s => s.check.checked).map(s => s.grant);
-    const sidebar = !get("includeSidebar").hidden && get("shareSidebar").checked;
-    get("homeConflict").hidden = !selected.length || sync.canGrantServices(selected);
-    get("allow").disabled = !fleet || fleet.recipient !== id || !!pollError ||
-      !get("homeConflict").hidden || (!selected.length && !sidebar);
-    return { recipient: id, services: selected, sidebar };
   }
 
   get("unlock").addEventListener("click", () => {
@@ -438,17 +409,11 @@ window.addEventListener("DOMContentLoaded", () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
       return setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember);
-    }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), setup ? t("Couldn’t set up Fleet. Check your hosts and connection.", "Nie udało się skonfigurować Floty. Sprawdź hosty i połączenie.")
-      : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie."));
-  });
-  get("accessChoices").addEventListener("change", renderFleet);
-  get("allow").addEventListener("click", () => {
-    const key = fleetKey;
-    run(() => {
-      const selection = renderFleet();
-      if (key !== fleetKey || get("allow").disabled) return;
-      return sync.allowFleet(selection);
-    }, t("Allowing access…", "Nadaję dostęp…"), t("Couldn’t allow access. Check this computer and the selected services.", "Nie udało się nadać dostępu. Sprawdź ten komputer i wybrane usługi."));
+    }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
+      if (e.code === "no-fleet-host") return t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia");
+      return setup ? t("Couldn’t set up Fleet. Check your hosts and connection.", "Nie udało się skonfigurować Floty. Sprawdź hosty i połączenie.")
+        : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie.");
+    });
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
@@ -678,7 +643,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const code = element("code", id);
     code.dir = "ltr";
     code.setAttribute("aria-label", "Host ID");
-    pairPanel.append(code, label, element("p", storageAccess));
+    pairPanel.append(code, label, element("p", t("Your devices will get access the next time they unlock Fleet.",
+      "Twoje urządzenia uzyskają dostęp przy następnym odblokowaniu Floty.")));
+    pairPanel.append(element("p", storageAccess));
     const agents = services.includes("tools") ? agentSwitch(pairPanel, true) : null;
     const add = pairActions(t("Add computer", "Dodaj komputer"), () => {
       const privateName = name.value.trim();
@@ -690,7 +657,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (pairFleet?.owner !== fleet.owner || pairFleet.recipient !== fleet.recipient || !fleetHost(id)) return;
         pairPage(local ? t("Computer added", "Dodano komputer") :
           t("3 of 3 · Confirm on the other computer", "3 z 3 · Potwierdź na drugim komputerze"),
-          local ? t("Return to Fleet to choose access for this computer.", "Wróć do Floty, żeby nadać temu komputerowi dostęp.")
+          local ? t("Lock and unlock Fleet to connect to this computer.", "Zablokuj i odblokuj Flotę, żeby połączyć się z tym komputerem.")
             : t("Paste the full Owner ID into the terminal and confirm there. Keep your passphrase here.",
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
@@ -1347,7 +1314,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const host = providerId, fleet = pairFleet;
       const grant = button(t("Grant provider management", "Nadaj zarządzanie dostawcami"), () => run(() => {
         if (sync.fleet !== fleet || providerId !== host) return;
-        return sync.allowFleet({ recipient: fleet.recipient, services: [{ host, service: "manage" }] });
+        return sync.allowFleet({ recipient: fleet.recipient, manage: host });
       }));
       grant.className = "primary";
       grant.disabled = offline();

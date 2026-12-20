@@ -58,8 +58,8 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
         "Zezwolić tej przeglądarce na czytanie i zmianę zasad i umiejętności do czasu cofnięcia dostępu?");
     if (!confirm(t("Tet · Editing", "Tet · Edycja"), [computer(home), label(space.name), "", question].join("\n"))) return false;
     if (grant) await sync.revokeGuidance(fleet, { id: grant, host: home.id, device: fleet.recipient });
-    else await sync.allowFleet({ recipient: fleet.recipient, services: [{ host: home.id,
-      service: "guidance", guidance: { access: "edit", homeEnvironmentId, spaceId } }] });
+    else await sync.allowFleet({ recipient: fleet.recipient,
+      edit: { host: home.id, access: "edit", homeEnvironmentId, spaceId } });
     return true;
   }
   if (home && !grant) denied();

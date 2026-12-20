@@ -162,7 +162,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
       return { status: 200, data: { value: await home.call(method, spaceId, params, signal, true) } };
     } };
     const routes = ["tet", "storage"].map(service =>
-      ({ id: service, host: service, service, web: true, expires: Date.now() + 60_000, mode: "control" }));
+      ({ id: service, host: service, service, web: true, session: true, mode: "control" }));
     const client = { id: "browser", unlocked: true, status: async () => ({}), routes: async () => routes, attach() {} };
     const window = new EventTarget();
     t.after(() => window.dispatchEvent(new Event("pagehide")));
@@ -173,7 +173,15 @@ test("portal serves local files on Tet and follows another session’s rebind wi
       changes();
       await synced.promise;
     }
+    // A visible tab refreshing navigation and storage status must still expire without content use.
+    const uses = [];
     function connectRoute(route, options) {
+      assert.equal(options.background, true);
+      const channel = dial(route, options);
+      channel.recordUse = () => uses.push(route.service);
+      return channel;
+    }
+    function dial(route, options) {
       if (route.service === "tet") return relay(t, channel => {
         serveDevice(channel, "browser", { tet, web: true }, () => true);
         const receive = channel.onmessage;
@@ -215,10 +223,15 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     await portal.start();
     await ready.promise;
     assert.deepEqual(subscriptions, ["tet"]);
+    assert.deepEqual(uses, []);
     assert.equal(storageLink, undefined);
     const route = { mode: "space", spaceId: shots.id };
     portal.target(route);
+    const restored = await portal.post("open", { ...route, background: true });
+    await portal.post("close", { id: restored.value.id });
+    assert.deepEqual(uses, []);
     const { value: { id } } = await portal.post("open", route);
+    assert.deepEqual(uses, ["tet"]);
     const call = async (method, params) => (await portal.post("call", { id, method, params })).value;
     const local = { ...route, spaceId: "personal" };
     const { value: personal } = await portal.post("open", local);
@@ -233,6 +246,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     await call("spaceFilesWrite", { path: "remote.txt", text: "Demeter" });
     assert.equal((await call("spaceFilesRead", { path: "remote.txt" })).text, "Demeter");
     assert.deepEqual(methods, ["spaceStorageBindings", "spaceStorageBindings"]);
+    assert.deepEqual(uses.slice(-2), ["storage", "storage"]);
     const path = "note.txt", bytes = new TextEncoder().encode("one hop");
     const { uploadId } = await call("spaceFilesUploadStart", { path, size: bytes.length });
     await call("spaceFilesUploadChunk", { uploadId, offset: 0, files: [{ file: new Blob([bytes]) }] });
@@ -256,6 +270,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     assert.equal(methods.some(method => method.startsWith("spaceFiles")), false);
     routes.push({ ...routes[1], id: "duplicate", host: "other" });
     await sync();
+    uses.length = 0;
     const status = await call("spaceStorageStatus", {});
     // This browser has a direct storage grant even though its home has no live storage channel.
     assert.equal(status.spaces.find(row => row.spaceId === shots.id).online, true);
@@ -264,6 +279,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     assert.equal(status.remoteHosts[0].transport.mode, "relay");
     await call("spaceStorageStatus", {});
     assert.equal(duplicateDials, 1);
+    assert.deepEqual(uses, []);
     routes[1].mode = "offline";
     await sync();
     await assert.rejects(call("spaceFilesList"), { status: 503, message: "Demeter is offline" });

@@ -80,6 +80,44 @@ test("an operator remembers withdrawals across restarts, including outbound tool
   assert.deepEqual(await restart([edit, a, b, c, { ...c, id: id() }, fresh]), [fresh]);
 });
 
+// Background opens must not renew an idle session, and repeated use must be throttled independently per channel.
+test("a session reports foreground use once per hour on each live channel", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { client, a, socket } = setup(t);
+  const control = await attachControl(client.origin, client.attach(), { web: true });
+  t.after(() => control.close());
+  const uses = () => socket().sent.filter(m => m.type === "use").map(m => m.channel);
+  const receive = message => socket().onmessage({ data: JSON.stringify(message) });
+  function open(channel, background) {
+    const route = { ...a, id: id(), side: "device", origin: client.origin, secret: id(), session: true };
+    const result = control.open(route, { Peer: null, background });
+    const request = socket().sent.at(-1);
+    assert.equal(request.background, background || undefined);
+    result.recordUse();
+    receive({ type: "pending", request: request.nonce, id: route.id, channel });
+    receive({ type: "connected", id: route.id, channel, nonce: id() });
+    return result;
+  }
+  const first = open(1, true), second = open(2, true), foreground = open(3, false);
+  assert.deepEqual(uses(), []);
+  first.recordUse();
+  first.recordUse();
+  foreground.recordUse();
+  now = 3_599_999;
+  first.recordUse();
+  second.recordUse();
+  assert.deepEqual(uses(), [1, 2]);
+  now++;
+  first.recordUse();
+  second.recordUse();
+  foreground.recordUse();
+  first.close();
+  now += 3_600_000;
+  first.recordUse();
+  assert.deepEqual(uses(), [1, 2, 1, 3]);
+});
+
 // A delayed reply must survive the next challenge, but cannot renew from receipt or move a lease backwards.
 test("operator leases accept outstanding challenges by send time", async t => {
   t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"] });

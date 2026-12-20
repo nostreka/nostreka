@@ -1,6 +1,6 @@
 # Pair browser profiles with Connect
 
-Use the same HTTPS origin and account on each device. Signing in at `/login` lets you list opaque device IDs, check connection state and request a block. Unlocking in a trusted client lets you see private names and approve a specific recipient and scope. The first computer can be offline.
+Use the same HTTPS origin and account on each device. Signing in at `/login` lets you list opaque device IDs, check connection state and request a block. Unlocking Fleet grants this device access to Tet and its allowed tools, conversations on every conversation host and Space files on every storage host. The first computer can be offline.
 
 ## Connect the first profile
 
@@ -15,10 +15,8 @@ A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize serv
 
 ## Add another profile
 
-Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. Check the recipient, host and services before confirming. The profile generates its own key. It never accepts a recipient key from a sign-in link.
+Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. The profile enrolls its own key and gets all available content. Each desktop unlock, including automatic unlock, adds any missing routes. Existing routes keep their IDs.
 
-- **Conversations and agents** grants access to the selected host's threads and agents.
-- **Tet** grants access to the selected home, including work through its permitted tools. Opening an original conversation on another host needs a separate grant there.
 - **Allow sync on this browser** grants access to the shared sidebar. Choose **Merge tabs** in **Sync** to combine Essentials, folders, pinned and ordinary tabs, and Split View. Existing workspace IDs and tab assignments stay intact.
 - **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Web tabs cannot receive sync keys.
 
@@ -35,7 +33,7 @@ If this profile contains a space protected by the operating system, Sync pauses 
 
 Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
 
-For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, lock and unlock again before retrying. Keep the existing bindings. Adding a host does not grant conversation, Tet or sync access.
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, lock and unlock again before retrying. Keep the existing bindings. Unlock Fleet again on each device to connect to the new host. Sync stays optional.
 
 ## Use a host or Tet from another machine
 
@@ -51,10 +49,12 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 ## Open a personal host on the web
 
-Open the trusted Connect address and sign in. The website returns to the same tab. Enter the Fleet passphrase there, check the host names and IDs, then choose the services to allow.
+Open the trusted Connect address and sign in. The website returns to the same tab. Enter the Fleet passphrase there. This browser gets access to all current Fleet content.
 
-- **Allow and remember** saves an encrypted credential for the chosen services in this browser profile. New tabs and later visits can use it without another sign-in or passphrase. Anyone using this profile can open these conversations. Choose **Account → Lock this browser** to end access across these tabs. To change the selection, lock the browser and sign in again.
-- **Just this tab · 30 min** ends access when you reload, close or lock the tab, or after 30 minutes at the latest.
+- **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations and read or change Space files. Choose **Account → Lock this browser** to end access across tabs.
+- **Don’t remember** keeps access in the current tab across reloads. Close or lock the tab to end access.
+
+Connect ends sessions after 30 days without use. Resuming a session keeps its existing access. To reach a host added later, lock the browser or tab, sign in and unlock Fleet again.
 
 The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. Editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
 

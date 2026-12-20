@@ -975,9 +975,9 @@ class SidebarSync {
   saveFleetRoles(fleet, selection) {
     return this.#run(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
-      const hosts = await this.#client.saveFleetRoles(selection);
+      const pins = await this.#client.saveFleetRoles(selection);
       if (fleet !== this.fleet) return;
-      this.#fleet = { ...fleet, hosts };
+      this.#fleet = { ...fleet, ...pins };
       await this.#reconcileFleetRoles();
       await this.#members(await this.#client.status());
       this.#status(this.status);

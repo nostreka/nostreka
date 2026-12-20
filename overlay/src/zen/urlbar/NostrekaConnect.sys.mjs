@@ -849,42 +849,49 @@ export class Connect {
 
   // An installed manager reviews the legacy pins once. Directory routes can
   // suggest choices here, but only confirmed, encrypted pins authorize grants.
-  async saveFleetRoles({ home, agents, host, enabled }) {
+  async saveFleetRoles({ home, agents, host, enabled, reviewed }) {
     const fleet = this.#fleet;
     requireValid(this.canManageProviders, 403);
     const { manager, key, salt, devices, previous } = fleet;
+    const status = await manager.status();
+    const { hosts: listed, unlistedHosts } = fleetHosts(fleet.hosts, status.devices);
     let hosts;
-    if (fleet.hosts.some(h => !h.roles)) {
-      const homes = fleet.hosts.filter(h => h.services.includes("tet"));
+    if (listed.some(h => !h.roles)) {
+      // Do not silently include a host that returned after the review was shown.
+      if (reviewed) requireValid(reviewed.length === listed.length && listed.every(h => reviewed.includes(h.id)), 409);
+      const homes = unlistedHosts.some(h => h.roles?.home) ? [] : listed.filter(h => h.services.includes("tet"));
       requireValid((homes.length ? homes.some(h => h.id === home) : home === null) &&
-        Array.isArray(agents) && agents.every(id => fleet.hosts.some(h => h.id === id && h.services.includes("tools"))));
-      hosts = fleet.hosts.map(h => ({ ...h, roles: { home: h.id === home, agents: agents.includes(h.id) } }));
+        Array.isArray(agents) && agents.every(id => listed.some(h => h.id === id && h.services.includes("tools"))));
+      hosts = fleet.hosts.map(h => listed.includes(h)
+        ? { ...h, roles: { home: h.id === home, agents: agents.includes(h.id) } } : h);
     } else {
       requireValid(typeof enabled === "boolean" &&
-        fleet.hosts.some(h => h.id === host && h.services.includes("tools")));
+        listed.some(h => h.id === host && h.services.includes("tools")), 409);
       hosts = fleet.hosts.map(h => h.id === host ? { ...h, roles: { ...h.roles, agents: enabled } } : h);
     }
     const check = () => requireValid(this.#fleet === fleet, 403);
     const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
     check();
     this.#fleet = { ...fleet, hosts, previous: next };
-    return structuredClone(hosts);
+    return fleetHosts(structuredClone(hosts), status.devices);
   }
 
   async reconcileFleetRoles() {
     const fleet = this.#fleet;
     requireValid(this.canManageProviders, 403);
-    const { manager, hosts, previous } = fleet;
+    const { manager, previous } = fleet;
     const check = () => requireValid(this.#fleet === fleet, 403);
     const status = await manager.status();
     check();
     const { devices, routes } = status;
+    const { hosts, unlistedHosts } = fleetHosts(fleet.hosts, devices);
     requireValid(status.manager && hosts.every(h => validId(h.id)), 403);
     const active = new Set(routes.filter(r => !r.pending).map(r =>
       r.service === "tools" ? r.device : ["tet", "guidance"].includes(r.service) ? r.host : null).filter(Boolean));
     const homes = hosts.filter(h => h.services.includes("tet"));
     if (hosts.some(h => !h.roles)) {
-      const home = homes.find(h => active.has(h.id)) ?? (homes.length === 1 ? homes[0] : null);
+      const home = unlistedHosts.some(h => h.roles?.home) ? null :
+        homes.find(h => h.roles?.home) ?? homes.find(h => active.has(h.id)) ?? (homes.length === 1 ? homes[0] : null);
       const agents = hosts.filter(h => h.services.includes("tools") && (h.roles?.agents ??
         routes.some(r => !r.pending && r.service === "tools" && r.device === home?.id && r.host === h.id)));
       return { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } };

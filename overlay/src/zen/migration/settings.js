@@ -762,10 +762,12 @@ window.addEventListener("DOMContentLoaded", () => {
       ? t("Roles changed. Lock Fleet and unlock it again.", "Role się zmieniły. Zablokuj Flotę i odblokuj ją ponownie.") : "");
   }
 
-  let reviewedFleet;
+  let reviewedFleet, reviewedHosts;
   function renderRoleReview() {
-    if (reviewedFleet === pairFleet) return;
+    const ids = pairFleet?.hosts.map(h => h.id).join();
+    if (reviewedFleet === pairFleet && reviewedHosts === ids) return;
     const fleet = reviewedFleet = pairFleet;
+    reviewedHosts = ids;
     const panel = get("hostRoles");
     panel.replaceChildren();
     if (fleet?.roles?.error) {
@@ -773,17 +775,18 @@ window.addEventListener("DOMContentLoaded", () => {
         "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
     }
     const proposal = fleet?.roles?.proposal;
-    if (!proposal) return;
+    if (!proposal || !fleet.hosts.some(h => !h.roles)) return;
     panel.append(element("h3", t("Review host roles", "Sprawdź role hostów")),
       element("p", t("These suggestions come from current connections. Confirm the roles to apply them on every unlock.",
         "Propozycje wynikają z obecnych połączeń. Potwierdź role, żeby stosować je przy każdym odblokowaniu Floty.")),
       element("p", storageAccess));
-    const homes = fleet.hosts.filter(h => h.services.includes("tet"));
-    let home = proposal.home;
+    const reviewed = fleet.hosts.map(h => h.id);
+    const homes = fleet.unlistedHosts.some(h => h.roles?.home) ? [] : fleet.hosts.filter(h => h.services.includes("tet"));
+    let home = homes.some(h => h.id === proposal.home) ? proposal.home : null;
     const choices = new Map();
     const confirm = button(t("Confirm roles", "Potwierdź role"), () => {
       const agents = [...choices].filter(([, toggle]) => toggle.checked).map(([id]) => id);
-      saveRoles(fleet, { home, agents });
+      saveRoles(fleet, { home, agents, reviewed });
     });
     confirm.disabled = homes.length > 0 && !home;
     for (const host of fleet.hosts) {
@@ -847,6 +850,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const routes = [...sync.services, ...(sync.canApprove ? [] : fleet.roles?.routes ?? [])]
       .filter(r => r.device === device.id || r.host === device.id);
     for (const route of routes) {
+      if (fleet.unlistedHosts.some(h => h.id === route.host || h.id === route.device)) continue;
       const peer = deviceName(route.device === device.id ? route.host : route.device);
       const storage = route.service === "storage";
       const name = storage
@@ -1028,7 +1032,7 @@ window.addEventListener("DOMContentLoaded", () => {
       body.append(status);
       readings.push({ routes: routes.map(r => r.id), status, meters });
     }
-    if (!blocked && host?.roles && host.services.includes("tools") && !pairFleet.roles?.proposal) {
+    if (!blocked && fleetHost(id)?.roles && host.services.includes("tools") && !pairFleet.roles?.proposal) {
       const fleet = pairFleet;
       const toggle = agentSwitch(body, host.roles.agents);
       toggle.addEventListener("change", () => {

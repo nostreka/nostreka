@@ -441,6 +441,41 @@ test("host consent and computer grouping survive alternating vault writes", asyn
   assert.equal(restored.hosts.find(h => h.id === worker.id).roles.agents, false);
 });
 
+// A directory omission must neither erase consent during migration nor trigger a grant or withdrawal.
+test("host roles wait for unlisted pins to return", async t => {
+  const { owner, phrase, pins: [home, worker, storage], devices, routes } =
+    await fleet(t, ["tet"], [["host", "tools"], ["storage"]]);
+  const files = devices.pop();
+  await owner.unlockFleet(phrase);
+  const review = { home: home.id, agents: [worker.id], reviewed: [home.id, worker.id] };
+  devices.push(files);
+  await assert.rejects(owner.saveFleetRoles(review), { status: 409 });
+  devices.pop();
+  await owner.saveFleetRoles(review);
+  const operator = devices.pop();
+  devices.push(files);
+  await owner.unlockFleet(phrase);
+  const { proposal } = await owner.reconcileFleetRoles();
+  assert.deepEqual(proposal.agents, []);
+  const saved = await owner.saveFleetRoles({ ...proposal, reviewed: [home.id, storage.id] });
+  assert.equal(saved.unlistedHosts[0].roles.agents, true);
+  await owner.reconcileFleetRoles();
+  assert.deepEqual(routes.map(r => r.device), [home.id]);
+  devices.push(operator);
+  await owner.unlockFleet(phrase);
+  await owner.reconcileFleetRoles();
+  const tools = routes.find(r => r.service === "tools");
+  assert.equal(tools.host, worker.id);
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  devices.pop();
+  await owner.reconcileFleetRoles();
+  assert.ok(!tools.pending);
+  devices.push(operator);
+  await owner.unlockFleet(phrase);
+  await owner.reconcileFleetRoles();
+  assert.ok(tools.pending);
+});
+
 // A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.
 test("host role migration keeps working routes and persists withdrawals across unlocks", async t => {
   const { owner, phrase, pins, routes, devices } = await fleet(t, ["tet"],

@@ -22,6 +22,8 @@ use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
 use crate::update;
 
 pub const HOST: &str = "127.0.0.1";
+/// How long a stopping registered service waits for its engine before killing it.
+const ENGINE_STOP: Duration = Duration::from_secs(60);
 /// How long a Tet of a previous engine may keep the Tet lock while it stops.
 const PREVIOUS_TET_GRACE: Duration = Duration::from_secs(30);
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
@@ -1388,7 +1390,7 @@ fn serve_headless(
         let mut retry = Instant::now();
         // An attempt's window starts once its required children run and the host is
         // ready. A failed readiness check starts it again.
-        let mut window: Option<Instant> = None;
+        let mut window: Option<(Instant, std::time::SystemTime)> = None;
 
         while !sys::is_stopping() {
             if let Some((operator, external, binding)) = managed_meta.as_ref()
@@ -1423,9 +1425,11 @@ fn serve_headless(
                     let ready = || service_ready(&base, cfg);
                     match window {
                         _ if waiting || !ready() => window = None,
-                        None => window = Some(Instant::now()),
-                        Some(since) if since.elapsed() >= update::CONFIRM_AFTER => {
-                            match update::confirm(&base, &root, cfg, &ready) {
+                        None => window = Some((Instant::now(), std::time::SystemTime::now())),
+                        Some((since, at)) if since.elapsed() >= update::CONFIRM_AFTER => {
+                            // A paired host also reached Connect during the window.
+                            let healthy = || ready() && update::connected_since(cfg, at);
+                            match update::confirm(&base, &root, cfg, &healthy) {
                                 Ok(true) => attempt = false,
                                 Ok(false) => window = None,
                                 Err(err) => eprintln!("Could not confirm the update: {err}"),
@@ -1492,9 +1496,14 @@ fn serve_headless(
         Ok(())
     })();
 
-    sys::terminate_child(&mut standalone_library);
-    sys::terminate_child(&mut listener);
-    if service.process.is_some() {
+    // Stop the children together. The engine may take up to a minute to save
+    // continuations, and the whole stop stays under the service manager's 90 s.
+    let started = service.process.is_some();
+    sys::terminate_children(
+        &mut [&mut standalone_library, &mut listener, &mut service.process],
+        ENGINE_STOP,
+    );
+    if started {
         let _ = service.shutdown();
     }
     result

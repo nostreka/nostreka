@@ -46,6 +46,12 @@
   background: transparent;
 }
 [data-desktop] .thread .conversation > .top { border-bottom-color: transparent; }
+[data-desktop] .thread .status > .warning {
+  width: fit-content;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--paper);
+}
 [data-desktop] .media-display canvas { background: var(--paper); }
 
 * { box-sizing: border-box; min-width: 0; scrollbar-width: thin; }

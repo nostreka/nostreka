@@ -138,7 +138,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   </>;
 
   let row;
-  if (active && /^sent-(ask|answer):/.test(message.eventId)) {
+  if (active && message.eventId?.startsWith("integration/")) {
+    row = <><strong className="speaker">{text}</strong>{media}<TimelineRowTimestamp createdAt={message.createdAt} /></>;
+  } else if (active && /^sent-(ask|answer):/.test(message.eventId)) {
     const split = text.indexOf("\n");
     const question = message.eventId.startsWith("sent-ask:");
     row = <section className="person-receipt">

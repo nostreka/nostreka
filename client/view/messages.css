@@ -177,6 +177,8 @@
   font-size: 14px;
   line-height: 1.5;
 }
+.integration { overflow-wrap: anywhere; }
+.integration button { min-width: 64px; min-height: 38px; justify-content: center; }
 .matter-heading { text-align: start; font-size: 13px; padding: 0; min-height: 24px; }
 .matter-heading strong { font-family: var(--heading); font-size: 14px; }
 .matter-heading [role=status] { color: var(--blue); font-size: 12px; font-weight: 550; }

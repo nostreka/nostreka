@@ -244,7 +244,8 @@ function viewMessage(message, environmentId, item, currentThreadId) {
         update: { build, state: state || null, deviceId: deviceId || null },
         createdAt: iso(createdAt), files: [], streaming: false };
     }
-    return { id, ref, role: "assistant", author: "Tet", text: message.text, eventId,
+    const author = eventId.startsWith("integration/") ? message.text.split(" · ")[0] : "Tet";
+    return { id, ref, role: "assistant", author, text: message.text, eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }
   const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({

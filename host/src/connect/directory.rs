@@ -172,6 +172,8 @@ struct State {
     watchers: HashMap<String, Arc<Stop>>,
     /// Cancels the refresh of the current generation, as `attemptController`.
     attempt: Arc<Stop>,
+    /// When `<binding>.connected` last recorded a verified refresh.
+    marked: Option<Instant>,
 }
 
 struct Inner {
@@ -688,6 +690,13 @@ impl Directory {
                 state.allowed = wanted.clone();
                 // Before the update: outbound channels check canOpen() as they open.
                 state.retry_at = 0;
+                // The supervisor confirms an update only after such a refresh.
+                if state.marked.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                    state.marked = Some(Instant::now());
+                    let mut mark = self.0.file.clone().into_os_string();
+                    mark.push(".connected");
+                    let _ = std::fs::write(mark, b"");
+                }
             }
             let authorized: Arc<dyn Fn() -> bool + Send + Sync> = {
                 let directory = Arc::downgrade(&self.0);

@@ -202,6 +202,7 @@ function forget(tab) {
   SessionStore.deleteCustomTabValue(tab, sessionKey);
   setBrowserHistory(tab, true);
   notice(tab, null, false);
+  tab.linkedBrowser.removeAttribute("nostreka-new-thread");
   browserEntries.get(tab)?.bar.remove();
   browserEntries.delete(tab);
   tab.removeAttribute("nostreka-view");
@@ -474,6 +475,9 @@ function mark(tab) {
   }
   const thread = threadFor(view);
   const owner = ownerOf(view);
+  tab.linkedBrowser.toggleAttribute("nostreka-new-thread",
+    !view.mode && !view.threadId && !view.threadTab && !view.sending && !view.sealedPending &&
+    !view.attachmentId && !view.item && !view.fileRef && !view.originRef);
   const item = view.threadTab && threadTabDescriptor(view);
   browserUpdates.get(tab.ownerDocument.defaultView)?.(tab);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
@@ -1054,11 +1058,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method === "openTaskThread") {
       const match = taskThreads(spaceId, [params.threadId]).find(t => t.environmentId === params.environmentId);
       if (!match) throw new Error("Thread unavailable");
-      const host = hostFor(match.environmentId);
-      if (!match.parentThreadId) return openThread(win, host, match.threadId);
-      const parent = openTabFor(win, host, match.parentThreadId) ??
-        openView(win, threadView(host, host.threads.get(match.parentThreadId)), true);
-      return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: match.threadId } });
+      return openLinkedThread(win, hostFor(match.environmentId), match.threadId, match.parentThreadId);
     }
     if (method === "spaceFileDraft" && view.mode === "space" && listedSpace(spaceId)) {
       const result = fileDraftIO.then(() => fileDraft(view, params.value));
@@ -1303,6 +1303,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
+    case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
@@ -2048,7 +2049,7 @@ function reopenDraft(win, closedId) {
 
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
-function conversationRows(win, scope, contactSpace = scope, waiting = false) {
+function conversationRows(win, scope, contactSpace = scope, waiting = false, selectedActions) {
   const rows = [];
   const id = ref => JSON.stringify([ref.environmentId, ref.threadId]);
   const homes = catalog?.threadSpaces;
@@ -2126,6 +2127,18 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false) {
   const contact = catalog.contact;
   const thread = home.threads.get(contact?.threadId);
   if (waiting) {
+    for (const action of catalog.integrationActions ?? []) {
+      const threadId = action.origin?.threadId;
+      if (!threadId || threadId === contact?.threadId ||
+          (action.status !== "pending" && !selectedActions?.has(action.id))) continue;
+      const owner = allHosts().find(h => !h.denied && h.threads.has(threadId));
+      const thread = owner?.threads.get(threadId);
+      rows.push({ action, spaceId: action.spaceId, title: thread?.title, refs: [], status: "waiting",
+        time: Date.parse(action.createdAt), open: owner && (() => {
+          if (owner.denied || !owner.threads.has(threadId)) throw new Error("Thread unavailable");
+          return openLinkedThread(win, owner, threadId, thread.parentId);
+        }) });
+    }
     for (const job of catalog.waitingJobs ?? []) {
       const owner = hostFor(job.environmentId);
       if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
@@ -2153,6 +2166,13 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false) {
       if (home === homeHost() && !home.denied) openTet(win, spaceId, ref);
     } });
   return rows;
+}
+
+function openLinkedThread(win, host, threadId, parentThreadId) {
+  if (!parentThreadId) return openThread(win, host, threadId);
+  const parent = openTabFor(win, host, parentThreadId) ??
+    openView(win, threadView(host, host.threads.get(parentThreadId)), true);
+  return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: threadId } });
 }
 
 async function openThread(win, owner, threadId, focusId) {
@@ -3454,7 +3474,8 @@ export function initWindow(win) {
         if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
       },
       spaces: () => catalog?.spaces ?? [],
-      waitingRows: () => ({ rows: catalogPending ? [] : conversationRows(win, undefined, "personal", true),
+      decide: params => broker("resolveIntegrationAction", params),
+      waitingRows: selected => ({ rows: catalogPending ? [] : conversationRows(win, undefined, "personal", true, selected),
         partial: catalog?.decisionsPartial }),
       entries: (scope, contactSpace) => {
         ensureClient();

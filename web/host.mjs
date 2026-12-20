@@ -210,6 +210,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const contact = catalog?.contact;
     const waiting = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId)?.pendingRuntimeRequest;
     const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
+      integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -358,6 +359,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
       if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))

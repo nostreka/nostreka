@@ -919,6 +919,8 @@ export function createMatters(db, {
         return !latest.busy && hash(latest.messages) === hash(history.messages) && active() && revision === readRevision(s);
       };
       if (heartbeat && taskReviews && await taskReviews.review(s, observed, unchanged, signal)) return finish();
+      // Earlier ideas this Space may read in full, numbered as the model sees them.
+      const shown = ideas.list(s, records.map(record => record.id)).filter(idea => readable(s, idea.evidence));
       const read = async ({ historyQuery, checkSource }) => {
         if (!await unchanged()) throw new Error("Conversation changed.");
         const extra = historyQuery.trim() ? await lookup(s, historyQuery.trim(), signal) : [];
@@ -930,21 +932,22 @@ export function createMatters(db, {
           extra.push({ sourceId: integration, id: tool, version: hash(value), data: value });
         }
         if (!await unchanged()) throw new Error("Evidence changed.");
+        // The first inference's question may quote an idea that has since become unreadable. Try again later.
+        if (shown.some(idea => !readable(s, idea.evidence))) throw new Error("Access changed.");
         return extra;
       };
-      // Earlier ideas with stable numbers. Each inference gets only those this Space may still read
-      // in full at that moment; the ledger still keeps a hidden one from being told again.
-      const known = ideas.list(s, records.map(record => record.id));
-      const earlier = () => known.flatMap(({ status, message, hypothesis, outcomes, until, evidence }, i) =>
-        readable(s, evidence) ? [{ number: i + 1, status, message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
-          outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) }] : []);
-      let update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
-        conversation: history.messages.map(({ version, ...item }) => item), availableRead: configured?.tool ?? null, ideas: earlier }, records, read, signal);
-      if (update && update.repeats > known.length) update = undefined;
-      const sameEvidence = update && hash([s, sourceVersions(update.sources)]);
-      const ideaId = update && (update.repeats ? known[update.repeats - 1].id : sameEvidence);
-      // The idea on the same evidence and the one the model says it repeats must both still be open to telling.
-      if (update && ideas.allows(s, sameEvidence) && ideas.allows(s, ideaId)) {
+      const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
+        conversation: history.messages.map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
+        ideas: shown.map(({ status, message, hypothesis, outcomes, until }, i) => ({ number: i + 1, status,
+          message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
+          outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },
+      records, read, signal);
+      // An evidence set an idea was already told with is that idea, whatever the model says. The idea it
+      // says this repeats, if any, must also be open to telling.
+      const key = update && hash([s, sourceVersions(update.sources)]);
+      const same = update && ideas.read(s, key);
+      const repeated = update?.repeats ? shown[update.repeats - 1] : undefined;
+      if (update && (!update.repeats || repeated) && ideas.allows(same) && ideas.allows(repeated)) {
         const verify = async () => {
           if (hash(await read(update.plan)) !== hash(update.extra)) return false;
           if (kind === "source") {
@@ -957,9 +960,9 @@ export function createMatters(db, {
         const link = update.sources.find(record => record.sourceId === origin.threadId);
         const message = link ? update.message + "\n\n[↩](t3-thread://v2/" + origin.environmentId + "/" +
           origin.threadId + "#" + link.id + ")" : update.message;
-        const id = ideas.open(s, ideaId, { ...update, conversation: origin.threadId, reason: kind, alias: sameEvidence });
-        await post(id, message, verify);
-        ideas.told(ideaId, id);
+        const { id, delivery } = ideas.open(s, same ?? repeated, key, { ...update, conversation: origin.threadId, reason: kind });
+        await post(delivery, message, verify);
+        ideas.told(id, delivery);
       }
       return finish();
     }

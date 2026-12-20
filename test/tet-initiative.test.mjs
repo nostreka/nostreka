@@ -131,10 +131,10 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
   assert.equal(checks.length, 8);
 });
 
-// A snoozed idea must be told again only with a new delivery after its time, and a stopped one never again: not as a variant,
-// not from the same message cited twice with different text lengths, not on evidence it was retold with, not after a restart
-// and not when hundreds of refusals exist. An idea keeps only source references, and one resting on a source the Space can no
-// longer read stays out of every inference, even when access ends between the two.
+// An idea is one row forever. A snoozed idea must be told again only with a new delivery after its time, and once stopped it
+// must never return on any evidence set it was told with (A, then B as a repeat, then B alone), from the same message cited
+// twice with different text lengths, after a restart or among hundreds of refusals. It keeps only source references, and a
+// check whose first inference saw an idea that becomes unreadable before the second never runs the second.
 test("the ledger holds snoozes and refusals and keeps only references", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -146,13 +146,14 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   let hidden = false, hiding = false;
   const plans = [], decisions = [], delivered = [];
   const feeder = { message: "Może zbudujecie ze Stasiem karmnik z desek po ławce?", evidence: [1, 2], hypothesis: "Wspólny poranny projekt.", repeats: 0 };
-  const answers = [feeder, feeder, { ...feeder, evidence: [1], repeats: 1 },
-    { message: "A może budka lęgowa dla ptaków?", evidence: [2], hypothesis: "Staś lubi ptaki.", repeats: 1 },
-    { ...feeder, evidence: [1, 2, 3] }, { ...feeder, evidence: [1] }, { message: "", evidence: [], hypothesis: "", repeats: 0 }];
+  const number = input => input.ideas.find(idea => idea.message.includes("karmnik")).number;
+  const answers = [feeder, feeder, input => ({ ...feeder, evidence: [1], repeats: number(input) }), { ...feeder, evidence: [1] },
+    feeder, { ...feeder, evidence: [1] }, { ...feeder, evidence: [1, 2, 3] },
+    input => ({ message: "A może budka lęgowa dla ptaków?", evidence: [2], hypothesis: "Staś lubi ptaki.", repeats: number(input) })];
   const hooks = {
     now: () => now, allowBackgroundInference: true, settings: () => ({}), updateWake: async () => {},
     initiativeSpaces: [{ spaceId: "home" }], integrations: { list: () => [] },
-    allowed: () => true, readable: (s, evidence) => !hidden || !evidence.some(item => item.id === "boards"),
+    allowed: () => true, readable: (s, evidence) => !hidden || !evidence.some(item => item.id === "birds"),
     // The history search finds, in full, a message the recent conversation holds only in part.
     lookup: () => [{ sourceId: "tet", id: "boards", version: version(boards), data: { role: "user", text: boards } }],
     recent: () => ({ lastAt: 0, messages: [
@@ -163,22 +164,26 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
         const input = JSON.parse(prompt.split("\n").at(-1));
         if (input.evidence) {
           decisions.push(input.ideas);
-          return { output: answers.shift() };
+          const answer = answers.shift();
+          return { output: typeof answer === "function" ? answer(input) : answer };
         }
         plans.push(input.ideas);
         if (hiding) hidden = true;
-        return { output: { question: "Co zrobić z deskami?", historyQuery: "deski", checkSource: false } };
+        return { output: { question: hiding ? "Czy wrócić do karmnika z desek po ławce?" : "Co zrobić z deskami?", historyQuery: "deski", checkSource: false } };
       } } },
     async deliver(s, id, message, signal, current) {
       if (await current()) delivered.push(id);
     },
   };
   let matters = createMatters(db, hooks);
-  async function check() {
+  async function check(wait = 0) {
+    now += wait;
     matters.afterMessage("home", origin);
     now += 600000;
     await matters.check(signal);
   }
+  const hour = 3600000;
+  const snooze = event => matters.ideas.change("home", event, { action: "snooze", until: new Date(now + hour).toISOString() });
   await check();
   const [first] = delivered;
   const idea = matters.ideas.read("home", first);
@@ -186,34 +191,44 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   assert.equal(idea.hypothesis, "Wspólny poranny projekt.");
   assert.deepEqual(idea.evidence.map(({ source, id, ...rest }) => [source, id, Object.keys(rest)]), [
     ["conversation", "boards", ["version"]], ["conversation", "birds", ["version"]]]);
-  const until = new Date(now + 3600000).toISOString();
-  matters.ideas.change("home", first, { action: "snooze", until });
+  // Told on A, snoozed: A stays unsaid until the time comes.
+  const { until } = snooze(first);
   assert.equal(matters.ideas.change("home", first, { action: "correct", note: "Po wyjeździe." }).until, until);
   await check();
   assert.equal(delivered.length, 1);
-  now += 3000000;
-  await check();
+  // Retold on B as a repeat, snoozed, then B alone is the same idea.
+  await check(hour);
   assert.equal(delivered.length, 2);
   assert.notEqual(delivered[1], first);
-  assert.equal(matters.ideas.read("home", first).eventId, delivered[1]);
-  assert.equal(matters.ideas.read("home", first).aliases.length, 1);
-  matters.ideas.change("home", delivered[1], { action: "stop", note: "Nie wracaj już do tego." });
-  await check();
+  snooze(delivered[1]);
+  await check(hour);
+  assert.equal(delivered.length, 3);
+  const retold = matters.ideas.read("home", delivered[2]);
+  assert.equal(retold.id, idea.id);
+  assert.equal(retold.keys.length, 2);
+  assert.deepEqual(retold.evidence.map(item => item.id), ["boards", "birds"]);
+  matters.ideas.change("home", delivered[2], { action: "stop", note: "Nie wracaj już do tego." });
+  // A, B and the same message cited twice stay unsaid, also after a restart.
+  await check(24 * hour);
   matters = createMatters(db, hooks);
   await check();
+  await check();
+  assert.equal(delivered.length, 3);
   for (let i = 0; i < 130; i++) {
-    matters.ideas.open("home", "old" + i, { message: "Pomysł " + i, hypothesis: "", conversation: "tet", reason: "conversation",
+    matters.ideas.open("home", undefined, "old" + i, { message: "Pomysł " + i, hypothesis: "", conversation: "tet", reason: "conversation",
       sources: [{ sourceId: "tet", id: "old" + i, version: "1" }] });
     matters.ideas.change("home", "old" + i, { action: "stop" });
   }
   await check();
-  assert.equal(delivered.length, 2);
+  assert.equal(delivered.length, 3);
   assert.ok(plans.at(-1).length <= 12);
-  assert.deepEqual(plans.at(-1).at(-1).outcomes.at(-1), { action: "stop", note: "Nie wracaj już do tego." });
-  // The Space is hidden while the first inference runs.
-  hiding = true;
-  await check();
+  assert.deepEqual(plans.at(-1).find(idea => idea.message.includes("karmnik")).outcomes.at(-1), { action: "stop", note: "Nie wracaj już do tego." });
   assert.equal(answers.length, 0);
+  // The Space is hidden while the first inference, whose question quotes the idea, runs: the second never runs.
+  hiding = true;
+  const seen = decisions.length;
+  await check();
   assert.ok(plans.at(-1).some(({ message }) => message.includes("karmnik")));
-  assert.ok(decisions.at(-1).every(({ message }) => !message.includes("karmnik")));
+  assert.equal(decisions.length, seen);
+  assert.equal(delivered.length, 3);
 });

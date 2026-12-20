@@ -49,7 +49,7 @@ Consider an overlooked connection, something worth checking or a new possibility
 the owner's words in the Tet conversation with one short phrase. Set checkSource only if
 availableRead names a useful read. No actions.
 Return a focused question, or an empty question to stop. Use an empty query to skip history.`,
-  { ...context, ideas: context.ideas(), observations: records.map(item => item.data) }, inquiry, signal);
+  { ...context, observations: records.map(item => item.data) }, inquiry, signal);
   if (!plan.question.trim()) return;
   const extra = await read(plan);
   // A passage found both in the conversation and by the history search is one source.
@@ -64,7 +64,7 @@ language. Never infer permission, invent a task or add links. If uncertain, alre
 not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.
 ${earlier} If the message is the same idea as an earlier one or a variant of it, set repeats to that
 idea's number, otherwise 0. In hypothesis, say briefly why you guess it would help them.`,
-  { ...context, ideas: context.ideas(), question: plan.question,
+  { ...context, question: plan.question,
     evidence: sources.map(({ data }, i) => ({ number: i + 1, data })) }, suggestion, signal);
   if (!message.trim() || !evidence.length || evidence.some(id => !sources[id - 1]) ||
       /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;

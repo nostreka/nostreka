@@ -29,7 +29,7 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   });
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
   // The matter carries out a suggestion: its result must reach the idea without Tet, which may only write to the matter.
-  matters.ideas.open(space, "idea", { message: "Wypowiedz umowę?", hypothesis: "", conversation: "tet", reason: "conversation", sources: [] });
+  matters.ideas.open(space, undefined, "idea", { message: "Wypowiedz umowę?", hypothesis: "", conversation: "tet", reason: "conversation", sources: [] });
   matters.ideas.told("idea", "suggestion");
   const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Wypowiedzenie", idea: "idea" }, signal,
     () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));

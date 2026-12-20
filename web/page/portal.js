@@ -831,9 +831,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (error.code === "revoked" || [409, 410].includes(error.status)) return end();
       if (error.code === "unauthorized") return denied();
       if (error.code === "no-fleet-host") {
-        return gate(t("No host available yet", "Nie ma jeszcze dostępnego hosta"),
-          t("Add a host to Fleet on an approved computer and try again.",
-            "Dodaj hosta do Floty na zatwierdzonym komputerze i spróbuj ponownie."), retry(), exit());
+        return gate(t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia"), "", retry(), exit());
       }
       if (["SecurityError", "QuotaExceededError", "InvalidStateError"].includes(error.name)) {
         return gate(t("Browser storage unavailable", "Brak dostępu do pamięci przeglądarki"),

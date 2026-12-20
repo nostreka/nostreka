@@ -791,7 +791,7 @@ export class Connect {
       selected.push({ host: edit.host, service: "guidance", guidance: guidanceScope(edit, "edit") });
     }
     if (target.pending && !selected.length && !sidebar) {
-      throw Object.assign(new Error("No content host in Fleet yet."), { code: "no-fleet-host" });
+      throw Object.assign(new Error("No computer to connect yet"), { code: "no-fleet-host" });
     }
     const check = () => requireValid(this.#fleet === fleet, 403);
     check();

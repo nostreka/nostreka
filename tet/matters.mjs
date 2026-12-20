@@ -254,24 +254,21 @@ export function createMatters(db, {
     }
     return write(spaceId, { id, commandId, text, answers, files }, undefined, signal);
   }
-  const answering = new Set();
+  // Only called within its matter's serial queue, so one request is never answered twice at once.
   async function respond(params, signal) {
     const { requestId, decision, answers, dismiss } = params;
     const row = contactJobs().find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
-    if (!requestId || !row || answering.has(requestId)) fail(409, "This job request changed.");
-    answering.add(requestId);
-    try {
-      const s = row.spaceId;
-      const data = JSON.parse(row.data);
-      const { key } = JSON.parse(row.checkpoint);
-      if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, data.work.ref))
-        fail(409, "This job request changed.");
-      signal.throwIfAborted();
-      const result = await respondJob(s, data.work, { key, decision, answers, dismiss }, signal);
-      if (current(row)) saveJob(row, { ...data, state: "working" }, null, null);
-      soon(row.id);
-      return result;
-    } finally { answering.delete(requestId); }
+    if (!requestId || !row) fail(409, "This job request changed.");
+    const s = row.spaceId;
+    const data = JSON.parse(row.data);
+    const { key } = JSON.parse(row.checkpoint);
+    if (!await allowed(s, JSON.parse(row.origin)) || !current(row) || !jobInSpace(s, data.work.ref))
+      fail(409, "This job request changed.");
+    signal.throwIfAborted();
+    const result = await respondJob(s, data.work, { key, decision, answers, dismiss }, signal);
+    if (current(row)) saveJob(row, { ...data, state: "working" }, null, null);
+    soon(row.id);
+    return result;
   }
 
   // What Tet and the matter card read: the ledger's state, every run with its report and every write.
@@ -320,22 +317,28 @@ export function createMatters(db, {
     return run;
   }
 
+  // Every write, answer and stop of a matter runs here, after the one before it, so none overtakes
+  // another, and a command seen before returns its receipt. A thread that is no matter takes the
+  // plain work-host action.
+  function command(s, params, commandId, plain, act) {
+    if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
+    const found = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
+    if (!found) return plain();
+    return serial(found.id, () => {
+      const row = get(found.id);
+      const data = JSON.parse(row.data);
+      const previous = (data.changes ??= []).find(change => change.commandId === commandId);
+      return previous ? receipt(previous) : act(row, data, data.changes);
+    });
+  }
+
   // Record each write, answer and stop with its command ID before the first side effect, so a
   // retry returns the receipt and a lost acknowledgement is reconciled, never sent again.
   const sending = new Set();
   async function write(s, params, origin, signal) {
     const { text, files = [], answers, commandId = randomUUID(), tell } = params;
     if (typeof text !== "string" || !text.trim() || text.length > 64000) fail(400, "Write a message.");
-    if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
-    const found = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
-    if (!found) return control(s, "write", { ref: params.ref, text, files, commandId }, signal);
-    // One write, answer or stop of a matter at a time, so none overtakes another.
-    return serial(found.id, async () => {
-      let row = get(found.id);
-      const data = JSON.parse(row.data);
-      const changes = data.changes ??= [];
-      const previous = changes.find(change => change.commandId === commandId);
-      if (previous) return receipt(previous);
+    return command(s, params, commandId, () => control(s, "write", { ref: params.ref, text, files, commandId }, signal), async (row, data, changes) => {
       if (row.status === "cancelled" || data.state === "cancelled" || (running(data) && stopped(data))) {
         fail(409, "This matter was stopped. Start a new matter.");
       }
@@ -399,15 +402,7 @@ export function createMatters(db, {
 
   async function stop(s, params, origin, signal) {
     const { commandId = randomUUID() } = params;
-    if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
-    const found = params.id ? matterRow(s, params.id) : jobRow(s, params.ref);
-    if (!found) return control(s, "stop", { ref: params.ref, runId: params.runId, commandId }, signal);
-    return serial(found.id, async () => {
-      let row = get(found.id);
-      const data = JSON.parse(row.data);
-      const changes = data.changes ??= [];
-      const previous = changes.find(change => change.commandId === commandId);
-      if (previous) return receipt(previous);
+    return command(s, params, commandId, () => control(s, "stop", { ref: params.ref, runId: params.runId, commandId }, signal), async (row, data, changes) => {
       if (!running(data) || row.status !== "active") fail(409, "Nothing is running in this matter.");
       if (stopped(data)) fail(409, "Stop already requested.");
       const card = JSON.parse(row.checkpoint)?.card;
@@ -521,7 +516,7 @@ export function createMatters(db, {
       signal.throwIfAborted();
       if (!current(row)) fail(409, "Work changed.");
       dispatched = true;
-      const work = existing ? JSON.parse(existing.data).work ?? await recoverJob(s, data) : await start();
+      const work = existing ? data.work ?? await recoverJob(s, data) : await start();
       if (!data.work) {
         saveJob(row, { ...data, work, cardAt: now() });
         sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${id}`;
@@ -908,10 +903,10 @@ export function createMatters(db, {
     const usable = records.filter(available);
     const risk = usable.length < records.length ? unknown : null;
     records = usable;
+    const finish = () => advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
     if (optional) {
       const revision = readRevision(s);
       const configured = revision && spaces.get(s);
-      const finish = () => advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
       if ((!records.length && !heartbeat) || !await valid() || !reserve()) return finish();
       const unchanged = async () => {
         if (!await valid() || isQuietTime(quietHours, now()) || now() - observed > 2 * minute) return false;
@@ -987,7 +982,7 @@ export function createMatters(db, {
         await post(id, source ? message + "\n\n<" + new URL(source.url).href + ">" : message);
       }
     }
-    return advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
+    return finish();
   }
 
   const checking = new Set();

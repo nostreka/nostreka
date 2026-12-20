@@ -1129,8 +1129,12 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
             Some(bin_nostreka_ai()),
             false,
         );
-        // The storage process keeps running until the supervisor stops it.
-        fs::write(d.join("node"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+        // The feed has nothing newer. The storage process runs until the supervisor stops it.
+        fs::write(
+            d.join("node"),
+            "#!/bin/sh\n[ \"$2\" = download ] && echo up-to-date && exit 0\nexec sleep 30\n",
+        )
+        .unwrap();
         let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
         fs::rename(&d, base.join(&name)).unwrap();
         name
@@ -1226,4 +1230,130 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
         fake.log
             .ends_with(&["fail 94".into(), "take 94".into(), "fail 94".into()])
     );
+}
+
+/// Catches Fleet update operations that start an update during an attempt, accept a
+/// rollback with nothing to roll back, or leave a requested rollback undone: the running
+/// service must stop by itself, and the known-good release must roll back at its next start
+/// and record the outcome for a later status read.
+#[test]
+fn fleet_update_control_rolls_back_at_the_next_start() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-control-").unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
+    let home = base.join("host");
+    for d in [&base, &home, &home.join("userdata")] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(home.join("userdata/environment-id"), "env-control\n").unwrap();
+    let key = "-----BEGIN PUBLIC KEY-----\nK1\n-----END PUBLIC KEY-----\n";
+    let place = |build: u64| {
+        let meta = serde_json::json!({ "build": build, "key": key });
+        let s = sys::create_temp_dir(&base, ".s-").unwrap();
+        let d = s.path().join("p");
+        stage_pkg(
+            &d,
+            &meta.to_string(),
+            &format!("i{build}\n"),
+            Some(bin_nostreka_ai()),
+            false,
+        );
+        fs::write(d.join("node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
+        fs::rename(&d, base.join(&name)).unwrap();
+        name
+    };
+    let older = place(94);
+    let good = place(95);
+    let broken = place(96);
+    std::os::unix::fs::symlink(&good, base.join("ai")).unwrap();
+    let control = |op: &str| -> Value {
+        let out = Command::new(base.join("ai/nostreka-ai"))
+            .args(["update-control", op])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        control("status"),
+        serde_json::json!({ "registered": false })
+    );
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::json!({
+            "home": home, "project": home, "role": "storage", "port": 0,
+            "environmentId": "env-control", "operator": home, "env": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let record = || nostreka_host::update::read(&base).unwrap();
+    let service = || {
+        Command::new(base.join("ai/nostreka-ai"))
+            .arg("service-run")
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let stop = |mut child: std::process::Child| {
+        thread::sleep(Duration::from_millis(500));
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
+    };
+
+    // Nothing armed and no previous release: nothing to roll back.
+    assert_eq!(control("rollback")["accepted"], false);
+
+    // An armed release in its attempt: no update now, but a rollback at the next start.
+    std::os::unix::fs::symlink(&broken, base.join("ai-next")).unwrap();
+    arm(&base, &broken);
+    let status = control("status");
+    assert_eq!(
+        (&status["running"], &status["staged"], &status["armed"]),
+        (
+            &serde_json::json!(95),
+            &serde_json::json!(96),
+            &serde_json::json!(96)
+        )
+    );
+    assert_eq!(control("now")["accepted"], false);
+    assert_eq!(control("rollback"), serde_json::json!({ "accepted": true }));
+    assert_eq!(control("now")["reason"], "A rollback is pending.");
+    stop(service());
+    let after = control("status");
+    assert!(
+        after["armed"].is_null()
+            && after["rollback"] == false
+            && after["failed"] == serde_json::json!([96])
+    );
+    assert!(
+        after["rolledBack"]
+            .as_str()
+            .unwrap()
+            .contains("Disarmed build 96")
+    );
+
+    // A confirmed release: the running service accepts the rollback, stops by itself,
+    // and switches back to `ai-prev` when the service manager starts it again.
+    std::os::unix::fs::symlink(&older, base.join("ai-prev")).unwrap();
+    let mut running = service();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(control("rollback")["accepted"], true);
+    wait_exit(&mut running, Duration::from_secs(25));
+    stop(service());
+    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&older));
+    let after = record();
+    assert!(!after.rollback && after.failed == [96, 95]);
+    assert!(
+        after
+            .rolled_back
+            .unwrap()
+            .contains("from build 95 to build 94")
+    );
+    assert_eq!(control("status")["running"], 94);
 }

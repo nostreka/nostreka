@@ -139,7 +139,12 @@ export async function openProviders(host, notify, signal, local = false) {
   }
 }
 
-export async function serveProviders(channel, host, current, release) {
+// The management channel carries `{ id, method, input }` and answers `{ id, value }` or
+// `{ id, error: true }`, plus `{ state }` sign-in notifications. Provider methods are
+// `listProviders`, `setProviderEnabled` and `provider.auth.*` above. A registered host
+// also serves `hostUpdate.status`, `hostUpdate.now` and `hostUpdate.rollback` through
+// `hostUpdate` (connect/updates.mjs), each with an empty input; see HOST.md.
+export async function serveProviders(channel, host, current, release, hostUpdate) {
   const stop = new AbortController();
   let manager;
   channel.onclose = () => {
@@ -156,7 +161,8 @@ export async function serveProviders(channel, host, current, release) {
     if (!current() || !Number.isSafeInteger(message?.id)) return channel.close();
     const { id, method, input } = message;
     try {
-      const value = await manager.request(method, input);
+      const value = hostUpdate && typeof method === "string" && method.startsWith("hostUpdate.")
+        ? await hostUpdate(method, input) : await manager.request(method, input);
       await send({ id, value });
     } catch { await send({ id, error: true }); }
   };

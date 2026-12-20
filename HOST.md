@@ -590,6 +590,8 @@ The armed release becomes the installed one after a 10-minute window. The window
 - `slot`: the build this host holds the update slot for.
 - `now`: `nostreka-ai update` asked for an immediate update.
 - `reports`: confirmations and failures Connect has not acknowledged yet. They are retried every 15 seconds.
+- `rollback`: a rollback requested from Fleet, done at the next start.
+- `rolledBack`: what that rollback did, or why it failed.
 
 The service log shows each step: a downloaded build, a waiting reason, `Armed build N`, `Confirmed build N`, a failure and every report Connect acknowledged.
 
@@ -601,6 +603,14 @@ To repair a host whose new release misbehaves, run `nostreka-ai rollback` on it.
 - After a confirmed release, `ai` switches back to `ai-prev`. That release's copies were deleted on confirmation, so if it migrated the engine database, the older build now runs on the newer schema and the command warns about it.
 
 Either way the abandoned build is recorded as failed, never armed again automatically and reported to Connect by the restarted service, and the service starts again. If the installed command itself no longer starts, run `ai-prev/nostreka-ai rollback` from the installation directory. On Linux the user service manager must be running, so enable lingering for a host without a login session. The command finds the manager even when SSH does not set `XDG_RUNTIME_DIR`. On macOS it loads the launch agent if it is not loaded. Without a login session the service starts at the next login.
+
+From an unlocked Fleet, the owner can also tell an online host to update now or to roll back. Both are operations on the management channel that provider settings use: the host's `manage` grant and a session with `providers:manage`. The channel carries `{ id, method, input }` and answers `{ id, value }`, or `{ id, error: true }` for a malformed request. Each update operation takes an empty input:
+
+- `hostUpdate.status` returns `{ registered: false }` without a service registered by setup. Otherwise it returns `{ registered: true, running, installed, previous, staged, armed, attempts, slot, now, rollback, waiting, failed, reports, rolledBack }`. `running` is the build serving the channel. `installed`, `previous` and `staged` are the builds of `ai`, `ai-prev` and `ai-next`. The remaining fields come from `update.json`, with `armed` as a build number. Missing values are `null`.
+- `hostUpdate.now` does what `nostreka-ai update` does: the service checks the feed at once and installs a newer release without the 30-minute wait, still with the update slot. It returns `{ accepted: true }`, or `{ accepted: false, reason }` without a registered service, during an update attempt or while a rollback is pending. Without a newer release, `waiting` says so and `now` clears.
+- `hostUpdate.rollback` does what `nostreka-ai rollback` does. It returns `{ accepted: true }` before anything changes. Within 15 seconds the service stops, and the known-good release rolls back as it starts again. The channel then closes, so read `hostUpdate.status` after reconnecting: `rolledBack` holds the outcome. It returns `{ accepted: false, reason }` without a registered service or when there is nothing to roll back.
+
+There is no pause. The management channel needs a running engine and is not offered by a storage host, so repair a host whose release does not start over SSH with `nostreka-ai rollback`.
 
 For a manually launched or browser-started service the installed command changes immediately and running processes keep their current code until they exit. Installation and startup keep the active release, the pending update and one previous release. Cleanup skips the running executable’s directory and unrecognized directories.
 

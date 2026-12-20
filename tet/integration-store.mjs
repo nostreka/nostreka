@@ -39,10 +39,14 @@ export function createIntegrationStore(db, now = Date.now) {
     },
   };
 
-  function write(id, row, client) {
+  function write(id, row, { client, keepConnection, expireActions } = {}) {
     db.exec("SAVEPOINT integration");
     try {
-      sql.run`DELETE FROM tet_integration_signins WHERE row->>'integration'=${id}`;
+      if (!keepConnection) sql.run`DELETE FROM tet_integration_signins WHERE row->>'integration'=${id}`;
+      if (expireActions) {
+        sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=${now()}
+          WHERE integration=${id} AND status='pending'`;
+      }
       if (!row || row.entry.disconnected) {
         sql.run`DELETE FROM tet_integration_state WHERE integration=${"person:" + id}`;
       }
@@ -75,7 +79,9 @@ export function createIntegrationStore(db, now = Date.now) {
     rows() {
       return sql.all`SELECT * FROM tet_integrations ORDER BY rowid`.map(({ id, entry, setup, generation }) => {
         const secrets = sql.all`SELECT field,value FROM tet_integration_secrets WHERE integration=${id}`;
-        return { entry: JSON.parse(entry), setup: !!setup, generation,
+        let config;
+        try { config = JSON.parse(entry); } catch { /* Listed as failed until removed. */ }
+        return { id, entry: config ?? {}, setup: !!setup, generation,
           secrets: Object.fromEntries(secrets.map(({ field, value }) => [field, value])) };
       });
     },

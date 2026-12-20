@@ -56,7 +56,7 @@ for (const [network, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0",
 for (const [network, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10]]) {
   PRIVATE.addSubnet(network, prefix, "ipv6");
 }
-const isPublic = address => isIP(address) !== 0 && !PRIVATE.check(address, isIP(address) === 4 ? "ipv4" : "ipv6");
+export const isPublic = address => isIP(address) !== 0 && !PRIVATE.check(address, isIP(address) === 4 ? "ipv4" : "ipv6");
 
 // The connection guard for every request off the integration's own origin: a name must resolve only to public
 // addresses, checked when connecting, so a second DNS answer can't point the request inward.

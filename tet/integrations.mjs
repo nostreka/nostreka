@@ -294,6 +294,7 @@ async function session(bank, signal, deps, work) {
         deps.settings.current(bank);
         const result = hide(await client.callTool({ name, arguments: args }, undefined, options));
         if (result.isError && result._meta?.["nostreka/status"] === "needs_sign_in") deps.settings.report(bank, "needs_sign_in");
+        if (!result.isError) deps.settings.report(bank, "listed");
         return result;
       },
     });
@@ -604,12 +605,14 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     return session(bank, signal, deps, async ({ tools, call, hide }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
-      const kind = classOf(bank, found);
+      const latest = deps.settings.current(bank);
+      if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+      const kind = classOf(latest, found);
       permit(kind, use);
       if (kind !== "confirm") return readResult(await call(tool, JSON.parse(json)), show);
       // A stored action never holds a secret, so the call that runs is exactly the one stored.
       if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
-      return propose(bank, spaceId, found, json, origin, hide);
+      return propose(latest, spaceId, found, json, origin, hide);
     });
   }
 
@@ -729,12 +732,12 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       return session(bank, signal, deps, async ({ tools, call }) => {
         const found = offered(await tools(), pending.tool);
         if (!found) fail(403, "The integration no longer offers this tool.");
-        permit(classOf(bank, found), "act");
         access();
         const latest = banks.find(entry => entry.id === bank.id);
-        if (!latest || actionDigest(latest, pending.tool, pending.args) !== pending.digest) {
+        if (!latest?.spaces.includes(pending.spaceId) || actionDigest(latest, pending.tool, pending.args) !== pending.digest) {
           fail(409, "This integration changed since the action was proposed. Ask Tet again.");
         }
+        permit(classOf(latest, found), "act");
         // Only the approval that moves the action out of pending runs it.
         if (!sql.run`UPDATE tet_integration_actions SET status='running'
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {

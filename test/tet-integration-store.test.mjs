@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
+import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
@@ -24,7 +25,7 @@ test("the Personal owner method publishes integration changes to the next client
   }, native));
   const call = (params, client = desktop) => client.request({ method: "integrations", spaceId: "personal", params }, signal);
   const added = await call({ op: "add", source: "url", url });
-  const edited = await call({ op: "update", id: added.id, revision: added.revision, name: "My tools" });
+  const edited = await call({ op: "update", id: added.id, revision: added.revision, name: "My tools", token: "fixture" });
   assert.deepEqual((await call({ op: "list" }, web)).entries, [edited]);
   await assert.rejects(call({ op: "update", id: added.id, revision: added.revision, name: "Old" }), { status: 409 });
   await call({ op: "disconnect", id: added.id });
@@ -69,10 +70,9 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
   const result = await home.read("personal", id, "echo");
   assert.equal(result.content[0].text, "Bearer [redacted]");
   const next = await home.rpc({ op: "update", id, revision, spaces: ["work"], name: "Studio", tools: { send: "off" } });
-  assert.notEqual(next.revision, revision);
+  assert.equal(next.revision, revision);
   assert.deepEqual(next.toolDescriptions, listed.toolDescriptions);
   assert.equal(next.tools.send, "off");
-  await assert.rejects(home.rpc({ op: "update", id, revision, name: "Stale" }), { status: 409 });
   assert.deepEqual(home.list("personal"), []);
   const second = createIntegrations([], options);
   assert.equal(second.list("work")[0].name, "Studio");
@@ -82,6 +82,7 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
   assert.ok(!JSON.stringify(responses).includes(token));
   assert.ok(!db.prepare("SELECT entry FROM tet_integrations").get().entry.includes(token));
   await second.rpc({ op: "update", id, revision: next.revision, token: "expired" });
+  await assert.rejects(second.rpc({ op: "update", id, revision, name: "Stale" }), { status: 409 });
   await assert.rejects(second.read("work", id, "echo"), { status: 401 });
   assert.equal(second.list("work")[0].needsSignIn, true);
   assert.equal((await second.rpc({ op: "list" })).entries[0].status.state, "needs_sign_in");
@@ -93,6 +94,125 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
   assert.deepEqual(await second.rpc({ op: "remove", id }), { id, removed: true });
   assert.deepEqual((await second.rpc({ op: "list" })).entries, []);
   assert.ok(changes >= 4);
+});
+
+// Catches renaming a connection disabling its monitor or invalidating an outstanding approval.
+test("metadata edits keep the connection and pending actions active", async () => {
+  using db = new DatabaseSync(":memory:");
+  const home = createIntegrations([], { db, fetch: server(() => true) });
+  const { id, revision } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
+  const matters = createMatters(db, {
+    integrations: home, home: { ready: true }, allowed: () => true, changed() {}, allowBackgroundInference: true,
+    updateWake: () => new Date(Date.now() + 60_000).toISOString(),
+  });
+  await matters.add("personal", {}, "monitor", { integration: id, tool: "echo", everyMinutes: 5,
+    until: new Date(Date.now() + 3600_000).toISOString() }, AbortSignal.timeout(5000));
+  const pending = await home.act("personal", id, "send", {});
+  const before = await home.rpc({ op: "list" });
+  const edited = await home.rpc({ op: "update", id, revision, name: "Renamed", observer: true });
+  assert.equal(edited.revision, revision);
+  assert.notEqual((await home.rpc({ op: "list" })).revision, before.revision);
+  assert.equal(matters.list("personal")[0].status, "active");
+  assert.equal(matters.list("personal")[0].risk, null);
+  assert.equal((await home.resolve(pending.actionId, true)).status, "done");
+});
+
+// Catches a refresh losing its rotated credential when another client edits the entry during the exchange.
+test("a refresh survives metadata edits and restart", async () => {
+  using db = new DatabaseSync(":memory:");
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers();
+  const createOAuth = () => ({
+    async token(read, lock, save) {
+      const previous = read();
+      if (previous.refreshToken === "first") {
+        started.resolve();
+        await proceed.promise;
+        save({ accessToken: "second-access", refreshToken: "second" });
+      }
+      return read().accessToken;
+    },
+  });
+  const options = { db, createOAuth, fetch: server(value => value === "Bearer second-access") };
+  const { id } = await createIntegrations([], options).rpc({ op: "add", source: "url", url });
+  db.prepare("INSERT INTO tet_integration_secrets VALUES (?, 'grant', ?)").run(id,
+    JSON.stringify({ accessToken: "first-access", refreshToken: "first" }));
+  const home = createIntegrations([], options);
+  const reading = home.read("personal", id, "echo");
+  await started.promise;
+  await home.rpc({ op: "update", id, revision: home.list("personal")[0].revision, name: "Renamed" });
+  proceed.resolve();
+  await reading;
+  assert.equal(db.prepare("SELECT value->>'refreshToken' AS token FROM tet_integration_secrets").get().token, "second");
+  await createIntegrations([], options).read("personal", id, "echo");
+});
+
+// Catches a broken provider preventing other integrations from loading or becoming impossible to remove.
+test("the home isolates invalid stored rows and lets the owner repair or remove them", async () => {
+  using db = new DatabaseSync(":memory:");
+  const home = createIntegrations([], { db });
+  await home.rpc({ op: "add", source: "url", url });
+  const insert = db.prepare("INSERT INTO tet_integrations VALUES (?, ?, 0, 1, 0)");
+  for (const kind of ["retired", "weather"]) {
+    insert.run(kind, JSON.stringify({ id: kind, name: kind, source: "builtin", builtin: { kind } }));
+  }
+  insert.run("broken", "{");
+  const second = createIntegrations([], { db });
+  assert.equal(second.list("personal").length, 1);
+  const { entries } = await second.rpc({ op: "list" });
+  assert.equal(entries.filter(entry => entry.status.state === "failed").length, 3);
+  assert.match(entries.find(entry => entry.id === "retired").status.detail, /unknown built-in/);
+  for (const id of ["retired", "broken"]) await second.rpc({ op: "remove", id });
+  const { revision } = entries.find(entry => entry.id === "weather");
+  await second.rpc({ op: "update", id: "weather", revision, settings: { latitude: 52, longitude: 16, place: "Test" } });
+  assert.equal(second.list("personal").length, 2);
+});
+
+// Catches a stale failed or needs_sign_in status surviving a later successful listing of the same tools.
+test("a successful read clears a transient sign-in failure", async () => {
+  using db = new DatabaseSync(":memory:");
+  let status = 200;
+  const ok = server(() => true);
+  const home = createIntegrations([], { db, fetch: (...args) => status === 200 ? ok(...args) : new Response(null, { status }) });
+  const { id } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
+  await home.read("personal", id, "echo");
+  for (const failure of [401, 500]) {
+    status = failure;
+    assert.equal((await home.rpc({ op: "test", id })).status.state, failure === 401 ? "needs_sign_in" : "failed");
+    status = 200;
+    await home.read("personal", id, "echo");
+    assert.equal((await home.rpc({ op: "list" })).entries[0].status.state, "listed");
+    assert.equal(home.list("personal")[0].needsSignIn, false);
+  }
+});
+
+// Catches actionable approvals lingering after a person disconnects or removes the integration.
+test("disconnect and remove expire pending actions immediately", async () => {
+  using db = new DatabaseSync(":memory:");
+  const home = createIntegrations([], { db, fetch: server(() => true) });
+  for (const op of ["disconnect", "remove"]) {
+    const { id } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
+    const pending = await home.act("personal", id, "send", {});
+    await home.rpc({ op, id });
+    assert.equal(home.action(pending.actionId).status, "expired");
+    assert.equal((await home.resolve(pending.actionId, true)).status, "expired");
+  }
+});
+
+// Catches Tet proposing local destinations that only the owner may enter directly.
+test("setup cards require public HTTPS hosts while the owner may add a local server", async () => {
+  using db = new DatabaseSync(":memory:");
+  const home = createIntegrations([], { db });
+  for (const address of ["http://127.0.0.1/mcp", "https://10.0.0.5/mcp", "https://[::1]", "https://[fc00::1]",
+    "https://[::ffff:192.168.1.1]/", "https://100.64.1.2", "https://169.254.1.2", "https://localhost.",
+    "https://home", "https://ha.local", "https://service.lan", "https://foo.internal", "https://test.home.arpa"]) {
+    assert.throws(() => home.setup({ source: "url", url: address }), { status: 400 });
+  }
+  assert.equal((await home.rpc({ op: "list" })).entries.length, 0);
+  assert.equal(home.setup({ source: "url", url }).setup, true);
+  assert.equal(home.setup({ source: "url", url: "https://1.1.1.1/mcp" }).setup, true);
+  for (const address of ["http://127.0.0.1/mcp", "https://10.0.0.5/mcp"]) {
+    assert.equal((await home.rpc({ op: "add", source: "url", url: address })).url, address);
+  }
 });
 
 // Catches setup entries becoming active, accepting private fields from chat or lingering past the setup deadline.
@@ -142,7 +262,7 @@ test("mail fields select the right settings and private credentials for each pro
   assert.ok(!JSON.stringify([added, next, jmap]).includes("-fixture"));
 });
 
-// Catches a person entry shadowing managed credentials or letting a client change the operator's settings.
+// Catches a managed ID preventing removal of a conflicting person entry or exposing the managed one to writes.
 test("managed entries win and refuse writes", async () => {
   using db = new DatabaseSync(":memory:");
   const { id } = await createIntegrations([], { db }).rpc({ op: "add", source: "url", url });
@@ -150,7 +270,12 @@ test("managed entries win and refuse writes", async () => {
   assert.deepEqual(home.list("personal").map(row => row.name), ["Managed"]);
   const { entries } = await home.rpc({ op: "list" });
   assert.equal(entries[0].readOnly, true);
+  assert.equal(entries[1].readOnly, false);
   assert.equal(entries[1].status.state, "failed");
+  for (const op of ["signIn", "update"]) await assert.rejects(home.rpc({ op, id }), { status: 403 });
+  assert.equal((await home.rpc({ op: "disconnect", id })).source, "url");
+  await home.rpc({ op: "remove", id });
+  assert.deepEqual((await home.rpc({ op: "list" })).entries, [entries[0]]);
   for (const op of ["signIn", "update", "disconnect", "remove"]) await assert.rejects(home.rpc({ op, id }), { status: 403 });
 });
 
@@ -171,6 +296,8 @@ test("calendar protocol changes keep only that account's private fields", async 
   assert.equal(ics.secrets.passwordEnv, "missing");
   assert.equal(ics.secrets.urlEnv, "set");
   assert.equal((await home.rpc({ op: "test", id: dav.id })).status.state, "working");
+  await home.inspect("personal", dav.id);
+  assert.equal((await home.rpc({ op: "list" })).entries[0].status.state, "working");
   const responses = JSON.stringify([dav, ics, await home.rpc({ op: "list" })]);
   assert.ok(!responses.includes(urlEnv) && !responses.includes("private-dav-password"));
   assert.ok(!db.prepare("SELECT entry FROM tet_integrations").get().entry.includes(urlEnv));

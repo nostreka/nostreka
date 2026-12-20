@@ -742,6 +742,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const details = element("details");
     details.dataset.key = key;
     const summary = element("summary");
+    summary.dataset.focus = "summary:" + key;
     summary.append(...items);
     details.append(summary);
     return details;
@@ -850,6 +851,7 @@ window.addEventListener("DOMContentLoaded", () => {
         });
       });
       control.ariaLabel = `${label} · ${title} · ${target}`;
+      control.dataset.focus = `sync:${device.id}:${name}`;
       panel.append(line(title, control));
     }
     if (panel.childElementCount > 1) body.append(panel);
@@ -871,6 +873,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (group.some(d => d.id === worker.id && d.blocked)) continue;
       const label = workers.length > 1 ? agentsHere + " · " + worker.name : agentsHere;
       const toggle = roleSwitch(body, worker.roles.agents, label);
+      toggle.dataset.focus = "agents:" + worker.id;
       toggle.addEventListener("change", () => {
         const enabled = toggle.checked;
         toggle.checked = worker.roles.agents;
@@ -888,13 +891,15 @@ window.addEventListener("DOMContentLoaded", () => {
         const label = has(route.host)
           ? t(`Tet on ${peer} can run agents on this computer.`, `Tet na komputerze ${peer} może tu uruchamiać agentów.`)
           : t(`Tet can run agents on ${host}.`, `Tet może uruchamiać agentów na komputerze ${host}.`);
-        body.append(line(element("bdi", label), button(revokeLabel, () => setAgents(fleet, worker, false))));
+        const revoke = button(revokeLabel, () => setAgents(fleet, worker, false));
+        revoke.dataset.focus = `agents:${group[0].computer}:${route.id}`;
+        body.append(line(element("bdi", label), revoke));
       } else if (route.service === "storage" && fleetHost(route.device)) {
         if (has(route.host)) readers.add(peer);
         if (has(route.device)) stores.add(host);
       } else if (route.service === "manage") {
         const label = t(`${peer} can manage providers on ${host}.`, `${peer} może zarządzać dostawcami na komputerze ${host}.`);
-        body.append(line(element("bdi", label), revokeButton(route, label)));
+        body.append(line(element("bdi", label), revokeButton(route, label, group[0].computer)));
       }
     }
     const list = new Intl.ListFormat(document.documentElement.lang);
@@ -904,10 +909,12 @@ window.addEventListener("DOMContentLoaded", () => {
       `${list.format(readers)} mogą tu odczytywać i zapisywać pliki Spaces.`)));
   }
 
-  function revokeButton(route, label) {
-    return button(revokeLabel, () => {
+  function revokeButton(route, label, id) {
+    const revoke = button(revokeLabel, () => {
       if (window.confirm(t(`Revoke access? ${label}`, `Cofnąć dostęp? ${label}`))) run(() => sync.revoke(route.id));
     });
+    revoke.dataset.focus = `revoke:${id}:${route.id}`;
+    return revoke;
   }
 
   function showReading({ status, meters }, sample) {
@@ -1008,6 +1015,7 @@ window.addEventListener("DOMContentLoaded", () => {
       input.focus();
     });
     edit.className = "plain";
+    edit.dataset.focus = "edit:" + id;
     box.append(edit);
     return box;
   }
@@ -1023,7 +1031,7 @@ window.addEventListener("DOMContentLoaded", () => {
     return badge;
   }
 
-  function removeButton(label, question, devices) {
+  function removeButton(label, question, devices, key) {
     const fleet = pairFleet;
     const remove = button(label, () => {
       if (!window.confirm(question)) return;
@@ -1040,6 +1048,7 @@ window.addEventListener("DOMContentLoaded", () => {
       });
     });
     remove.disabled = devices.some(d => !d.canRemove);
+    remove.dataset.focus = key;
     remove.className = "danger";
     return remove;
   }
@@ -1063,7 +1072,7 @@ window.addEventListener("DOMContentLoaded", () => {
         box.append(line(element("bdi", label), element("small", t("Revocation pending", "Trwa cofanie dostępu"))));
       } else if (route.service !== "manage" && route.service !== "tools" &&
           !(route.service === "storage" && fleetHost(route.device))) {
-        box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label)
+        box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label, id)
           : element("small", t("Granted", "Dostęp nadany"))));
       }
     }
@@ -1071,7 +1080,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const target = deviceName(id);
       box.append(removeButton(t("Remove device", "Usuń urządzenie"),
         t(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`,
-          `Usunąć ${target} i zatwierdzonych przez to urządzenie operatorów? Pobrane dane pozostaną na urządzeniu.`), [device]));
+          `Usunąć ${target} i zatwierdzonych przez to urządzenie operatorów? Pobrane dane pozostaną na urządzeniu.`), [device], "remove:" + id));
     }
     return box;
   }
@@ -1107,6 +1116,7 @@ window.addEventListener("DOMContentLoaded", () => {
     accessRows(body, group, routes, names);
     if ((meta || browser) && !group.every(d => d.blocked)) {
       const shared = roleSwitch(body, !!meta?.household, t("Mark as shared with household", "Oznacz jako wspólny dla domowników"));
+      shared.dataset.focus = "household:" + id;
       shared.addEventListener("change", () => {
         const household = shared.checked;
         shared.checked = !!meta?.household;
@@ -1130,7 +1140,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (sync.canApprove) {
       const remove = removeButton(t("Remove computer", "Usuń komputer"),
         t(`Remove ${name} and all its devices, including any operators they approved? Downloaded data stays on the computer.`,
-          `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group);
+          `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group, "computer:" + id);
       const actions = line(remove);
       actions.classList.add("end");
       if (remove.disabled) actions.prepend(element("small", t("Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access.",
@@ -1173,11 +1183,13 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function lastUse(time) {
-    if (!Number.isFinite(time) || !Number.isFinite(new Date(time).getTime())) return t("Last use unknown", "Brak daty użycia");
-    const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 86400000));
+  function lastUse(time, showTime = false) {
+    const date = new Date(time);
+    if (!Number.isFinite(time) || !Number.isFinite(date.getTime())) return t("Last use unknown", "Brak daty użycia");
+    const clock = showTime ? date.toLocaleTimeString(navigator.language, { hour: "2-digit", minute: "2-digit" }) : "";
+    const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000));
     const when = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: "auto" }).format(-days, "day");
-    return t("Last used ", "Ostatnio używano ") + when;
+    return t("Last used ", "Ostatnio używano ") + when + (clock ? " · " + clock : "");
   }
 
   function renderSessions(sessions, routes, editors) {
@@ -1189,21 +1201,27 @@ window.addEventListener("DOMContentLoaded", () => {
       { one: "sesja", few: "sesje", many: "sesji" }[new Intl.PluralRules("pl").select(n)]);
     const name = d => privateName(d) || (d.kind === "mobile" ? deviceKinds.mobile : t("Web browser", "Przeglądarka internetowa"));
     const title = `${n} ${count} · ${lastUse(sessions[0].lastUsed).toLowerCase()}`;
-    const details = disclosure("sessions", icon("globe"), info(title, [...new Set(sessions.map(name))].join(" · ")));
+    const byName = Map.groupBy(sessions, name);
+    const caption = [...byName.keys()].slice(0, 2);
+    const more = byName.size - caption.length;
+    if (more) caption.push(t(`+${more} more`, `+${more} więcej`));
+    const details = disclosure("sessions", icon("globe"), info(title, caption.join(" · ")));
     const body = element("div");
     body.className = "detail";
     const tech = disclosure("session-tech", technical);
     for (const session of sessions) {
-      const row = line(icon(session.kind === "mobile" ? "mobile" : "globe"), info(name(session), lastUse(session.lastUsed)));
+      const label = name(session);
+      const last = lastUse(session.lastUsed, byName.get(label).length > 1);
+      const row = line(icon(session.kind === "mobile" ? "mobile" : "globe"), info(label, last));
       if (sync.canApprove) row.append(removeButton(t("Log out", "Wyloguj"),
-        t(`Log out of ${name(session)}?`, `Wylogować z sesji ${name(session)}?`), [session]));
+        t(`Log out of ${label}?`, `Wylogować z sesji ${label}?`) + "\n" + last, [session], "logout:" + session.id));
       body.append(row);
       tech.append(deviceDetails(session, routes, editors));
     }
     body.append(tech);
     const footer = line(element("small", t("Sessions expire after 30 days of inactivity.", "Sesje wygasają po 30 dniach bezczynności.")));
     if (sync.canApprove) footer.append(removeButton(t("Log out all", "Wyloguj wszystkie"),
-      t("Log out all sessions? Installed computers stay connected.", "Wylogować wszystkie sesje? Zainstalowane przeglądarki pozostaną połączone."), sessions));
+      t("Log out all sessions? Installed computers stay connected.", "Wylogować wszystkie sesje? Zainstalowane przeglądarki pozostaną połączone."), sessions, "logout-all"));
     body.append(footer);
     details.append(body);
     list.append(details);
@@ -1226,6 +1244,7 @@ window.addEventListener("DOMContentLoaded", () => {
           }
         });
         remove.className = "danger";
+        remove.dataset.focus = "missing:" + host.id;
         row.append(remove);
       }
       get("missingHosts").append(row);
@@ -1255,6 +1274,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const scope = fleet && JSON.stringify([fleet.owner, fleet.recipient, sync.canApprove]);
     const editors = new Map();
     const focused = document.activeElement;
+    const focusKey = scope && editorScope === scope && focused?.dataset.focus;
     const open = new Set();
     if (scope && editorScope === scope) {
       for (const editor of roster.querySelectorAll(".device-editor:has(input)")) {
@@ -1299,6 +1319,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (fleet) renderMissing();
     for (const item of roster.querySelectorAll("details[data-key]")) item.open = open.has(item.dataset.key);
     if (roster.contains(focused)) focused.focus({ preventScroll: true });
+    else if (focusKey) roster.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     get("refreshLoad").hidden = !readings.length;
     get("refreshLoad").disabled = false;
     refreshLoad();

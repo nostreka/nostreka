@@ -293,11 +293,13 @@ fieldset { margin: 0; padding: 0; border: 0; }
   #serviceStatus > div { display: grid; grid-template-columns: 1fr auto; padding: 10px 0; gap: 0 8px; }
   #serviceStatus small:first-of-type { grid-row: 2; }
   #serviceStatus > div + div { border: 0; border-top: 1px solid var(--line); }
+  .detail { padding-inline: 12px; }
+}
+@media (max-width: 650px), (min-width: 721px) and (max-width: 900px) {
   #roster details[data-key] > summary { flex-wrap: wrap; gap: 7px; }
   #devices summary > .load { flex-basis: 100%; text-align: left; padding-left: 25px; order: 2; }
   #devices summary > .load span { display: inline; margin-right: 7px; }
   #devices summary > .online, #devices summary > .offline { min-width: auto; }
-  .detail { padding-inline: 12px; }
 }
 @media (max-width: 480px) {
   .box, .note { padding: 13px; }

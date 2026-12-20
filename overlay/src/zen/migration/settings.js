@@ -977,6 +977,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
       case "This host has no service registered by setup.":
@@ -985,7 +986,7 @@ window.addEventListener("DOMContentLoaded", () => {
         return t(reason, "Trwa przywracanie poprzedniej wersji.");
       case "An update attempt is in progress. Wait for its confirmation or roll it back.":
         return t(reason, "Trwa próba aktualizacji. Poczekaj na potwierdzenie lub cofnij aktualizację.");
-      case "Nothing to roll back: no armed release and no previous release.":
+      case noRollbackTarget:
         return t(reason, "Nie ma czego cofnąć. Brak wersji gotowej do uruchomienia i poprzedniej wersji.");
       case "Update now: no newer release is available.":
         return t(reason, "Nie ma nowszej wersji.");
@@ -1029,6 +1030,11 @@ window.addEventListener("DOMContentLoaded", () => {
       r.host === device.id && pairFleet.onlineRoutes?.includes(r.id))?.id;
   }
 
+  function canUpdateNow(status) {
+    return status?.registered && !status.rollback && status.armed == null &&
+      (status.running == null || status.installed == null || status.running === status.installed);
+  }
+
   function releaseRow(body, details, device, computer, label) {
     const { id } = device;
     const route = manageRoute(device);
@@ -1053,7 +1059,11 @@ window.addEventListener("DOMContentLoaded", () => {
       const notice = state.notice || state.readError || "";
       if (feedback.textContent !== notice) feedback.textContent = notice;
       feedback.className = state.error || state.readError ? "unavailable" : "";
-      for (const control of controls.children) control.setAttribute("aria-disabled", String(!!state.pending));
+      controls.hidden = !state.status?.registered;
+      for (const control of controls.children) {
+        control.disabled = control.dataset.focus === "now:" + id && !canUpdateNow(state.status);
+        control.setAttribute("aria-disabled", String(control.disabled || !!state.pending));
+      }
     };
     state.read = async () => {
       if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || get("panel-fleet").hidden ||
@@ -1064,7 +1074,13 @@ window.addEventListener("DOMContentLoaded", () => {
         if (state.route !== route) return;
         state.status = status;
         state.readError = "";
-        if (!state.pending && !state.error) state.notice = "";
+        // The report itself explains an attempt or a pending rollback. A missing
+        // rollback target is only explained by the refusal, so keep it until that changes.
+        if (!state.noTarget || !status.registered || status.armed != null || status.previous != null ||
+            status.rollback || status.rolledBack) {
+          state.error = false;
+          state.notice = "";
+        }
       } catch {
         if (state.route !== route) return;
         state.status = null;
@@ -1078,25 +1094,24 @@ window.addEventListener("DOMContentLoaded", () => {
     details.addEventListener("toggle", state.read);
     for (const [operation, text] of [["now", t("Update now", "Aktualizuj teraz")], ["rollback", t("Roll back", "Cofnij aktualizację")]]) {
       const control = button(text, async () => {
-        if (state.pending || !row.isConnected || manageRoute(device) !== route) return;
+        // The route serves one management channel. Recheck eligibility after a concurrent poll.
+        if (state.reading) await state.reading.catch(() => {});
+        const available = () => !state.pending && !state.reading && row.isConnected && manageRoute(device) === route &&
+          state.status?.registered && (operation !== "now" || canUpdateNow(state.status));
+        if (!available()) return;
         const target = label ? `${computer} (${label})` : computer;
         if (operation === "rollback" && !window.confirm(t(`Roll back the host on ${target}? The host will restart.`,
           `Cofnąć aktualizację hosta na komputerze ${target}? Host uruchomi się ponownie.`))) return;
-        if (!row.isConnected || manageRoute(device) !== route) return;
+        if (!available()) return;
         state.pending = true;
         state.error = false;
+        state.noTarget = false;
         state.notice = t("Sending request…", "Wysyłam żądanie…");
         state.render();
         try {
-          // A route serves one management channel at a time. Let an in-flight read finish.
-          if (state.reading) await state.reading.catch(() => {});
-          if (releases.get(id) !== state || state.route !== route || manageRoute(device) !== route) {
-            state.notice = t("Host unavailable. Request not sent.", "Host niedostępny. Żądanie nie zostało wysłane.");
-            state.error = true;
-            return;
-          }
           const result = await Hosts.hostUpdate(route, operation);
           state.error = !result.accepted;
+          state.noTarget = result.reason === noRollbackTarget;
           state.notice = !result.accepted ? updateReason(result.reason) : operation === "rollback"
             ? t("Rollback requested. Waiting for restart…", "Zlecono przywrócenie wersji. Oczekiwanie na restart…")
             : t("Update requested", "Zlecono aktualizację");

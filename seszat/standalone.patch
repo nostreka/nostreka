@@ -502,7 +502,7 @@ index 012cd92..4ca60ec 100644
                if (boundary.rollbackTurnCount > 0) {
                  const { historyMode } = yield* ensureInitialized.pipe(
 diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src/orchestration-v2/LocalGuidance.ts
-index dfd058f..c52583a 100644
+index 15410a5..1470ffb 100644
 --- a/apps/server/src/orchestration-v2/LocalGuidance.ts
 +++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
 @@ -1,5 +1,6 @@
@@ -512,7 +512,7 @@ index dfd058f..c52583a 100644
  import { DatabaseSync } from "node:sqlite";
  import {
    AuthPersonClientScopes,
-@@ -24,6 +25,7 @@ import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegis
+@@ -26,6 +27,7 @@ import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegis
  // An embedding application may scope local guidance to a host-owned set of personal threads.
  // No cache: moves and removals must also affect later resource reads within the same turn.
  const personalThreadsDb = process.env.SESZAT_PERSONAL_THREADS_DB;
@@ -520,7 +520,7 @@ index dfd058f..c52583a 100644
  export const requiresThread = personalThreadsDb !== undefined;
  
  export function personalThread(environmentId: string, threadId: string, path = personalThreadsDb) {
-@@ -155,6 +157,81 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
+@@ -174,6 +176,81 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
    return eligibleOwnerThread(sender, input.environmentId, senderParent, input.path);
  });
  
@@ -601,9 +601,9 @@ index dfd058f..c52583a 100644
 +
  /** Returns true when a triggering message must withhold the thread owner's library. */
  export function messageExcludesOwnerLibrary(
-   thread: Pick<OrchestrationV2AppThread, "ownerSubject">,
+   thread: Pick<OrchestrationV2AppThread, "ownerSubject" | "linkOrigin">,
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
-index a005335..6e027f8 100644
+index e2715a4..c20c280 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 +++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 @@ -1539,40 +1539,52 @@ export const layer: Layer.Layer<
@@ -625,7 +625,7 @@ index a005335..6e027f8 100644
 +            .getThread(id)
 +            .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
          let parent: typeof projection.thread | undefined;
-         if (isSubagentThread) {
+         if (LocalGuidance.localSubagent(projection.thread)) {
            const parentId = projection.thread.lineage.parentThreadId;
 -          if (parentId === null) return false;
 -          parent = yield* projectionStore
@@ -866,10 +866,10 @@ index 0000000..eddb0f4
 +  return localRequire(claudeSdkPath()) as typeof import("@anthropic-ai/claude-agent-sdk");
 +}
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 47115d4..20f32c9 100644
+index 4bdfcdd..dbb6fdd 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -1421,6 +1421,25 @@ export function acpMcpContext(
+@@ -1431,6 +1431,25 @@ export function acpMcpContext(
    };
  }
  
@@ -895,7 +895,7 @@ index 47115d4..20f32c9 100644
  function acpMcpActivation(context: AcpMcpContext) {
    return {
      mcpServers: context.servers,
-@@ -2785,7 +2804,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -2795,7 +2814,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
            }
          }),
      ).pipe(Effect.map((pairs) => new Map(pairs)));
@@ -904,7 +904,7 @@ index 47115d4..20f32c9 100644
      threadId === null
        ? Effect.succeed(
            acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-@@ -2861,6 +2880,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -2871,6 +2890,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
          const useProviderThreadIdentity = (thread: OrchestrationV2ProviderThread): void => {
            itemIdentityVersion = thread.nativeMetadata?.itemIdentityVersion;
          };
@@ -918,7 +918,7 @@ index 47115d4..20f32c9 100644
          const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
          interface PendingTerminalEnvironment {
            readonly environment: NodeJS.ProcessEnv | undefined;
-@@ -3007,10 +3033,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -3007,8 +3033,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
          // Client terminals run with server privileges; apply turn policy and prior user approvals.
          const clientPolicyGrants = makeAcpClientPolicyGrants();
          let latestThreadId = input.threadId;
@@ -927,9 +927,7 @@ index 47115d4..20f32c9 100644
          // The owner instructions the next runtime starts with; see `refuseOtherOwnerInstructions`.
          let sessionOwnerInstructions = input.runtimePolicy.ownerInstructions || undefined;
          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
-         // Foreground completion releases the turn while its prompt RPC can remain open.
-@@ -12258,8 +12283,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12261,6 +12285,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
              // load/resume can invoke client methods; install the incoming policy before activation.
              latestThreadId = turnInput.threadId;
              latestRuntimePolicy = turnInput.runtimePolicy;
@@ -941,8 +939,6 @@ index 47115d4..20f32c9 100644
              const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
              yield* refuseOtherOwnerInstructions(
                turnInput.runtimePolicy.ownerInstructions,
-               Effect.succeed(acpIsProviderContinuationMessage(turnInput.message)),
-             );
 diff --git a/packages/provider-acp/src/server/clientTerminals.ts b/packages/provider-acp/src/server/clientTerminals.ts
 index 6ebe586..0c82700 100644
 --- a/packages/provider-acp/src/server/clientTerminals.ts

@@ -202,6 +202,56 @@ test("an event in flight is never sent again by a new session or a restarted wor
   assert.equal(sends.length, 1);
 });
 
+// Catches a failed hand-off that the ended session released but no session tried again,
+// and retries beyond the bound or under a new event ID.
+test("the current session retries an event an earlier session released, within the bound", async t => {
+  const { notifier } = scratch(t);
+  const a = phone();
+  const sends = [], first = Promise.withResolvers();
+  const send = message => { sends.push(message); return sends.length === 1 ? first.promise : Promise.resolve(false); };
+  const done = shell({ id: "done", latestRunCompletedAt: new Date(Date.now() + 60_000).toISOString(),
+    latestVisibleMessage: { role: "assistant", text: "All green." } });
+  const clients = [fakeClient({}), fakeClient({})];
+  const [one, two] = clients;
+  const current = notifier({ send, createClient: () => clients.shift(), retryEvery: 20 });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["finished"] });
+  current.setHost(local);
+  one.push([done]);
+  await until(() => sends.length === 1);
+  current.setHost({ ...local, auth: { type: "bearer", token: "renewed" } });
+  two.push([done]);
+  await delay(100);
+  first.resolve(false);
+  await until(() => sends.length === 5);
+  await delay(200);
+  assert.equal(sends.length, 5);
+  assert.equal(new Set(sends.map(m => m.eventId)).size, 1);
+});
+
+// Catches a record from the earlier layout failing every reservation, or its events going out again.
+test("a record in the earlier layout is rebuilt and announces only new events", async t => {
+  const { dir, notifier } = scratch(t);
+  const a = phone();
+  const old = new DatabaseSync(join(dir, "notifications.sqlite"));
+  old.exec(`CREATE TABLE notification_keys (device TEXT PRIMARY KEY, publicKey TEXT NOT NULL, kinds TEXT NOT NULL);
+    CREATE TABLE notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE notification_state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`);
+  old.prepare("INSERT INTO notification_keys VALUES ('phone-a', ?, '[\"finished\"]')").run(a.publicKey);
+  old.prepare("INSERT INTO notification_state VALUES ('since', ?)").run(Date.now() - 3_600_000);
+  old.prepare("INSERT INTO notification_sent VALUES ('earlier', ?)").run(Date.now());
+  old.close();
+  const sent = [];
+  const client = fakeClient({});
+  const current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => client });
+  current.setHost(local);
+  const done = shell({ id: "done", latestRunCompletedAt: new Date(Date.now() - 60_000).toISOString() });
+  client.push([done]);
+  await delay(100);
+  assert.equal(sent.length, 0);
+  client.push([{ ...done, latestRunId: "run-2", latestRunCompletedAt: new Date(Date.now() + 60_000).toISOString() }]);
+  await until(() => sent.length === 1);
+});
+
 // Catches content sealed for a key that was replaced or removed while the question text loaded.
 test("the keys are read again after the text loads", async t => {
   const { notifier } = scratch(t);

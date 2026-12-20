@@ -124,9 +124,16 @@ export function notifyMessage({ eventId, kind, conversation, plaintext, keys }) 
 export function notificationStore(file) {
   const db = new DatabaseSync(file, { timeout: 5000 });
   db.exec(`CREATE TABLE IF NOT EXISTS notification_keys (device TEXT PRIMARY KEY, publicKey TEXT NOT NULL, kinds TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL, tries INTEGER NOT NULL,
-      released INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS notification_state (name TEXT PRIMARY KEY, value NOT NULL)`);
+  // Reservations are only dedupe state. An older layout starts over, and so does the
+  // window of events still announced, so nothing it held goes out again.
+  const columns = db.prepare("PRAGMA table_info(notification_sent)").all().map(({ name }) => name).join();
+  if (columns && columns !== "eventId,at,tries,released,subject") {
+    db.exec("DROP TABLE notification_sent");
+    db.prepare("UPDATE notification_state SET value=? WHERE name='since'").run(Date.now());
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS notification_sent (eventId TEXT PRIMARY KEY, at INTEGER NOT NULL,
+    tries INTEGER NOT NULL, released INTEGER NOT NULL, subject TEXT NOT NULL)`);
   db.prepare("INSERT OR IGNORE INTO notification_state VALUES ('secret', ?)").run(randomBytes(32).toString("base64url"));
   const secret = Buffer.from(db.prepare("SELECT value FROM notification_state WHERE name='secret'").get().value, "base64url");
   const count = db.prepare("SELECT count(*) AS n FROM notification_keys");
@@ -159,14 +166,20 @@ export function notificationStore(file) {
     secret,
     // Claim an event before sending it, so no other session or restart sends it again.
     // True for a new event, or for one whose hand-off failed and has a try left.
-    reserve(eventId, at, now = Date.now()) {
+    // `subject` is what the event is about, such as its thread, to look at again on a retry.
+    reserve(eventId, at, subject, now = Date.now()) {
       db.prepare("DELETE FROM notification_sent WHERE at<?").run(now - notificationWindow);
-      return !!db.prepare(`INSERT INTO notification_sent VALUES (?,?,1,0) ON CONFLICT(eventId) DO UPDATE
-        SET tries=tries+1, released=0 WHERE released=1 AND tries<${attempts} RETURNING 1`).get(eventId, at);
+      return !!db.prepare(`INSERT INTO notification_sent VALUES (?,?,1,0,?) ON CONFLICT(eventId) DO UPDATE
+        SET tries=tries+1, released=0 WHERE released=1 AND tries<${attempts} RETURNING 1`).get(eventId, at, subject);
     },
     // Only for an event that never reached Connect.
     release(eventId) {
       db.prepare("UPDATE notification_sent SET released=1 WHERE eventId=?").run(eventId);
+    },
+    // Subjects of released events with a try left, for whichever session runs now.
+    released() {
+      return db.prepare(`SELECT DISTINCT subject FROM notification_sent WHERE released=1 AND tries<${attempts}`).all()
+        .map(({ subject }) => subject);
     },
     close: () => db.close(),
   };

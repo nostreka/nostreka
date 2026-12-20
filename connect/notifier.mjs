@@ -74,8 +74,10 @@ const sdkClient = (host, environmentId) => createSeszatClient({ url: host.url, a
 
 // `file` keeps the keys and sent events. `work` is the tools grants' job record:
 // Tet delegated those threads, and their questions reach the phone through its card.
-// `send(message)` resolves true once the control socket took the message.
-export function hostNotifier({ file, work, environmentId, person, send, createClient = sdkClient }) {
+// `send(message)` resolves true once the control socket took the message. `log`
+// receives fixed, content-free lines for the operator.
+export function hostNotifier({ file, work, environmentId, person, send, log = console.error, createClient = sdkClient,
+  retryEvery = 30_000 }) {
   const store = notificationStore(file);
   let session = null;
 
@@ -85,42 +87,35 @@ export function hostNotifier({ file, work, environmentId, person, send, createCl
     try { return !!db.prepare("SELECT 1 FROM jobs WHERE threadId=?").get(threadId); } finally { db.close(); }
   }
 
-  // False when the hand-off failed and the event may be tried again.
-  async function consider(host, client, thread, signal) {
+  // Retries go only through a released reservation, so they stay within its tries.
+  // Any other failure is logged and waits for the thread to change.
+  async function consider(host, client, thread, signal, report) {
     const event = ownsThread(host, thread) ? threadEvent(thread) : null;
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow ||
-        delegated(thread.id)) return true;
+        delegated(thread.id)) return;
     const eventId = notificationEventId(store.secret, environmentId, thread.id, event.kind, event.key ?? event.at);
     // Reserved before the first await: another session, or this one after a restart, skips it.
-    if (!store.reserve(eventId, event.at)) return true;
+    if (!store.reserve(eventId, event.at, thread.id)) return;
+    let body;
     try {
-      const body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
-      if (body === null) return true;
-      // The session may have ended while the text loaded; the next one sends the event.
-      if (signal.aborted) {
-        store.release(eventId);
-        return true;
-      }
-      const plaintext = notificationPlaintext({ kind: event.kind, title: thread.title, body, environmentId,
-        threadId: thread.id, ...(event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
-      if (!plaintext) {
-        console.error("Skipped a phone notification that does not fit Connect's limit.");
-        return true;
-      }
-      // Read the keys again: a phone may have rotated its key, dropped the kind or lost its route meanwhile.
-      const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(store.secret,
-        environmentId, thread.id), plaintext, keys: store.keys() });
-      if (!message || await send(message)) return true;
-    } catch (error) {
-      store.release(eventId);
-      throw error;
+      body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
+    } catch {
+      report("Could not read a thread for a phone notification. It will be tried again.");
     }
-    store.release(eventId);
-    return false;
+    // The session may have ended while the text loaded. The current session tries again.
+    if (body === undefined || signal.aborted) return store.release(eventId);
+    if (body === null) return;
+    const plaintext = notificationPlaintext({ kind: event.kind, title: thread.title, body, environmentId,
+      threadId: thread.id, ...(event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
+    if (!plaintext) return report("Skipped a phone notification that does not fit Connect's limit.");
+    // Read the keys again: a phone may have rotated its key, dropped the kind or lost its route meanwhile.
+    const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(store.secret,
+      environmentId, thread.id), plaintext, keys: store.keys() });
+    if (message && !await send(message)) store.release(eventId);
   }
 
-  // One subscription per session. A failed send is retried while its event is still current.
+  // One subscription per session. A released event is retried while it is still current.
   async function watch(host, signal) {
     const client = createClient(host, environmentId);
     try {
@@ -129,17 +124,28 @@ export function hostNotifier({ file, work, environmentId, person, send, createCl
         host = { ...host, environmentOwnerSubject: await requirePerson({ client, ...host }, globalThis.fetch,
           AbortSignal.any([signal, AbortSignal.timeout(12_000)])) };
       } else await requirePersonal(client);
-      let seen = new Map(), threads = [], retry = false;
-      const check = thread => consider(host, client, thread, signal)
-        .then(done => { retry ||= !done; }, () => { retry = true; });
+      // Each line once per session, so a lasting fault cannot flood the log.
+      const logged = new Set();
+      const report = line => {
+        if (logged.has(line)) return;
+        logged.add(line);
+        log(line);
+      };
+      let seen = new Map();
+      const check = thread => consider(host, client, thread, signal, report)
+        .catch(() => report("Could not prepare a phone notification. It was not sent."));
+      // Released events, including those an earlier session released, are tried again here.
       const timer = setInterval(() => {
-        if (!retry || signal.aborted) return;
-        retry = false;
-        for (const thread of threads) void check(thread);
-      }, 30_000);
+        if (signal.aborted) return;
+        try {
+          for (const id of store.released()) if (seen.has(id)) void check(seen.get(id));
+        } catch {
+          report("Could not read the phone notification record.");
+        }
+      }, retryEvery);
       try {
         for await (const { state } of client.shell.subscribe({ signal, omitOlderSettled: true })) {
-          threads = state.snapshot?.threads ?? [];
+          const threads = state.snapshot?.threads ?? [];
           if (!store.keys().length) continue;
           // The SDK replaces only the shells that changed. Threads that left the snapshot are forgotten.
           const current = new Map();

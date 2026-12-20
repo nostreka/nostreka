@@ -59,8 +59,9 @@ async function ensureNotifier({ createIfMissing = false } = {}) {
   if (!createIfMissing && !existsSync(file)) return null;
   notifierPromise ??= import("./notifier.mjs").then(({ hostNotifier }) => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // stderr is discarded. The listener logs these fixed, content-free lines.
     notifier = hostNotifier({ file, work: join(dir, "work.sqlite"), environmentId: init.saved.environmentId,
-      person: init.saved.person, send: notify });
+      person: init.saved.person, send: notify, log: line => post({ t: "log", line }) });
     if (notifyDevices) notifier.retain(notifyDevices);
     notifier.setHost(notifyHost);
     return notifier;

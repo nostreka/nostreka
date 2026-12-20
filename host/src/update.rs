@@ -188,9 +188,13 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
         }
     }
     if record.is_armed(root) {
-        // Its confirmation stopped after it became `ai`.
+        // Its confirmation stopped after it became `ai`: finish it.
         record.armed = None;
         record.attempts = 0;
+        if let Some(build) = record.slot {
+            eprintln!("Confirmed build {build}.");
+            record.settle(build, Outcome::Release);
+        }
     }
     if let Some(armed) = record.armed.clone() {
         match install::candidate_build(base, &base.join(&armed)) {
@@ -286,7 +290,7 @@ pub fn confirm(
     }
     point(base, "ai", name)?;
     if fs::read_link(base.join("ai-next")).is_ok_and(|next| next == name) {
-        fs::remove_file(base.join("ai-next"))?;
+        remove_link(&base.join("ai-next"))?;
     }
     record.armed = None;
     record.attempts = 0;
@@ -298,6 +302,30 @@ pub fn confirm(
     Databases::of(config).discard()?;
     install::prune(base, 1, None);
     Ok(true)
+}
+
+fn remove_link(path: &Path) -> AppResult<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `rollback` has something to return to, checked before it stops the service.
+pub fn check_rollback(base: &Path) -> AppResult<()> {
+    if read(base)?.armed.is_some() {
+        return Ok(());
+    }
+    let previous = base.join("ai-prev");
+    let usable = fs::symlink_metadata(&previous).is_ok_and(|meta| meta.file_type().is_symlink())
+        && install::validate(&previous).is_ok()
+        && install::metadata(&previous).is_ok_and(|meta| meta.is_some());
+    if !usable {
+        return Err(AppError::msg(
+            "Nothing to roll back: no armed release and no previous release.",
+        ));
+    }
+    Ok(())
 }
 
 /// Return a stopped service to its known-good release, for `nostreka-ai rollback`.
@@ -320,10 +348,23 @@ fn roll_back_locked(
 ) -> AppResult<String> {
     databases.idle()?;
     let report = if let Some(armed) = record.armed.clone() {
-        let build = install::metadata(&base.join(&armed))?.map_or(0, |m| m.build);
+        // Without readable metadata, the slot names the build it was taken for.
+        let build = install::metadata(&base.join(&armed))
+            .ok()
+            .flatten()
+            .map(|m| m.build)
+            .or(record.slot);
         disarm(databases, record)?;
-        record.fail(build);
-        format!("Disarmed build {build} and restored the databases it changed.")
+        if let Some(held) = record.slot.filter(|held| Some(*held) != build) {
+            record.settle(held, Outcome::Release);
+        }
+        match build {
+            Some(build) => {
+                record.fail(build);
+                format!("Disarmed build {build} and restored the databases it changed.")
+            }
+            None => "Disarmed the armed release and restored the databases it changed.".into(),
+        }
     } else {
         let previous = fs::read_link(base.join("ai-prev"))
             .ok()
@@ -339,6 +380,12 @@ fn roll_back_locked(
             .ok_or_else(|| AppError::msg("The previous release has no build number."))?;
         point(base, "ai", &previous)?;
         fs::remove_file(base.join("ai-prev"))?;
+        // Nothing staged for the abandoned release survives it. An older `ai-prev`
+        // would arm a staged release without the update slot.
+        remove_link(&base.join("ai-next"))?;
+        if let Some(held) = record.slot {
+            record.settle(held, Outcome::Release);
+        }
         record.fail(current.build);
         let mut report = format!(
             "Switched back from build {} to build {}.",
@@ -413,11 +460,9 @@ pub fn control(root: &Path, op: &str) -> AppResult<serde_json::Value> {
             }
             Ok(json!({ "accepted": true }))
         }
-        "rollback" if record.armed.is_none() && link("ai-prev").is_none() && !record.rollback => {
-            Ok(refuse(
-                "Nothing to roll back: no armed release and no previous release.",
-            ))
-        }
+        "rollback" if !record.rollback && check_rollback(base).is_err() => Ok(refuse(
+            "Nothing to roll back: no armed release and no previous release.",
+        )),
         "rollback" => {
             if !record.rollback {
                 record.rollback = true;
@@ -461,6 +506,41 @@ pub fn clean_stop(base: &Path, root: &Path) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches a confirmation interrupted after `ai` switched that keeps the account's
+    /// update slot forever: the next start must finish it and queue the slot's release.
+    #[test]
+    fn start_finishes_an_interrupted_confirmation() {
+        let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-recover-").unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let release = base.join("ai-cccccccccccccccc");
+        fs::create_dir(&release).unwrap();
+        std::os::unix::fs::symlink("ai-cccccccccccccccc", base.join("ai")).unwrap();
+        let home = base.join("host");
+        fs::create_dir_all(home.join("userdata")).unwrap();
+        let config: ManagedConfig = serde_json::from_value(serde_json::json!({
+            "home": home, "project": home, "role": "agent", "port": 0,
+            "environmentId": "env", "operator": home,
+        }))
+        .unwrap();
+        let record = UpdateRecord {
+            armed: Some("ai-cccccccccccccccc".to_string()),
+            attempts: 1,
+            slot: Some(7),
+            ..UpdateRecord::default()
+        };
+        write(&base, &record).unwrap();
+        assert!(!start(&base, &release, &config).unwrap());
+        let record = read(&base).unwrap();
+        assert!(record.armed.is_none() && record.slot.is_none());
+        assert_eq!(
+            record.reports,
+            [Report {
+                op: Outcome::Release,
+                build: 7
+            }]
+        );
+    }
 
     /// Catches a confirmed release that does not become `ai` with `ai-prev`, stays armed
     /// or keeps database copies, and a clean stop that still counts as an unclean attempt.

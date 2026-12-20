@@ -36,6 +36,11 @@ pub fn is_stopping() -> bool {
     STOPPING.load(Ordering::SeqCst)
 }
 
+/// Whether a `SignalWakeup` turns a stop signal into a graceful stop.
+pub fn stop_handler_installed() -> bool {
+    WAKEUP_WRITE_FD.load(Ordering::SeqCst) >= 0
+}
+
 pub struct SignalWakeup {
     read_fd: OwnedFd,
     _write_fd: OwnedFd,
@@ -674,9 +679,11 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
 /// Send SIGTERM to every child at once, wait up to `grace` for all of them and
 /// kill the rest.
 pub fn terminate_children(children: &mut [&mut Option<Child>], grace: Duration) {
+    // A reaped child's PID may already belong to another process.
     let mut running: Vec<Child> = children
         .iter_mut()
         .filter_map(|child| child.take())
+        .filter_map(|mut proc| matches!(proc.try_wait(), Ok(None)).then_some(proc))
         .collect();
     for proc in &running {
         unsafe {

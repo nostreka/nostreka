@@ -1171,10 +1171,13 @@ fn serve_connect(state: Arc<Mutex<FakeConnect>>) -> u16 {
                 fake.log.push(format!("{op} {build}"));
                 let ok = match op.as_str() {
                     "take" => {
-                        !fake.other && !fake.failed.contains(&build) && {
-                            fake.holder = Some(build);
-                            true
-                        }
+                        !fake.other
+                            && !fake.failed.contains(&build)
+                            && fake.holder.is_none_or(|held| held == build)
+                            && {
+                                fake.holder = Some(build);
+                                true
+                            }
                     }
                     _ if fake.holder == Some(build) => {
                         if op == "fail" {
@@ -1283,7 +1286,7 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !done() && child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "the update cycle did not act");
             thread::sleep(Duration::from_millis(100));
@@ -1302,11 +1305,25 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
     state.lock().unwrap().slot = true;
     state.lock().unwrap().other = true;
     run(&waits("another host holds"));
-    assert!(record().armed.is_none());
+    assert!(record().armed.is_none() && record().slot.is_none());
 
-    // A free slot: take it, arm the release and stop for the service manager's restart.
-    state.lock().unwrap().other = false;
+    // A free slot, while a lost reply left this host holding it for a superseded build 95:
+    // release that first, then take the slot for 96, arm the release and stop for the
+    // service manager's restart.
+    {
+        let mut fake = state.lock().unwrap();
+        fake.other = false;
+        fake.holder = Some(95);
+    }
+    edit(&|r| r.slot = Some(95));
     run(&|| false);
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .log
+            .ends_with(&["release 95".into(), "take 96".into()])
+    );
     let armed = record();
     assert_eq!(armed.armed.as_deref(), Some(staged.as_str()));
     assert!(armed.slot == Some(96) && !armed.now && armed.waiting.is_none());
@@ -1400,8 +1417,22 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
             .spawn()
             .unwrap()
     };
+    // The storage process starts once the service handles a stop gracefully.
+    let started = |child: &std::process::Child| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !Command::new("pgrep")
+            .args(["-P", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            assert!(Instant::now() < deadline, "the service did not start");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
     let stop = |mut child: std::process::Child| {
-        thread::sleep(Duration::from_millis(500));
+        started(&child);
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
         assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
     };
@@ -1442,7 +1473,7 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
     // and switches back to `ai-prev` when the service manager starts it again.
     std::os::unix::fs::symlink(&older, base.join("ai-prev")).unwrap();
     let mut running = service();
-    thread::sleep(Duration::from_millis(500));
+    started(&running);
     assert_eq!(control("rollback")["accepted"], true);
     wait_exit(&mut running, Duration::from_secs(25));
     stop(service());

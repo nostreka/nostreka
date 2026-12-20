@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::databases::Databases;
 use super::slot::{self, Pairing};
-use super::{Report, lock, read, wait, write};
+use super::{Outcome, Report, lock, read, wait, write};
 use crate::error::AppResult;
 use crate::install::{self, InstallOutcome, InstallSource};
 use crate::session::ManagedConfig;
@@ -33,6 +33,10 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
         else {
             return;
         };
+        // Stopping on its own needs the graceful stop handler of `service-run`.
+        while !sys::stop_handler_installed() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let started = Instant::now();
         let mut feed = started + Duration::from_secs(60);
         let mut retry = started;
@@ -57,29 +61,36 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
                 pause();
                 continue;
             }
-            let pairing = slot::pairing(&config);
-            runtime.block_on(report(&base, &pairing, &record.reports));
-            let mut checked = Ok(());
-            if now >= feed || (asked && !attempt) {
-                feed = now + FEED_EVERY;
-                checked = check_feed(&runtime, &base, &root, &pairing, attempt);
+            // Restore the Connect client only when a step needs it.
+            let cell = std::cell::OnceCell::new();
+            let pairing = || cell.get_or_init(|| slot::pairing(&config));
+            if !record.reports.is_empty() {
+                runtime.block_on(report(&base, pairing(), &record.reports));
             }
-            if arming {
-                retry = now + SLOT_RETRY;
+            let mut checked = Ok(());
+            if !sys::is_stopping() && (now >= feed || (asked && !attempt)) {
+                feed = now + FEED_EVERY;
+                checked = check_feed(&runtime, &base, &root, pairing(), attempt);
+            }
+            if arming && !sys::is_stopping() {
                 let result = match checked {
                     Err(err) if asked => {
-                        stop_now(&base, format!("Update now failed: {err}")).map(|()| false)
+                        stop_now(&base, format!("Update now failed: {err}")).map(|()| Armed::Later)
                     }
-                    _ => runtime.block_on(arm(&base, &root, &config, &pairing)),
+                    _ => runtime.block_on(arm(&base, &root, &config, pairing)),
                 };
                 match result {
-                    Ok(true) => {
+                    Ok(Armed::Yes) => {
                         // The graceful stop path; systemd or launchd starts the service again.
                         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
                         return;
                     }
-                    Ok(false) => {}
-                    Err(err) => eprintln!("Update check failed: {err}"),
+                    Ok(Armed::Later) => retry = now + SLOT_RETRY,
+                    Ok(Armed::Soon) => {}
+                    Err(err) => {
+                        eprintln!("Update check failed: {err}");
+                        retry = now + SLOT_RETRY;
+                    }
                 }
             }
             pause();
@@ -192,18 +203,75 @@ fn note(base: &Path, reason: String) -> AppResult<()> {
     Ok(())
 }
 
+enum Armed {
+    /// Armed: restart into it.
+    Yes,
+    /// Waits for the slot, Connect or space: try again after `SLOT_RETRY`.
+    Later,
+    /// Waits for queued reports to reach Connect: try again at the next tick.
+    Soon,
+}
+
+/// Record the slot before taking it, so a lost reply or a stop never leaves
+/// Connect holding a slot this host does not know about. A slot still recorded
+/// for another build is queued for release first. Returns whether `build` may
+/// be taken now.
+fn claim(base: &Path, build: u64) -> AppResult<bool> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    if sys::is_stopping() || record.armed.is_some() || !record.reports.is_empty() {
+        return Ok(false);
+    }
+    match record.slot {
+        Some(held) if held == build => return Ok(true),
+        Some(held) => record.settle(held, Outcome::Release),
+        None => record.slot = Some(build),
+    }
+    write(base, &record)?;
+    Ok(record.slot == Some(build))
+}
+
+/// Queue the release of a slot recorded for a release that is not armed and
+/// will not be: superseded, abandoned or refused by Connect.
+fn abandon(base: &Path) -> AppResult<()> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    if record.armed.is_none()
+        && let Some(held) = record.slot
+    {
+        record.settle(held, Outcome::Release);
+        write(base, &record)?;
+    }
+    Ok(())
+}
+
+/// Forget a claim Connect refused: the slot is definitely not this host's.
+fn unclaim(base: &Path, build: u64) -> AppResult<()> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    if record.armed.is_none() && record.slot == Some(build) {
+        record.slot = None;
+        write(base, &record)?;
+    }
+    Ok(())
+}
+
 /// Arm the staged release when this host may restart into it. A paired host
 /// needs the update slot. A host that cannot reach Connect, or whose Connect has
-/// no slot, does not arm on its own. Returns whether it armed.
-async fn arm(
+/// no slot, does not arm on its own.
+async fn arm<'p>(
     base: &Path,
     root: &Path,
     config: &ManagedConfig,
-    pairing: &Pairing,
-) -> AppResult<bool> {
+    pairing: impl Fn() -> &'p Pairing,
+) -> AppResult<Armed> {
     let record = read(base)?;
     if record.armed.is_some() {
-        return Ok(false);
+        return Ok(Armed::Later);
+    }
+    // A queued report may concern the build about to be armed: deliver it first.
+    if !record.reports.is_empty() {
+        return Ok(Armed::Soon);
     }
     let Some((name, build)) = std::fs::read_link(base.join("ai-next"))
         .ok()
@@ -219,20 +287,22 @@ async fn arm(
         if record.now {
             stop_now(base, "Update now: no newer release is available.".into())?;
         }
-        return Ok(false);
+        abandon(base)?;
+        return Ok(Armed::Later);
     };
     if let Err(err) = Databases::of(config).check_room(&base.join(&name)) {
         note(base, format!("Build {build} waits: {err}"))?;
-        return Ok(false);
+        abandon(base)?;
+        return Ok(Armed::Later);
     }
-    let slot = match pairing {
+    let slot = match pairing() {
         Pairing::Unpaired => None,
         Pairing::Broken => {
             note(
                 base,
                 format!("Build {build} waits: the Connect pairing cannot be read."),
             )?;
-            return Ok(false);
+            return Ok(Armed::Later);
         }
         Pairing::Paired(client) => {
             let running = install::metadata(root)?.map(|m| m.build);
@@ -242,11 +312,15 @@ async fn arm(
                     format!("Build {build} waits: Connect offers no update slot to this host.")
                 }
                 Ok(Some(state)) if state.failed.contains(&build) => {
+                    abandon(base)?;
                     format!("Build {build} failed on another host. Waiting for a newer release.")
                 }
+                Ok(Some(_)) if !claim(base, build)? => return Ok(Armed::Soon),
+                Ok(Some(_)) if sys::is_stopping() => return Ok(Armed::Later),
                 Ok(Some(_)) => match client.update_slot("take", build).await {
                     Ok(()) => String::new(),
                     Err(err) if err.status == Some(409) => {
+                        unclaim(base, build)?;
                         format!(
                             "Build {build} waits for the update slot, which another host holds."
                         )
@@ -256,13 +330,24 @@ async fn arm(
             };
             if !waits.is_empty() {
                 note(base, waits)?;
-                return Ok(false);
+                return Ok(Armed::Later);
             }
             Some(build)
         }
     };
     let _lock = lock(base)?;
     let mut record = read(base)?;
+    if sys::is_stopping() {
+        // Stopping for another reason, as for `rollback`: give the slot back.
+        if let Some(build) = slot {
+            record.settle(build, Outcome::Release);
+            write(base, &record)?;
+        }
+        return Ok(Armed::Later);
+    }
+    if record.armed.is_some() || !record.reports.is_empty() {
+        return Ok(Armed::Soon);
+    }
     record.armed = Some(name);
     record.attempts = 0;
     record.slot = slot;
@@ -277,5 +362,5 @@ async fn arm(
             ""
         }
     );
-    Ok(true)
+    Ok(Armed::Yes)
 }

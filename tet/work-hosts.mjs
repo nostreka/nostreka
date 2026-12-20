@@ -80,9 +80,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   // A reader makes the history actions look like the SDK reads memory and its index already make.
   // A new connection gets a new config, which drops lineage and searches from the old one.
-  function reader({ environmentId, routeId, name }) {
+  const expiry = 30 * 86_400_000;
+  function reader({ environmentId, routeId, name, seen = Date.now() }) {
     const call = (action, fields) => current.target ? invoke(current.target, action, fields) : fail(503, name + " is offline.");
-    const current = { environmentId, routeId, name, connect: true, ready: false, config: null, target: null,
+    const current = { environmentId, routeId, name, seen, connect: true, ready: false, config: null, target: null,
+      // A host unseen for 30 days counts as revoked, so the index deletes its vectors on its next sync.
+      get denied() { return !current.ready && current.seen < Date.now() - expiry; },
       client: { threads: {
         list: () => call("historyThreads", {}),
         search: ({ query, threadIds }) => call("historySearch", { query, threadIds }),
@@ -106,8 +109,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     db.exec(`CREATE TABLE IF NOT EXISTS tet_work_hosts (environmentId TEXT PRIMARY KEY, routeId TEXT NOT NULL,
       name TEXT NOT NULL, seen INTEGER NOT NULL)`);
     // A grant unseen for 30 days is dropped with its vectors, as a revocation would be.
-    remembered.run`DELETE FROM tet_work_hosts WHERE seen<${Date.now() - 30 * 86_400_000}`;
-    for (const row of remembered.all`SELECT environmentId, routeId, name FROM tet_work_hosts`) {
+    remembered.run`DELETE FROM tet_work_hosts WHERE seen<${Date.now() - expiry}`;
+    for (const row of remembered.all`SELECT environmentId, routeId, name, seen FROM tet_work_hosts`) {
       if (!readers.has(row.environmentId)) readers.set(row.environmentId, reader(row));
     }
   }
@@ -118,7 +121,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (current.ready !== target.history || current !== existing) {
       current.config = target.history ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
     }
-    Object.assign(current, { target, name: target.name, ready: target.history });
+    Object.assign(current, { target, name: target.name, ready: target.history, seen: Date.now() });
     readers.set(target.environmentId, current);
     if (remembered) remembered.run`INSERT OR REPLACE INTO tet_work_hosts
       VALUES (${target.environmentId},${routeId},${target.name},${Date.now()})`;
@@ -132,10 +135,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   function reconcile(wanted) {
     const live = wanted.map(route => route.id);
     for (const [environmentId, current] of readers) {
-      if (current.connect && !live.includes(current.routeId)) readers.delete(environmentId);
+      if (current.connect && (!live.includes(current.routeId) || current.denied)) readers.delete(environmentId);
     }
-    if (remembered) remembered.run`DELETE FROM tet_work_hosts
-      WHERE routeId NOT IN (SELECT value FROM json_each(${JSON.stringify(live)}))`;
+    if (remembered) remembered.run`DELETE FROM tet_work_hosts WHERE seen<${Date.now() - expiry}
+      OR routeId NOT IN (SELECT value FROM json_each(${JSON.stringify(live)}))`;
   }
   function idleStorage(target) {
     clearTimeout(target.idle);

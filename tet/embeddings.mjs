@@ -355,19 +355,38 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     try {
       shells = await listThreads(host);
       // A delegated thread whose parent host is unreachable stays unlisted. The rest of this host is indexed.
-      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
+      // A work host is listed only on its own visit, so its last listing resolves parents until the next one.
+      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])
+        .filter(ref => !hosts.get(ref.environmentId)?.connect)).catch(() => {});
     } catch (error) {
       skip(engine, pass, "list", error);
       return false;
     }
     engine.signal.throwIfAborted();
     const active = ref => host.config === config && listed(host, ref.threadId) && lib.spaceOf(ref);
+    // A parent on a host that is offline or not yet listed on this connection is unresolved, not gone.
+    // Its delegated thread keeps its vectors and stays out of results, as `sourceThread` fails closed.
+    function unresolved(id) {
+      const seen = new Set();
+      for (let parent = host.lineage.parents.get(id); parent && !seen.has(JSON.stringify(parent));) {
+        seen.add(JSON.stringify(parent));
+        const owner = hosts.get(parent.environmentId);
+        if (!owner || !granted(owner)) return false;
+        if (!owner.ready || owner.lineage?.config !== owner.config) return true;
+        parent = owner.lineage.parents.get(parent.threadId);
+      }
+      return false;
+    }
     const threads = new Set();
     for (const shell of shells) {
       const ref = liveRef(environmentId, shell.id);
       const tet = host === home && contact()?.threadId === shell.id;
-      if ((home.tetOnly && host === home && !tet) || !active(ref)) continue;
+      if (home.tetOnly && host === home && !tet) continue;
       const thread = JSON.stringify(ref);
+      if (!active(ref)) {
+        if (listed(host, shell.id) && unresolved(shell.id)) threads.add(thread);
+        continue;
+      }
       const parent = host.lineage.parents.get(shell.id);
       const stamp = JSON.stringify([shell.updatedAt, shell.itemCount, tet, parent]);
       if (stamps.get(thread) === stamp) { threads.add(thread); continue; }

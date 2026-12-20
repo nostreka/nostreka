@@ -386,13 +386,17 @@ function mockEmbeddings(t) {
   }) }));
 }
 
-// A shared work host where "member" owns two threads (one assigned to a hidden Space later) and the owner one.
-// Each thread's first message is only on an older history page, and its window holds a tool output and a system message.
+// A shared work host where "member" owns three threads (one assigned to a hidden Space later, one delegated from the
+// home's "plan") and the owner one. Each first message is only on an older history page, and each window holds a tool
+// output and a system message.
 function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
   const createdAt = new Date().toISOString();
+  let lists = 0;
   const threads = [["mine", "member", "Do ławki użyję wiertarki D-17", "Kupiłem akumulatory"],
-    ["hidden", "member", "Wiertarka jako dowód", "Pozew"], ["theirs", undefined, "Moja wiertarka", "Obiad"]]
+    ["hidden", "member", "Wiertarka jako dowód", "Pozew"], ["theirs", undefined, "Moja wiertarka", "Obiad"],
+    ["child", "member", "Plan krok 1", "Plan krok 2"]]
     .map(([id, ownerSubject, ...texts]) => ({ id, title: id, ownerSubject, updatedAt: createdAt, itemCount: 3,
+      ...(id === "child" && { delegatedFrom: { environmentId: "home", threadId: "plan" } }),
       messages: texts.map((text, i) => ({ messageId: id + (i + 1), text, role: "user", turnItemId: id + i, createdAt })) }));
   const messages = threads.flatMap(row => row.messages.map(message => ({ row, message })));
   const item = (threadId, { messageId, text }) => ({ sourceThreadId: threadId,
@@ -403,7 +407,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     getDescriptor: async () => ({ environmentId: "work" }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
     threads: {
-      list: async () => threads,
+      list: async () => { lists++; return threads; },
       // An engine without scoped search returns matches from every thread.
       search: async ({ query }) => ({ matches: messages.filter(({ message }) => message.text.toLowerCase().includes(query))
         .map(({ row, message }) => ({ threadId: row.id, messageId: message.messageId, createdAt })) }),
@@ -428,7 +432,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
   const server = { onclose() {}, async send(data) { sent.push(JSON.stringify(data)); device.onmessage(data); } };
   const device = { async send(data) { server.onmessage(data); } };
   serveWork(server, ":memory:", "grant", { client, ready: true, environmentId: "work", name: "Hephaistos",
-    person: { subject: "member", expiresAt: new Date(Date.now() + 60_000).toISOString() }, environmentOwnerSubject: "owner" });
+    person: { subject: "member", expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }, environmentOwnerSubject: "owner" });
   let connect, disconnect;
   const work = workHosts(null, readers.get("home"), () => {}, null, null, null, null, (open, down) => {
     connect = open;
@@ -441,6 +445,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     // Losing the Connect control connection removes every route without revoking any of them.
     drop: () => disconnect(route, true),
     reconcile: work.reconcile,
+    lists: () => lists,
     // A work host without this update answers hello without the history capability.
     connectOld: () => connect({ ...route, id: "old" }, { send({ id, action }) {
       this.onmessage(action === "hello" ? { id, value: { environmentId: "old", name: "Draugr", result: 3 } } : { id, status: 400 });
@@ -481,11 +486,17 @@ test("Tet searches and pages the person's own work-host threads through Connect,
   assert.deepEqual((await search(false)).passages, []);
 });
 
-// A dropped Connect connection deleted a healthy work host's vectors, and a grant revoked while the home was down kept them.
-test("work-host vectors survive a dropped connection and a restart, and go with a grant the directory no longer lists", async t => {
+// A dropped Connect connection or an asleep parent host deleted a healthy work host's vectors, an ended or long-unseen
+// grant kept them, and a delegated thread whose parent was gone listed its work host on every pass.
+test("work-host vectors survive drops, restarts and asleep parent hosts, and go with an ended or expired grant", async t => {
   using db = new DatabaseSync(":memory:");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   mockEmbeddings(t);
   const home = tetOnlyHome();
+  // The home holds the parent of the work host's "child", and a thread delegated from a work-host thread since deleted.
+  const updatedAt = new Date().toISOString();
+  home.client.threads.list = async () => [{ id: "plan", title: "plan", updatedAt },
+    { id: "delegated", title: "delegated", updatedAt, delegatedFrom: { environmentId: "work", threadId: "removed" } }];
   const count = () => db.prepare("SELECT count(*) n FROM tet_vectors WHERE thread->>'environmentId'='work'").get().n;
   function start() {
     const readers = new Map([["home", home]]);
@@ -501,16 +512,25 @@ test("work-host vectors survive a dropped connection and a restart, and go with 
   await first.work.connect();
   await first.embeddings.settings({ provider: "openai", apiKey: "test" });
   await first.embeddings.sync();
-  assert.equal(count(), 4);
+  assert.equal(count(), 6);
+  const lists = first.work.lists();
+  for (let i = 0; i < 5; i++) await first.embeddings.sync();
+  assert.equal(first.work.lists(), lists);
+  home.ready = false;
+  t.mock.timers.tick(600_000);
+  await first.embeddings.sync();
+  assert.equal(first.work.lists(), lists + 1);
+  assert.equal(count(), 6);
+  home.ready = true;
   first.work.drop();
   await first.embeddings.sync();
-  assert.equal(count(), 4);
+  assert.equal(count(), 6);
   assert.deepEqual(await first.gaps(), ["Hephaistos could not be fully searched."]);
   await first.embeddings.close();
   // The home restarts while Hephaistos sleeps, and Draugr has not been updated.
   const restarted = start();
   await restarted.embeddings.sync();
-  assert.equal(count(), 4);
+  assert.equal(count(), 6);
   await restarted.work.connectOld();
   assert.deepEqual(await restarted.gaps(), ["Draugr could not be fully searched.", "Hephaistos could not be fully searched."]);
   // Hephaistos's grant ended while the home was down, so the next confirmed snapshot omits it.
@@ -518,4 +538,12 @@ test("work-host vectors survive a dropped connection and a restart, and go with 
   await restarted.embeddings.sync();
   assert.equal(count(), 0);
   assert.deepEqual(await restarted.gaps(), ["Draugr could not be fully searched."]);
+  // Paired again, then unseen for 31 days while the home keeps running.
+  await restarted.work.connect();
+  await restarted.embeddings.sync();
+  assert.equal(count(), 6);
+  restarted.work.drop();
+  t.mock.timers.tick(31 * 86_400_000);
+  await restarted.embeddings.sync();
+  assert.equal(count(), 0);
 });

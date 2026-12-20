@@ -202,6 +202,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     const accept = box.querySelector(".primary");
     async function browse(path) {
       accept.disabled = name.disabled = true;
+      box.querySelector("[role=alert]").textContent = "";
       try {
         const { entries } = path === folder ? listing : await request("spaceFilesList", { path });
         name.replaceChildren(new Option(path || space.name, path));
@@ -210,10 +211,11 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
           if (child.kind === "directory" && child.path !== entry.path)
             name.append(new Option("↳ " + child.name, child.path));
         }
-        accept.disabled = path === folder;
       } catch (error) {
+        name.selectedIndex = 0;
         report(error);
       } finally {
+        accept.disabled = name.value === folder;
         name.disabled = false;
         name.focus();
       }

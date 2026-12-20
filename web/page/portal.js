@@ -108,7 +108,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return matches[0];
   }
 
-  const noTetAccess = () => t("This browser has no access to Tet. Unlock Fleet with your password to add access.",
+  const noTetAccess = () => t("This browser has no access to Tet. Unlock Fleet with your passphrase to add access.",
     "Ta przeglądarka nie ma dostępu do Teta. Odblokuj Fleet hasłem, żeby go dodać.");
 
   function target(route) {

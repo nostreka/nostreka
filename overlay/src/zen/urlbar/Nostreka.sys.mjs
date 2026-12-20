@@ -749,18 +749,20 @@ const storedPath = id => PathUtils.join(storage, id);
 // The loopback origin changes at startup. Keep Space drafts in the same
 // encrypted profile storage as attachments, independent of the tab lifetime.
 let fileDraftIO = Promise.resolve();
+async function fileDraftPath(view, name, tab) {
+  const scope = [view.account, view.environmentId, view.spaceId, name];
+  if (tab) scope.push(tab);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(scope)));
+  return storedPath("space-" + ChromeUtils.base64URLEncode(digest, { pad: false }));
+}
+
 async function fileDraft(view, value) {
   const { name, revisionId } = readLocal(view.sealedDocument);
   if (!name || revisionId) throw new Error("No current file");
-  async function draftPath(...suffix) {
-    const key = JSON.stringify([view.account, view.environmentId, view.spaceId, name, ...suffix]);
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-    return storedPath("space-" + ChromeUtils.base64URLEncode(digest, { pad: false }));
-  }
-  const path = await draftPath(view.fileTab);
+  const path = await fileDraftPath(view, name, view.fileTab);
   if (value === undefined) {
     if (!(await IOUtils.exists(path))) {
-      const legacy = await draftPath();
+      const legacy = await fileDraftPath(view, name);
       if (!(await IOUtils.exists(legacy))) return null;
       await IOUtils.move(legacy, path, { noOverwrite: true });
     }
@@ -781,20 +783,32 @@ function discardFiles(files, keep = []) {
 async function sweepDrafts() {
   if (SessionStore.canRestoreLastSession || !(await IOUtils.exists(storage))) return;
   const cutoff = Date.now() - 5 * 60 * 1000;
+  const spaceCutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
   const candidates = new Set();
   for (const path of await IOUtils.getChildren(storage)) {
-    if (!/^[a-f0-9-]{36}$/i.test(PathUtils.filename(path))) continue;
+    const name = PathUtils.filename(path);
+    const space = /^space-[a-zA-Z0-9_-]{43}$/.test(name);
+    if (!space && !/^[a-f0-9-]{36}$/i.test(name)) continue;
     const info = await IOUtils.stat(path);
-    if (info.type === "regular" && info.lastModified < cutoff) candidates.add(path);
+    if (info.type === "regular" && info.lastModified < (space ? spaceCutoff : cutoff)) candidates.add(path);
   }
   if (!candidates.size || !windows.size) return;
   const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
   if (token.hasPassword && !token.isLoggedIn) return;
   // Finish reading every reference before deleting anything. A locked profile
   // or incomplete session state must leave the entire directory intact.
+  const protectedPaths = [];
   function keep(saved) {
     if (!saved) return;
-    for (const file of draft(JSON.parse(saved)).files ?? []) {
+    const view = JSON.parse(saved);
+    if (view.sealedDocument) {
+      const { name, revisionId } = readLocal(view.sealedDocument);
+      if (name && !revisionId) {
+        protectedPaths.push(fileDraftPath(view, name));
+        if (view.fileTab) protectedPaths.push(fileDraftPath(view, name, view.fileTab));
+      }
+    }
+    for (const file of draft(view).files ?? []) {
       if (file.stored) candidates.delete(storedPath(file.id));
     }
   }
@@ -810,6 +824,7 @@ async function sweepDrafts() {
   }
   for (const { state } of SessionStore.getClosedTabDataFromClosedWindows()) keep(state.extData?.[sessionKey]);
   for (const pref of Services.prefs.getChildList("nostreka.tetDraft.")) keep(Services.prefs.getStringPref(pref));
+  for (const path of await Promise.all(protectedPaths)) candidates.delete(path);
   for (const path of candidates) await IOUtils.remove(path, { ignoreAbsent: true });
 }
 
@@ -3244,7 +3259,9 @@ export function initWindow(win) {
     sync.init(win).then(() => { if (!win.closed) addFleetButton(win); });
     if (!windows.size) {
       SessionStore.promiseAllWindowsRestored.then(() => {
-        Services.tm.idleDispatchToMainThread(() => sweepDrafts().catch(() => {}));
+        Services.tm.idleDispatchToMainThread(() => {
+          fileDraftIO = fileDraftIO.then(sweepDrafts).catch(() => {});
+        });
       });
     }
     windows.add(win);

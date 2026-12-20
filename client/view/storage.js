@@ -11,19 +11,20 @@ const remote = (snapshot, id) => snapshot.remoteHosts?.find(row => row.hostId ==
 const host = (snapshot, id) => id === snapshot.hostId ? snapshot.hostName || t("Local", "Lokalnie") :
   remote(snapshot, id)?.name || t("Remote", "Zdalny");
 const location = (snapshot, space) => host(snapshot, space.storageHostId) + " · " + space.storageRootId + "/" + space.folderName;
-const online = item => item.online ? "online" : "offline";
-const status = (root, space) => space.moving ? t("Moving…", "Przenoszenie…") :
+const accessHint = t("Unlock Fleet with your passphrase to add access.", "Odblokuj Fleet hasłem, żeby dodać dostęp.");
+const online = item => item.revoked ? t("no access", "brak dostępu") : item.online ? "online" : "offline";
+const status = (root, space) => space.moving && !space.revoked ? t("Moving…", "Przenoszenie…") :
   missing(root, space) ? t("Folder not found", "Nie znaleziono folderu") : online(space);
 
 function storageSnapshot(snapshot) {
   const roots = [...snapshot.roots];
   for (const row of snapshot.remoteHosts ?? []) {
-    for (const root of row.roots ?? []) roots.push({ ...root, storageHostId: row.hostId,
+    for (const root of row.roots ?? []) roots.push({ ...root, storageHostId: row.hostId, revoked: row.revoked,
       online: row.online && root.online, error: row.online ? root.error : undefined });
   }
   const spaces = snapshot.spaces.map(space => {
     const row = remote(snapshot, space.storageHostId);
-    return space.remote && !row?.online ? { ...space, online: false, error: undefined,
+    return space.remote && !row?.online ? { ...space, revoked: row?.revoked, online: false, error: undefined,
       logicalBytes: null, hasDataless: false, hasConflicts: false } : space;
   });
   return { ...snapshot, roots, spaces };
@@ -136,14 +137,16 @@ function settings(snapshot, state, save, restore, refresh) {
     el("small", "", t("New Spaces use this location. Existing Spaces stay where they are.",
       "Nowe Spaces trafią tutaj. Istniejące pozostaną na swoim miejscu."))),
     owner ? selector(snapshot, null, save) : el("span", "", host(snapshot, defaults.storageHostId) + " · " + defaults.storageRootId)),
-    el("small", "storage-note", sleepNote), el("h2", "", "Spaces"));
+    el("small", "storage-note", snapshot.remoteHosts?.some(row => row.revoked) ? accessHint : sleepNote),
+    el("h2", "", "Spaces"));
   const archived = new Set(state.spaces.filter(s => s.archived).map(s => s.id));
   const spaces = [...snapshot.spaces].sort((a, b) => Number(b.spaceId === state.spaceId) - Number(a.spaceId === state.spaceId));
   for (const space of spaces) {
     const editable = owner && !archived.has(space.spaceId);
     const root = rootFor(snapshot, space);
     const details = [status(root, space), space.logicalBytes != null && size(space.logicalBytes),
-      !missing(root, space) && (root?.error || space.error), archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
+      !space.online && !missing(root, space) && (root?.error || space.error),
+      archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
     const info = el("div", "", el("strong", "", space.name), el("small", "", location(snapshot, space)),
       el("small", space.online ? "" : "warning", details.filter(Boolean).join(" · ")));
     if (editable && missing(root, space)) info.append(restore(space));
@@ -175,7 +178,7 @@ export function storageView(open) {
       snapshot?.transport ?? state.storageTransport;
     const mode = space?.online && route(transport);
     clearTimeout(relayExpiry);
-    const retry = relayNotice(transport);
+    const retry = !space?.revoked && relayNotice(transport);
     const limit = el("span", "storage-limit warning", retry && retry + " · ");
     // Expire only the notice. Rebuilding settings would close an active picker.
     if (retry && transport.retryAt) relayExpiry = setTimeout(() => limit.remove(), transport.retryAt - Date.now() + 1);
@@ -183,7 +186,7 @@ export function storageView(open) {
     const root = space && rootFor(snapshot, space);
     const parts = space ? [host(snapshot, space.storageHostId), status(root, space),
       space.storageRootId + "/" + space.folderName, space.logicalBytes != null && size(space.logicalBytes),
-      free(root), mode] : [storageTitle, state.offline ? "offline" : error || "…"];
+      free(root), mode, space.revoked && accessHint] : [storageTitle, state.offline ? "offline" : error || "…"];
     const line = button(limit, choose, "storage-line", "folder");
     line.append(parts.filter(Boolean).join(" · "));
     line.title = storageTitle;

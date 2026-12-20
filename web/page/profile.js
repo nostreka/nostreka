@@ -92,21 +92,28 @@ export function forgetSessionDrafts(session) {
   return access(store => store.delete(IDBKeyRange.bound(prefix, prefix + "\uffff")));
 }
 
-export async function fileDraft(key, scope, path, value, { resume, session, expires, tab } = {}) {
-  const id = resume ?? "file." + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+async function draftId(scope, path, tab) {
+  return "file." + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
     utf8.encode(JSON.stringify(tab ? [scope, path, tab] : [scope, path])))), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function fileDraft(key, scope, path, value, { resume, session, expires, tab } = {}) {
+  const id = resume ?? await draftId(scope, path, tab);
   if (typeof id !== "string" || !/^file\.[a-f0-9]{64}$/.test(id)) return;
   const record = session ? "session." + session + "." + id : id;
   const additionalData = utf8.encode(JSON.stringify([scope, id]));
   if (value === undefined) {
     const row = await access(store => store.get(record));
     if (!row && tab && !resume) {
-      // Claim a pre-tab draft only after the new encrypted record is durable.
-      const legacy = await fileDraft(key, scope, path, undefined, { session });
-      if (!legacy) return null;
-      await fileDraft(key, scope, path, legacy, { session, expires, tab });
-      await fileDraft(key, scope, path, null, { session });
-      return { ...legacy, id };
+      // Different tabs have independent write queues. Only one can claim the shared record.
+      const legacyId = await draftId(scope, path);
+      return navigator.locks.request("nostreka.migrate." + legacyId, async () => {
+        const legacy = await fileDraft(key, scope, path, undefined, { session, resume: legacyId });
+        if (!legacy) return null;
+        await fileDraft(key, scope, path, legacy, { session, expires, tab });
+        await fileDraft(key, scope, path, null, { session, resume: legacyId });
+        return { ...legacy, id };
+      });
     }
     if (!row || row.expires <= Date.now()) return null;
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData }, key, row.box);
@@ -117,6 +124,7 @@ export async function fileDraft(key, scope, path, value, { resume, session, expi
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
     key, utf8.encode(JSON.stringify(value)));
+  if (tab) expires = Math.min(expires ?? Infinity, Date.now() + 30 * 24 * 60 * 60 * 1000);
   await access(store => store.put({ iv, box, expires }, record));
   return id;
 }

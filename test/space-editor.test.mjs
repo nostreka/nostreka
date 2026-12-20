@@ -44,19 +44,32 @@ test("temporary file drafts survive remounts and stay scoped to the open grant",
   assert.deepEqual(await readDraft("b", () => null), { value: null, temporary: false });
 });
 
-// Saving in one tab must not discard the other tab's text or its original conflict base on reload.
-test("file drafts migrate once and remain independent across tabs", async () => {
+async function draftStore() {
   const source = readFileSync(new URL("../web/page/profile.js", import.meta.url), "utf8");
   const records = new Map();
   const fileDraft = runInNewContext(source.replaceAll("export ", "") + "\naccess = transaction; fileDraft",
-    { crypto, TextEncoder, TextDecoder, transaction: action => action({
+    { crypto, navigator, TextEncoder, TextDecoder, transaction: action => action({
       get: key => records.get(key), put: (row, key) => records.set(key, row), delete: key => records.delete(key),
     }) });
   const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   const draft = (tab, value) => fileDraft(key, "scope", "same.txt", value, { tab });
+  return { draft, fileDraft, key, records };
+}
+
+// Concurrent opens used to restore the same legacy edits into both tabs.
+test("only one tab claims a shared legacy draft and its replacement expires", async () => {
+  const { draft, records } = await draftStore();
   await draft(undefined, { text: "legacy" });
-  assert.equal((await draft("A")).text, "legacy");
-  assert.equal(await draft("B"), null);
+  const claims = await Promise.all([draft("A"), draft("B")]);
+  assert.deepEqual(claims.map(row => row?.text).sort(), ["legacy", undefined]);
+  assert.equal(records.size, 1);
+  const [record] = records.values();
+  assert.ok(record.expires > Date.now() && record.expires <= Date.now() + 30 * 86400000);
+});
+
+// Saving in one tab must not discard the other tab's text or its original conflict base on reload.
+test("file drafts remain independent across tabs", async () => {
+  const { draft, fileDraft, key } = await draftStore();
   const resume = await draft("A", { text: "mine", baseRevisionId: "v1" });
   await draft("B", { text: "theirs", baseRevisionId: "v1" });
   await draft("B", null);

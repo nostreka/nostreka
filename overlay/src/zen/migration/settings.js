@@ -56,6 +56,9 @@ function icon(kind) {
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
+    globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
+    ok: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7",
+    warning: "M12 2 1 21h22zM12 9v5m0 3v.5",
     mobile: "M7 2h10v20H7zM11 19h2",
     storage: "M3 5q9-5 18 0v14q-9 5-18 0zM3 5q9 5 18 0M3 12q9 5 18 0",
   };
@@ -429,13 +432,14 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderPairing(fleet) {
     const id = fleet && sync.localPair?.id;
     if (pairFleet === fleet && pairId === id) return;
+    const sameRoster = fleet && pairFleet?.recipient === fleet.recipient && pairFleet.owner === fleet.owner && pairPanel.hidden;
     pairFleet = fleet;
     pairId = id;
     get("account").open = false;
     get("ownerFields").replaceChildren();
     if (fleet) ownerFields(get("ownerFields"));
     if (id) waitForLocal();
-    else pairPage();
+    else if (!sameRoster) pairPage();
   }
 
   function pairPage(title, hint) {
@@ -646,7 +650,7 @@ window.addEventListener("DOMContentLoaded", () => {
     pairPanel.append(code, label, element("p", t("Your devices will get access the next time they unlock Fleet.",
       "Twoje urządzenia uzyskają dostęp przy następnym odblokowaniu Floty.")));
     pairPanel.append(element("p", storageAccess));
-    const agents = services.includes("tools") ? agentSwitch(pairPanel, true) : null;
+    const agents = services.includes("tools") ? roleSwitch(pairPanel, true, agentsHere) : null;
     const add = pairActions(t("Add computer", "Dodaj komputer"), () => {
       const privateName = name.value.trim();
       run(async () => {
@@ -708,18 +712,49 @@ window.addEventListener("DOMContentLoaded", () => {
     }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and host connection.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z hostem."));
   });
 
-  const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
   const storageAccess = t("Hosts running Tet, conversations or tools can read and write Space files on all storage hosts.",
     "Hosty obsługujące Teta, rozmowy lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich hostach z magazynem plików.");
 
-  function agentSwitch(panel, checked) {
+  const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
+  const sharedLabel = t("Shared with household", "Wspólny dla domowników");
+  const tetHome = t("Tet home", "Dom Teta");
+  const thisComputer = t("This computer", "Ten komputer");
+  const browserLabel = t("Nostreka browser", "Przeglądarka Nostreka");
+  const technical = t("Technical details", "Szczegóły techniczne");
+  const revokeLabel = t("Revoke", "Cofnij");
+
+  function line(...children) {
+    const row = element("div");
+    row.className = "row";
+    row.append(...children);
+    return row;
+  }
+
+  function info(title, caption) {
+    const box = element("div");
+    box.className = "grow";
+    box.append(element("strong", title));
+    if (caption) box.append(element("small", caption));
+    return box;
+  }
+
+  function disclosure(key, ...items) {
+    const details = element("details");
+    details.dataset.key = key;
+    const summary = element("summary");
+    summary.append(...items);
+    details.append(summary);
+    return details;
+  }
+
+  function roleSwitch(panel, checked, text) {
     const label = element("label");
-    label.className = "choice";
+    label.className = "choice role-switch";
     const toggle = element("input");
     toggle.type = "checkbox";
     toggle.setAttribute("role", "switch");
     toggle.checked = checked;
-    label.append(toggle, agentsHere);
+    label.append(element("span", text), toggle);
     panel.append(label);
     return toggle;
   }
@@ -737,131 +772,146 @@ window.addEventListener("DOMContentLoaded", () => {
     reviewedHosts = ids;
     const panel = get("hostRoles");
     panel.replaceChildren();
+    const proposal = fleet?.roles?.proposal;
+    panel.hidden = !fleet?.roles?.error && !proposal;
     if (fleet?.roles?.error) {
       panel.append(element("p", t("Couldn’t apply host access. Lock Fleet and unlock it again.",
         "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
     }
-    const proposal = fleet?.roles?.proposal;
     if (!proposal || !fleet.hosts.some(h => !h.roles)) return;
-    panel.append(element("h3", t("Review host roles", "Sprawdź role hostów")),
-      element("p", t("These suggestions come from current connections. Confirm the roles to apply them on every unlock.",
-        "Propozycje wynikają z obecnych połączeń. Potwierdź role, żeby stosować je przy każdym odblokowaniu Floty.")),
-      element("p", storageAccess));
+    panel.append(element("h2", t("Confirm computer roles", "Potwierdź role komputerów")),
+      element("p", t("These suggestions reflect your current connections. Fleet will apply your choices each time you unlock it.",
+        "Propozycje wynikają z obecnych połączeń. Flota zastosuje Twój wybór przy każdym odblokowaniu.")));
     const reviewed = fleet.hosts.map(h => h.id);
     const homes = fleet.unlistedHosts.some(h => h.roles?.home) ? [] : fleet.hosts.filter(h => h.services.includes("tet"));
-    let home = homes.some(h => h.id === proposal.home) ? proposal.home : null;
+    const home = element("select");
     const choices = new Map();
     const confirm = button(t("Confirm roles", "Potwierdź role"), () => {
       const agents = [...choices].filter(([, toggle]) => toggle.checked).map(([id]) => id);
-      saveRoles(fleet, { home, agents, reviewed });
+      saveRoles(fleet, { home: home.value || null, agents, reviewed });
     });
-    confirm.disabled = homes.length > 0 && !home;
-    for (const host of fleet.hosts) {
-      const row = element("div");
-      row.className = "row";
-      row.append(element("bdi", host.name), element("small", host.services.map(s => serviceNames[s]).join(" · ")));
-      if (homes.includes(host)) {
-        const label = element("label");
-        label.className = "choice";
-        const selected = element("input");
-        selected.type = "radio";
-        selected.name = "roleHome";
-        selected.checked = home === host.id;
-        selected.addEventListener("change", () => { home = host.id; confirm.disabled = false; });
-        label.append(selected, t("Tet home", "Dom Teta"));
-        row.append(label);
+    confirm.className = "primary";
+    if (homes.length) {
+      home.ariaLabel = tetHome;
+      if (!homes.some(h => h.id === proposal.home)) home.append(option(t("Choose a Tet home…", "Wybierz dom Teta…"), ""));
+      for (const host of homes) home.append(option(host.name, host.id));
+      home.value = proposal.home || "";
+      confirm.disabled = !home.value;
+      home.addEventListener("change", () => { confirm.disabled = !home.value; });
+      panel.append(line(tetHome, home));
+    }
+    const workers = fleet.hosts.filter(h => h.services.includes("tools"));
+    if (workers.length) {
+      const section = element("section");
+      section.append(element("strong", t("Where may Tet run agents?", "Gdzie Tet może uruchamiać agentów?")),
+        element("p", t("You can still start agents yourself on any of these computers.",
+          "Na każdym z tych komputerów nadal możesz samodzielnie uruchamiać agentów.")));
+      for (const host of workers) {
+        const computer = fleet.devices[host.id]?.computer ?? host.id;
+        const label = host.name + (fleet.devices[computer]?.household ? " · " + sharedLabel : "");
+        choices.set(host.id, roleSwitch(section, proposal.agents.includes(host.id), label));
       }
-      if (host.services.includes("tools")) choices.set(host.id, agentSwitch(row, proposal.agents.includes(host.id)));
-      panel.append(row);
+      panel.append(section);
+    }
+    const stores = fleet.hosts.filter(h => h.services.includes("storage")).map(h => h.name);
+    if (stores.length) {
+      const storage = new Intl.ListFormat(document.documentElement.lang).format(stores);
+      const section = element("section");
+      section.append(element("strong", serviceNames.storage + " · " + storage),
+        element("p", t(`Computers running Tet, conversations or tools can read and write Space files on ${storage}.`,
+          `Komputery obsługujące Teta, rozmowy lub narzędzia mogą odczytywać i zapisywać pliki Spaces na ${storage}.`)));
+      panel.append(section);
     }
     panel.append(confirm);
   }
 
-  function manage(device, panel) {
-    const target = deviceName(device.id);
-    function row(name, label, action) {
-      const item = element("div");
-      item.className = "row";
-      item.append(element("bdi", name));
-      if (action) {
-        const control = button(label, action);
-        control.setAttribute("aria-label", `${label} · ${name} · ${target}`);
-        item.append(control);
-      } else item.append(element("p", label));
-      panel.append(item);
-    }
-    if (sync.canApprove && device.sidebar && !device.here && !device.operator && !device.blocked && !sync.protectedSidebar) {
-      for (const [name, title] of Object.entries(collections)) {
-        const { granted, canGrant } = sync.access(name, device.id);
-        if (!canGrant || (granted && device.manager) || offline()) {
-          if (granted) row(title, t("Granted", "Dostęp nadany"));
-          continue;
-        }
-        const label = granted ? t("Revoke", "Cofnij") : t("Allow", "Zezwól");
-        row(title, label, () => {
-          const fleet = sync.fleet;
-          const question = granted
-            ? t("Revoke access? Downloaded data stays on the device.", "Cofnąć dostęp? Pobrane dane zostaną na urządzeniu.")
-            : t("Allow this browser to sync this data?", "Zezwolić tej przeglądarce na synchronizację tych danych?");
-          if (!window.confirm(`${title} · ${target}\n${question}`)) return;
-          run(() => {
-            const access = sync.access(name, device.id);
-            if (!fleet || sync.fleet !== fleet || !signedIn() || offline() || !access.canGrant || access.granted !== granted ||
-                !sync.devices.some(d => d.id === device.id && d.sidebar && !d.blocked && !d.operator && !d.here)) return;
-            return sync.setCollection(name, device.id, !granted);
-          });
-        });
+  function browserSync(device, body) {
+    if (!sync.canApprove || !device.sidebar || device.here || device.operator || device.blocked || sync.protectedSidebar) return;
+    const target = privateName(device) || browserLabel;
+    const panel = disclosure("sync-" + device.id, t("Browser sync", "Synchronizacja przeglądarki"));
+    for (const [name, title] of Object.entries(collections)) {
+      const { granted, canGrant } = sync.access(name, device.id);
+      if (!canGrant || (granted && device.manager) || offline()) {
+        if (granted) panel.append(line(title, element("small", t("Granted", "Dostęp nadany"))));
+        continue;
       }
-    }
-    const fleet = pairFleet;
-    const routes = [...sync.services, ...(sync.canApprove ? [] : fleet.roles?.routes ?? [])]
-      .filter(r => r.device === device.id || r.host === device.id);
-    for (const route of routes) {
-      if (fleet.unlistedHosts.some(h => h.id === route.host || h.id === route.device)) continue;
-      const peer = deviceName(route.device === device.id ? route.host : route.device);
-      const storage = route.service === "storage";
-      const name = storage
-        ? route.host === device.id ? t(`Space files for ${peer}`, `Pliki Spaces dla ${peer}`)
-          : t(`Space files from ${peer}`, `Pliki Spaces z ${peer}`)
-        : `${serviceNames[route.service]} ${route.device === device.id ? "←" : "→"} ${peer}`;
-      const tools = route.service === "tools" && fleetHost(route.host)?.services.includes("tools") &&
-        fleetHost(route.device)?.services.includes("tet");
-      if (route.pending) row(name, t("Revocation pending", "Trwa cofanie dostępu"));
-      else if (tools && fleetHost(route.host).roles && !fleet.roles?.proposal) {
-        row(name, t("Revoke", "Cofnij"), () => {
-          const worker = deviceName(route.host, true);
-          if (window.confirm(t(`Stop Tet from running agents on ${worker}?`, `Zabronić Tetowi uruchamiania agentów na ${worker}?`))) {
-            saveRoles(fleet, { host: route.host, enabled: false });
-          }
+      const label = granted ? revokeLabel : t("Allow", "Zezwól");
+      const control = button(label, () => {
+        const fleet = sync.fleet;
+        const question = granted
+          ? t("Revoke access? Downloaded data stays on the device.", "Cofnąć dostęp? Pobrane dane zostaną na urządzeniu.")
+          : t("Allow this browser to sync this data?", "Zezwolić tej przeglądarce na synchronizację tych danych?");
+        if (!window.confirm(`${title} · ${target}\n${question}`)) return;
+        run(() => {
+          const access = sync.access(name, device.id);
+          if (!fleet || sync.fleet !== fleet || !signedIn() || offline() || !access.canGrant || access.granted !== granted ||
+              !sync.devices.some(d => d.id === device.id && d.sidebar && !d.blocked && !d.operator && !d.here)) return;
+          return sync.setCollection(name, device.id, !granted);
         });
-      } else if (tools || storage && fleetHost(route.device) || !sync.canApprove && route.service !== "manage") {
-        row(name, t("Granted", "Dostęp nadany"));
-      } else row(name, t("Revoke", "Cofnij"), () => {
-        const question = storage
-          ? t(`Revoke access for ${deviceName(route.device)} to Space files on ${deviceName(route.host)}?`,
-            `Cofnąć urządzeniu ${deviceName(route.device)} dostęp do plików Spaces na ${deviceName(route.host)}?`)
-          : t(`Revoke ${name} for ${target}? Independent pairings stay connected.`,
-            `Cofnąć dostęp do usługi ${name} dla ${target}? Pozostałe połączenia pozostaną aktywne.`);
-        if (window.confirm(question)) run(() => sync.revoke(route.id));
       });
+      control.ariaLabel = `${label} · ${title} · ${target}`;
+      panel.append(line(title, control));
     }
-    if (!sync.canApprove) return;
-    if (!device.here) {
-      const remove = button(t("Remove device", "Usuń urządzenie"), () => {
-        if (window.confirm(t(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`,
-            `Usunąć ${target} i zatwierdzonych przez to urządzenie operatorów? Pobrane dane pozostaną na urządzeniu.`))) {
-          run(() => sync.remove(device.id));
-        }
-      });
-      remove.disabled = !device.canRemove;
-      remove.className = "danger";
-      panel.append(remove);
-      if (!device.canRemove) panel.append(element("p", t("Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access.", "Zachowaj działającego administratora i urządzenie z dostępem do kart. Usuwaj takie urządzenia z profilu administratora z dostępem do kart.")));
+    if (panel.childElementCount > 1) body.append(panel);
+  }
+
+  function setAgents(fleet, worker, enabled) {
+    if (enabled || window.confirm(t(`Stop Tet from running agents on ${worker.name}? You can still start agents yourself.`,
+      `Zabronić Tetowi uruchamiania agentów na komputerze ${worker.name}? Nadal możesz samodzielnie uruchamiać agentów.`))) {
+      saveRoles(fleet, { host: worker.id, enabled });
     }
   }
 
+  function accessRows(body, group, routes, names) {
+    const fleet = pairFleet;
+    const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
+    const has = id => group.some(d => d.id === id);
+    const workers = hosts.filter(h => h.services.includes("tools") && h.roles && !fleet.roles?.proposal);
+    for (const worker of workers) {
+      if (group.some(d => d.id === worker.id && d.blocked)) continue;
+      const label = workers.length > 1 ? agentsHere + " · " + worker.name : agentsHere;
+      const toggle = roleSwitch(body, worker.roles.agents, label);
+      toggle.addEventListener("change", () => {
+        const enabled = toggle.checked;
+        toggle.checked = worker.roles.agents;
+        setAgents(fleet, worker, enabled);
+      });
+    }
+    const stores = new Set(), readers = new Set();
+    for (const route of routes) {
+      if (route.pending || !has(route.host) && !has(route.device)) continue;
+      const host = names.get(route.host), peer = names.get(route.device);
+      if (!host || !peer) continue;
+      if (route.service === "tools") {
+        const worker = fleetHost(route.host);
+        if (!worker?.roles || fleet.roles?.proposal || !fleetHost(route.device)?.services.includes("tet")) continue;
+        const label = has(route.host)
+          ? t(`Tet on ${peer} can run agents on this computer.`, `Tet na komputerze ${peer} może tu uruchamiać agentów.`)
+          : t(`Tet can run agents on ${host}.`, `Tet może uruchamiać agentów na komputerze ${host}.`);
+        body.append(line(element("bdi", label), button(revokeLabel, () => setAgents(fleet, worker, false))));
+      } else if (route.service === "storage" && fleetHost(route.device)) {
+        if (has(route.host)) readers.add(peer);
+        if (has(route.device)) stores.add(host);
+      } else if (route.service === "manage") {
+        const label = t(`${peer} can manage providers on ${host}.`, `${peer} może zarządzać dostawcami na komputerze ${host}.`);
+        body.append(line(element("bdi", label), revokeButton(route, label)));
+      }
+    }
+    const list = new Intl.ListFormat(document.documentElement.lang);
+    if (stores.size) body.append(line(t(`This computer can read and write Space files on ${list.format(stores)}.`,
+      `Ten komputer może odczytywać i zapisywać pliki Spaces na ${list.format(stores)}.`)));
+    if (readers.size) body.append(line(t(`${list.format(readers)} can read and write Space files here.`,
+      `${list.format(readers)} mogą tu odczytywać i zapisywać pliki Spaces.`)));
+  }
+
+  function revokeButton(route, label) {
+    return button(revokeLabel, () => {
+      if (window.confirm(t(`Revoke access? ${label}`, `Cofnąć dostęp? ${label}`))) run(() => sync.revoke(route.id));
+    });
+  }
+
   function showReading({ status, meters }, sample) {
-    meters.replaceChildren();
+    meters.replaceChildren(t("No reading", "Brak pomiaru"));
     if (!sample) {
       status.textContent = t("No reading", "Brak pomiaru");
       return;
@@ -870,15 +920,23 @@ window.addEventListener("DOMContentLoaded", () => {
     const time = new Date(sampledAt).toLocaleTimeString(navigator.language);
     // A cached sample or a skewed host clock must not suggest live utilization.
     if (Math.abs(Date.now() - sampledAt) > 30_000) {
-      status.textContent = t("Outdated reading", "Pomiar nieaktualny") + " · " + time;
+      meters.textContent = t("Outdated reading", "Pomiar nieaktualny");
+      status.textContent = meters.textContent + " · " + time;
       return;
     }
     status.textContent = t("Sampled at ", "Pomiar ") + time;
     const gb = bytes => (bytes / 2 ** 30).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 });
     const used = totalMemoryBytes - availableMemoryBytes;
     const cpu = cpuUtilization === null ? "—" : Math.round(cpuUtilization * 100) + "%";
-    meters.append(element("span", "CPU " + cpu),
-      element("span", `RAM ${Math.round(100 * used / totalMemoryBytes)}% · ${gb(used)}/${gb(totalMemoryBytes)} GB`));
+    const usage = element("span", "CPU " + cpu);
+    if (cpuUtilization !== null) {
+      const bar = element("progress");
+      bar.value = cpuUtilization;
+      bar.ariaLabel = "CPU";
+      usage.append(bar);
+    }
+    meters.replaceChildren(usage,
+      element("span", `RAM ${Math.round(100 * used / totalMemoryBytes)}% · ${gb(used)} / ${gb(totalMemoryBytes)} GB`));
   }
 
   let readings = [];
@@ -954,103 +1012,293 @@ window.addEventListener("DOMContentLoaded", () => {
     return box;
   }
 
-  function deviceRow(device, open, editors) {
-    const { id, blocked, online, operator, sidebar, here, manager } = device;
-    const row = element("li");
-    const state = blocked ? t("Blocked", "Zablokowano") : online === false ? "Offline" : online ? "Online" : "";
-    if (!pairFleet) {
-      row.className = "row";
-      row.append(element("code", id), element("small", state));
-      return row;
-    }
-    const host = fleetHost(id) ?? pairFleet.unlistedHosts.find(h => h.id === id);
-    const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator || host ? "host" : "browser");
-    const roles = [
-      here && t("This computer", "Ten komputer"),
-      deviceKinds[kind],
-      operator && "Operator",
-      manager && t("Manage devices", "Zarządzanie urządzeniami"),
-      sidebar && t("Tab access", "Dostęp do kart"),
-      ...(host?.services ?? []).map(s => s === "tet" ? t("Tet home", "Dom Teta") : serviceNames[s]),
-    ].filter(Boolean);
-    const details = element("details");
-    details.dataset.id = id;
-    details.open = open.has(id);
-    const summary = element("summary");
-    const info = element("div");
-    const name = privateName(device);
-    info.append(element("strong", name || id.slice(0, 12) + "…"));
-    if (state) {
-      const badge = element("small", state);
-      badge.className = online && !blocked ? "online" : "offline";
-      info.append(badge);
-    }
-    info.append(element("small", roles.join(" · ")));
-    const meters = element("div");
-    meters.className = "load";
-    summary.append(icon(kind), info, meters);
-    const body = element("div");
-    body.className = "detail";
-    body.append(element("small", t("Device ID", "Identyfikator urządzenia")), element("code", id));
-    const routes = sync.services.filter(r => r.host === id && r.device === pairFleet.recipient &&
-      ["host", "tet", "storage"].includes(r.service) && !r.pending);
-    if (routes.length && !blocked && online !== false && !offline() && !sync.routeError) {
-      const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
-      body.append(status);
-      readings.push({ routes: routes.map(r => r.id), status, meters });
-    }
-    if (!blocked && fleetHost(id)?.roles && host.services.includes("tools") && !pairFleet.roles?.proposal) {
-      const fleet = pairFleet;
-      const toggle = agentSwitch(body, host.roles.agents);
-      toggle.addEventListener("change", () => {
-        const enabled = toggle.checked;
-        toggle.checked = host.roles.agents;
-        saveRoles(fleet, { host: id, enabled });
-      });
-    }
-    if (!device.unlisted) {
-      if (signedIn() && !blocked) body.append(editors.get(id) ?? deviceEditor(id, name, kind));
-      manage(device, body);
-    } else if (sync.canApprove && pairFleet.unlistedHosts.some(h => h.id === id)) {
-      body.append(element("p", t("This host is missing from Connect. Remove its saved ID from Fleet?",
-        "Tego hosta nie ma w Connect. Usunąć jego zapisany identyfikator z Floty?")));
-      const remove = button(t("Remove", "Usuń"), () => run(() => sync.removeUnlistedHost(id)));
-      remove.className = "danger";
-      body.append(remove);
-    }
-    details.append(summary, body);
-    row.append(details);
-    return row;
+  function deviceState(devices) {
+    const active = devices.filter(d => !d.blocked);
+    const known = active.filter(d => d.online !== undefined);
+    const online = known.some(d => d.online);
+    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" :
+      known.length ? "Offline" : t("Unknown", "Brak danych");
+    const badge = element("small", state);
+    badge.className = online ? "online" : "offline";
+    return badge;
   }
 
-  let devicesKey, editorScope;
+  function removeButton(label, question, devices) {
+    const fleet = pairFleet;
+    const remove = button(label, () => {
+      if (!window.confirm(question)) return;
+      run(async () => {
+        if (sync.fleet !== fleet || !sync.canApprove) return;
+        // Connect also removes operators approved by a browser. Retire hosts and their pins first.
+        for (const device of devices.toSorted((a, b) => Number(!!b.operator) - Number(!!a.operator))) {
+          if (sync.fleet?.recipient !== fleet.recipient || sync.fleet.owner !== fleet.owner || !sync.canApprove ||
+              !sync.devices.some(d => d.id === device.id && d.canRemove && d.computer === device.computer &&
+                d.session === device.session && d.here === device.here)) throw Object.assign(new Error(), { status: 409 });
+          if (device.here) await sync.disconnect();
+          else await sync.remove(device.id);
+        }
+      });
+    });
+    remove.disabled = devices.some(d => !d.canRemove);
+    remove.className = "danger";
+    return remove;
+  }
+
+  function deviceDetails(device, routes, editors) {
+    const { id, operator, blocked, here, manager, sidebar } = device;
+    const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
+    const name = privateName(device);
+    const roles = [deviceKinds[kind], operator && "Operator", manager && t("Manage devices", "Zarządzanie urządzeniami"),
+      sidebar && t("Tab access", "Dostęp do kart"), ...(fleetHost(id)?.services ?? []).map(s => serviceNames[s])];
+    const box = element("div");
+    box.dataset.id = id;
+    box.append(line(info(name || deviceKinds[kind], roles.filter(Boolean).join(" · ")), deviceState([device])), element("code", id));
+    if (device.unlisted) return box;
+    if (!blocked) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
+    for (const route of routes) {
+      if (route.device !== id && route.host !== id) continue;
+      const peer = deviceName(route.device === id ? route.host : route.device);
+      const label = `${serviceNames[route.service]} ${route.device === id ? "←" : "→"} ${peer}`;
+      if (route.pending) {
+        box.append(line(element("bdi", label), element("small", t("Revocation pending", "Trwa cofanie dostępu"))));
+      } else if (route.service !== "manage" && route.service !== "tools" &&
+          !(route.service === "storage" && fleetHost(route.device))) {
+        box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label)
+          : element("small", t("Granted", "Dostęp nadany"))));
+      }
+    }
+    if (sync.canApprove && !here && !device.session) {
+      const target = deviceName(id);
+      box.append(removeButton(t("Remove device", "Usuń urządzenie"),
+        t(`Remove ${target} and the operators it approved? Downloaded data stays on the device.`,
+          `Usunąć ${target} i zatwierdzonych przez to urządzenie operatorów? Pobrane dane pozostaną na urządzeniu.`), [device]));
+    }
+    return box;
+  }
+
+  function computerRow(id, group, routes, names, editors) {
+    const fleet = pairFleet;
+    const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
+    const services = new Set(hosts.flatMap(h => h.services));
+    const browser = group.find(d => !d.operator && !fleetHost(d.id));
+    const here = group.some(d => d.here);
+    const name = names.get(group[0].id);
+    const meta = fleet.devices[id];
+    const roles = [
+      browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
+      services.has("host") && t("Runs agents", "Uruchamia agentów"),
+      hosts.some(h => h.roles?.home) && tetHome,
+      services.has("tools") && !services.has("host") && serviceNames.tools,
+      services.has("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
+      meta?.household && sharedLabel,
+    ].filter(Boolean);
+    const title = info(name, roles.join(" · "));
+    if (here) {
+      const tag = element("span", thisComputer);
+      tag.className = "tag";
+      title.firstChild.append(tag);
+    }
+    const meters = element("small", t("No reading", "Brak pomiaru"));
+    meters.className = "load";
+    const kind = here ? "computer" : browser ? browser.kind || "browser" : services.has("storage") ? "storage" : "fleet";
+    const details = disclosure(id, icon(kind), title, deviceState(group), meters);
+    const body = element("div");
+    body.className = "detail";
+    accessRows(body, group, routes, names);
+    if ((meta || browser) && !group.every(d => d.blocked)) {
+      const shared = roleSwitch(body, !!meta?.household, t("Mark as shared with household", "Oznacz jako wspólny dla domowników"));
+      shared.addEventListener("change", () => {
+        const household = shared.checked;
+        shared.checked = !!meta?.household;
+        run(() => {
+          if (sync.fleet !== fleet || !signedIn()) return;
+          return sync.setFleetDevice(id, { name, kind: meta?.kind ?? browser?.kind ?? (browser ? "browser" : "host"), household });
+        });
+      });
+    }
+    if (browser) browserSync(browser, body);
+    const tech = disclosure("tech-" + id, technical);
+    for (const device of group) tech.append(deviceDetails(device, routes, editors));
+    body.append(tech);
+    const load = sync.services.filter(r => r.device === fleet.recipient && !r.pending &&
+      ["host", "tet", "storage"].includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
+    if (load.length && !offline() && !sync.routeError) {
+      const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
+      tech.append(status);
+      readings.push({ routes: load.map(r => r.id), status, meters });
+    }
+    if (sync.canApprove) {
+      const remove = removeButton(t("Remove computer", "Usuń komputer"),
+        t(`Remove ${name} and all its devices, including any operators they approved? Downloaded data stays on the computer.`,
+          `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group);
+      const actions = line(remove);
+      actions.classList.add("end");
+      if (remove.disabled) actions.prepend(element("small", t("Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access.",
+        "Zachowaj działającego administratora i urządzenie z dostępem do kart. Usuwaj takie urządzenia z profilu administratora z dostępem do kart.")));
+      body.append(actions);
+    }
+    details.append(body);
+    const item = element("li");
+    item.append(details);
+    return item;
+  }
+
+  function renderStatus(names, devices, channels) {
+    const fleet = pairFleet;
+    const name = names.get(fleet.recipient);
+    message("computerName", name ? "· " + name : "");
+    for (const service of ["tet", "storage", "host"]) {
+      const hosts = fleet.hosts.filter(h => h.services.includes(service) &&
+        (service !== "tet" || !h.roles || h.roles.home));
+      const caption = [...new Set(hosts.map(h => names.get(h.id)))].join(", ");
+      const box = info(serviceNames[service], caption || t("No host", "Brak hosta"));
+      let working = 0;
+      for (const host of hosts) {
+        const device = devices.find(d => d.id === host.id);
+        const route = sync.services.find(r => !r.pending && r.device === fleet.recipient && r.service === service &&
+          r.host === host.id && (service !== "tet" || !sync.tetRouteId || r.id === sync.tetRouteId));
+        const channel = route && channels.find(c => c.routeId === route.id);
+        if (route && !offline() && !sync.routeError && !device?.blocked && device?.online !== false &&
+            fleet.onlineRoutes?.includes(route.id) && (service !== "tet" || Hosts.catalog?.available !== false) &&
+            (!channel || channel.ready && !channel.denied)) working++;
+      }
+      const ok = working && working === hosts.length;
+      const state = ok ? t("Working", "Działa") : working ? t("Partially available", "Działa częściowo") :
+        hosts.length ? t("Unavailable", "Niedostępne") : t("Not set up", "Nie skonfigurowano");
+      const status = element("small", state);
+      status.prepend(icon(ok ? "ok" : "warning"));
+      status.className = ok ? "working" : "unavailable";
+      box.append(status);
+      get("serviceStatus").append(box);
+    }
+  }
+
+  function lastUse(time) {
+    if (!Number.isFinite(time) || !Number.isFinite(new Date(time).getTime())) return t("Last use unknown", "Brak daty użycia");
+    const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 86400000));
+    const when = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: "auto" }).format(-days, "day");
+    return t("Last used ", "Ostatnio używano ") + when;
+  }
+
+  function renderSessions(sessions, routes, editors) {
+    const list = get("sessionList");
+    const n = sessions.length;
+    if (!n) return list.append(element("p", t("No active sessions", "Brak aktywnych sesji")));
+    sessions.sort((a, b) => b.lastUsed - a.lastUsed);
+    const count = t(n === 1 ? "session" : "sessions",
+      { one: "sesja", few: "sesje", many: "sesji" }[new Intl.PluralRules("pl").select(n)]);
+    const name = d => privateName(d) || (d.kind === "mobile" ? deviceKinds.mobile : t("Web browser", "Przeglądarka internetowa"));
+    const title = `${n} ${count} · ${lastUse(sessions[0].lastUsed).toLowerCase()}`;
+    const details = disclosure("sessions", icon("globe"), info(title, [...new Set(sessions.map(name))].join(" · ")));
+    const body = element("div");
+    body.className = "detail";
+    const tech = disclosure("session-tech", technical);
+    for (const session of sessions) {
+      const row = line(icon(session.kind === "mobile" ? "mobile" : "globe"), info(name(session), lastUse(session.lastUsed)));
+      if (sync.canApprove) row.append(removeButton(t("Log out", "Wyloguj"),
+        t(`Log out of ${name(session)}?`, `Wylogować z sesji ${name(session)}?`), [session]));
+      body.append(row);
+      tech.append(deviceDetails(session, routes, editors));
+    }
+    body.append(tech);
+    const footer = line(element("small", t("Sessions expire after 30 days of inactivity.", "Sesje wygasają po 30 dniach bezczynności.")));
+    if (sync.canApprove) footer.append(removeButton(t("Log out all", "Wyloguj wszystkie"),
+      t("Log out all sessions? Installed computers stay connected.", "Wylogować wszystkie sesje? Zainstalowane przeglądarki pozostaną połączone."), sessions));
+    body.append(footer);
+    details.append(body);
+    list.append(details);
+  }
+
+  function renderMissing() {
+    for (const host of pairFleet.unlistedHosts) {
+      const title = info(host.name + " · " + t("Missing from Connect", "Brak w Connect"),
+        t("Fleet still has this host’s saved ID. Removing it won’t affect other computers.",
+          "Flota wciąż ma zapisany identyfikator tego hosta. Jego usunięcie nie wpłynie na inne komputery."));
+      const tech = disclosure("missing-" + host.id, technical);
+      tech.append(element("code", host.id));
+      title.append(tech);
+      const row = line(icon("warning"), title);
+      if (sync.canApprove) {
+        const remove = button(t("Remove", "Usuń"), () => {
+          if (window.confirm(t(`Remove the saved ID for ${host.name}? If this host returns, you’ll need to pair it again.`,
+            `Usunąć zapisany identyfikator hosta ${host.name}? Jeśli host wróci, trzeba będzie ponownie go sparować.`))) {
+            run(() => sync.removeUnlistedHost(host.id));
+          }
+        });
+        remove.className = "danger";
+        row.append(remove);
+      }
+      get("missingHosts").append(row);
+    }
+  }
+
+  let devicesKey, editorScope, renderedFleet;
   function renderDevices() {
     renderRoleReview();
-    // Keep roster order, then show pins missing from this device’s directory.
+    const fleet = pairFleet;
     const devices = signedIn() ? [...sync.devices] : [];
-    for (const host of pairFleet ? [...pairFleet.hosts, ...pairFleet.unlistedHosts] : []) {
-      if (!devices.some(d => d.id === host.id)) devices.push({ id: host.id, unlisted: true });
+    // A non-manager's directory can omit valid pins. Only the manager's listing defines orphans.
+    for (const host of fleet?.hosts ?? []) {
+      if (!devices.some(d => d.id === host.id)) {
+        const online = sync.services.some(r => r.host === host.id && fleet.onlineRoutes?.includes(r.id));
+        devices.push({ id: host.id, computer: fleet.devices[host.id]?.computer ?? host.id, operator: true, online, unlisted: true });
+      }
     }
-    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.unlistedHosts, pairFleet?.devices, pairFleet?.recipient, pairFleet?.roles, offline(), sync.routeError,
-      pairFleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
+    const channels = Hosts.allHosts().filter(h => h.routeId).map(({ routeId, ready, denied }) => ({ routeId, ready, denied }));
+    const key = JSON.stringify([devices, fleet, offline(), sync.routeError, sync.tetRouteId, channels, Hosts.catalog?.available,
+      fleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
         devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]]);
-    if (key === devicesKey) return;
+    if (renderedFleet === fleet && key === devicesKey) return;
+    renderedFleet = fleet;
     devicesKey = key;
-    get("hardware").hidden = !devices.length && get("addComputer").hidden;
-    const list = get("devices");
-    const open = new Set(Array.from(list.querySelectorAll("details[open]"), node => node.dataset.id));
-    const scope = pairFleet && JSON.stringify([pairFleet.owner, pairFleet.recipient, sync.canApprove]);
+    const roster = get("roster");
+    const scope = fleet && JSON.stringify([fleet.owner, fleet.recipient, sync.canApprove]);
     const editors = new Map();
     const focused = document.activeElement;
+    const open = new Set();
     if (scope && editorScope === scope) {
-      for (const editor of list.querySelectorAll(".device-editor:has(input)")) {
-        editors.set(editor.closest("details").dataset.id, editor);
+      for (const editor of roster.querySelectorAll(".device-editor:has(input)")) {
+        editors.set(editor.closest("[data-id]").dataset.id, editor);
       }
+      for (const item of roster.querySelectorAll("details[open][data-key]")) open.add(item.dataset.key);
     }
     editorScope = scope;
     readings = [];
-    list.replaceChildren(...devices.map(device => deviceRow(device, open, editors)));
-    if (list.contains(focused)) focused.focus({ preventScroll: true });
+    const list = get("devices");
+    list.replaceChildren();
+    get("serviceStatus").replaceChildren();
+    get("sessionList").replaceChildren();
+    get("missingHosts").replaceChildren();
+    message("computerName", "");
+    const reviewing = !!fleet?.roles?.proposal && fleet.hosts.some(h => !h.roles);
+    get("thisComputer").hidden = get("sessions").hidden = !fleet || reviewing;
+    get("hardware").hidden = reviewing || !fleet && !devices.length;
+    message("devicesTitle", fleet ? t("Computers", "Komputery") : t("Devices", "Urządzenia"));
+    if (!fleet) {
+      for (const device of devices) {
+        const item = element("li");
+        item.className = "row";
+        item.append(element("code", device.id), deviceState([device]));
+        list.append(item);
+      }
+    } else if (!reviewing) {
+      const sessions = devices.filter(d => d.session);
+      const groups = Map.groupBy(devices.filter(d => !d.session), d => d.computer);
+      const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
+      for (const [id, group] of groups) {
+        const name = fleet.devices[id]?.name || group.map(privateName).find(Boolean) ||
+          (group.some(d => d.operator) ? "Host" : browserLabel);
+        for (const d of group) names.set(d.id, name);
+      }
+      const routes = [...sync.services, ...(sync.canApprove ? [] : fleet.roles?.routes ?? [])]
+        .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
+      renderStatus(names, devices, channels);
+      for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors));
+      renderSessions(sessions, routes, editors);
+    }
+    if (fleet) renderMissing();
+    for (const item of roster.querySelectorAll("details[data-key]")) item.open = open.has(item.dataset.key);
+    if (roster.contains(focused)) focused.focus({ preventScroll: true });
     get("refreshLoad").hidden = !readings.length;
     get("refreshLoad").disabled = false;
     refreshLoad();
@@ -1707,7 +1955,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let homesKey;
   function renderHomes() {
-    const homes = !Hosts.managed && signedIn() && !sync.hasHomePin
+    const homes = !pairFleet?.roles?.proposal && !Hosts.managed && signedIn() && !sync.hasHomePin
       ? sync.services.filter(r => r.device === sync.identity.id && r.service === "tet" && !r.pending &&
           fleetHost(r.host)?.services.includes("tet")) : [];
     get("homeChoice").hidden = !homes.length;

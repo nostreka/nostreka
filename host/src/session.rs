@@ -317,6 +317,7 @@ impl LocalHost {
         .env_remove("NTSK_SERVER")
         .env_remove("NTSK_AUTH_TOKEN")
         .env_remove("NOSTREKA_LOCAL_TASKS_FILE")
+        .env_remove("NOSTREKA_MCP_COMMAND")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
@@ -329,17 +330,20 @@ impl LocalHost {
                 "SESZAT_PERSONAL_THREADS_DB",
                 self.tet_folder.join("tet.sqlite"),
             );
-            if !self.tet_only {
-                cmd.env(
-                    "NOSTREKA_LOCAL_TASKS_FILE",
-                    self.tet_folder.join("tasks-local.json"),
-                );
-            }
-        } else if !self.tet_only {
+        }
+        if !self.tet_only {
             cmd.env(
                 "NOSTREKA_LOCAL_TASKS_FILE",
-                self.home.join("userdata/secrets/tasks-bridge.json"),
+                if self.scoped_guidance {
+                    self.tet_folder.join("tasks-local.json")
+                } else {
+                    self.home.join("userdata/secrets/tasks-bridge.json")
+                },
             );
+            // The engine gives owner turns the `nostreka` MCP server (`nostreka-ai mcp`) over that bridge.
+            if let Some(root) = self.binary.parent() {
+                cmd.env("NOSTREKA_MCP_COMMAND", root.join("nostreka-ai"));
+            }
         }
         unsafe {
             cmd.pre_exec(|| {

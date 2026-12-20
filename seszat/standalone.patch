@@ -149,8 +149,273 @@ index cc53041bfb..ea804038a1 100644
      const readBypassSettings = (filePath: string) =>
        fileSystem.readFileString(filePath).pipe(
          Effect.flatMap(decodeClaudeBypassSettings),
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 544fc0bba8..9795d68c92 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -2006,7 +2006,9 @@ function codexThreadRuntimeParams(input: {
+   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+   readonly mcpServerNames: CodexMcpServerNames;
+   readonly modelSelection?: { readonly model: string };
+-  readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
++  readonly runtimePolicy?: Partial<
++    Pick<ProviderAdapter.ProviderAdapterRuntimePolicy, "cwd" | "environment">
++  >;
+   readonly reasoningEffort?: string | undefined;
+   readonly backgroundCompaction: boolean;
+   readonly lateBackgroundCompaction: boolean;
+@@ -2025,13 +2027,16 @@ function codexThreadRuntimeParams(input: {
+           http_headers: { Authorization: mcpSession.authorizationHeader },
+         };
+   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
++  // Codex starts stdio MCP servers outside the shell policy. Claude's inherit its process environment,
++  // so an owner turn's own variables reach them the same way here, and nothing else does.
++  const ownerEnvironment = ProviderAdapter.ownerTurnEnvironment(input.runtimePolicy);
+   const mcpServerConfig: Record<string, Schema.Json> =
+     t3Server === undefined
+       ? {}
+       : {
+           // Override only Seszat's servers so launch-argument MCP servers survive;
+           // the user's servers go in the same way, one key each.
+-          ...codexUserMcpServers(tools.servers, input.threadId),
++          ...codexUserMcpServers(tools.servers, input.threadId, ownerEnvironment),
+           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+             ...t3Server,
+             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+@@ -2088,6 +2093,10 @@ function codexThreadRuntimeParams(input: {
+                   [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, input.threadId],
+                   // Codex gives each one a process group of its own; this tells its ports apart.
+                   [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
++                  ...Object.entries(ownerEnvironment).map(([variable, value]) => [
++                    `mcp_servers.${name}.env.${variable}`,
++                    value,
++                  ]),
+                 ]),
+             ),
+           }),
+@@ -2122,10 +2131,20 @@ function codexThreadRuntimeParams(input: {
+   };
+ }
+ 
++/** The owner-turn variables a load gives its stdio MCP servers, read back from its shell policy. */
++function loadedOwnerEnvironment(config: Readonly<Record<string, unknown>>): string {
++  return JSON.stringify(
++    ProviderAdapter.ownerTurnEnvironmentNames.map(
++      (name) => config[`shell_environment_policy.set.${name}`] ?? null,
++    ),
++  );
++}
++
+ /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
+ function codexUserMcpServers(
+   servers: ReadonlyArray<ResolvedMcpServer>,
+   threadId: ThreadId | null,
++  ownerEnvironment: Readonly<Record<string, string>> = {},
+ ): Record<string, Schema.Json> {
+   return Object.fromEntries(
+     servers.map((server) => [
+@@ -2135,6 +2154,7 @@ function codexUserMcpServers(
+             command: server.transport.command,
+             args: [...server.transport.args],
+             env: {
++              ...ownerEnvironment,
+               ...mcpServerVariableRecord(server.transport.env),
+               ...(threadId === null
+                 ? {}
+@@ -3033,7 +3053,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+         // fails every turn once one names a stdio MCP server the config no longer defines.
+         const loadedConfig = new Map<
+           string,
+-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
++          {
++            servers: ReadonlySet<string>;
++            backgroundCompaction: boolean;
++            hasT3Mcp: boolean;
++            ownerEnvironment: string;
++          }
+         >();
+         // Codex answers thread/archive for an archived thread with "no rollout found".
+         const archivedThreads = new Set<string>();
+@@ -3042,6 +3067,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+           names: CodexMcpServerNames,
+           backgroundCompaction: boolean,
+           hasT3Mcp: boolean,
++          config: Readonly<Record<string, unknown>>,
+         ) => {
+           const previous = loadedConfig.get(id);
+           loadedConfig.set(id, {
+@@ -3049,6 +3075,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+             // An in-place resume cannot change async compaction.
+             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
+             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
++            // Nor the environment of the stdio MCP servers it keeps running.
++            ownerEnvironment: previous?.ownerEnvironment ?? loadedOwnerEnvironment(config),
+           });
+         };
+         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
+@@ -9390,6 +9418,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                   mcpServerNames,
+                   Object.hasOwn(params.config, "features.async_compaction"),
+                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
++                  params.config,
+                 );
+               }),
+             ),
+@@ -9716,6 +9745,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                   mcpSession,
+                   mcpServerNames,
+                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
++                  // The restarted stdio MCP servers keep this turn's owner-turn variables.
++                  runtimePolicy: {
++                    environment: Object.fromEntries(
++                      Object.entries(turnInput.runtimePolicy.environment ?? {}).filter(([name]) =>
++                        ProviderAdapter.ownerTurnEnvironmentNames.includes(name),
++                      ),
++                    ),
++                  },
+                 }),
+               }).pipe(withAppServerDeadline("thread/resume"));
+             }
+@@ -10367,19 +10404,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                       backgroundCompactionEnabled,
+                     ]),
+                   ),
+-                  Effect.flatMap(([{ mcpSession, mcpServerNames }, models, backgroundCompaction]) =>
+-                    client
++                  Effect.flatMap(([{ mcpSession, mcpServerNames }, models, backgroundCompaction]) => {
++                    const runtime = codexThreadRuntimeParams({
++                      backgroundCompaction,
++                      lateBackgroundCompaction: supportsCompactionThreshold,
++                      threadId: threadInput.threadId,
++                      mcpSession,
++                      mcpServerNames,
++                      modelSelection: threadInput.modelSelection,
++                      runtimePolicy: threadInput.runtimePolicy,
++                      reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
++                    });
++                    return client
+                       .request("thread/start", {
+-                        ...codexThreadRuntimeParams({
+-                          backgroundCompaction,
+-                          lateBackgroundCompaction: supportsCompactionThreshold,
+-                          threadId: threadInput.threadId,
+-                          mcpSession,
+-                          mcpServerNames,
+-                          modelSelection: threadInput.modelSelection,
+-                          runtimePolicy: threadInput.runtimePolicy,
+-                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+-                        }),
++                        ...runtime,
+                         threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                           ? "subagent"
+                           : "user",
+@@ -10392,11 +10430,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                               mcpServerNames,
+                               backgroundCompaction,
+                               mcpSession !== undefined,
++                              runtime.config,
+                             );
+                           }),
+                         ),
+-                      ),
+-                  ),
++                      );
++                  }),
+                   Effect.tap((response) => {
+                     appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
+                     return reportStartupPhase().pipe(
+@@ -10435,7 +10474,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                 threadInput.runtimePolicy?.cwd,
+               );
+               const asyncCompaction = yield* backgroundCompactionEnabled;
+-              const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
++              const resumeParams = {
+                 excludeTurns: true,
+                 ...codexThreadRuntimeParams({
+                   backgroundCompaction: asyncCompaction,
+@@ -10461,7 +10500,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                 threadInput.runtimePolicy === undefined
+                   ? {}
+                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),
+-              });
++              };
++              // A loaded thread keeps its stdio MCP servers, with the environment they started with,
++              // across an in-place resume. A turn with other owner-turn variables loads it afresh, so
++              // a guest's or a linked sender's turn never reaches a server started for the owner.
++              const resume = Effect.suspend(() =>
++                loadedConfig.get(nativeThreadId)?.ownerEnvironment ===
++                  loadedOwnerEnvironment(resumeParams.config) ||
++                !loadedConfig.has(nativeThreadId)
++                  ? Effect.void
++                  : unsubscribeNativeThread(nativeThreadId).pipe(
++                      Effect.andThen(Effect.sync(() => loadedConfig.delete(nativeThreadId))),
++                    ),
++              ).pipe(
++                Effect.andThen(resumeNativeThread(nativeThreadId, mcpServerNames, resumeParams)),
++              );
+               // Codex resumes an active goal's turns right after the response; own them before it.
+               const previousRoot = rootProviderThreads.get(nativeThreadId);
+               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
+@@ -11842,29 +11895,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                 threadInput.runtimePolicy?.cwd,
+               );
+               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
++              const forkRuntime = codexThreadRuntimeParams({
++                backgroundCompaction: forkBackgroundCompaction,
++                lateBackgroundCompaction: supportsCompactionThreshold,
++                threadId: threadInput.targetThreadId,
++                mcpSession,
++                mcpServerNames,
++                ...(threadInput.modelSelection === undefined
++                  ? {}
++                  : {
++                      modelSelection: threadInput.modelSelection,
++                      reasoningEffort: codexReasoningEffort(
++                        adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
++                        threadInput.modelSelection,
++                      ),
++                    }),
++                ...(threadInput.runtimePolicy === undefined
++                  ? {}
++                  : { runtimePolicy: threadInput.runtimePolicy }),
++              });
+               const fork = client.request("thread/fork", {
+                 threadId,
+                 excludeTurns: true,
+                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
+-                ...codexThreadRuntimeParams({
+-                  backgroundCompaction: forkBackgroundCompaction,
+-                  lateBackgroundCompaction: supportsCompactionThreshold,
+-                  threadId: threadInput.targetThreadId,
+-                  mcpSession,
+-                  mcpServerNames,
+-                  ...(threadInput.modelSelection === undefined
+-                    ? {}
+-                    : {
+-                        modelSelection: threadInput.modelSelection,
+-                        reasoningEffort: codexReasoningEffort(
+-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
+-                          threadInput.modelSelection,
+-                        ),
+-                      }),
+-                  ...(threadInput.runtimePolicy === undefined
+-                    ? {}
+-                    : { runtimePolicy: threadInput.runtimePolicy }),
+-                }),
++                ...forkRuntime,
+               });
+               const response = yield* ensureInitialized.pipe(
+                 Effect.andThen(
+@@ -11894,6 +11948,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                 mcpServerNames,
+                 forkBackgroundCompaction,
+                 mcpSession !== undefined,
++                forkRuntime.config,
+               );
+               let forkedThread = response.thread;
+               if (boundary.rollbackTurnCount > 0) {
 diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src/orchestration-v2/LocalGuidance.ts
-index 15410a55e6..1470ffb63a 100644
+index 15410a55e6..358cbf7632 100644
 --- a/apps/server/src/orchestration-v2/LocalGuidance.ts
 +++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
 @@ -1,5 +1,6 @@
@@ -160,15 +425,24 @@ index 15410a55e6..1470ffb63a 100644
  import { DatabaseSync } from "node:sqlite";
  import {
    AuthPersonClientScopes,
-@@ -26,6 +27,7 @@ import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegis
+@@ -8,6 +9,7 @@ import {
+   GuidanceEntry,
+   GuidanceError,
+   isDelegatedAppThread,
++  type McpServers,
+   type OrchestrationV2AppThread,
+   type OrchestrationV2ConversationMessage,
+   type ProviderInstanceId,
+@@ -26,6 +28,8 @@ import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegis
  // An embedding application may scope local guidance to a host-owned set of personal threads.
  // No cache: moves and removals must also affect later resource reads within the same turn.
  const personalThreadsDb = process.env.SESZAT_PERSONAL_THREADS_DB;
 +const localTasksFile = process.env.NOSTREKA_LOCAL_TASKS_FILE;
++const nostrekaMcpCommand = process.env.NOSTREKA_MCP_COMMAND;
  export const requiresThread = personalThreadsDb !== undefined;
  
  export function personalThread(environmentId: string, threadId: string, path = personalThreadsDb) {
-@@ -174,6 +176,81 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
+@@ -174,6 +178,128 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
    return eligibleOwnerThread(sender, input.environmentId, senderParent, input.path);
  });
  
@@ -247,11 +521,143 @@ index 15410a55e6..1470ffb63a 100644
 +  }
 +}
 +
++export const NOSTREKA_MCP_SERVER_NAME = "nostreka";
++
++/**
++ * Adds the `nostreka` server (`nostreka-ai mcp`: Space documents and the person's integrations) for a
++ * thread `eligibleOwnerTasksThread` admits, when Nostreka AI named its command. A server the person
++ * configured under that name stays the only one. The server reaches the home only through the turn's
++ * own owner-turn variables, so a turn without them, such as a linked sender's, gets refusals.
++ */
++export function withNostrekaMcpServer<S extends { readonly mcpServers: McpServers }>(
++  settings: S,
++  eligible: boolean,
++  command = nostrekaMcpCommand,
++): S {
++  if (!eligible || !command || Object.hasOwn(settings.mcpServers, NOSTREKA_MCP_SERVER_NAME)) {
++    return settings;
++  }
++  return {
++    ...settings,
++    mcpServers: {
++      ...settings.mcpServers,
++      [NOSTREKA_MCP_SERVER_NAME]: {
++        enabled: true,
++        transport: {
++          type: "stdio",
++          command,
++          args: ["mcp"],
++          env: [{ name: "NOSTREKA_MCP_OWNER_TURN", value: "1", sensitive: false }],
++        },
++      },
++    },
++  };
++}
++
++/** Thread-level gate for the `nostreka` server: a local subagent is judged with its parent. */
++export const eligibleNostrekaThread = Effect.fnUntraced(function* (
++  thread: OrchestrationV2AppThread,
++  getThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | undefined>,
++) {
++  let parent: OrchestrationV2AppThread | undefined;
++  if (localSubagent(thread)) {
++    const parentId = thread.lineage.parentThreadId;
++    if (parentId === null) return false;
++    parent = yield* getThread(parentId);
++  }
++  return eligibleOwnerTasksThread(thread, parent);
++});
++
  /** Returns true when a triggering message must withhold the thread owner's library. */
  export function messageExcludesOwnerLibrary(
    thread: Pick<OrchestrationV2AppThread, "ownerSubject" | "linkOrigin">,
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+index d6c94615f0..9c13404f3b 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+@@ -73,6 +73,7 @@ import * as HostProcess from "@seszat/shared/HostProcess";
+ import * as McpGateway from "../mcp/McpGateway.ts";
+ import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+ import * as OwnerMcpServers from "../mcp/OwnerMcpServers.ts";
++import * as LocalGuidance from "./LocalGuidance.ts";
+ import * as OwnerUsers from "./OwnerUsers.ts";
+ import {
+   environmentReferenceNames,
+@@ -645,6 +646,15 @@ export const layerWithOptions = (
+             const ownerServers = Option.isNone(ownerMcpServers)
+               ? undefined
+               : yield* ownerMcpServers.value.forOwner(thread.ownerSubject);
++            // Owner turns get the `nostreka` server; guests, shared threads and others' work never do.
++            const configured = LocalGuidance.withNostrekaMcpServer(
++              settings,
++              yield* LocalGuidance.eligibleNostrekaThread(thread, (id) =>
++                projectionStore
++                  .getThread(id)
++                  .pipe(Effect.catchCause(() => Effect.succeed(undefined))),
++              ),
++            );
+             // Attributes a failing server to the project that defines it, as Settings shows it.
+             const mcpProject =
+               thread.projectId === null
+@@ -680,7 +690,7 @@ export const layerWithOptions = (
+                   tools: yield* withEnvironmentReferences(
+                     threadId,
+                     resolveAgentTools(
+-                      settings,
++                      configured,
+                       thread.projectId,
+                       thread.toolOverrides,
+                       ownerServers,
+@@ -695,7 +705,7 @@ export const layerWithOptions = (
+               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
+               tools: yield* withEnvironmentReferences(
+                 threadId,
+-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides, ownerServers),
++                resolveAgentTools(configured, thread.projectId, thread.toolOverrides, ownerServers),
+               ),
+             };
+           }).pipe(
+@@ -895,6 +905,25 @@ export const layerWithOptions = (
+                 mcpGateway.value.signInRequired(threadId, server),
+             };
+       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
++      /**
++       * A reload rebuilds the provider's MCP config, so it takes the thread's current servers:
++       * one that became guest-shared or shared drops the owner's `nostreka` server.
++       */
++      const refreshMcpTools = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
++        mcpPrepareLock.withLock(
++          threadId,
++          Effect.gen(function* () {
++            const existing = yield* mcpSessions.read(threadId);
++            if (existing === undefined) return;
++            const { mcpProject, tools } = yield* agentAccessSettings(threadId);
++            yield* mcpSessions.set({
++              ...existing,
++              mcpProject,
++              ...gatewaySignInRequiredFor(threadId),
++              tools: yield* routeThroughGateway(threadId, providerInstanceId, existing, tools),
++            });
++          }),
++        );
+       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
+       const prepareMcpSession = (
+         threadId: ThreadId,
+@@ -3121,7 +3150,11 @@ export const layerWithOptions = (
+                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
+               ),
+               Effect.flatMap((loaded) =>
+-                loaded ? Effect.succeed(input.providerThread) : runtime.resumeThread(input),
++                loaded
++                  ? Effect.succeed(input.providerThread)
++                  : refreshMcpTools(threadId, runtime.instanceId).pipe(
++                      Effect.andThen(runtime.resumeThread(input)),
++                    ),
+               ),
+               Effect.tap((providerThread) =>
+                 markProviderThreadLoaded({
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
-index 446459dc46..756240431b 100644
+index ed797d1b1d..1cf0bd847c 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 +++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 @@ -44,6 +44,7 @@ import * as FileSystem from "effect/FileSystem";
@@ -262,7 +668,7 @@ index 446459dc46..756240431b 100644
  import * as Predicate from "effect/Predicate";
  import * as Schema from "effect/Schema";
  import * as Semaphore from "effect/Semaphore";
-@@ -1613,40 +1614,52 @@ export const layer: Layer.Layer<
+@@ -1630,40 +1631,52 @@ export const layer: Layer.Layer<
        });
        const { isCurrentAttemptInStatus } = runControls;
        const isSubagentThread = isDelegatedAppThread(projection.thread);
@@ -336,7 +742,7 @@ index 446459dc46..756240431b 100644
        });
        const ownerHasLibrary =
          Option.isSome(applications) &&
-@@ -1692,6 +1705,19 @@ export const layer: Layer.Layer<
+@@ -1709,6 +1722,19 @@ export const layer: Layer.Layer<
          return;
        }
        let baseRuntimePolicy = resolvedPolicy.success;
@@ -496,6 +902,69 @@ index 0000000000..eddb0f4e53
 +export function claudeSdk() {
 +  return localRequire(claudeSdkPath()) as typeof import("@anthropic-ai/claude-agent-sdk");
 +}
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 6217c4f5bf..e87bac4790 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -4115,7 +4115,14 @@ export const layerWsRpc = (
+             );
+           }
+           return listAgentTools({
+-            settings: yield* serverSettings.getSettings,
++            // An owner's thread also lists the `nostreka` server its sessions get, so it can switch it off.
++            settings: LocalGuidance.withNostrekaMcpServer(
++              yield* serverSettings.getSettings,
++              thread !== undefined &&
++                (yield* LocalGuidance.eligibleNostrekaThread(thread, (id) =>
++                  projections.getThread(id).pipe(Effect.catchCause(() => Effect.succeed(undefined))),
++                )),
++            ),
+             projectId,
+             overrides: thread?.toolOverrides,
+             providers: yield* providerRegistry.getProviders,
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 07dfaba81f..6431316bb3 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -2875,7 +2875,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+         // The workspace's own variables, such as the GitHub login for its repository, reach every
+         // process the session starts: the agent, and the terminals it asks for.
+-        const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
++        let workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
++        // The runtime and the stdio MCP servers it starts keep the variables they started with. A
++        // turn with other owner-turn variables restarts it with its own, so a guest's or a linked
++        // sender's turn never runs in a process started for the owner.
++        let runtimeOwnerEnvironment = ProviderAdapter.ownerTurnEnvironmentKey(input.runtimePolicy);
++        const requireOwnerEnvironment = Effect.fnUntraced(function* (
++          policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
++        ) {
++          if (policy === undefined) return;
++          const next = ProviderAdapter.ownerTurnEnvironmentKey(policy);
++          if (next === runtimeOwnerEnvironment) return;
++          workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(policy);
++          runtimeOwnerEnvironment = next;
++          yield* Ref.set(runtimeRestartRequired, true);
++        });
+         const readSessionMcpContext = (threadId: ThreadId | null) =>
+           Object.keys(workspaceEnvironment).length === 0
+             ? readMcpContext(threadId)
+@@ -12894,6 +12908,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+               turnInput.runtimePolicy.ownerInstructions,
+               Effect.succeed(acpIsProviderContinuationMessage(turnInput.message)),
+             );
++            yield* requireOwnerEnvironment(turnInput.runtimePolicy);
+             const restartedRuntime = yield* restartRuntimeAfterTeardownIfRequired(
+               turnInput.threadId,
+             );
+@@ -13992,6 +14007,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+                       ),
+                     ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
+                   }
++                  yield* requireOwnerEnvironment(threadInput.runtimePolicy);
+                   const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
+                     threadInput.providerThread.appThreadId,
+                   ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
 diff --git a/packages/provider-acp/src/server/clientTerminals.ts b/packages/provider-acp/src/server/clientTerminals.ts
 index 268a69a629..49caebe243 100644
 --- a/packages/provider-acp/src/server/clientTerminals.ts
@@ -521,6 +990,53 @@ index 268a69a629..49caebe243 100644
              ),
            );
            const sessionEnvironment = options.environmentForSession?.(request.sessionId);
+diff --git a/packages/provider-core/src/server/ProviderAdapter.ts b/packages/provider-core/src/server/ProviderAdapter.ts
+index 0801c0f882..83820020bf 100644
+--- a/packages/provider-core/src/server/ProviderAdapter.ts
++++ b/packages/provider-core/src/server/ProviderAdapter.ts
+@@ -145,6 +145,42 @@ export function runtimePolicyEnvironment(
+   );
+ }
+ 
++/**
++ * The workspace variables an embedding host gives only the owner's own turns, such as Nostreka's
++ * Tasks and integrations bridge. A process keeps the ones it started with, so a turn without them
++ * must never run in one started with them.
++ */
++export const ownerTurnEnvironmentNames: ReadonlyArray<string> = [
++  "NTSK_SERVER",
++  "NTSK_AUTH_TOKEN",
++  "NTSK_AUTHOR",
++  "NTSK_TELEMETRY_ENABLED",
++];
++
++/** Only the policy's owner-turn variables, as plain values. */
++export function ownerTurnEnvironment(
++  policy: Pick<ProviderAdapterRuntimePolicy, "environment"> | null | undefined,
++): Record<string, string> {
++  return Object.fromEntries(
++    Object.entries(runtimePolicyEnvironment(policy)).filter(([name]) =>
++      ownerTurnEnvironmentNames.includes(name),
++    ),
++  );
++}
++
++/** Tells processes started with different owner-turn variables apart, without holding a secret. */
++export function ownerTurnEnvironmentKey(
++  policy: Pick<ProviderAdapterRuntimePolicy, "environment"> | null | undefined,
++): string {
++  return runtimePolicyEnvironmentKey({
++    environment: Object.fromEntries(
++      Object.entries(policy?.environment ?? {}).filter(([name]) =>
++        ownerTurnEnvironmentNames.includes(name),
++      ),
++    ),
++  });
++}
++
+ /** Tells processes started with different workspace variables apart, without holding a secret. */
+ export function runtimePolicyEnvironmentKey(
+   policy: Pick<ProviderAdapterRuntimePolicy, "environment"> | null | undefined,
 diff --git a/scripts/external.json b/scripts/external.json
 index 4953d1ed18..136e940f22 100644
 --- a/scripts/external.json

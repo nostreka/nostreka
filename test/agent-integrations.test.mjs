@@ -135,7 +135,8 @@ test("an owner turn on a paired host finds and calls its Space's integrations th
 });
 
 // Catches a guest, shared or linked-sender turn that reaches integrations through the bridge descriptor any local
-// process can read, or a server whose tool list changes with eligibility.
+// process can read, the server Seszat starts for owner turns falling back to it for documents, or a server whose tool
+// list changes with eligibility.
 test("a turn without the owner bridge environment is refused integrations and keeps its documents", { timeout: 20000 }, async t => {
   const { homeMethods, connect } = await setup(t);
   const call = await connect({});
@@ -147,4 +148,9 @@ test("a turn without the owner bridge environment is refused integrations and ke
   }
   assert.equal((await call("list_documents", { space: "personal" })).isError, undefined);
   assert.ok(!homeMethods.some(method => method.startsWith("integrations")));
+
+  const started = await connect({ NOSTREKA_MCP_OWNER_TURN: "1" });
+  const documents = await started("list_documents", { space: "personal" });
+  assert.equal(documents.isError, true);
+  assert.match(documents.content[0].text, /only in the owner's own conversations/);
 });

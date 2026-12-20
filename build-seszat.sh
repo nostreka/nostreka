@@ -15,6 +15,11 @@ case "$mode" in
   ''|--upstream|--bump|--prepare|--smoke|--package|--restage|--client) ;;
   *) echo 'Usage: ./build-seszat.sh [--upstream|--bump [version]|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
+# A patch regenerated from a tree where `patch` left backups would add them to the engine source.
+if grep -Eq '^(diff --git|---|\+\+\+) .*\.(orig|rej)$' seszat/standalone.patch; then
+  echo 'seszat/standalone.patch touches *.orig or *.rej files. Regenerate it without them.' >&2
+  exit 1
+fi
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) native=linux-x64; sha=(sha256sum) ;;
   Darwin-arm64) native=darwin-arm64; sha=(shasum -a 256) ;;

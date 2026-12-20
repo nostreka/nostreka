@@ -957,7 +957,7 @@ fn rollback_disarms_or_switches_back_and_records_the_failure() {
     assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&good));
 }
 
-/// Catches lost overrides, shell expansion and unsafe symlink targets when starting an engine.
+/// Catches lost overrides, shell expansion, unsafe symlink targets and a missing `nostreka-ai mcp` path when starting an engine.
 #[test]
 fn engine_reads_trusted_agent_env_at_start() {
     let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-env-").unwrap();
@@ -972,6 +972,7 @@ fn engine_reads_trusted_agent_env_at_start() {
 cat >/dev/null
 test "$SESZAT_PRIVATE_CONTEXT_KIND" = tet || exit 1
 test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}" || exit 1
+test "$NOSTREKA_MCP_COMMAND" = "$(dirname "$0")/nostreka-ai" || exit 1
 printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > observed
 "#,
     )

@@ -277,6 +277,7 @@ export async function mediaSession(host, threadId, tab, signal, size) {
   }
   return {
     read, send, close,
+    get terminal() { return terminal; },
     get privateControl() {
       return !terminal && !device && interactive && !!control?.canOperate &&
         control.controller === "you" && control.private === true;

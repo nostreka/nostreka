@@ -1501,12 +1501,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         try {
           let message = await read;
           checkViewer();
-          if (transfer?.write && message?.type === "frame") {
+          if (!viewer.session.terminal && transfer?.write && message?.type === "frame") {
             const { bytes, ...metadata } = message;
-            await transfer.write(bytes);
+            const writing = transfer.write(bytes);
+            if (writing) await writing;
             checkViewer();
             message = { ...metadata, size: bytes.length };
           }
+          // A socket close can overtake a binary transfer without changing the viewer.
+          message = viewer.session.terminal ?? message;
           return params.pipelined ? { sequence, message } : message;
         } finally { viewer.reads--; }
       }

@@ -15,7 +15,7 @@ export function stream(threadId, tab, canvas, handlers) {
     const scale = Math.min(window.devicePixelRatio, 2);
     return { maxWidth: Math.round(stage.clientWidth * scale), maxHeight: Math.round(stage.clientHeight * scale) };
   };
-  let stopWatchingSize;
+  let stopWatchingSize, watchSize, socketSize;
   const queue = [];
   const drop = () => call("threadMediaClose", { id }).catch(() => {});
   function close() {
@@ -51,8 +51,9 @@ export function stream(threadId, tab, canvas, handlers) {
   function send(data) {
     if (!id || stopped) return;
     if (data.type === "takeControl" && tab.kind === "preview") {
-      stopWatchingSize?.();
+      watchSize(false);
       data = { ...data, size: size() };
+      if (!interactive) socketSize = data.size;
     }
     const tail = queue.at(-1);
     if (tail?.type === data.type && (data.type === "resize" ||
@@ -97,21 +98,27 @@ export function stream(threadId, tab, canvas, handlers) {
   }
 
   async function open() {
-    const initial = tab.kind === "preview" ? size() : undefined;
-    ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: initial }));
+    socketSize = tab.kind === "preview" ? size() : undefined;
+    ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: socketSize }));
     if (stopped) return drop();
     // Capture limits are fixed at socket open. Reopen a watch after a substantial
     // resize, but never interrupt control (especially private sign-in) to do so.
-    if (initial) {
-      let resizeTimer;
+    if (socketSize) {
+      let resizeTimer, watching = true;
       function resized() {
         clearTimeout(resizeTimer);
+        if (!watching) return;
         const { maxWidth, maxHeight } = size();
-        if (maxWidth && maxHeight && (Math.abs(maxWidth - initial.maxWidth) > initial.maxWidth * 0.15 ||
-            Math.abs(maxHeight - initial.maxHeight) > initial.maxHeight * 0.15)) {
+        if (maxWidth && maxHeight && (Math.abs(maxWidth - socketSize.maxWidth) > socketSize.maxWidth * 0.15 ||
+            Math.abs(maxHeight - socketSize.maxHeight) > socketSize.maxHeight * 0.15)) {
           resizeTimer = setTimeout(handlers.retry, 300);
         }
       }
+      watchSize = enabled => {
+        if (watching === enabled) return;
+        watching = enabled;
+        resized();
+      };
       const observer = new ResizeObserver(resized);
       observer.observe(stage);
       window.addEventListener("resize", resized);
@@ -134,27 +141,29 @@ export function stream(threadId, tab, canvas, handlers) {
   }
   async function receive(reply) {
     if (stopped) return;
-    if (pipelined) replies.set(reply.sequence, reply.message);
-    else replies.set(next, reply);
+    // A close revokes even earlier pixels still in transit or decoding.
+    const incoming = pipelined ? reply.message : reply;
+    if (incoming?.type === "closed") {
+      if (incoming.code === 1012) {
+        close();
+        return handlers.retry();
+      }
+      return fail(incoming.code === 4404 ? t("This tab was closed.", "Karta została zamknięta.") :
+        incoming.code === 4503 ? t("The host browser needs setup.", "Przeglądarka na hoście wymaga konfiguracji.") :
+          disconnected);
+    }
+    replies.set(pipelined ? reply.sequence : next, incoming);
     if (draining) return;
     draining = true;
     while (!stopped && replies.has(next)) {
       const message = replies.get(next);
       replies.delete(next++);
-      if (message?.type !== "closed") poll();
+      poll();
       if (!message) {
         if (!painted) handlers.waiting();
         continue;
       }
       switch (message.type) {
-        case "closed":
-          if (message.code === 1012) {
-            close();
-            return handlers.retry();
-          }
-          return fail(message.code === 4404 ? t("This tab was closed.", "Karta została zamknięta.") :
-            message.code === 4503 ? t("The host browser needs setup.", "Przeglądarka na hoście wymaga konfiguracji.") :
-              disconnected);
         case "frame": await draw(message); break;
         case "control":
           if (!interactive && message.interactive) {
@@ -169,7 +178,9 @@ export function stream(threadId, tab, canvas, handlers) {
             handlers.ready(false);
             handlers.origin(undefined);
           }
-          if (message.controller !== "you" || !message.canOperate) queue.length = 0;
+          const mine = message.controller === "you" && message.canOperate;
+          if (!mine) queue.length = 0;
+          if (message.interactive) watchSize(!mine);
           handlers.control(message);
           break;
         case "viewport": handlers.viewport.current = message; break;

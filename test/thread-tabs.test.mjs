@@ -440,6 +440,33 @@ test("host updates only the owning thread and reconciles events arriving during 
   assert.ok(changed.every(row => row === parent));
 });
 
+// A privacy close must overtake both a decoding frame and a missing earlier reply.
+test("preview discards pending pixels as soon as a later read reports closure", async () => {
+  const reads = [], events = [], decode = Promise.withResolvers();
+  const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
+  const stream = runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
+    t: text => text, window: Object.assign(new EventTarget(), { devicePixelRatio: 1 }),
+    ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob,
+    call: async () => ({ id: "viewer", pipelined: true }),
+    request() { const read = Promise.withResolvers(); reads.push(read); return read.promise; },
+    createImageBitmap: () => decode.promise,
+  });
+  const canvas = { parentElement: { style: { setProperty() {} } },
+    getContext: () => ({ drawImage() { events.push("paint"); } }) };
+  stream("thread", { kind: "preview" }, canvas, { stage: {}, ready() {},
+    retry: () => events.push("retry"), error: () => events.push("error") });
+  await setImmediate();
+  const message = { type: "frame", bytes: Uint8Array.of(1) };
+  reads[0].resolve({ sequence: 0, message });
+  await setImmediate();
+  reads[2].resolve({ sequence: 2, message: { type: "closed", code: 1012 } });
+  await setImmediate();
+  reads[1].resolve({ sequence: 1, message });
+  decode.resolve({ width: 1, height: 1, close() { events.push("dispose"); } });
+  await setImmediate();
+  assert.deepEqual(events, ["retry", "dispose"]);
+});
+
 // A tab from another thread or a stale viewer must never receive pixels after access changes.
 test("native preview tabs cannot send messages or keep a stream after the tab disappears", async t => {
   const tab = { kind: "preview", tabId: "page" }, row = { id: "thread", tabs: [tab] };

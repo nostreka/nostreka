@@ -911,6 +911,10 @@ class SidebarSync {
     return Promise.all([forget, lock]);
   }
 
+  async fleetUpdates() {
+    if (this.fleet) return this.#client.fleetUpdates();
+  }
+
   async hostLoad(routeId) {
     const fleet = this.fleet;
     const valid = () => fleet && fleet === this.fleet && this.#attached && !this.routeError &&

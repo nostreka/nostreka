@@ -538,6 +538,14 @@ export class Connect {
   get canManageProviders() {
     return !!this.#fleet?.manager && !this.#fleet.web && !this.#credentials.web && !this.#credentials.mobile;
   }
+  async fleetUpdates() {
+    const fleet = this.#fleet;
+    if (!this.canManageProviders) return;
+    // The Settings poll already fetched the directory on the owner's computer.
+    const status = fleet.owner === this.id ? this.#directory : await fleet.manager.status();
+    if (fleet === this.#fleet && status?.manager) return status.updates;
+  }
+
   get fleetDevices() { return this.#fleet?.devices ? structuredClone(this.#fleet.devices) : null; }
 
   lock() {

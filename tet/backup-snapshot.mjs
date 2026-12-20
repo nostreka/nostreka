@@ -17,7 +17,7 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
   const tables = name === "tet.sqlite" ? [
     "tet_memory", "tet_memory_seen", "tet_memory_visits", "tet_memory_corrections",
     "tet_devices", "tet_installation", "tet_search", "tet_vectors", "tet_delegations", "tet_integration_state",
-    "tet_session", "tet_runs", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
+    "tet_session", "tet_runs", "tet_events", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
     "tet_integrations", "tet_integration_secrets", "tet_integration_clients", "tet_integration_signins",
     "lib_space_uploads", "lib_space_undo", "lib_storage_roots", "lib_storage_cursors", "lib_space_files",
   ] : ["api_tokens", "federation_enrollments"];
@@ -27,6 +27,8 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
     copy.exec("UPDATE lib_threads SET continuation=NULL");
     // A restored home can verify the original request in the imported history.
     // The old engine and the release notification destination no longer exist.
+    if (exists.get("tet_ideas")) copy.exec(`
+      UPDATE tet_ideas SET status='open', data=json_remove(data,'$.pending') WHERE status='ready'`);
     if (exists.get("tet_matters")) copy.exec(`
       UPDATE tet_matters SET origin=json_set(origin,'$.source','backup')
       WHERE origin->>'source'='seszat' AND origin->>'messageId' IS NOT NULL`);

@@ -171,7 +171,7 @@ export function validPoint(point) {
     width > 0 && height > 0 && x >= 0 && y >= 0 && x <= width && y <= height && offsetY >= 0;
 }
 
-// The home's matter checks start Tet's turn with a message only Tet reads.
+// Keep private wake inputs from older homes out of history and search.
 export const eventPrefix = "tet-event:";
 
 export function replySelection(value) {
@@ -261,6 +261,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     (role === "system" || message.createdBy === "system" ? "Seszat" :
       role === "assistant" || message.createdBy === "agent" ? "Assistant" : "You");
   return { id, ref, role, author, ...(agent && { agent, agentRef }), ...visibleContent(message),
+    ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };

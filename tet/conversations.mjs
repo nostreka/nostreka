@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, send } from "../shared/seszat.mjs";
 import { readHosts } from "../shared/transport.mjs";
-import { eventPrefix, outgoing, replySelection } from "../client/transcript.mjs";
+import { outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
 import { jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
@@ -170,7 +170,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return { ...page, live, cursor };
   }
 
-  function reserve(s, kind, commandId, origin, preparing = false, event = false) {
+  function reserve(s, kind, commandId, origin, preparing = false) {
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
     if (kind === "archive") {
       available(["chatgpt", "backup"].includes(origin?.source) && lib.spaceOf(origin) === s);
@@ -193,9 +193,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (kind === "archive") ref = lib.linkContinuation(origin, ref);
       lib.assign(ref, s);
     }
-    // A matter check has its own message ID prefix, so clients never show it as the person's message.
-    // It names the one matter the check is about.
-    post = { commandId, threadId: ref.threadId, messageId: (event ? eventPrefix + event + ":" : "") + randomUUID() };
+    post = { commandId, threadId: ref.threadId, messageId: randomUUID() };
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
       VALUES (${commandId},${s},${kind},${ref.threadId},${post.messageId})`;
     return post;
@@ -250,7 +248,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, ownerRequest, { event, correction }) {
+  async function post(s, kind, params, signal, assistant, ownerRequest, { correction }) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
@@ -261,7 +259,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const targetRunId = kind === "archive" ? params.targetRunId : undefined;
     const asking = params.askMemory;
     if (asking) memory.requireGeneration();
-    const receipt = reserve(s, kind, commandId, origin, false, event);
+    const receipt = reserve(s, kind, commandId, origin);
     const { threadId, messageId } = receipt;
     const ref = liveRef(home.environmentId, threadId);
     const check = () => {
@@ -287,8 +285,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle;
-      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest,
-        event ? "event" : "person");
+      applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest);
       check();
     }
     // A reminder may already have opened the thread without a user turn.
@@ -335,7 +332,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
     }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
-    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId }, text, correction);
+    if (kind === "tet") assistant.afterMessage(s, { ...ref, messageId }, text, correction);
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;
     }
@@ -355,7 +352,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  // Only the home can attach a matter ID or a validated memory claim ID.
+  // Only the home can attach a validated memory claim ID.
   function submit(s, kind, params, signal, assistant, ownerRequest = false, metadata = {}) {
     return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest, metadata));
   }
@@ -366,7 +363,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return enqueue(null, "tet", null, async () => {
       const { threadId } = ref;
       const source = sql.get`SELECT p.spaceId FROM tet_runs r JOIN tet_posts p USING(messageId)
-        WHERE r.runId=${question.runId} AND p.threadId=${threadId}`;
+        WHERE r.runId=${question.runId} AND p.threadId=${threadId} AND r.kind!='event'
+        UNION ALL SELECT e.spaceId FROM tet_runs r JOIN tet_events e ON e.eventId=r.messageId
+        WHERE r.runId=${question.runId} AND r.kind='event' AND e.threadId=${threadId}`;
       if (!source) fail(409, "This question is no longer available.");
       const messageId = "async-answer:" + response.requestId;
       sql.run`INSERT OR IGNORE INTO tet_posts(commandId,spaceId,kind,threadId,messageId)

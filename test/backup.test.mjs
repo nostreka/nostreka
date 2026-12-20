@@ -41,9 +41,11 @@ test("a paired home exports and restores visible history even when an attachment
   const setting = { storageHostId: "nas", rootId: "backup" };
   const secret = randomUUID();
   using db = new DatabaseSync(join(dir, "tet.sqlite"));
-  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE tet_installation(installationKey); CREATE TABLE tet_search(apiKey)");
+  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE tet_installation(installationKey); CREATE TABLE tet_search(apiKey); CREATE TABLE tet_integration_state(integration, key, value)");
   db.prepare("INSERT INTO tet_installation VALUES (?)").run(secret);
   db.prepare("INSERT INTO tet_search VALUES (?)").run(secret);
+  // Integration state holds rotated OAuth grants, which never belong in a backup.
+  db.prepare("INSERT INTO tet_integration_state VALUES (?, ?, ?)").run("onedrive", "grant", JSON.stringify({ refreshToken: secret }));
   using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
   ledger.exec("PRAGMA journal_mode=WAL; CREATE TABLE issues(title); INSERT INTO issues VALUES ('Research')");
   const lib = createLibrary(db, undefined, { storage: { tetDir: dir, localHostId: "home" } });

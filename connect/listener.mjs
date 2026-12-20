@@ -6,6 +6,7 @@ import { openBrowserChannel } from "../client/browser-channel.mjs";
 import { readResource, threadReadSocket } from "../client/thread-read.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { serveProviders } from "../shared/providers.mjs";
+import { hostUpdate } from "./updates.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
@@ -50,7 +51,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
       release?.();
       throw new Error("Invalid management grant.");
     }
-    return serveProviders(channel, host, current, release);
+    return serveProviders(channel, host, current, release, hostUpdate);
   }
   const access = new AbortController();
   let probe;

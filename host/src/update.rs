@@ -67,6 +67,16 @@ pub struct UpdateRecord {
     /// Confirmations and failures Connect has not acknowledged yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<Report>,
+    /// A rollback requested from Fleet, done by the known-good release at its next start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rollback: bool,
+    /// What the last rollback requested from Fleet did, or why it failed.
+    #[serde(
+        default,
+        rename = "rolledBack",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rolled_back: Option<String>,
 }
 
 /// How an armed release ended, for Connect.
@@ -161,6 +171,22 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
     }
     let original = record.clone();
     let databases = Databases::of(config);
+    if record.rollback {
+        record.rollback = false;
+        let report = roll_back_locked(base, &databases, &mut record)
+            .unwrap_or_else(|err| format!("Rollback failed: {err}"));
+        eprintln!("{report}");
+        record.rolled_back = Some(report);
+        write(base, &record)?;
+        if fs::canonicalize(base.join("ai"))? != root {
+            // Switched back to `ai-prev`: start that release.
+            drop(lock);
+            let err = Command::new(base.join("ai/nostreka-ai"))
+                .arg("service-run")
+                .exec();
+            return Err(err.into());
+        }
+    }
     if record.is_armed(root) {
         // Its confirmation stopped after it became `ai`.
         record.armed = None;
@@ -280,12 +306,22 @@ pub fn confirm(
 /// failed. Returns what happened, including a warning about a newer schema.
 pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
     let _lock = lock(base)?;
-    let databases = Databases::of(config);
-    databases.idle()?;
     let mut record = read(base)?;
+    let report = roll_back_locked(base, &Databases::of(config), &mut record)?;
+    write(base, &record)?;
+    Ok(report)
+}
+
+/// `roll_back` for a caller that holds `install.lock` and writes `record`.
+fn roll_back_locked(
+    base: &Path,
+    databases: &Databases,
+    record: &mut UpdateRecord,
+) -> AppResult<String> {
+    databases.idle()?;
     let report = if let Some(armed) = record.armed.clone() {
         let build = install::metadata(&base.join(&armed))?.map_or(0, |m| m.build);
-        disarm(&databases, &mut record)?;
+        disarm(databases, record)?;
         record.fail(build);
         format!("Disarmed build {build} and restored the databases it changed.")
     } else {
@@ -319,8 +355,79 @@ pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
         }
         report
     };
-    write(base, &record)?;
     Ok(report)
+}
+
+/// The operations of the Fleet management channel, run by `nostreka-ai
+/// update-control OP` from the release `root` that serves the channel.
+/// `status` reads the update state. `now` asks the service to install a newer
+/// release at once, with the update slot. `rollback` asks the known-good
+/// release to roll back at its next start, which follows within 15 seconds.
+pub fn control(root: &Path, op: &str) -> AppResult<serde_json::Value> {
+    use serde_json::json;
+    let base = root
+        .parent()
+        .ok_or_else(|| AppError::internal("Missing installation directory"))?;
+    let refuse = |reason: &str| json!({ "accepted": false, "reason": reason });
+    if !base.join("hosting.json").exists() {
+        return Ok(match op {
+            "status" => json!({ "registered": false }),
+            _ => refuse("This host has no service registered by setup."),
+        });
+    }
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    let build = |path: &Path| install::metadata(path).ok().flatten().map(|m| m.build);
+    let link = |name: &str| {
+        fs::symlink_metadata(base.join(name))
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+            .then(|| build(&base.join(name)))
+            .flatten()
+    };
+    let attempt = record.armed.is_some() || fs::canonicalize(base.join("ai"))? != root;
+    match op {
+        "status" => Ok(json!({
+            "registered": true,
+            "running": build(root),
+            "installed": link("ai"),
+            "previous": link("ai-prev"),
+            "staged": link("ai-next"),
+            "armed": record.armed.as_ref().and_then(|name| build(&base.join(name))),
+            "attempts": record.attempts,
+            "slot": record.slot,
+            "now": record.now,
+            "rollback": record.rollback,
+            "waiting": record.waiting,
+            "failed": record.failed,
+            "reports": record.reports,
+            "rolledBack": record.rolled_back,
+        })),
+        "now" if record.rollback => Ok(refuse("A rollback is pending.")),
+        "now" if attempt => Ok(refuse(
+            "An update attempt is in progress. Wait for its confirmation or roll it back.",
+        )),
+        "now" => {
+            if !record.now {
+                record.now = true;
+                write(base, &record)?;
+            }
+            Ok(json!({ "accepted": true }))
+        }
+        "rollback" if record.armed.is_none() && link("ai-prev").is_none() && !record.rollback => {
+            Ok(refuse(
+                "Nothing to roll back: no armed release and no previous release.",
+            ))
+        }
+        "rollback" => {
+            if !record.rollback {
+                record.rollback = true;
+                record.rolled_back = None;
+                write(base, &record)?;
+            }
+            Ok(json!({ "accepted": true }))
+        }
+        _ => Err(AppError::msg("Unknown update operation.")),
+    }
 }
 
 /// For `nostreka-ai update`: arm the staged release without waiting for 30

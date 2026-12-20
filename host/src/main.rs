@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use nostreka_host::error::{AppError, AppResult};
-use nostreka_host::{connect, install, service, session, sys};
+use nostreka_host::{connect, install, service, session, sys, update};
 
 const HELP: &str = "\
 Usage: nostreka-ai install
@@ -99,6 +99,12 @@ fn main() -> ExitCode {
         return finish(
             session::run_session(rest, None, None, false),
             "Nostreka local service unavailable",
+        );
+    }
+    if cmd == "update-control" && rest.len() == 1 {
+        return finish(
+            update::control(&root, &rest[0]).map(|value| println!("{value}")),
+            "Could not read the update state.",
         );
     }
     if cmd == "rollback" && rest.is_empty() {

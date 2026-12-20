@@ -39,10 +39,16 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
         let mut requested = false;
         while !sys::is_stopping() {
             let record = read(&base).unwrap_or_default();
+            if record.rollback {
+                // The known-good release rolls back at its next start.
+                eprintln!("Rolling back as requested from Fleet. Restarting.");
+                unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+                return;
+            }
             let installed = std::fs::canonicalize(base.join("ai")).is_ok_and(|ai| ai == root);
             let attempt = !installed || record.armed.is_some();
             let now = Instant::now();
-            // `nostreka-ai update` skips the uptime wait and the retry interval once.
+            // Update now skips the uptime wait and the retry interval once and checks the feed at once.
             let asked = record.now && !requested;
             requested = record.now;
             let arming =
@@ -53,13 +59,20 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
             }
             let pairing = slot::pairing(&config);
             runtime.block_on(report(&base, &pairing, &record.reports));
-            if now >= feed {
+            let mut checked = Ok(());
+            if now >= feed || (asked && !attempt) {
                 feed = now + FEED_EVERY;
-                check_feed(&runtime, &base, &root, &pairing, attempt);
+                checked = check_feed(&runtime, &base, &root, &pairing, attempt);
             }
             if arming {
                 retry = now + SLOT_RETRY;
-                match runtime.block_on(arm(&base, &root, &config, &pairing)) {
+                let result = match checked {
+                    Err(err) if asked => {
+                        stop_now(&base, format!("Update now failed: {err}")).map(|()| false)
+                    }
+                    _ => runtime.block_on(arm(&base, &root, &config, &pairing)),
+                };
+                match result {
                     Ok(true) => {
                         // The graceful stop path; systemd or launchd starts the service again.
                         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
@@ -123,7 +136,7 @@ fn check_feed(
     root: &Path,
     pairing: &Pairing,
     attempt: bool,
-) {
+) -> Result<(), String> {
     let mut skip = read(base).map(|record| record.failed).unwrap_or_default();
     if let Pairing::Paired(client) = pairing {
         let running = install::metadata(root).ok().flatten().map(|m| m.build);
@@ -132,7 +145,7 @@ fn check_feed(
         }
     }
     if attempt {
-        return;
+        return Ok(());
     }
     match install::install(
         base,
@@ -148,10 +161,23 @@ fn check_feed(
                 .flatten()
                 .map_or(0, |m| m.build);
             eprintln!("Downloaded and verified build {build}.");
+            Ok(())
         }
-        Ok(_) => {}
-        Err(err) => eprintln!("Update check failed: {err}"),
+        Ok(_) => Ok(()),
+        Err(err) => {
+            eprintln!("Update check failed: {err}");
+            Err(err.to_string())
+        }
     }
+}
+
+/// End a request to update now that cannot be met, saying why.
+fn stop_now(base: &Path, reason: String) -> AppResult<()> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    record.now = false;
+    wait(&mut record, reason);
+    write(base, &record)
 }
 
 /// Note why the staged release waits, in the record and once in the log.
@@ -190,6 +216,9 @@ async fn arm(
         })
         .filter(|(_, build)| !record.failed.contains(build))
     else {
+        if record.now {
+            stop_now(base, "Update now: no newer release is available.".into())?;
+        }
         return Ok(false);
     };
     if let Err(err) = Databases::of(config).check_room(&base.join(&name)) {

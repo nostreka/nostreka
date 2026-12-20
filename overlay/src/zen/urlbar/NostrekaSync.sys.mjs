@@ -619,6 +619,7 @@ class SidebarSync {
       if (this.localPair?.id === host.id) delete this.#local.pair;
       const devices = this.#client.fleetDevices ?? fleet.devices;
       this.#fleet = { ...fleet, hosts: hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id)), devices };
+      if (fleet.roles?.proposal) await this.#reconcileFleetRoles();
       const row = this.#roster.find(d => d.id === host.id);
       if (row && devices?.[host.id]) {
         row.name = devices[host.id].name;
@@ -764,6 +765,7 @@ class SidebarSync {
         if (updated) fleet.devices = updated.devices;
       }
       this.#fleet = fleet;
+      await this.#reconcileFleetRoles();
       this.#remembered = null;
     } catch (error) {
       if (!this.#remembered || this.#stopping) return;
@@ -841,6 +843,8 @@ class SidebarSync {
     signal.throwIfAborted();
     this.#remembered = saved;
     this.#fleet = fleet;
+    await this.#reconcileFleetRoles();
+    signal.throwIfAborted();
     if (status) await this.#members(status);
     if (this.connected && this.#failures) {
       this.#failures = 0;
@@ -960,17 +964,23 @@ class SidebarSync {
     });
   }
 
-  grant(id, selection) {
+  async #reconcileFleetRoles() {
+    const fleet = this.fleet;
+    if (!fleet) return;
+    // A failed host grant must not cost this browser its own unlock.
+    const roles = await this.#client.reconcileFleetRoles().catch(() => ({ error: true }));
+    if (fleet === this.fleet) fleet.roles = roles;
+  }
+
+  saveFleetRoles(fleet, selection) {
     return this.#run(async () => {
-      if (!this.canApprove || !["tools", "storage"].includes(selection.service) || id !== selection.device) {
-        throw new Error("Grant host access on the receiving device.");
-      }
-      if (selection.service === "storage") {
-        await this.#client.allowStorage({ host: selection.host, recipient: id });
-      } else {
-        await this.#client.allowTools({ host: selection.host, recipient: id });
-      }
+      if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
+      const pins = await this.#client.saveFleetRoles(selection);
+      if (fleet !== this.fleet) return;
+      this.#fleet = { ...fleet, ...pins };
+      await this.#reconcileFleetRoles();
       await this.#members(await this.#client.status());
+      this.#status(this.status);
     });
   }
 

@@ -138,7 +138,7 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -197,7 +197,9 @@ export function installConversations(win, { locale, parentOf, expand, openSpaces
     showChoices(true);
   });
   filterButton.hidden = spaces().length < 2;
-  const door = element("div", "", button("", "spaces", "Spaces", openSpaces, true),
+  const spacesButton = button("", "spaces", "Spaces", openSpaces, true);
+  spacesButton.hidden = !hasHome();
+  const door = element("div", "", spacesButton,
     element("div", "", toggle, waitingButton, filterButton, button("", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
@@ -680,6 +682,7 @@ export function installConversations(win, { locale, parentOf, expand, openSpaces
     hide(false);
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
+    spacesButton.hidden = !hasHome();
     filterButton.hidden = spaces().length < 2;
     win.clearTimeout(update);
     update = win.setTimeout(() => {

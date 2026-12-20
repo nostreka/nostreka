@@ -3470,6 +3470,7 @@ export function initWindow(win) {
         return view?.threadTab ? threadParent(win, view) : browserParent(tab);
       },
       expand: scheduleThreadTabs,
+      hasHome: () => !!homeHost(),
       openSpaces: () => openSpaces(win, "personal", "spaces"),
       space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
       shortcutSpace(browser) {

@@ -170,8 +170,35 @@ fn has_local_repo_entries(home: &Path) -> bool {
         .is_some()
 }
 
-pub(super) fn has_owner_library_local_state(home: &Path) -> bool {
+fn has_owner_library_local_state(home: &Path) -> bool {
     has_valid_synced_cache(home) || has_local_repo_entries(home)
+}
+
+fn notifications_path(home: &Path) -> PathBuf {
+    home.join("userdata/secrets/notifications.sqlite")
+}
+
+/// Whether a paired phone registered a notification key with this host (`connect/notifier.mjs`).
+fn has_notification_keys(home: &Path) -> bool {
+    let path = notifications_path(home);
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(db) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = db.busy_timeout(Duration::from_millis(500));
+    db.query_row("SELECT 1 FROM notification_keys LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// The worker keeps the local host session for the owner library and for the
+/// thread watch behind phone notifications.
+pub(super) fn needs_local_host(home: &Path) -> bool {
+    has_owner_library_local_state(home) || has_notification_keys(home)
 }
 
 const OWNER_LIBRARY_RENEW_MARGIN_MS: i64 = 60_000;
@@ -346,11 +373,23 @@ impl Listener {
         if active_sync.is_empty() {
             let _ = std::fs::remove_file(tasks_bridge_path(&self.home));
         }
-        if active_sync.is_empty() && !has_local_repo_entries(&self.home) {
+        if active_sync.is_empty() && !has_local_repo_entries(&self.home) && !has_notification_keys(&self.home) {
             self.detach_owner_library_host().await;
         } else {
             self.request_owner_library_host();
         }
+    }
+
+    /// A phone keeps its notification key only while it has a host route here.
+    fn reconcile_notifications(&self, wanted: &[Route]) {
+        let mut devices: Vec<String> = wanted
+            .iter()
+            .filter(|r| r.side == "host" && r.service == "host" && !r.web.unwrap_or(false))
+            .map(|r| r.device.clone())
+            .collect();
+        devices.sort();
+        devices.dedup();
+        self.worker.notify_devices(devices);
     }
 
     async fn serve(self: Arc<Self>, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> bool {
@@ -609,9 +648,10 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
             }
         });
     }
-    // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache or local Git repo
-    // exists on disk, request local Seszat attachment immediately so worker turns continue while offline.
-    if has_owner_library_local_state(home) {
+    // If a valid, non-expired, non-retired opt-in offline Rules & Skills cache, a local Git repo
+    // or a phone's notification key exists on disk, request local Seszat attachment immediately
+    // so worker turns continue while offline and phones hear about threads.
+    if needs_local_host(home) {
         listener.request_owner_library_host();
     }
     let routes = Routes::new(Arc::new(ListenerService(listener.clone())));
@@ -637,6 +677,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     existing.reconcile(&list).await;
                 }
                 listener.reconcile_sync_routes(&list).await;
+                listener.reconcile_notifications(&list);
                 Ok(())
             })
         }))
@@ -649,6 +690,10 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         Options { services, select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
     )
     .map_err(denied)?;
+    {
+        let directory = directory.clone();
+        listener.worker.set_notify(Box::new(move |event| directory.notify(event)));
+    }
 
     let stop = Stop::new();
     for kind in [tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::interrupt()] {
@@ -671,7 +716,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     directory.reset();
                 }
                 _ => {
-                    if has_owner_library_local_state(home) {
+                    if needs_local_host(home) {
                         listener.request_owner_library_host();
                     }
                     // A signal ends the loop at once; close() below cancels the refresh.
@@ -684,6 +729,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                     {
                         if error.revoked {
                             listener.reconcile_sync_routes(&[]).await;
+                            listener.reconcile_notifications(&[]);
                         }
                         return Ok(());
                     }

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -39,7 +39,13 @@ struct Slot {
 struct Process {
     out: mpsc::UnboundedSender<Vec<u8>>,
     generation: u64,
+    started: Instant,
 }
+
+/// After a crash or a failed spawn with a local host attached, wait at least this
+/// long before starting Node again, doubling after each quick exit up to `RESTART_MAX`.
+const RESTART_MIN: Duration = Duration::from_secs(1);
+const RESTART_MAX: Duration = Duration::from_secs(60);
 
 /// One device-side guidance channel: `guidanceSession` in `shared/channel.mjs`.
 struct Guidance {
@@ -60,8 +66,12 @@ struct State {
     local_host: Option<Value>,
     confirmed_sync_routes: Option<Vec<String>>,
     confirmed_import_sources: Option<Vec<String>>,
+    /// Devices with a host route here: the phones that may keep a notification key.
+    confirmed_devices: Option<Vec<String>>,
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
+    restart_delay: Duration,
+    restarting: bool,
 }
 
 struct Inner {
@@ -70,7 +80,11 @@ struct Inner {
     init: Value,
     state: Mutex<State>,
     on_owner_library_need: Option<mpsc::UnboundedSender<bool>>,
+    notify: OnceLock<Notify>,
 }
+
+/// Sends a phone notification on the listener's control socket.
+pub type Notify = Box<dyn Fn(&Value) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Worker(Arc<Inner>);
@@ -102,6 +116,7 @@ impl Worker {
             init: json!({ "t": "init", "home": home, "saved": saved, "external": external }),
             state: Mutex::new(State::default()),
             on_owner_library_need,
+            notify: OnceLock::new(),
         }));
         let idle = worker.clone();
         tokio::spawn(async move { idle.retire_when_idle().await });
@@ -166,7 +181,7 @@ impl Worker {
             let _ = child.kill().await;
             reader.exited(generation);
         });
-        state.process = Some(Process { out, generation });
+        state.process = Some(Process { out, generation, started: Instant::now() });
         let _ = state.process.as_ref().unwrap().out.send(json_frame(&self.0.init));
         if let Some(host) = &state.local_host {
             let message = json!({ "t": "local-host", "host": host });
@@ -180,6 +195,10 @@ impl Worker {
             });
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
         }
+        if let Some(devices) = &state.confirmed_devices {
+            let message = json!({ "t": "notify-devices", "devices": devices });
+            let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
+        }
         for (route, guidance) in &state.guidance {
             let message = json!({ "t": "guidance", "route": route, "grant": guidance.grant });
             let _ = state.process.as_ref().unwrap().out.send(json_frame(&message));
@@ -188,10 +207,18 @@ impl Worker {
     }
 
     fn exited(&self, generation: u64) {
-        let slots: Vec<Slot> = {
+        let (slots, restart): (Vec<Slot>, Option<Duration>) = {
             let mut state = self.0.state.lock().unwrap();
-            if state.process.as_ref().is_some_and(|p| p.generation == generation) {
-                state.process = None;
+            let mut restart = None;
+            // The local host's work (owner library, phone notifications) runs here and
+            // must outlive a crash. A retired process was taken out of state first.
+            if let Some(process) = state.process.take_if(|p| p.generation == generation)
+                && state.local_host.is_some()
+            {
+                if process.started.elapsed() >= RESTART_MAX {
+                    state.restart_delay = Duration::ZERO;
+                }
+                restart = Some(Self::backoff(&mut state));
             }
             state.aborts.retain(|(g, _), stop| {
                 if *g == generation {
@@ -200,7 +227,7 @@ impl Worker {
                 *g != generation
             });
             let ended: Vec<u32> = state.channels.iter().filter(|(_, s)| s.generation == generation).map(|(ch, _)| *ch).collect();
-            ended.into_iter().filter_map(|ch| state.channels.remove(&ch)).collect()
+            (ended.into_iter().filter_map(|ch| state.channels.remove(&ch)).collect(), restart)
         };
         for mut slot in slots {
             if let Some(opened) = slot.opened.take() {
@@ -208,6 +235,36 @@ impl Worker {
             }
             slot.channel.close();
         }
+        if let Some(delay) = restart {
+            self.restart_later(delay);
+        }
+    }
+
+    /// The next delay: 1 s after a long run, doubling after each quick exit up to 60 s.
+    fn backoff(state: &mut State) -> Duration {
+        state.restart_delay = (state.restart_delay * 2).clamp(RESTART_MIN, RESTART_MAX);
+        state.restart_delay
+    }
+
+    /// Start Node again while a local host is attached. A failed spawn counts as another
+    /// quick exit. One loop at a time.
+    fn restart_later(&self, delay: Duration) {
+        if std::mem::replace(&mut self.0.state.lock().unwrap().restarting, true) {
+            return;
+        }
+        let worker = self.clone();
+        tokio::spawn(async move {
+            let mut delay = delay;
+            loop {
+                tokio::time::sleep(delay).await;
+                let mut state = worker.0.state.lock().unwrap();
+                if state.process.is_some() || state.local_host.is_none() || worker.ensure(&mut state).is_some() {
+                    state.restarting = false;
+                    return;
+                }
+                delay = Self::backoff(&mut state);
+            }
+        });
     }
 
     async fn retire_when_idle(self) {
@@ -438,6 +495,19 @@ impl Worker {
                     stop.stop();
                 }
             }
+            "log" => {
+                drop(state);
+                if let Some(line) = message.get("line").and_then(Value::as_str) {
+                    let line: String = line.chars().filter(|c| !c.is_control()).take(300).collect();
+                    crate::sys::log_error(&format!("Nostreka AI worker: {line}"));
+                }
+            }
+            "notify" => {
+                drop(state);
+                let event = message.get("message").unwrap_or(&Value::Null);
+                let ok = self.0.notify.get().is_some_and(|notify| notify(event));
+                self.reply(generation, &json!({ "t": "sent", "seq": seq, "ok": ok }));
+            }
             "ownerLibraryNeed" => {
                 let needed = message.get("needed") == Some(&Value::Bool(true));
                 drop(state);
@@ -485,7 +555,11 @@ impl Worker {
         state.local_host = host.clone();
         if host.is_some() && !was_running {
             // ensure() replays state.local_host immediately after init; do not post twice.
-            let _ = self.ensure(&mut state);
+            if self.ensure(&mut state).is_none() {
+                let delay = Self::backoff(&mut state);
+                drop(state);
+                self.restart_later(delay);
+            }
             return;
         }
         self.post(&mut state, &json!({ "t": "local-host", "host": host }));
@@ -504,6 +578,19 @@ impl Worker {
             let _ = self.ensure(&mut state);
         }
         self.post(&mut state, &json!({ "t": "sync-routes", "active": active, "importSources": import_sources }));
+    }
+
+    /// Where the worker's phone notifications go. Set once, after the directory exists.
+    pub fn set_notify(&self, notify: Notify) {
+        let _ = self.0.notify.set(notify);
+    }
+
+    /// Deliver the devices of a confirmed connected list that hold a host route
+    /// here. The worker drops the notification keys of every other device.
+    pub fn notify_devices(&self, devices: Vec<String>) {
+        let mut state = self.0.state.lock().unwrap();
+        state.confirmed_devices = Some(devices.clone());
+        self.post(&mut state, &json!({ "t": "notify-devices", "devices": devices }));
     }
 
     // ---- Tet guidance this host receives as a device ---------------------

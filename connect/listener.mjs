@@ -43,7 +43,9 @@ export async function serve(home, saved, existing, route, channel, current, onHo
 // Serves one confirmed channel with the session acquired for its grant. The
 // Rust listener runs this through connect/worker.mjs. A failure leaves the
 // channel open so the caller can release the session first.
-export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver, gitSources }) {
+// `notifications(device, key)` keeps a phone's notification key (connect/notifier.mjs).
+export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver,
+  gitSources, notifications }) {
   const { environmentId } = saved;
   if (route.service === "manage") {
     if (!current() || route.side !== "host" || route.web || route.expires !== undefined || route.tetRouteId !== undefined ||
@@ -86,7 +88,10 @@ export async function serveHost({ home, saved, route, channel, current, host, te
         return value;
       };
     }
-    const service = route.service === "tet" ? { tet, client: probe, current } : { host, client: probe, current };
+    const service = route.service === "tet" ? { tet, client: probe, current } : { host, client: probe, current,
+      // Only a device that stays paired can receive notifications. Its key goes with its route.
+      ...(notifications && !route.web && route.expires === undefined &&
+        { notifications: key => notifications(route.device, key) }) };
     // Only a permanent host grant can bind a native session. Neither the
     // hello frame nor the directory supplies the identity or lifetime.
     const device = route.device;

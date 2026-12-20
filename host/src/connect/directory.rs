@@ -236,6 +236,19 @@ impl Directory {
             && state.retry_at == 0
     }
 
+    /// Send a phone notification on the current control socket. False when
+    /// there is no fresh snapshot or socket, so the caller can retry later.
+    pub fn notify(&self, event: &Value) -> bool {
+        let control = {
+            let state = self.0.state.lock().unwrap();
+            if !Self::authorized_locked(&self.0, &state) {
+                return false;
+            }
+            state.control.clone()
+        };
+        control.is_some_and(|control| control.notify(event))
+    }
+
     fn check_binding(&self) -> Result<(), ApiError> {
         match read_binding(&self.0.file) {
             Ok(Some(current)) if current == self.0.saved => Ok(()),

@@ -12,6 +12,7 @@ import {
 import { spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
+import { hostNotificationKinds, notificationKey } from "./notify.mjs";
 import { endpoint, fail } from "./seszat.mjs";
 
 const origin = "https://remote.invalid";
@@ -217,7 +218,9 @@ export function homeGrant(tet, native = false) {
   return { owner, homeEnvironmentId, remote: true, request };
 }
 
-export function serveRemote(channel, { host, tet, client, current }) {
+// `notifications(key)` stores a phone's notification key for this route's device.
+// Only a permanent host route offers it.
+export function serveRemote(channel, { host, tet, client, current, notifications }) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
   const uploads = new Map();
@@ -229,7 +232,8 @@ export function serveRemote(channel, { host, tet, client, current }) {
     target = endpoint(host.url, host.local);
     token = auth.token;
     hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, media: channel.binary === true,
-      person: person && { subject: person.subject, expiresAt: person.expiresAt } } };
+      person: person && { subject: person.subject, expiresAt: person.expiresAt },
+      ...(notifications && { notifications: true }) } };
   } else {
     post = homeGrant(tet, true).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
@@ -453,6 +457,13 @@ export function serveRemote(channel, { host, tet, client, current }) {
         const sample = await readHostLoad(client, signal);
         if (channel.active && current()) reply({ sample });
         else reply({ error: true });
+      });
+    } else if (message.notificationKey !== undefined) {
+      const key = host && notifications && notificationKey(message.notificationKey, hostNotificationKinds);
+      if (!key || !channel.active || !current?.()) return reply({ error: true });
+      void request(id, reply, async () => {
+        await notifications(key);
+        reply(channel.active && current() ? { ok: true } : { error: true });
       });
     } else if (message.hello) {
       if (message.gzip === true) gzip = true;

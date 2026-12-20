@@ -313,7 +313,7 @@ impl Existing {
                     && r.guidance.as_ref().and_then(|g| g.get("access")).and_then(Value::as_str) == Some("sync")
                     && r.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == env
                     && r.expires.is_none_or(|e| e > now)
-            }) || super::listener::has_owner_library_local_state(&self.binding_home);
+            }) || super::listener::needs_local_host(&self.binding_home);
         }
         active.get(id).is_some_and(|grant| {
             Some(grant.service.as_str()) == service && Some(grant.device.as_str()) == device && grant.expires.is_none_or(|e| e > now)

@@ -271,3 +271,50 @@ async fn worker_reaches_tet_guidance_through_the_listener() {
     assert_eq!(reply["value"]["reply"]["data"]["value"]["echo"], json!({ "method": "getGuidance", "spaceId": "personal" }));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Catches a phone notification from the worker not reaching the listener's
+/// control socket, its result not returning, or the listener's list of paired
+/// devices not reaching the notifier.
+#[tokio::test]
+async fn worker_sends_phone_notifications_through_the_listener() {
+    // A stand-in notifier: one notification per session for the devices the listener confirmed.
+    let root = stage(&[
+        ("connect/listener.mjs", "export async function serveHost() {}\n"),
+        ("shared/guidance.mjs", "export function guidanceReceiver() { return { setGuidance() {} }; }\n"),
+        (
+            "connect/notifier.mjs",
+            r#"export function hostNotifier({ send }) {
+  let devices = [];
+  return {
+    retain(list) { devices = list; },
+    async setHost(host) {
+      if (!host) return;
+      const ok = await send({ eventId: "first", kind: "question", conversation: host.url,
+        recipients: devices.map(device => ({ device, box: { v: 1 } })) });
+      await send({ eventId: "second", kind: "question", conversation: String(ok), recipients: [] });
+    },
+    register() {},
+    close() {},
+  };
+}
+"#,
+        ),
+    ]);
+    std::fs::create_dir_all(root.join("userdata/secrets")).unwrap();
+    std::fs::write(root.join("userdata/secrets/notifications.sqlite"), "").unwrap();
+    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), false, None);
+    let (sent, mut received) = mpsc::unbounded_channel::<Value>();
+    worker.set_notify(Box::new(move |event| {
+        let _ = sent.send(event.clone());
+        event["eventId"] == "first"
+    }));
+    worker.notify_devices(vec!["phone".into()]);
+    worker.set_local_host(Some(json!({ "url": "http://127.0.0.1:1" })));
+    let mut next = async || tokio::time::timeout(Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+    let first = next().await;
+    assert_eq!(first["conversation"], "http://127.0.0.1:1");
+    assert_eq!(first["recipients"], json!([{ "device": "phone", "box": { "v": 1 } }]));
+    assert_eq!(next().await["conversation"], "true");
+    worker.set_local_host(None);
+    let _ = std::fs::remove_dir_all(root);
+}

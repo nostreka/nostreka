@@ -7,6 +7,19 @@
   <title>Changelog — Nostreka</title>
   <meta name="description" content="What changed in Nostreka, day by day, across the browser, Nostreka AI, Seszat, Connect, mobile and Tasks.">
   <link rel="canonical" href="https://nostreka.com/changelog/">
+  <link rel="alternate" type="application/atom+xml" title="Nostreka Changelog" href="https://nostreka.com/changelog/feed.xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Nostreka">
+  <meta property="og:url" content="https://nostreka.com/changelog/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Changelog — Nostreka">
+  <meta property="og:description" content="What changed in Nostreka, day by day, across the browser, Nostreka AI, Seszat, Connect, mobile and Tasks.">
+  <meta property="og:image" content="https://nostreka.com/assets/cover.jpg?v=3">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Nostreka — AI, domesticated. Your post-chatbot desk. macOS · Linux · Headless hosts · Open source.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
   <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -25,7 +38,7 @@
       <img class="on-light" src="/assets/nostreka-light-small.svg" alt="Nostreka">
     </a>
     <nav aria-label="Main">
-      <a href="/changelog/">Changelog</a>
+      <a href="/changelog/" aria-current="page">Changelog</a>
       <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Host guide</a>
       <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
       <a href="https://github.com/nostreka/nostreka">GitHub <span aria-hidden="true">↗</span></a>
@@ -43,6 +56,7 @@
       <p class="lead">What changed in Nostreka each day, across all <a href="https://github.com/nostreka">open-source repositories</a>. Every release on GitHub lists its exact pull requests.</p>
     </section>
     <!--
+      After adding or editing days, regenerate docs/changelog/feed.xml with: node .github/scripts/changelog-feed.mjs
       One section per UTC day with merged pull requests or releases, newest first.
       Insert new days directly below this comment, using this shape:
 
@@ -167,6 +181,7 @@
     <p>Created by <a href="https://github.com/i-kacba">Kacper Bąk</a>. Nostreka is independent of all upstream projects.</p>
     <nav aria-label="Footer">
       <a href="/">Home</a>
+      <a href="/changelog/feed.xml">Atom feed</a>
       <a href="https://github.com/nostreka/nostreka">GitHub</a>
       <a href="https://github.com/nostreka/nostreka/releases">Releases</a>
       <a href="https://github.com/nostreka/nostreka/blob/main/LICENSE">License</a>

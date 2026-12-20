@@ -203,8 +203,6 @@ function forget(tab) {
   setBrowserHistory(tab, true);
   notice(tab, null, false);
   tab.linkedBrowser.removeAttribute("nostreka-new-thread");
-  browserEntries.get(tab)?.bar.remove();
-  browserEntries.delete(tab);
   tab.removeAttribute("nostreka-view");
   tab.removeAttribute("nostreka-thread");
   tab.removeAttribute("nostreka-thread-tab");
@@ -479,7 +477,6 @@ function mark(tab) {
     !view.mode && !view.threadId && !view.threadTab && !view.sending && !view.sealedPending &&
     !view.attachmentId && !view.item && !view.fileRef && !view.originRef);
   const item = view.threadTab && threadTabDescriptor(view);
-  browserUpdates.get(tab.ownerDocument.defaultView)?.(tab);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
   const hostName = owner?.name || view.hostName || "Host";
   if (offline && !owner?.offlineTimer && !owner?.setup && !view.attachmentId && !view.mode) {
@@ -2888,9 +2885,6 @@ const connectAction = {
   extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Połącz urządzenia" : "Connect your devices"; } },
 };
 
-const browserEntries = new WeakMap();
-const browserUpdates = new WeakMap();
-
 function browserReason(owner, threadId) {
   if (!owner?.ready || hostFor(owner.environmentId) !== owner) return "offline";
   const thread = owner.threads.get(threadId);
@@ -2947,6 +2941,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
 const browserPrompts = new Map();
 const startingBrowsers = new Map();
 
+for (const topic of [hostsTopic, statusTopic]) Services.obs.addObserver(cancelBrowserPrompts, topic);
 function cancelBrowserPrompts() {
   for (const prompt of browserPrompts.values()) {
     if (!prompt.current()) prompt.cancel();
@@ -3205,7 +3200,6 @@ function installBrowserAccess(win, locale) {
     const { promise, resolve } = Promise.withResolvers();
     const cancel = () => resolve(false);
     browserPrompts.set(tab, { current, cancel });
-    update(tab);
     const listeners = new win.AbortController();
     const { signal } = listeners;
     win.addEventListener("unload", cancel, { signal });
@@ -3246,27 +3240,28 @@ function installBrowserAccess(win, locale) {
       win.clearTimeout(timer);
       listeners.abort();
       browserPrompts.delete(tab);
-      update(tab);
     }
   }
 
-  function update(tab) {
-    const view = viewFor(tab);
-    const previous = browserEntries.get(tab);
-    if (!view || view.mode || view.attachmentId || view.item || view.originRef || view.fileRef ||
-        (view.threadTab && view.threadTab.kind !== "agent") || !tab.linkedPanel || tab.closing) {
-      previous?.bar.remove();
-      browserEntries.delete(tab);
-      return;
-    }
+  const context = doc.getElementById("tabContextMenu");
+  const menu = doc.createXULElement("menu");
+  menu.id = "nostreka-agent-tabs";
+  menu.label = headingText;
+  menu.setAttribute("aria-label", headingText);
+  const popup = doc.createXULElement("menupopup");
+  menu.append(popup);
+  context.append(menu);
+  context.addEventListener("popupshowing", event => {
+    if (event.target !== context) return;
+    const tab = win.TabContextMenu.contextTab;
+    const view = tab && viewFor(tab);
+    menu.hidden = !!(!view || view.mode || view.attachmentId || view.item || view.originRef || view.fileRef ||
+      (view.threadTab && view.threadTab.kind !== "agent") || !tab.linkedPanel || tab.closing);
+    popup.replaceChildren();
+    if (menu.hidden) return;
     const owner = ownerOf(view);
     const threadId = sharedReference(tab)?.threadId;
     const reason = view.threadTab && owner?.ready ? "child" : browserReason(owner, threadId);
-    const connection = owner?.loopback || owner?.browserRouteId || owner?.staleBrowserRoute ? "loopback" : owner?.routeId ? "fleet"
-      : owner === host ? "local" : owner ? "direct" : "unknown";
-    if (reason && (previous?.reason !== reason || previous.connection !== connection)) {
-      console.debug("Nostreka agent tabs", { reason, connection });
-    }
     const access = owner && threadId && browserAccess(owner.environmentId, threadId);
     const actions = Object.values(browserActions(tab));
     let destination;
@@ -3284,39 +3279,23 @@ function installBrowserAccess(win, locale) {
       destination = !reason || reason === "no-route" || reason === "stale"
         ? (pl ? "Chromium na hoście" : "Host Chromium") : (pl ? "Niedostępne" : "Unavailable");
       if (reason) destination += " · " + reasons[reason];
-      else actions.push([pl ? "Zezwól na karty…" : "Allow agent tabs…", () => {
+      else {
         const row = target(tab);
-        if (row) request(row);
-      }, browserPrompts.has(tab)]);
+        if (row) actions.push([pl ? "Zezwól na karty…" : "Allow agent tabs…", () => request(row), browserPrompts.has(tab)]);
+      }
     }
-    const key = JSON.stringify([destination, ...actions.map(([label, , disabled]) => [label, disabled])]);
-    if (previous?.bar.isConnected && previous.key === key) {
-      Object.assign(previous, { actions, reason, connection });
-      return;
+    const status = doc.createXULElement("menuitem");
+    status.label = destination;
+    status.disabled = true;
+    popup.append(status);
+    for (const [label, run, disabled] of actions) {
+      const item = doc.createXULElement("menuitem");
+      item.label = label;
+      item.disabled = !!disabled;
+      item.addEventListener("command", run);
+      popup.append(item);
     }
-    previous?.bar.remove();
-    const entry = { key, actions, reason, connection };
-    const bar = entry.bar = browserNotice(tab, destination, actions.map(([label, , disabled], index) =>
-      [label, () => entry.actions[index][1](), disabled]));
-    bar.setAttribute("data-status", "true");
-    bar.setAttribute("role", "group");
-    bar.setAttribute("aria-label", headingText);
-    const heading = doc.createElementNS(bar.namespaceURI, "strong");
-    heading.textContent = headingText;
-    bar.prepend(heading);
-    bar.parentNode.prepend(bar);
-    browserEntries.set(tab, entry);
-  }
-  browserUpdates.set(win, update);
-  const refresh = () => {
-    cancelBrowserPrompts();
-    for (const tab of win.gBrowser.visibleTabs) if (viewFor(tab) && (tab.selected || tab.splitView)) update(tab);
-  };
-  for (const topic of [hostsTopic, statusTopic]) Services.obs.addObserver(refresh, topic);
-  win.addEventListener("unload", () => {
-    for (const topic of [hostsTopic, statusTopic]) Services.obs.removeObserver(refresh, topic);
-  }, { once: true });
-  refresh();
+  });
 
   // A remote host can watch a fresh isolated tab, never the source tab.
   return (popup, source) => {
@@ -3498,8 +3477,7 @@ export function initWindow(win) {
       onError: unavailable,
     });
     installPanel(win);
-    const shareURL = installBrowserAccess(win, locale);
-    initBrowser(win, shareURL, browserUpdates.get(win));
+    initBrowser(win, installBrowserAccess(win, locale));
     installThreadMenu(win, locale);
     keepSectionOrder(win);
     // A document title change must respect both offline labels and private Spaces.

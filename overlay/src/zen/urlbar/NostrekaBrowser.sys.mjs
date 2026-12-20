@@ -20,10 +20,6 @@ ChromeUtils.registerWindowActor("NostrekaPage", {
 // Only the parent process assigns tab ids. Neither sync nor session restore can
 // create a grant. A document can relinquish its own grant, never acquire one.
 const pages = new Map();
-const updates = new WeakMap();
-function updateParent(parent) {
-  updates.get(parent.ownerDocument.defaultView)?.(parent);
-}
 const groups = new Set();
 const resuming = new Map();
 const offers = new Map();
@@ -205,7 +201,7 @@ export function notice(tab, text, buttons) {
   }
   const stack = tab.linkedBrowser.parentNode;
   if (tab.hasAttribute("nostreka-view")) {
-    // Keep the status visible while consent or an error occupies the same grid row.
+    // Stack simultaneous prompts and errors in the same grid row.
     let notices = stack.parentNode.querySelector(":scope > .nostreka-agent-notices");
     if (!notices) {
       notices = node("div");
@@ -337,7 +333,6 @@ function hold(item) {
     if (item.personal) blockInput(item, false);
     if (attached(item) && !item.group?.login) showControls(item);
   });
-  updateParent(item.parent);
   return item.stopping;
 }
 
@@ -402,7 +397,6 @@ function returnTab(item) {
   blockInput(next, false);
   showControls(next);
   bindCurrent(next);
-  updateParent(next.parent);
 }
 
 async function giveBack(item) {
@@ -460,7 +454,6 @@ function release(item) {
   }
   tab.removeAttribute("nostreka-collapsed");
   tab.removeAttribute("aria-description");
-  updateParent(item.parent);
 }
 
 function endGroup(group, notify = true, settled = false) {
@@ -471,7 +464,6 @@ function endGroup(group, notify = true, settled = false) {
     if (settled && !item.personal && !item.held && item.control)
       item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { animate: false });
   }
-  updateParent(group.parent);
   if (notify && group.browserId && !group.login) stopChannel(group).catch(() => {});
 }
 
@@ -488,7 +480,6 @@ function createGroup(parent, owner, threadId, runId, access, browserId) {
   const routeId = owner.browserRouteId ?? owner.routeId;
   const group = { parent, owner, threadId, runId, access, browserId, account, routeId };
   groups.add(group);
-  updateParent(parent);
   return group;
 }
 
@@ -1061,7 +1052,6 @@ function shareTab({ tab, parent, access }, group) {
   entry.origin = tab.linkedBrowser.currentURI.prePath;
   tab.setAttribute("nostreka-child", "true");
   refreshSyncedChildren(tab);
-  updateParent(parent);
   try {
     bind(entry).then(ok => { if (!ok) endAccess(entry); }, () => endAccess(entry));
   } catch (error) {
@@ -1202,7 +1192,6 @@ function activePage(item) {
   if (!item.tab.hasAttribute("nostreka-current")) {
     for (const other of childrenOf(item.parent))
       other.tab.toggleAttribute("nostreka-current", other === item);
-    updateParent(item.parent);
   }
   const previous = followedTab(item.parent);
   if (previous && !byTab.get(previous)?.held) follow(item.parent, item.tab);
@@ -1218,7 +1207,6 @@ export function browserActions(parent) {
     const label = watching ? (pl ? "Przestań śledzić" : "Stop following") : (pl ? "Śledź agenta" : "Follow agent");
     actions.follow = [label, () => {
       if (attached(target)) follow(parent, watching ? null : target.tab);
-      updateParent(parent);
     }];
   }
   if (target?.control && live(target)) {
@@ -1249,11 +1237,6 @@ function sharingMenu(win, addRemoteWatch) {
     else endAccess(item);
   });
   stop.id = "nostreka-stop-sharing";
-  const track = action(context, "Follow agent", () => {
-    const parent = win.TabContextMenu.contextTab;
-    browserActions(parent).follow?.[1]();
-  });
-  track.id = "nostreka-follow-agent";
   const visible = (parent, children) => !parent.hasAttribute("nostreka-folded") &&
     children.some(p => !p.tab.hasAttribute("nostreka-collapsed"));
   const collapse = action(context, "Hide agent tabs", () => {
@@ -1275,9 +1258,6 @@ function sharingMenu(win, addRemoteWatch) {
       ? item.held ? (pl ? "Zakończ dostęp" : "End access") : (pl ? "Przejmij kartę" : "Take over tab")
       : (pl ? "Zakończ udostępnianie" : "Stop sharing");
     const children = childrenOf(tab);
-    const tracking = browserActions(tab).follow;
-    track.hidden = !tracking;
-    if (tracking) track.label = tracking[0];
     collapse.hidden = !children.length || children.some((p) => p.tab.splitView);
     collapse.label = visible(tab, children)
       ? (pl ? "Ukryj karty agenta" : "Hide agent tabs")
@@ -1369,8 +1349,7 @@ function shareByDragging(win) {
 
 if (containers.size) SessionStore.promiseAllWindowsRestored.then(() => removeEmptyContainers());
 
-export function initBrowser(win, addRemoteWatch, onChange) {
-  updates.set(win, onChange);
+export function initBrowser(win, addRemoteWatch) {
   sharingMenu(win, addRemoteWatch);
   shareByDragging(win);
   // Cover input routed to the browser before a new document actor is ready.

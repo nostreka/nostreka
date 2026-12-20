@@ -287,15 +287,7 @@
     white-space: nowrap;
     unicode-bidi: plaintext;
   }
-  &[data-status] {
-    padding-block: 6px;
-    column-gap: 12px;
-    background: var(--background-color-canvas, Canvas);
-    border-block-end: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-    & strong { font-weight: 600; }
-    & span { color: color-mix(in srgb, currentColor 76%, transparent); }
-  }
-  &:is([data-login], [data-approval], [data-status]) span {
+  &:is([data-login], [data-approval]) span {
     flex-basis: 300px;
     white-space: normal;
     overflow: visible;

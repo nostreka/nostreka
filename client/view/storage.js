@@ -172,6 +172,14 @@ export function storageView(open) {
     return action;
   }
 
+  function showLocations(container) {
+    for (const label of container.querySelectorAll("[data-space-location]")) {
+      const space = snapshot?.spaces.find(s => s.spaceId === label.dataset.spaceLocation);
+      label.textContent = space ? location(snapshot, space) : snapshot || state.offline || errorMessage ?
+        t("Location unavailable", "Lokalizacja niedostępna") : "…";
+    }
+  }
+
   function render(error) {
     const space = snapshot?.spaces.find(s => s.spaceId === state.spaceId);
     const transport = space?.remote ? remote(snapshot, space.storageHostId)?.transport :
@@ -199,6 +207,7 @@ export function storageView(open) {
       bar.replaceChildren(el("div", "row storage-actions", line, "/", restore(space)),
         el("span", "storage-location", limit, [location(snapshot, space), mode].filter(Boolean).join(" · ")));
     }
+    if (bar.isConnected) showLocations(bar.parentElement);
     if (panel.isConnected) showSettings();
   }
 
@@ -255,7 +264,7 @@ export function storageView(open) {
     if (!panel.contains(document.activeElement) && !document.querySelector("dialog[open]")) void refresh();
   }, 60000);
   return {
-    bar, panel, refresh, showSettings,
+    bar, panel, refresh, showSettings, showLocations,
     update(next) {
       state = next;
       const key = JSON.stringify([state.spaceId, state.offline, state.canManageStorage, state.accessRevision,

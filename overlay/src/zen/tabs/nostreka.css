@@ -532,10 +532,12 @@ nostreka-files {
   }
 }
 #nostreka-conversations {
-  display: flex; flex: none; align-items: center; margin: 5px var(--zen-toolbox-padding) 0;
+  display: flex; flex: none; flex-direction: column; margin: 5px var(--zen-toolbox-padding) 0;
   min-height: 39px; border-radius: 10px; color: var(--toolbox-textcolor, inherit);
   background: color-mix(in srgb, currentColor 5%, transparent);
 }
+#nostreka-conversations > div { display: flex; align-items: center; min-height: 39px; }
+#nostreka-conversations > button:first-child { flex: none; }
 #nostreka-conversations:has([aria-expanded=true]) { background: color-mix(in srgb, currentColor 14%, transparent); }
 #nostreka-conversations button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 #nostreka-conversations button:first-child {

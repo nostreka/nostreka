@@ -8,7 +8,7 @@ function names(spaces) {
 }
 
 function searchable(state, space) {
-  return space.seesOthers ? names(state.spaces.filter(s => s.id !== space.id && s.visibleToOthers)) : "";
+  return space.seesOthers ? state.spaces.filter(s => s.id !== space.id && s.visibleToOthers) : [];
 }
 
 function edit(space, afterCreate) {
@@ -84,7 +84,7 @@ function settings(state) {
     button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
   for (const space of state.spaces) {
     const sources = searchable(state, space);
-    const readers = space.visibleToOthers && names(state.spaces.filter(s => s.id !== space.id && s.seesOthers));
+    const readers = space.visibleToOthers ? state.spaces.filter(s => s.id !== space.id && s.seesOthers) : [];
     const actions = el("div", "row wrap",
       openSpaceButton(space, () => request("openSpace", { spaceId: space.id })),
       button(t("Edit", "Edytuj"), () => edit(space)));
@@ -100,10 +100,21 @@ function settings(state) {
           t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }))));
       }
     }
-    list.append(el("section", "item",
-      el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
-      el("p", "", sources ? t("Also searches ", "Przeszukuje też ") + sources : t("Searches only this Space", "Przeszukuje tylko ten Space")),
-      readers && el("p", "", t("Also searchable from ", "Można też przeszukiwać z ") + readers), actions));
+    const location = el("small");
+    location.dataset.spaceLocation = space.id;
+    const others = state.spaces.length - 1;
+    const searches = !sources.length ? t("Searches only here", "Szuka tylko tutaj") :
+      sources.length === others ? t("Searches all other Spaces", "Szuka we wszystkich") :
+      t("Searches ", "Przeszukuje ") + sources.length + (sources.length === 1 ? " Space" : " Spaces");
+    const visible = !readers.length ? t("Hidden", "Niewidoczny") :
+      readers.length === others ? t("Visible to all", "Widoczny dla wszystkich") :
+      t("Visible to ", "Widoczny dla ") + readers.length;
+    list.append(el("section", "item space-row",
+      el("div", "row wrap", el("div", "grow",
+        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""), location), actions),
+      el("details", "", el("summary", "", searches + " · " + visible),
+        el("p", "", sources.length ? t("Also searches ", "Przeszukuje też ") + names(sources) : t("Searches only this Space", "Przeszukuje tylko ten Space")),
+        el("p", "", readers.length ? t("Also searchable from ", "Można też przeszukiwać z ") + names(readers) : t("Hidden from other Spaces", "Niewidoczny z innych Spaces")))));
   }
   return list;
 }
@@ -283,7 +294,7 @@ function visibleSpaces(state) {
 
 function searchScope(state) {
   const space = currentSpace(state);
-  const sources = searchable(state, space);
+  const sources = names(searchable(state, space));
   return t("Search ", "Przeszukaj ") + space.name + (sources ? t(" and ", " i ") + sources : "") +
     t(" on connected hosts.", " na połączonych komputerach.");
 }
@@ -369,6 +380,7 @@ export function spacesView(main, initial) {
       nav.append(b);
     }
     content.replaceChildren(sections[section][1](state));
+    if (section === "spaces") storage.showLocations(content);
     if (section === "history") {
       initialQuery = undefined;
       historyPanel.querySelector("small").textContent = searchScope(state);

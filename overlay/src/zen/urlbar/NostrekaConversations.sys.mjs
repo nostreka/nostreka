@@ -7,6 +7,7 @@ const icons = {
   finished: "m5 12 4 4L19 6",
   chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
   offline: "M2 2l20 20M6 6a7 7 0 0 0-2 5 4 4 0 0 0 2 8h13M10 4a7 7 0 0 1 8 6 4.5 4.5 0 0 1 3 8",
+  spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
   filter: "M3 6h18M6 12h12M10 18h4",
   lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3",
   plus: "M5 12h14M12 5v14",
@@ -137,7 +138,7 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -196,7 +197,8 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     showChoices(true);
   });
   filterButton.hidden = spaces().length < 2;
-  const door = element("div", "", toggle, waitingButton, filterButton, button("", "plus", compose, () => start()));
+  const door = element("div", "", button("", "spaces", "Spaces", openSpaces, true),
+    element("div", "", toggle, waitingButton, filterButton, button("", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());

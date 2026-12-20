@@ -755,8 +755,9 @@ function refreshSelection() {
   if (current.mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
   if (nav.home) {
-    const library = button(t("History and files", "Historia i pliki"), () => open({ mode: "spaces" }), "", "folder");
-    if (current.mode === "spaces") library.ariaCurrent = "page";
+    const library = button("Spaces", () => open({ mode: "spaces", section: "spaces" }), "", "spaces");
+    library.title = "Spaces";
+    if (current.mode === "spaces" || current.mode === "space") library.ariaCurrent = "page";
     actions.append(library);
   }
 }

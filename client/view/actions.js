@@ -151,7 +151,7 @@ export function menu(state, focus) {
   if (editor) add(editor.label, "file", editor.open);
   if (tet && !state.libraryAvailable && !state.offline) add(t("Watches", "Obserwowane"), "watch", showReminders);
   if (state.libraryAvailable) {
-    add("History and files", "search", () => request("openSpaces", { spaceId }));
+    add(t("History and files", "Historia i pliki"), "search", () => request("openSpaces", { spaceId }));
     if (!tet) add(t("Open Tet", "Otwórz Teta"), "panel", () => request("openTet", { spaceId }));
     add(t("Watches", "Obserwowane"), "watch", () => request("openSpaces", { spaceId, section: "watches" }));
     if (!state.offline && !state.readOnly) {

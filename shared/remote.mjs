@@ -12,7 +12,7 @@ import {
 import { spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
-import { hostNotificationKinds, notificationKey } from "./notify.mjs";
+import { hostNotificationKinds, notificationKey, tetNotificationKinds } from "./notify.mjs";
 import { endpoint, fail } from "./seszat.mjs";
 
 const origin = "https://remote.invalid";
@@ -219,7 +219,7 @@ export function homeGrant(tet, native = false) {
 }
 
 // `notifications(key)` stores a phone's notification key for this route's device.
-// Only a permanent host route offers it.
+// Only a permanent host or Tet route offers it.
 export function serveRemote(channel, { host, tet, client, current, notifications }) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
@@ -236,7 +236,8 @@ export function serveRemote(channel, { host, tet, client, current, notifications
       ...(notifications && { notifications: true }) } };
   } else {
     post = homeGrant(tet, true).request;
-    hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId } };
+    hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId,
+      ...(notifications && { notifications: true }) } };
   }
 
   const binary = channel.binary === true;
@@ -459,7 +460,7 @@ export function serveRemote(channel, { host, tet, client, current, notifications
         else reply({ error: true });
       });
     } else if (message.notificationKey !== undefined) {
-      const key = host && notifications && notificationKey(message.notificationKey, hostNotificationKinds);
+      const key = notifications && notificationKey(message.notificationKey, host ? hostNotificationKinds : tetNotificationKinds);
       if (!key || !channel.active || !current?.()) return reply({ error: true });
       void request(id, reply, async () => {
         await notifications(key);

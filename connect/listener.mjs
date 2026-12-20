@@ -14,7 +14,7 @@ import { serveGuidance } from "./guidance.mjs";
 
 // Each channel owns a separate scoped session. The monitor verifies the
 // running installation and revokes that session on EOF, including a crash.
-export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver) {
+export async function serve(home, saved, existing, route, channel, current, onHostHello, receiver, tetNotifications) {
   const { hostOnly, environmentId, credentials } = saved;
   if (!current() || route.side !== "host" || (existing && route.service === "manage") ||
       !(hostOnly ? ["host", "tools", "manage"] : ["host", "tet", "guidance", "manage"]).includes(route.service)) {
@@ -32,7 +32,7 @@ export async function serve(home, saved, existing, route, channel, current, onHo
   if (!current()) return release();
   try {
     await serveHost({ home, saved, route, channel, current, host, tet, external: !!existing,
-      release, onHostHello, receiver });
+      release, onHostHello, receiver, tetNotifications });
   } catch (error) {
     if (existing && current()) existing.release(route.id)?.catch(() => {});
     channel.close();
@@ -43,9 +43,10 @@ export async function serve(home, saved, existing, route, channel, current, onHo
 // Serves one confirmed channel with the session acquired for its grant. The
 // Rust listener runs this through connect/worker.mjs. A failure leaves the
 // channel open so the caller can release the session first.
-// `notifications(device, key)` keeps a phone's notification key (connect/notifier.mjs).
+// `notifications(device, key)` keeps a phone's host notification key (connect/notifier.mjs);
+// `tetNotifications(device, key)` keeps its Tet notification key (tet/notifier.mjs).
 export async function serveHost({ home, saved, route, channel, current, host, tet, external, release, onHostHello, receiver,
-  gitSources, notifications }) {
+  gitSources, notifications, tetNotifications }) {
   const { environmentId } = saved;
   if (route.service === "manage") {
     if (!current() || route.side !== "host" || route.web || route.expires !== undefined || route.tetRouteId !== undefined ||
@@ -88,10 +89,12 @@ export async function serveHost({ home, saved, route, channel, current, host, te
         return value;
       };
     }
-    const service = route.service === "tet" ? { tet, client: probe, current } : { host, client: probe, current,
-      // Only a device that stays paired can receive notifications. Its key goes with its route.
-      ...(notifications && !route.web && route.expires === undefined &&
-        { notifications: key => notifications(route.device, key) }) };
+    // Only a device that stays paired can receive notifications. Its key goes with its route,
+    // and host and Tet notifiers stay separate so one route can never write the other's keys.
+    const permanent = !route.web && route.expires === undefined;
+    const service = route.service === "tet"
+      ? { tet, client: probe, current, ...(tetNotifications && permanent && { notifications: key => tetNotifications(route.device, key) }) }
+      : { host, client: probe, current, ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) };
     // Only a permanent host grant can bind a native session. Neither the
     // hello frame nor the directory supplies the identity or lifetime.
     const device = route.device;

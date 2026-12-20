@@ -235,6 +235,14 @@ export async function attachControl(origin, info, {
     get version() { return version; },
     hint: service => send({ type: "hint", service }),
     subscribe: ids => send({ type: "subscribe", ids }),
+    notify(event) {
+      if (!control.active) return false;
+      const { eventId, kind, conversation, recipients } = event ?? {};
+      if (![eventId, kind, conversation].every(value => typeof value === "string" && value) ||
+          !Array.isArray(recipients) || !recipients.length) return false;
+      send({ type: "notify", eventId, kind, conversation, recipients });
+      return control.active;
+    },
   };
   function message(v) {
     if (!started) {

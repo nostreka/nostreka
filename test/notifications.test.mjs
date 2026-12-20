@@ -8,8 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { hostNotifier, threadEvent } from "../build/seszat/connect/notifier.mjs";
-import { notificationPlaintext, notifyMessage, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
+import { notificationPlaintext, notificationWindow, notifyMessage, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
 import { serveRemote } from "../build/seszat/shared/remote.mjs";
+import { createMatters } from "../build/seszat/tet/matters.mjs";
+import { contactEvents, matterCardEvent, tetNotifier } from "../build/seszat/tet/notifier.mjs";
 
 const vector = JSON.parse(readFileSync(new URL("./fixtures/notify-box-v1.json", import.meta.url), "utf8"));
 const host = { name: "Test", environmentId: "environment-1", url: "https://host.invalid", auth: { type: "bearer", token: "test" } };
@@ -87,10 +89,18 @@ test("a phone registers its notification key only where the host route offers it
   const plain = serve({ host });
   assert.equal((await plain({ hello: true })).host.notifications, undefined);
   assert.equal((await plain({ notificationKey: { publicKey, kinds: ["question"] } })).error, true);
-  const tet = serve({ tet: { owner: "owner", homeEnvironmentId: "home", request: async () => ({}) },
-    notifications: async key => { stored.push(key); } });
-  assert.equal((await tet({ notificationKey: { publicKey, kinds: ["question"] } })).error, true);
-  assert.equal(stored.length, 1);
+
+  const tetOptions = { tet: { owner: "owner", homeEnvironmentId: "home", request: async () => ({}) } };
+  const tetStored = [];
+  const tet = serve({ ...tetOptions, notifications: async key => { tetStored.push(key); } });
+  assert.equal((await tet({ hello: true })).tet.notifications, true);
+  assert.equal((await tet({ notificationKey: { publicKey, kinds: ["question", "tet-message", "tet-card", "tet-reminder"] } })).ok, true);
+  assert.deepEqual(tetStored, [{ publicKey, kinds: ["tet-message", "tet-card", "tet-reminder"] }]);
+
+  const plainTet = serve(tetOptions);
+  assert.equal((await plainTet({ hello: true })).tet.notifications, undefined);
+  assert.equal((await plainTet({ notificationKey: { publicKey, kinds: ["tet-message"] } })).error, true);
+  assert.equal(tetStored.length, 1);
 });
 
 const at = "2026-12-20T12:00:00.000Z";
@@ -395,4 +405,392 @@ test("each event reaches the phones that want its kind once, across restarts", a
   secondClient.push(threads.map(t => t.id === "done" ? { ...t, latestRunId: "run-3" } : t));
   await delay(200);
   assert.equal(sent.length, 4);
+});
+
+// Catches wake messages, private event turns, interim/active replies or internal notices
+// reaching the phone, or a real Tet reply, say, reminder, question or matter card state being missed.
+test("Tet contact and matter card events filter wake, internal and interim turns and emit each kind", () => {
+  const threadId = "tet-thread";
+  const projection = {
+    thread: { id: threadId },
+    runs: [
+      { id: "run-person", threadId, userMessageId: "u1", status: "completed", completedAt: at },
+      { id: "run-active", threadId, userMessageId: "u2", status: "running" },
+      { id: "run-phased", threadId, userMessageId: "u3", status: "completed", completedAt: at },
+      { id: "run-unphased", threadId, userMessageId: "u4", status: "completed", completedAt: at },
+      { id: "run-event", threadId, status: "running", applicationEvent: { agentId: "tet", eventId: "matter/1", kind: "matter" } },
+      { id: "run-wake", threadId, userMessageId: "tet-event:check-1", status: "completed", completedAt: at },
+      { id: "run-db-event", threadId, status: "completed", completedAt: at },
+    ],
+    messages: [
+      { id: "u1", threadId, role: "user", text: "Hi Tet", createdAt: at },
+      { id: "tet-event:check-1", threadId, role: "user", text: "[Matter check]", createdAt: at },
+      { id: "tet-event:assistant", threadId, role: "assistant", text: "Should never notify", createdAt: at },
+      { id: "m-reply", threadId, runId: "run-person", role: "assistant", text: "Cześć, już sprawdzam.", createdAt: at },
+      { id: "m-active-progress", threadId, runId: "run-active", role: "assistant", text: "Sprawdzam kalendarz…", createdAt: at },
+      { id: "m-streaming", threadId, runId: "run-active", role: "assistant", text: "Partial...", streaming: true, createdAt: at },
+      { id: "m-commentary", threadId, runId: "run-phased", role: "assistant", text: "Checking...", createdAt: at },
+      { id: "m-partial", threadId, runId: "run-phased", role: "assistant", text: "Still working...", createdAt: at },
+      { id: "m-phased-final", threadId, runId: "run-phased", role: "assistant", text: "Gotowe po fazach.", createdAt: at },
+      { id: "m-unphased-interim", threadId, runId: "run-unphased", role: "assistant", text: "Sprawdzam kalendarz…", createdAt: at },
+      { id: "m-unphased-final", threadId, runId: "run-unphased", role: "assistant", text: "Masz spotkanie o 15:00.", createdAt: at },
+      { id: "m-private", threadId, runId: "run-event", role: "assistant", text: "Private thought", createdAt: at },
+      { id: "m-wake-reply", threadId, runId: "run-wake", role: "assistant", text: "Internal wake output", createdAt: at },
+      { id: "m-db-event", threadId, runId: "run-db-event", role: "assistant", text: "DB-marked event turn", createdAt: at },
+      { id: "m-hidden", threadId, runId: "run-person", role: "assistant", text: "Hidden turn item", createdAt: at },
+      { id: "m-say", threadId, runId: "run-event", role: "assistant", text: "Pomocnik skończył raport.",
+        applicationEvent: { agentId: "tet", eventId: "matter/1" }, createdAt: at },
+      { id: "m-reminder", threadId, role: "system", createdBy: "system", creationSource: "sdk",
+        applicationEvent: { agentId: "tet", eventId: "reminder/r1/2026-12-20T12:00:00.000Z" },
+        text: "Wyłącz piekarnik", createdAt: at },
+      { id: "m-integration", threadId, role: "system", createdBy: "system", creationSource: "sdk",
+        applicationEvent: { agentId: "tet", eventId: "integration/img-1" }, text: "Weather · radar", createdAt: at },
+      { id: "m-sent-ask", threadId, role: "system", createdBy: "system", creationSource: "sdk",
+        applicationEvent: { agentId: "tet", eventId: "sent-ask:1" }, text: "Ala\nKiedy?", createdAt: at },
+      { id: "m-notif", threadId, role: "assistant", notification: { kind: "system" }, text: "Internal", createdAt: at },
+    ],
+    turnItems: [
+      { threadId, type: "assistant_message", messageId: "m-reply", runId: "run-person", status: "completed", text: "Cześć, już sprawdzam.", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-active-progress", runId: "run-active", status: "completed", text: "Sprawdzam kalendarz…", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-commentary", runId: "run-phased", status: "completed", phase: "commentary", text: "Checking...", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-partial", runId: "run-phased", status: "completed", phase: "partial_answer", text: "Still working...", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-phased-final", runId: "run-phased", status: "completed", phase: "final_answer", text: "Gotowe po fazach.", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-unphased-interim", runId: "run-unphased", status: "completed", text: "Sprawdzam kalendarz…", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-unphased-final", runId: "run-unphased", status: "completed", text: "Masz spotkanie o 15:00.", completedAt: at },
+      { threadId, type: "assistant_message", messageId: "m-hidden", runId: "run-person", status: "completed", text: "Hidden turn item", completedAt: at },
+      { threadId, type: "user_input_request", requestId: "q-1", title: "Wybór", questions: [{ id: "q", question: "Który termin?" }] },
+    ],
+    visibleTurnItems: [
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-reply", runId: "run-person", status: "completed", text: "Cześć, już sprawdzam.", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-active-progress", runId: "run-active", status: "completed", text: "Sprawdzam kalendarz…", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-commentary", runId: "run-phased", status: "completed", phase: "commentary", text: "Checking...", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-partial", runId: "run-phased", status: "completed", phase: "partial_answer", text: "Still working...", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-phased-final", runId: "run-phased", status: "completed", phase: "final_answer", text: "Gotowe po fazach.", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-unphased-interim", runId: "run-unphased", status: "completed", text: "Sprawdzam kalendarz…", completedAt: at } },
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "m-unphased-final", runId: "run-unphased", status: "completed", text: "Masz spotkanie o 15:00.", completedAt: at } },
+    ],
+    runtimeRequests: [
+      { id: "q-1", kind: "user_input", status: "pending", createdAt: at, responseCapability: { type: "live" } },
+    ],
+  };
+
+  const events = contactEvents(projection, { isEventRun: id => id === "run-db-event" });
+  assert.deepEqual(
+    events.map(({ kind, key, body, requestId }) => ({ kind, key, body, ...(requestId && { requestId }) })),
+    [
+      { kind: "tet-message", key: "reply:run-person", body: "Cześć, już sprawdzam." },
+      { kind: "tet-message", key: "reply:run-phased", body: "Gotowe po fazach." },
+      { kind: "tet-message", key: "reply:run-unphased", body: "Masz spotkanie o 15:00." },
+      { kind: "tet-message", key: "event:matter/1", body: "Pomocnik skończył raport." },
+      { kind: "tet-reminder", key: "reminder:reminder/r1/2026-12-20T12:00:00.000Z", body: "Wyłącz piekarnik" },
+      { kind: "tet-message", key: "question:q-1", body: "Który termin?", requestId: "q-1" },
+    ],
+  );
+
+  // Also without turn items (messages-only): an interim message before the final one yields only the final text,
+  // ordered by createdAt then ordinal rather than loop order.
+  const earlierAt = "2026-12-20T11:59:00.000Z";
+  const messagesOnly = {
+    thread: { id: threadId },
+    runs: [{ id: "r-only", threadId, userMessageId: "u", status: "completed", completedAt: at }],
+    messages: [
+      { id: "i2", threadId, runId: "r-only", role: "assistant", text: "Odpowiedź końcowa.", createdAt: at },
+      { id: "i1", threadId, runId: "r-only", role: "assistant", text: "Sprawdzam…", createdAt: earlierAt },
+    ],
+    turnItems: [],
+    visibleTurnItems: [],
+    runtimeRequests: [],
+  };
+  assert.deepEqual(
+    contactEvents(messagesOnly).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-only", body: "Odpowiedź końcowa." }],
+  );
+
+  // An un-itemized partial_answer alongside an itemized final in one completed run must announce only the final,
+  // and viewing the same run through a bounded snapshot (items pruned) vs full snapshot yields the same key.
+  const fullRun = {
+    thread: { id: threadId },
+    runs: [{ id: "r-mixed", threadId, userMessageId: "u-mixed", status: "completed", completedAt: at }],
+    messages: [
+      { id: "a-1", threadId, runId: "r-mixed", role: "assistant", text: "Checking your calendar first.", createdAt: earlierAt },
+      { id: "a-2", threadId, runId: "r-mixed", role: "assistant", text: "You are free at 15:00.", createdAt: at },
+    ],
+    turnItems: [
+      { threadId, type: "assistant_message", messageId: "a-2", runId: "r-mixed", status: "completed", phase: "final_answer",
+        text: "You are free at 15:00.", completedAt: at },
+    ],
+    visibleTurnItems: [
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "a-2", runId: "r-mixed",
+        status: "completed", phase: "final_answer", text: "You are free at 15:00.", completedAt: at } },
+    ],
+    runtimeRequests: [],
+  };
+  const boundedRun = { ...fullRun, turnItems: [], visibleTurnItems: [] };
+  assert.deepEqual(
+    contactEvents(fullRun).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
+  );
+  assert.deepEqual(
+    contactEvents(boundedRun).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
+  );
+  // Without phases, an itemized interim line never beats a newer final message whose item has not landed yet.
+  const lateItem = {
+    ...fullRun,
+    turnItems: [{ threadId, type: "assistant_message", messageId: "a-1", runId: "r-mixed", status: "completed",
+      text: "Checking your calendar first.", completedAt: earlierAt }],
+    visibleTurnItems: [{ sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "a-1",
+      runId: "r-mixed", status: "completed", text: "Checking your calendar first.", completedAt: earlierAt } }],
+  };
+  assert.deepEqual(
+    contactEvents(lateItem).map(({ kind, key, body }) => ({ kind, key, body })),
+    [{ kind: "tet-message", key: "reply:r-mixed", body: "You are free at 15:00." }],
+  );
+
+  const cardAt = Date.parse(at);
+  assert.deepEqual(
+    matterCardEvent({ id: "m1", title: "Zakupy", state: "approval", stopping: false, cardAt,
+      request: { id: "req-1", kind: "approval", prompt: "Wysłać zamówienie?" } }),
+    { kind: "tet-card", subject: "card:m1", key: "m1:request:req-1", at: cardAt, title: "Zakupy",
+      body: "Zakupy\nWysłać zamówienie?", requestId: "req-1" },
+  );
+  assert.deepEqual(
+    matterCardEvent({ id: "m1", title: "Zakupy", state: "question", stopping: false, cardAt,
+      request: { id: "req-2", kind: "question", questions: [{ question: "Jaki sklep?" }] } }),
+    { kind: "tet-card", subject: "card:m1", key: "m1:request:req-2", at: cardAt, title: "Zakupy",
+      body: "Zakupy\nJaki sklep?", requestId: "req-2" },
+  );
+  assert.deepEqual(
+    matterCardEvent({ id: "m1", title: "Zakupy", state: "done", stopping: false, cardAt,
+      run: { runId: "r1", status: "completed", delivered: true, report: { summary: "Lista gotowa." } } }),
+    { kind: "tet-card", subject: "card:m1", key: "m1:result:r1", at: cardAt, title: "Zakupy",
+      body: "Zakupy\nLista gotowa." },
+  );
+  assert.deepEqual(
+    matterCardEvent({ id: "m1", title: "Zakupy", state: "failed", stopping: false, cardAt,
+      run: { runId: "r2", status: "failed", delivered: true, reportRequired: true } }),
+    { kind: "tet-card", subject: "card:m1", key: "m1:result:r2", at: cardAt, title: "Zakupy",
+      body: "Zakupy\nThe helper run failed." },
+  );
+  // A hidden Space never leaks its title, prompt, failure detail or request ID.
+  assert.deepEqual(
+    matterCardEvent({ id: "m2", title: "Tajne", state: "approval", stopping: false, cardAt,
+      request: { id: "req-secret", kind: "approval", prompt: "Sekret?" } }, false),
+    { kind: "tet-card", subject: "card:m2", key: "m2:request:req-secret", at: cardAt, title: "Tet", body: "Approval needed." },
+  );
+  assert.deepEqual(
+    matterCardEvent({ id: "m2", title: "Tajne", state: "failed", stopping: false, cardAt,
+      run: { runId: "r3", status: "failed", delivered: true, report: { summary: "Tajny błąd" } } }, false),
+    { kind: "tet-card", subject: "card:m2", key: "m2:result:r3", at: cardAt, title: "Tet", body: "The helper run failed." },
+  );
+  // Working, stopping and undelivered runs stay silent.
+  assert.equal(matterCardEvent({ id: "m1", title: "Zakupy", state: "working", stopping: false, cardAt }), null);
+  assert.equal(matterCardEvent({ id: "m1", title: "Zakupy", state: "approval", stopping: true, cardAt,
+    request: { id: "req-1", kind: "approval", prompt: "Wysłać?" } }), null);
+  assert.equal(matterCardEvent({ id: "m1", title: "Zakupy", state: "done", stopping: false, cardAt,
+    run: { runId: "r1", status: "completed", delivered: false, report: { summary: "Pending" } } }), null);
+  assert.equal(matterCardEvent({ id: "m1", title: "Zakupy", state: "failed", stopping: false, cardAt,
+    run: { runId: "r2", status: "failed", delivered: false } }), null);
+});
+
+function fakeTetHome() {
+  const queue = [];
+  let wake;
+  const home = {
+    environmentId: "home-env",
+    ready: true,
+    generation: 1,
+    client: {
+      threads: {
+        async *subscribe(_threadId, { signal }) {
+          while (!signal.aborted) {
+            if (queue.length) yield { state: { projection: queue.shift() } };
+            else await new Promise(resolve => { wake = resolve; signal.addEventListener("abort", resolve, { once: true }); });
+          }
+        },
+      },
+    },
+    push(projection) { queue.push(projection); wake?.(); },
+  };
+  return home;
+}
+
+// Catches missing Tet kinds, wrong sender/routing fields, duplicate notifications after a restart,
+// or failed hand-offs retrying beyond the bound or after revocation.
+test("Tet notifies paired phones for messages, cards and reminders once across restarts", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-tet-notify-"));
+  const file = join(dir, "notifications.sqlite");
+  const notifiers = [];
+  t.after(() => {
+    for (const notifier of notifiers) notifier.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const a = phone();
+  const threadId = "tet-contact-1";
+  const sent = [];
+  const send = async message => { sent.push(message); return true; };
+  const later = Date.now() + 60_000;
+  const laterIso = new Date(later).toISOString();
+  const earlierIso = new Date(Date.now() - 60_000).toISOString();
+
+  let currentCards = [
+    { id: "m1", spaceId: "personal", title: "Rachunek", state: "approval", stopping: false, cardAt: later,
+      request: { id: "card-req-1", kind: "approval", prompt: "Zapłacić fakturę?" } },
+  ];
+  const projection = {
+    thread: { id: threadId },
+    runs: [
+      { id: "r-old", threadId, userMessageId: "u0", status: "completed", completedAt: earlierIso },
+      { id: "r-person", threadId, userMessageId: "u1", status: "completed", completedAt: laterIso },
+      { id: "r-wake", threadId, userMessageId: "tet-event:w1", status: "completed", completedAt: laterIso },
+      { id: "r-event", threadId, status: "completed", applicationEvent: { agentId: "tet", eventId: "matter/m1", kind: "matter" } },
+    ],
+    messages: [
+      { id: "old-msg", threadId, runId: "r-old", role: "assistant", text: "Old message", createdAt: earlierIso },
+      { id: "tet-event:w1", threadId, role: "user", text: "[Wake]", createdAt: laterIso },
+      { id: "wake-reply", threadId, runId: "r-wake", role: "assistant", text: "Should stay silent", createdAt: laterIso },
+      { id: "private-event", threadId, runId: "r-event", role: "assistant", text: "Private check", createdAt: laterIso },
+      { id: "msg-1", threadId, runId: "r-person", role: "assistant", text: "Cześć Kacper, wszystko gotowe.", createdAt: laterIso },
+      { id: "rem-1", threadId, role: "system", createdBy: "system", creationSource: "sdk",
+        applicationEvent: { agentId: "tet", eventId: `reminder/r1/${laterIso}` },
+        text: "Odebrać paczkę", createdAt: laterIso },
+    ],
+    turnItems: [],
+    visibleTurnItems: [],
+    runtimeRequests: [],
+  };
+
+  const seenCutoffs = [];
+  const firstHome = fakeTetHome();
+  const first = tetNotifier({ file, home: firstHome, contact: () => ({ environmentId: "home-env", threadId }),
+    cards: since => { seenCutoffs.push(since); return currentCards; }, send, retryEvery: 20 });
+  notifiers.push(first);
+  first.register("phone-a", { publicKey: a.publicKey, kinds: ["tet-message", "tet-card", "tet-reminder"] });
+  first.start();
+  firstHome.push(projection);
+
+  await until(() => sent.length === 3);
+  await delay(100);
+  assert.ok(seenCutoffs.length >= 1 && seenCutoffs.every(value => value >= Date.now() - notificationWindow - 5000));
+  assert.deepEqual(sent.map(m => m.kind).sort(), ["tet-card", "tet-message", "tet-reminder"]);
+  const of = kind => sent.find(m => m.kind === kind);
+  const open = kind => openBox(a.privateKey, of(kind).eventId, of(kind).recipients[0].box);
+
+  assert.deepEqual({ ...open("tet-message"), sentAt: null }, {
+    kind: "tet-message", title: "Tet", body: "Cześć Kacper, wszystko gotowe.", sender: "tet",
+    environmentId: "home-env", threadId, sentAt: null,
+  });
+  assert.deepEqual({ ...open("tet-card"), sentAt: null }, {
+    kind: "tet-card", title: "Rachunek", body: "Rachunek\nZapłacić fakturę?", sender: "tet",
+    environmentId: "home-env", threadId, requestId: "card-req-1", sentAt: null,
+  });
+  assert.deepEqual({ ...open("tet-reminder"), sentAt: null }, {
+    kind: "tet-reminder", title: "Reminder", body: "Odebrać paczkę", sender: "tet",
+    environmentId: "home-env", threadId, sentAt: null,
+  });
+  // All three share the same opaque conversation ID and leak no raw IDs or text to Connect.
+  assert.equal(new Set(sent.map(m => m.conversation)).size, 1);
+  assert.doesNotMatch(JSON.stringify(sent.map(({ recipients, ...rest }) => rest)),
+    /home-env|tet-contact-1|Rachunek|Odebrać|Kacper/);
+  for (const { eventId, conversation } of sent) assert.match(eventId + conversation, /^[\w-]{86}$/);
+
+  // Restart with the same SQLite store, projection (now with itemized visibleTurnItems too) and card: zero duplicates.
+  first.close();
+  notifiers.length = 0;
+  const fullProjection = {
+    ...projection,
+    messages: [
+      ...projection.messages.slice(0, 4),
+      { id: "msg-1-partial", threadId, runId: "r-person", role: "assistant", text: "Checking your calendar first.",
+        createdAt: new Date(later - 1000).toISOString() },
+      ...projection.messages.slice(4),
+    ],
+    turnItems: [
+      { threadId, type: "assistant_message", messageId: "msg-1", runId: "r-person", status: "completed", phase: "final_answer",
+        text: "Cześć Kacper, wszystko gotowe.", completedAt: laterIso },
+    ],
+    visibleTurnItems: [
+      { sourceThreadId: threadId, item: { threadId, type: "assistant_message", messageId: "msg-1", runId: "r-person",
+        status: "completed", phase: "final_answer", text: "Cześć Kacper, wszystko gotowe.", completedAt: laterIso } },
+    ],
+  };
+  const secondHome = fakeTetHome();
+  const second = tetNotifier({ file, home: secondHome, contact: () => ({ environmentId: "home-env", threadId }),
+    cards: () => currentCards, send, retryEvery: 20 });
+  notifiers.push(second);
+  second.start();
+  secondHome.push(fullProjection);
+  await delay(200);
+  assert.equal(sent.length, 3);
+
+  // Moving the card to a delivered result notifies once, without a requestId.
+  currentCards = [
+    { id: "m1", spaceId: "personal", title: "Rachunek", state: "done", stopping: false, cardAt: later + 5000,
+      run: { runId: "run-done", status: "completed", delivered: true, report: { summary: "Faktura opłacona." } } },
+  ];
+  second.sync();
+  await until(() => sent.length === 4);
+  assert.equal(sent[3].kind, "tet-card");
+  assert.deepEqual({ ...openBox(a.privateKey, sent[3].eventId, sent[3].recipients[0].box), sentAt: null }, {
+    kind: "tet-card", title: "Rachunek", body: "Rachunek\nFaktura opłacona.", sender: "tet",
+    environmentId: "home-env", threadId, sentAt: null,
+  });
+
+  // A long Tet message is truncated so the sealed box still fits Connect's limit,
+  // and a failed hand-off retries the exact same event ID at most five times.
+  let failSends = true;
+  const retried = [];
+  const flakySend = async message => {
+    sent.push(message);
+    if (failSends) { retried.push(message); return false; }
+    return true;
+  };
+  const thirdHome = fakeTetHome();
+  const third = tetNotifier({ file, home: thirdHome, contact: () => ({ environmentId: "home-env", threadId }),
+    cards: () => currentCards, send: flakySend, retryEvery: 20 });
+  notifiers.push(third);
+  second.close();
+  notifiers.splice(notifiers.indexOf(second), 1);
+  third.start();
+  const huge = "Zażółć gęślą jaźń. ".repeat(300);
+  thirdHome.push({
+    ...projection,
+    runs: [...projection.runs, { id: "r-long", threadId, userMessageId: "u-long", status: "completed",
+      completedAt: new Date(later + 8000).toISOString() }],
+    messages: [...projection.messages, { id: "msg-long", threadId, runId: "r-long", role: "assistant",
+      text: huge, createdAt: new Date(later + 8000).toISOString() }],
+  });
+  await until(() => retried.length === 5);
+  await delay(100);
+  assert.equal(retried.length, 5);
+  assert.equal(new Set(retried.map(m => m.eventId)).size, 1);
+  assert.ok(retried[0].recipients[0].box.length <= 3584);
+  assert.match(openBox(a.privateKey, retried[0].eventId, retried[0].recipients[0].box).body, /…$/);
+
+  // Revoking the phone's route removes its key so later messages stay silent.
+  failSends = false;
+  third.retain([]);
+  thirdHome.push({
+    ...projection,
+    runs: [...projection.runs, { id: "r-after", threadId, userMessageId: "u-after", status: "completed",
+      completedAt: new Date(later + 10_000).toISOString() }],
+    messages: [...projection.messages, { id: "msg-2", threadId, runId: "r-after", role: "assistant",
+      text: "After revoke", createdAt: new Date(later + 10_000).toISOString() }],
+  });
+  await delay(150);
+  assert.equal(sent.length, 9);
+
+  // cardStates(since) restricts the SQL query to matters updated at or after `since`.
+  using mattersDb = new DatabaseSync(":memory:");
+  const matters = createMatters(mattersDb, {
+    home: { ready: true }, changed() {}, integrations: { list: () => [] },
+    jobInSpace: () => true, updateWake: async () => new Date(later).toISOString(),
+  });
+  const ref = { source: "seszat", environmentId: "home-env", threadId: "job-1" };
+  mattersDb.prepare("INSERT INTO tet_matters(id,spaceId,kind,origin,data,status,nextCheck,checkpoint) VALUES (?,?,?,?,?,?,?,?)")
+    .run("old-card", "personal", "job", "{}", JSON.stringify({ work: { ref }, title: "Old", state: "done", cardAt: later - notificationWindow - 1000 }), "delivered", null, "null");
+  mattersDb.prepare("INSERT INTO tet_matters(id,spaceId,kind,origin,data,status,nextCheck,checkpoint) VALUES (?,?,?,?,?,?,?,?)")
+    .run("fresh-card", "personal", "job", "{}", JSON.stringify({ work: { ref }, title: "Fresh", state: "done", cardAt: later }), "delivered", null, "null");
+  assert.deepEqual(matters.cardStates(later - notificationWindow).map(card => card.id), ["fresh-card"]);
 });

@@ -306,6 +306,9 @@ export function operator(saved, client, update, { file, services, select, reconc
   }
   return {
     tick, reset,
+    notify(event) {
+      return authorized() && !!control?.notify(event);
+    },
     guidanceFor(spaceId) {
       if (!authorized()) return;
       const shares = allowed.filter(r => r.side === "host" && r.service === "guidance" &&

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { storageRoute } from "../shared/transport.mjs";
@@ -15,6 +15,7 @@ import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./li
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
+import { tetNotifier } from "./notifier.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
 import { filterAgentEntries } from "../shared/agent-files.mjs";
 import { parseCall } from "./tools.mjs";
@@ -57,14 +58,18 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
   return { environmentId, threadId };
 }
 
-export function createHome(path, config, changed = () => {}, tasks = null) {
+export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
     fail(400, "Configure one owner and a unique home host.");
   }
   const db = openHomeDatabase(path, config);
-  let watches, assistant, updates;
+  let watches, assistant, updates, notifier;
+  const changed = () => {
+    notifier?.sync();
+    onChanged();
+  };
   const hostChanged = host => {
     if (host.environmentId === homeEnvironmentId) {
       assistant?.sync();
@@ -174,7 +179,18 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
     },
     undefined,
-    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref), onStatus: status => updates?.observe(status) },
+    {
+      readers, db,
+      jobSettled: (space, ref) => assistant.background.jobSettled(space, ref),
+      onStatus: status => updates?.observe(status),
+      notifications: {
+        register(device, key) {
+          if (!notifier) fail(503, "Notifications are unavailable.");
+          notifier.register(device, key);
+        },
+        retain: devices => notifier?.retain(devices),
+      },
+    },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
   lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {
@@ -230,6 +246,22 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     },
   });
   assistant.attach(watches);
+  const eventRun = db.prepare("SELECT 1 FROM tet_runs WHERE runId=? AND kind='event'");
+  notifier = tetNotifier({
+    file: config.notificationsFile ?? (path !== ":memory:" ? join(dirname(path), "notifications.sqlite") : ":memory:"),
+    home,
+    contact: () => conversation.contact(),
+    cards: since => assistant.background.cardStates(since),
+    visible: spaceId => {
+      if (spaceId === "personal") return true;
+      const spaces = lib.spaces();
+      const personal = spaces.find(row => row.id === "personal");
+      return Boolean(personal?.seesOthers && spaces.find(row => row.id === spaceId)?.visibleToOthers);
+    },
+    isEventRun: runId => !!eventRun.get(runId),
+    send: message => work.notify(message),
+    ...(config.now && { now: config.now }),
+  });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
   let projectTimer, projectDiscovery, projectRefreshQueued = false, decisions, links;
   const projectSync = new AbortController();
@@ -1042,9 +1074,11 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       assistant.sync();
       void updates.flush();
       watches.start();
+      notifier.start();
       if (assistant.kata) void discoverProjects();
     },
     async close() {
+      notifier?.close();
       await backup?.close();
       lib.spaceFiles?.close();
       await embeddings.close();

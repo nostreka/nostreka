@@ -78,6 +78,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     target.routing = pending.catch(() => {});
     return pending;
   }
+  async function readRoutingHost(target, signal) {
+    await target.routing;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+    const { models, revision, override, routingSource, policy, effectiveTiers, pools } =
+      await invoke(target, "routingCatalog", {}, deadline);
+    target.routingCatalog = { environmentId: target.environmentId, name: target.name, models, ready: true };
+    return {
+      environmentId: target.environmentId, name: target.name, models, revision, override, ready: true,
+      ...(routingSource ? { routingSource } : {}),
+      ...(policy ? { policy } : {}),
+      ...(effectiveTiers ? { effectiveTiers } : {}),
+      ...(Array.isArray(pools) ? { pools } : {}),
+    };
+  }
   // A reader makes the history actions look like the SDK reads memory and its index already make.
   // A new connection gets a new config, which drops lineage and searches from the old one.
   const expiry = 30 * 86_400_000;
@@ -225,7 +239,13 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       history: history === 1 });
     targets.set(route.id, target);
     connectReader(target, route.id);
-    if (reconnect && target.modelRouting && home.ready) void pushRouting(target).catch(() => {});
+    if (reconnect && target.modelRouting && home.ready) {
+      void pushRouting(target).catch(() => {}).then(() => {
+        if (target.ready && targets.get(route.id) === target) {
+          return readRoutingHost(target, stop.signal).catch(() => {});
+        }
+      });
+    }
     if (refresh) { routingHostVersion++; changed(); }
     idle(target);
   }, (route, removed, error) => {
@@ -359,10 +379,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         let unsupported = !modelRouting;
         if (ready && modelRouting) {
           try {
-            await target.routing;
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
-            const { models, revision, override } = await invoke(target, "routingCatalog", {}, deadline);
-            return { environmentId, name, models, revision, override, ready: true };
+            return await readRoutingHost(target, signal);
           } catch (error) {
             signal.throwIfAborted();
             unsupported = error?.status === 426;
@@ -370,6 +387,11 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         }
         return { environmentId, name, ready: false, unsupported, models: [] };
       }));
+    },
+    cachedRoutingHosts() {
+      return [...targets.values()]
+        .filter(t => t.ready && t.modelRouting && t.routingCatalog)
+        .map(t => t.routingCatalog);
     },
     syncRouting() {
       return Promise.allSettled([...targets.values()].filter(t => t.ready && t.modelRouting).map(t => pushRouting(t)));

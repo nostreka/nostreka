@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
 import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
-import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "../client/model-routing.mjs";
+import { mergeRoutingPools, modelRouting, publishRouting, routingCatalog, routingDocument, routingSnapshot, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
@@ -601,7 +601,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       .filter(row => row.status === "active" || row.status === "paused")
       .map(({ id, feedId, agreement, status, risk }) =>
         ({ id, kind: "release_watch", feedId, agreement, status, risk }));
-    return { ...spaceState(s), openPromises: openWatches };
+    const newModels = detectNewModels();
+    return { ...spaceState(s), openPromises: openWatches, newModels };
   }
 
   // Each context builder returns its text and the matters it told Tet about. A matter change left
@@ -627,6 +628,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       workHosts: state.workHosts,
       matters: state.matters,
       openPromises: state.openPromises,
+      ...(state.newModels?.length ? { newModels: state.newModels } : {}),
       ...(replay.length ? { recentConversation: [...replay] } : {}),
     };
     const sent = text => ({ text, matters: payload.matters.map(slimMatter),
@@ -656,7 +658,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     if (mattersDelta) delta.matters = mattersDelta;
     const promisesDelta = diffById(prev?.openPromises, next.openPromises);
     if (promisesDelta) delta.openPromises = promisesDelta;
-    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
+    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts", "newModels"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
@@ -699,25 +701,79 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       .map(h => ({ environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true }));
   }
 
-  async function fleetCatalog(signal) {
-    const [config, remote] = await Promise.all([
-      home.client.getConfig(), work.routingHosts(signal),
+  function knownCatalog() {
+    const local = configuredCatalog();
+    const cached = work.cachedRoutingHosts?.() ?? [];
+    return [...local, ...cached.filter(r => !local.some(l => l.environmentId === r.environmentId))];
+  }
+
+  async function fleetCatalog(signal, { includeRuntime = false } = {}) {
+    const [config, remote, homeSnap] = await Promise.all([
+      home.client.getConfig(),
+      work.routingHosts(signal),
+      includeRuntime ? routingSnapshot(home.client, signal) : null,
     ]);
     signal.throwIfAborted();
     if (!home.ready || !granted(home) || !config.environment.capabilities.threadModelRouting) {
       fail(503, "Reconnect to Tet's home to manage model routing.");
     }
-    const local = configuredCatalog().filter(h => h.environmentId !== home.environmentId &&
-      !remote.some(r => r.environmentId === h.environmentId));
-    return [{ environmentId: home.environmentId, name: home.name, models: routingCatalog(config), ready: true },
-      ...local, ...remote];
+    const localHosts = [...hosts.values()].filter(h => h.ready && granted(h) && h.config &&
+      h.environmentId !== home.environmentId && !remote.some(r => r.environmentId === h.environmentId));
+    if (!includeRuntime) {
+      return [
+        { environmentId: home.environmentId, name: home.name, models: routingCatalog(config), ready: true },
+        ...localHosts.map(h => ({ environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true })),
+        ...remote.map(({ pools: _, ...host }) => host),
+      ];
+    }
+    const localSnaps = await Promise.all(
+      localHosts.map(h => routingSnapshot(h.client, signal).catch(() => ({ document: null, effectiveTiers: null, pools: [] }))),
+    );
+    signal.throwIfAborted();
+    const homeRevision = homeSnap.document?.revision ?? null;
+    const homeEntry = {
+      environmentId: home.environmentId, name: home.name, models: routingCatalog(config), ready: true,
+      revision: homeRevision, override: false,
+      routingSource: homeSnap.document ? "fleet" : "default",
+      ...(homeSnap.document?.policy ? { policy: homeSnap.document.policy } : {}),
+      ...(homeSnap.effectiveTiers ? { effectiveTiers: homeSnap.effectiveTiers } : {}),
+    };
+    const localEntries = localHosts.map((h, i) => {
+      const snap = localSnaps[i];
+      const override = !!snap.document && snap.document.revision !== homeRevision;
+      return {
+        environmentId: h.environmentId, name: h.name, models: routingCatalog(h.config), ready: true,
+        revision: snap.document?.revision ?? null, override,
+        routingSource: !snap.document ? "default" : override ? "local" : "fleet",
+        ...(snap.document?.policy ? { policy: snap.document.policy } : {}),
+        ...(snap.effectiveTiers ? { effectiveTiers: snap.effectiveTiers } : {}),
+      };
+    });
+    const hostPools = [
+      { host: home.name, pools: homeSnap.pools },
+      ...localHosts.map((h, i) => ({ host: h.name, pools: localSnaps[i].pools })),
+      ...remote.map(r => ({ host: r.name, pools: r.pools })),
+    ];
+    return {
+      document: homeSnap.document,
+      hosts: [homeEntry, ...localEntries, ...remote.map(({ pools: _, ...host }) => host)],
+      pools: mergeRoutingPools(hostPools),
+    };
   }
 
-  function detectNewModels(catalog = configuredCatalog()) {
+  function detectNewModels(catalog = knownCatalog()) {
     const added = [];
+    const timestamp = now();
     for (const host of catalog) {
+      if (!host.ready || !host.models?.length) continue;
       const hasBaseline = !!sql.get`SELECT 1 FROM tet_known_models WHERE environmentId=${host.environmentId} LIMIT 1`;
-      if (!hasBaseline) continue;
+      if (!hasBaseline) {
+        for (const entry of host.models) {
+          sql.run`INSERT OR REPLACE INTO tet_known_models (environmentId, harness, slug, seenAt)
+            VALUES (${host.environmentId}, ${entry.harness}, ${entry.slug}, ${timestamp})`;
+        }
+        continue;
+      }
       for (const entry of host.models) {
         if (entry.isLegacy) continue;
         const known = sql.get`SELECT 1 FROM tet_known_models
@@ -729,20 +785,21 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
   }
 
   async function inspectModelRouting(signal, settings = false) {
-    const [catalog, document, state, tiers] = await Promise.all([
-      fleetCatalog(signal), routingDocument(home.client, signal),
-      !settings && home.client.rpc(WS_METHODS.serverGetModelRoutingState, {}, signal).catch(() => null),
-      settings && modelRouting(home.client, null, signal, home.config).catch(() => []),
-    ]);
+    if (settings) {
+      const [catalog, document, tiers] = await Promise.all([
+        fleetCatalog(signal), routingDocument(home.client, signal),
+        modelRouting(home.client, null, signal, home.config).catch(() => []),
+      ]);
+      return {
+        environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
+        revision: document?.revision ?? null, hosts: catalog, tiers,
+      };
+    }
+    const { document, hosts: catalog, pools } = await fleetCatalog(signal, { includeRuntime: true });
     return {
       environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
-      revision: document?.revision ?? null, hosts: catalog,
-      ...(settings ? { tiers } : {
-        pools: state?.pools?.filter(p => p.published).map(p => ({
-          poolId: p.poolId, models: p.models, headroom: p.headroom, reserve: p.reserve, availableAt: p.availableAt,
-        })) ?? [],
-        newModels: detectNewModels(catalog),
-      }),
+      revision: document?.revision ?? null, hosts: catalog, pools,
+      newModels: detectNewModels(catalog),
     };
   }
 

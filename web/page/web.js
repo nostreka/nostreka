@@ -34,6 +34,26 @@ let key = isPortal ? null : sessionStorage.getItem(slot);
 let login;
 let sessionExpires;
 let fileDraftIO = Promise.resolve();
+let draftTab;
+
+// Duplicating a tab also copies its sessionStorage. Only the original keeps the draft slot.
+async function fileDraftTab() {
+  const name = "nostreka.file-tab";
+  let id = window.sessionStorage.getItem(name);
+  while (true) {
+    id ??= crypto.randomUUID();
+    const ready = Promise.withResolvers();
+    navigator.locks.request(name + "." + id, { ifAvailable: true }, lock => {
+      ready.resolve(!!lock);
+      if (lock) return new Promise(resolve => window.addEventListener("pagehide", resolve, { once: true }));
+    }).catch(ready.reject);
+    if (await ready.promise) {
+      window.sessionStorage.setItem(name, id);
+      return id;
+    }
+    id = null;
+  }
+}
 let view, nav, current, portal, opened = false;
 let generation = 0;
 let loginTimer;
@@ -1135,9 +1155,10 @@ bind(async (method, params) => {
     case "spaceFileDraft": {
       const path = current.document.name;
       const scope = portal ? active.draft : JSON.stringify([login, active.draft]);
-      const session = portal ? undefined : { session: login, expires: sessionExpires };
+      const session = portal ? {} : { session: login, expires: sessionExpires };
+      draftTab ??= fileDraftTab();
       active.fileKey ??= fileDraftKey(login, key);
-      const result = fileDraftIO.then(async () => fileDraft(await active.fileKey, scope, path, params.value, session));
+      const result = fileDraftIO.then(async () => fileDraft(await active.fileKey, scope, path, params.value, { ...session, tab: await draftTab }));
       fileDraftIO = result.catch(() => {});
       const saved = await result;
       const id = params.value === undefined ? saved?.id : saved;

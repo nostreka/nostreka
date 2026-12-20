@@ -344,6 +344,16 @@ test("disk edits propagate through change feed to Tet search/embeddings and stor
   assert.equal(status.spaces.find(s => s.spaceId === remoteSpace.id).online, false);
   assert.match(status.spaces.find(s => s.spaceId === remoteSpace.id).error, /offline/i);
 
+  // A live remote measurement must replace the offline placeholder, including its error.
+  home.workHosts.storage.list = () => [{ hostId: "demeter", name: "Demeter", transport: { mode: "relay" } }];
+  home.workHosts.storage.call = (id, run) => run(client);
+  const live = await home.call("spaceStorageStatus", "personal", {}, t.signal, true);
+  const archive = live.spaces.find(s => s.spaceId === remoteSpace.id);
+  assert.equal(archive.online, true);
+  assert.equal(archive.error, undefined);
+  assert.equal(archive.isOverride, true);
+  assert.ok(live.remoteHosts[0].roots.find(root => root.id === "bulk").totalBytes > 0);
+
   // Remote change feed must ignore Spaces not bound to that storage host (host isolation).
   const bogusFeed = {
     cursor: home.spaceFiles.getRemoteCursor("demeter") + 1,

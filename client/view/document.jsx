@@ -100,7 +100,7 @@ function ProjectDocument({ state }) {
   const reload = () => retry(attempt + 1);
   const heading = (controls, busy) =>
     <header className="top row document-heading">
-      <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder }))}>
+      <button className="accent" onClick={event => run(event.currentTarget, () => openDocument({ folder, fileList: state.fileList }))}>
         <ChevronLeft /><span className="truncate">{folder || space?.name || "Space"}</span>
       </button>
       <FileText /><span className="grow truncate" title={name}>{name.split("/").at(-1)}</span>

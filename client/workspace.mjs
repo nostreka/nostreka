@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { WS_METHODS } from "@seszat/contracts";
-import { readHosts } from "../shared/transport.mjs";
+import { readHosts, storageRoute } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
@@ -461,7 +461,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      mode: v.mode, folder: v.section?.folder, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
+      mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
@@ -885,28 +885,30 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       default: fail(400, "Unknown Space file operation.");
     }
   }
-  function mergeClientStorageStatus(snapshot) {
+  async function mergeClientStorageStatus(snapshot, signal) {
     const base = { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
-    if (!storageHosts.size && !storageMeta.size) return base;
-    const remoteList = Array.isArray(base.remoteHosts) ? [...base.remoteHosts] : [];
-    const byId = new Map(remoteList.map(h => [h.hostId, h]));
-    for (const [hostId, handle] of storageHosts) {
-      const t = handle.transport();
-      const prev = byId.get(hostId);
-      byId.set(hostId, {
-        ...(prev ?? { hostId, name: handle.name, roots: handle.roots, online: t.mode !== "offline" }),
-        transport: t,
-      });
-    }
+    // The portal resolves its own device routes after receiving the home snapshot.
+    if (!native && !storageHosts.size && !storageMeta.size) return base;
+    const byId = new Map((base.remoteHosts ?? []).map(row => [row.hostId,
+      { ...row, online: false, transport: { mode: "offline" } }]));
+    await Promise.all([...storageHosts].map(async ([hostId, handle]) => {
+      try {
+        const row = await storageRoute(base, hostId, handle.name ?? byId.get(hostId)?.name, handle, signal);
+        if (storageHosts.get(hostId) === handle) byId.set(hostId, row);
+      } catch {
+        byId.set(hostId, { hostId, name: handle.name, roots: handle.roots, online: false, transport: handle.transport() });
+      }
+    }));
+    signal.throwIfAborted();
     for (const [hostId, meta] of storageMeta) {
-      if (storageHosts.has(hostId) || byId.has(hostId)) continue;
+      if (storageHosts.has(hostId)) continue;
       byId.set(hostId, {
         hostId,
         name: meta.name,
         online: false,
         revoked: meta.revoked,
         error: meta.revoked ? "Storage access ended." : `${meta.name} is offline`,
-        roots: [],
+        roots: byId.get(hostId)?.roots ?? [],
         transport: { mode: "offline", relayLimited: (meta.retryAt ?? 0) > Date.now(), retryAt: (meta.retryAt ?? 0) > Date.now() ? meta.retryAt : null },
       });
     }
@@ -1527,8 +1529,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function storageCall(v, method, params) {
     if (method !== "spaceStorageStatus" && !canManageStorage(v)) fail(403, "Manage storage on your own Tet home.");
     const result = await library(method, currentSpace(v), params, v.cancel.signal);
-    if (method === "spaceStorageStatus") return mergeClientStorageStatus(result);
-    if (result?.status) return { ...result, status: mergeClientStorageStatus(result.status) };
+    if (method === "spaceStorageStatus") return mergeClientStorageStatus(result, v.cancel.signal);
+    if (result?.status) return { ...result, status: await mergeClientStorageStatus(result.status, v.cancel.signal) };
     const transport = home?.transport?.();
     return transport ? { ...result, transport } : result;
   }

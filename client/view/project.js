@@ -144,7 +144,7 @@ export function projectView(main) {
       tasksAvailable = available && !!space.kataProject && !space.archived;
       content.hidden = available && !tasksAvailable;
       documents.replaceChildren();
-      files = available && !linked && spaceFiles(documents, space, state.folder);
+      files = available && !linked && spaceFiles(documents, space, state.folder, state.fileList, storage.refresh);
       reset();
       storage.update(state);
       storage.bar.hidden = !!linked;

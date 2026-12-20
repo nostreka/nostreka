@@ -224,17 +224,17 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .storage-bar {
   flex: none;
   gap: 4px;
-  overflow-x: auto;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.storage-bar button { flex: none; max-width: none; padding: 5px 3px; }
+.storage-bar button { max-width: 100%; white-space: normal; text-align: start; padding: 5px 3px; }
 .storage-bar button:focus-visible { outline-offset: -2px; }
-.storage-line { font-weight: 450; }
+.storage-line { font-weight: 450; flex-wrap: wrap; justify-content: start; }
 .storage-bar:has(.storage-actions) { flex-wrap: wrap; }
-.storage-actions { flex: none; gap: 4px; }
+.storage-actions { flex-wrap: wrap; gap: 4px; }
 .storage-location { white-space: normal; }
 @media (width < 520px) {
   .storage-bar, .storage-bar button { font-size: 12px; }
@@ -254,7 +254,7 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
   border-bottom: 1px solid var(--line);
   font-size: 14px;
 }
-.storage-row > div { flex: 1 1 240px; }
+.storage-row > div { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .storage-row select { width: min(100%, 220px); font-size: 13px; }
 .storage-row small { font-variant-numeric: tabular-nums; }
 .storage-row .accent { padding-inline: 0; }

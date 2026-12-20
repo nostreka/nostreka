@@ -37,14 +37,14 @@ Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan tr
 
 ### Set the agent environment
 
-To supply non-secret settings to the engine and its agent sessions, terminals, worktree preparation and MCP servers, create `$XDG_DATA_HOME/nostreka/agent.env` next to `hosting.json` (default `~/.local/share/nostreka/agent.env`). The stock systemd unit and macOS LaunchAgent registered by `setup` need no changes. `serve` and browser-started hosts use the same file.
+To supply non-secret settings to the engine and its agent sessions, terminals, worktree preparation and MCP servers, as well as to the Connect listener and the Rules & Skills Git source fetches, create `$XDG_DATA_HOME/nostreka/agent.env` next to `hosting.json` (default `~/.local/share/nostreka/agent.env`). The stock systemd unit and macOS LaunchAgent registered by `setup` need no changes. `serve` and browser-started hosts use the same file.
 
 ```text
 GIT_SSH_COMMAND=/x/agent-git-ssh
 NOSTREKA_AGENT_SESSION=1
 ```
 
-Use one `KEY=VALUE` per line. Everything after the first `=` is literal, including spaces, quotes and `$` references. Blank lines and lines beginning with `#` are ignored. The host logs malformed lines and skips them. File values override inherited variables at engine start. The host keeps control of its launch settings (including `PATH`, `NOSTREKA_HOME`, `SESZAT_*` and `T3CODE_*`) and Tasks connection. `NTSK_AUTHOR` is the exception among Tasks settings. The host drops the inherited author and accepts an explicit author from `agent.env`. Edits take effect the next time the engine starts.
+Use one `KEY=VALUE` per line. Everything after the first `=` is literal, including spaces, quotes and `$` references. Blank lines and lines beginning with `#` are ignored. The host logs malformed lines and skips them. File values override inherited variables when the host starts the engine, the Connect listener or the standalone library. The host keeps control of its launch settings (including `PATH`, `NOSTREKA_HOME`, `SESZAT_*` and `T3CODE_*`) and Tasks connection. `NTSK_AUTHOR` is the exception among Tasks settings. The host drops the inherited author and accepts an explicit author from `agent.env`. Edits take effect the next time each of these processes starts.
 
 The file may be a symlink. Its target must belong to the user running `nostreka-ai` and must not be writable by group or others (for example, use mode `0600`). The host ignores unsafe files and reports errors to standard error and the system log. Keep credentials in the files their tools read.
 

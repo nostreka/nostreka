@@ -278,7 +278,7 @@ function Conversation({ ref, state }) {
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
   const [composing, setComposing] = useState(!!state.draft?.text);
   const rows = useMatterRows(showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open),
-    state.matters, composing || state.running || messages.some(m => m.streaming));
+    state.matters, state.integrationActions, composing || state.running || messages.some(m => m.streaming));
   const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,

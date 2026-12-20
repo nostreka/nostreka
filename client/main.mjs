@@ -273,6 +273,7 @@ async function command(method, args, transfer) {
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
+    case "resolveIntegrationAction": return app.resolveIntegrationAction(args);
     case "stopListedThread": return app.stopListedThread(args);
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);
     case "resolve": return app.resolveConversation(args);

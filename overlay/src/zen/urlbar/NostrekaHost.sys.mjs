@@ -398,7 +398,7 @@ export function broker(method, args = {}) {
 
 export async function localOperator() {
   if (managed || !localAvailable || !(await ensureClient())) return;
-  return broker("localOperator", { root, personalHome: host.enabled ? home : undefined });
+  return broker("localOperator", { root });
 }
 
 export async function localOperators() {
@@ -429,7 +429,7 @@ export async function connectRoutes(args) {
       catalogChanged();
     }
   }
-  return broker("routes", args.local && localAvailable ? { ...args, root } : args);
+  return broker("routes", args.local && localAvailable ? { ...args, root, personalHome: host.enabled ? home : undefined } : args);
 }
 
 async function native(frame) {
@@ -450,6 +450,8 @@ async function native(frame) {
 function disconnected(owner, denied = false) {
   if (!owner) return;
   owner.ready = false;
+  delete owner.browserRouteId;
+  delete owner.staleBrowserRoute;
   delete owner.threadMenu;
   owner.denied ||= denied;
   if (denied) {
@@ -521,6 +523,13 @@ function receive(frame) {
       }
       if (owner) owner.loopback = !!frame.loopback;
       notify();
+      break;
+    case "localBrowser":
+      if (owner === host) {
+        host.browserRouteId = frame.browserRouteId;
+        host.staleBrowserRoute = frame.stale;
+        notify();
+      }
       break;
     case "threadMenu":
       if (owner) owner.threadMenu = frame.options;

@@ -391,6 +391,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     local = undefined;
     if (!previous) return;
     previous.stop.abort();
+    if (previous.browserOnly) pool.setLocalBrowser(null, revoked);
     if (previous.host && pool.hosts.get(previous.environmentId) === previous.host) {
       if (revoked) pool.detach(previous.environmentId);
       else pool.suspend(previous.environmentId);
@@ -434,7 +435,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       await grant?.release();
     }
   }
-  async function preferLocal(root, profile, version) {
+  async function preferLocal(root, profile, version, personalHome) {
     if (retry) clearTimeout(retry);
     if (profile?.id !== denied) denied = undefined;
     for (const host of pool.hosts.values()) {
@@ -446,11 +447,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (local.host?.denied) denied = local.id;
       if (local.host?.ready) local.offlineSince = null;
       else if (local.host) local.offlineSince ??= Date.now();
-      if (!authorized || !local.online() || denied || local.expires <= Date.now() + 60000 ||
+      if (!authorized || !local.online() || denied || (local.browserOnly && personalHome !== local.personalHome) ||
+          local.expires <= Date.now() + 60000 ||
           (local.offlineSince && Date.now() - local.offlineSince >= 10000)) {
         detachLocal(authorized === false || !!denied);
         updateNetwork();
-      } else if (local.preferred && !local.host && Date.now() - local.started >= 15000) {
+      } else if (!local.browserOnly && local.preferred && !local.host && Date.now() - local.started >= 15000) {
         local.preferred = false;
         updateNetwork();
       }
@@ -458,18 +460,25 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       const candidate = await localRoute(root, profile).catch(() => null);
       if (version !== generation) return;
       const other = candidate && pool.hosts.get(candidate.environmentId);
-      if (candidate && (!other || other.routeId === candidate.id)) {
+      // A paired personal service already has a shell, a local home and drafts.
+      // Use its verified Fleet opening for tabs without replacing that session.
+      if (candidate?.stale) {
+        if (personalHome && candidate.personalHome === personalHome) pool.setLocalBrowser(null, true);
+      } else if (personalHome && candidate?.personalHome === personalHome && !verified) {
+        local = { ...candidate, preferred: true, browserOnly: true, stop: new AbortController() };
+        pool.setLocalBrowser(local);
+      } else if (candidate && (!other || other.routeId === candidate.id)) {
         local = { ...candidate, preferred: !other, started: Date.now(), stop: new AbortController() };
         local.pending = attachLocal(local).catch(() => {});
       }
     }
     if (version !== generation) return;
     retry = setTimeout(async () => {
-      await preferLocal(root, profile, version);
+      await preferLocal(root, profile, version, personalHome);
     }, 5000);
     retry.unref();
   }
-  async function apply(list, pins, tetRouteId, directory, profile, root) {
+  async function apply(list, pins, tetRouteId, directory, profile, root, personalHome) {
     const current = ++generation;
     verified ??= pins;
     selected = verified?.tet?.routeId ?? tetRouteId;
@@ -510,7 +519,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       control = null;
       update([]);
     }
-    const opening = preferLocal(root, profile, current);
+    const opening = preferLocal(root, profile, current, personalHome);
     update.prune(networkTargets());
     await opening;
     if (current !== generation) return false;

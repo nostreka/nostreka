@@ -1417,8 +1417,22 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
             .spawn()
             .unwrap()
     };
+    // The storage process starts once the service handles a stop gracefully.
+    let started = |child: &std::process::Child| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !Command::new("pgrep")
+            .args(["-P", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            assert!(Instant::now() < deadline, "the service did not start");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
     let stop = |mut child: std::process::Child| {
-        thread::sleep(Duration::from_millis(500));
+        started(&child);
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
         assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
     };
@@ -1459,7 +1473,7 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
     // and switches back to `ai-prev` when the service manager starts it again.
     std::os::unix::fs::symlink(&older, base.join("ai-prev")).unwrap();
     let mut running = service();
-    thread::sleep(Duration::from_millis(500));
+    started(&running);
     assert_eq!(control("rollback")["accepted"], true);
     wait_exit(&mut running, Duration::from_secs(25));
     stop(service());

@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
+import { createIdeas } from "./ideas.mjs";
 import { requestKey } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
@@ -108,7 +109,7 @@ function wakeText(id, title, reasons) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, wake, allowed, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, wake, allowed, readable, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -131,6 +132,7 @@ export function createMatters(db, {
   CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS tet_card_use (id INTEGER PRIMARY KEY CHECK(id=1))`);
   const get = id => sql.get`SELECT * FROM tet_matters WHERE id=${id}`;
+  const ideas = createIdeas(db, now);
   function current(row) {
     return get(row.id)?.revision === row.revision;
   }
@@ -863,6 +865,7 @@ export function createMatters(db, {
       if (reasons.length) await wake(s, hash(["wake", row.id, subject.runId]), wakeText(row.id, data.title, reasons), signal, row.id);
       if (!current(row)) return false;
       if (final && reasons.length) data.tell = false;
+      if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
       if (subject.runId === data.runId) data.cardAt = now();
       run.delivered = true;
       Object.assign(row, saveJob(row, data, row.risk));
@@ -895,7 +898,8 @@ export function createMatters(db, {
       if (now() - history.lastAt < 10 * minute) {
         return advance(row, "active", heartbeat ? period : 10 * minute - (now() - history.lastAt), checkpoint);
       }
-      records = history.messages.map(item => ({ sourceId: origin.threadId, id: item.id, version: hash(item.text), data: item }));
+      // A message's version is its own signed revision, the same however much of its text a read returns.
+      records = history.messages.map(({ version, ...item }) => ({ sourceId: origin.threadId, id: item.id, version: version ?? hash(item.text), data: item }));
     }
     const observed = now();
     // An individually unavailable item cannot veto every subsequent change.
@@ -928,9 +932,19 @@ export function createMatters(db, {
         if (!await unchanged()) throw new Error("Evidence changed.");
         return extra;
       };
-      const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
-        conversation: history.messages, availableRead: configured?.tool ?? null }, records, read, signal);
-      if (update) {
+      // Earlier ideas with stable numbers. Each inference gets only those this Space may still read
+      // in full at that moment; the ledger still keeps a hidden one from being told again.
+      const known = ideas.list(s, records.map(record => record.id));
+      const earlier = () => known.flatMap(({ status, message, hypothesis, outcomes, until, evidence }, i) =>
+        readable(s, evidence) ? [{ number: i + 1, status, message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
+          outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) }] : []);
+      let update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
+        conversation: history.messages.map(({ version, ...item }) => item), availableRead: configured?.tool ?? null, ideas: earlier }, records, read, signal);
+      if (update && update.repeats > known.length) update = undefined;
+      const sameEvidence = update && hash([s, sourceVersions(update.sources)]);
+      const ideaId = update && (update.repeats ? known[update.repeats - 1].id : sameEvidence);
+      // The idea on the same evidence and the one the model says it repeats must both still be open to telling.
+      if (update && ideas.allows(s, sameEvidence) && ideas.allows(s, ideaId)) {
         const verify = async () => {
           if (hash(await read(update.plan)) !== hash(update.extra)) return false;
           if (kind === "source") {
@@ -940,11 +954,12 @@ export function createMatters(db, {
           }
           return unchanged();
         };
-        const id = hash([s, sourceVersions(update.sources)]);
         const link = update.sources.find(record => record.sourceId === origin.threadId);
         const message = link ? update.message + "\n\n[↩](t3-thread://v2/" + origin.environmentId + "/" +
           origin.threadId + "#" + link.id + ")" : update.message;
+        const id = ideas.open(s, ideaId, { ...update, conversation: origin.threadId, reason: kind, alias: sameEvidence });
         await post(id, message, verify);
+        ideas.told(ideaId, id);
       }
       return finish();
     }
@@ -996,7 +1011,7 @@ export function createMatters(db, {
     return mutated;
   }
 
-  return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative,
+  return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,

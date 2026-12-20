@@ -403,3 +403,77 @@ test("memory preserves the selected claim through an outage and an unchanged pas
   await pages.prune();
   assert.deepEqual(visit().claims, []);
 });
+
+// An idea must never show a passage or anything derived from it once its Space is hidden, even when access ends during
+// the read or the suggestion is replayed in a fresh turn, and the memory maintainer must get every outcome, a bounded number
+// per pass and without the suggestion's text, and nothing once a source is hidden.
+test("Tet reads an idea's sources with today's Space switches", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const threadMessages = [];
+  const h = makeHarness(db, { threadMessages, threads: new Map([["tet", { id: "tet", title: "Tet" }]]), config: { allowBackgroundInference: true } });
+  db.prepare("INSERT INTO tet_contact(id, threadId) VALUES (1, 'tet')").run();
+  const agent = h.makeAgent();
+  const garden = h.lib.createSpace({ name: "Ogród" });
+  for (const [messageId, space] of [["boards", "personal"], ["shed", garden.id], ["q", "personal"]]) {
+    db.prepare("INSERT INTO tet_posts(commandId, spaceId, kind, threadId, messageId, delivered) VALUES (?, ?, 'tet', 'tet', ?, 1)")
+      .run(randomUUID(), space, messageId);
+    await agent.prepare(space, { ...ref, messageId }, false, "Pytanie", [], signal, false);
+  }
+  await h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "seszat_turn_context", arguments: { sessionState: "fresh" }, signal });
+  agent.background.ideas.open("personal", "idea", { message: "Karmnik?", hypothesis: "Szopa w ogrodzie jest pusta.", conversation: "tet",
+    reason: "conversation", sources: ["boards", "shed"].map(id => ({ sourceId: "tet", id, version: "1", data: "Pytanie" })) });
+  agent.background.ideas.told("idea", "event");
+  threadMessages.push({ id: "told", threadId: "tet", role: "system", text: "Karmnik? Szopa w ogrodzie jest pusta.",
+    applicationEvent: { agentId: "tet", eventId: "event" }, createdAt: "2026-12-18T14:20:00Z" });
+  const replay = async () => JSON.parse((await h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "seszat_turn_context",
+    arguments: { sessionState: "fresh" }, signal })).context).recentConversation;
+  assert.deepEqual(await replay(), [{ role: "notification", eventId: "event", text: "Karmnik? Szopa w ogrodzie jest pusta." }]);
+  agent.background.ideas.change("personal", "event", { action: "correct", note: "Szopa jest zajęta." });
+  const facts = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    facts.push(JSON.parse(prompt.split("\n").at(-1)).records.map(r => r.data).filter(d => d.kind === "suggestion outcome"));
+    return { output: { remove: [], add: [] } };
+  };
+  await agent.pages.sync();
+  assert.deepEqual(facts.flat(), [{ kind: "suggestion outcome", status: "told",
+    outcomes: [{ at: facts.flat()[0].outcomes[0].at, action: "correct", note: "Szopa jest zajęta." }] }]);
+  for (let i = 0; i < 25; i++) {
+    agent.background.ideas.open("personal", "other" + i, { message: "Pomysł", hypothesis: "", conversation: "tet", reason: "conversation",
+      sources: [{ sourceId: "tet", id: "boards", version: "1" }] });
+    agent.background.ideas.change("personal", "other" + i, { action: "correct", note: "Uwaga " + i });
+  }
+  for (const expected of [20, 5]) {
+    facts.length = 0;
+    db.prepare("UPDATE tet_memory SET requested=requested+1").run();
+    await agent.pages.sync();
+    assert.equal(facts.flat().length, expected);
+  }
+  const read = () => h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "read_matter", arguments: { id: "event" }, signal });
+  const full = await read();
+  assert.deepEqual(full.evidence.map(({ id, text }) => [id, text]), [["boards", "Pytanie"], ["shed", "Pytanie"]]);
+  assert.equal(full.hypothesis, "Szopa w ogrodzie jest pusta.");
+  const withheld = ({ message, hypothesis, outcomes, evidence }) => {
+    assert.equal(message, undefined);
+    assert.equal(hypothesis, undefined);
+    assert.equal(outcomes[0].note, undefined);
+    assert.deepEqual(evidence, [{ source: "conversation", id: "boards", text: "Pytanie" }, { source: "conversation", id: "shed", available: false }]);
+  };
+  // The Space is hidden while its passage is being read.
+  const original = h.home.client.threads.readMessageContext;
+  h.home.client.threads.readMessageContext = async request => {
+    if (request.messageId === "shed") h.lib.updateSpace(garden.id, { visibleToOthers: false });
+    return original(request);
+  };
+  withheld(await read());
+  withheld(await read());
+  assert.deepEqual(await replay(), [{ role: "notification", eventId: "event", text: "[A suggestion whose sources are no longer available here.]" }]);
+  agent.background.ideas.change("personal", "event", { action: "stop", note: "Nie wracaj już do tego." });
+  facts.length = 0;
+  db.prepare("UPDATE tet_memory SET requested=requested+1").run();
+  await agent.pages.sync();
+  assert.equal(db.prepare("SELECT requested FROM tet_memory").get().requested, 0);
+  assert.deepEqual(facts.flat(), []);
+  agent.close();
+});

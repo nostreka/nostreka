@@ -1111,8 +1111,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       case "read_matter": {
         const idea = matters.ideas.read(s, args.id);
         if (idea) return readIdea(s, ref, idea, signal);
-        const matter = matters.read(s, args.id);
+        const matter = matters.read(s, args.id, true);
         recordReadThreads([matter.thread]);
+        // Every read costs a model call. A third read of an unchanged matter in one turn only waits for it.
+        if (thisTurn) {
+          const key = digest(matter), reads = turn.reads ??= new Map();
+          reads.set(key, (reads.get(key) ?? 0) + 1);
+          if (reads.get(key) > 2) {
+            fail(409, "This matter has not changed since you read it. " + (matters.tell(s, args.id)
+              ? "Stop waiting for it: tell the person in one sentence that you will come back with the result and end your turn. The home wakes you when it settles."
+              : "Use what you already read."));
+          }
+        }
         return matter;
       }
       case "person_request": return people.request(s, threadId, args.messageId);

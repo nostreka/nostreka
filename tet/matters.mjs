@@ -97,14 +97,15 @@ function wakeReasons(data, run, status, stopping, final) {
   } else if (final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
     reasons.push("It finished after your correction. A matching revision proves receipt, not compliance: check the result against it.");
   }
-  if (final && data.tell) reasons.push("The person asked to be told when it finishes.");
+  if (final && data.tell) reasons.push("You or the person asked to be told when it finishes.");
   return reasons;
 }
 
 function wakeText(id, title, reasons) {
   return "[Matter check from the home, not a message from the person] " + JSON.stringify(title) + " (matter " + id + "): " +
     reasons.join(" ") + " Check it with read_matter and fix what you can with write_to_matter. " +
-    "Tell the person only what needs them, in at most two sentences that never repeat the card, and point to its card.";
+    "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
+    "in at most two sentences. Never repeat the card; point to it.";
 }
 
 export function createMatters(db, {
@@ -271,15 +272,33 @@ export function createMatters(db, {
     return result;
   }
 
+  // Tet's own marks on a matter. The new revision makes a check that read the row earlier judge it again.
+  function note(id, path, value) {
+    sql.run`UPDATE tet_matters SET data=json_set(data,${path},json(${JSON.stringify(value)})),revision=revision+1 WHERE id=${id}`;
+  }
+
   // What Tet and the matter card read: the ledger's state, every run with its report and every write.
-  function read(s, id) {
+  // Tet has read the current run's result once it settled with no write after it, so that run never wakes Tet.
+  function read(s, id, tet = false) {
     const row = matterRow(s, id);
-    const { title, brief, work, runs = [], changes = [] } = JSON.parse(row.data);
+    const data = JSON.parse(row.data);
+    const { title, brief, work, runs = [], changes = [] } = data;
+    const run = runs.find(entry => entry.runId === data.runId);
+    if (tet && run && settled(run.status) && !run.delivered && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
     return { id, title, brief, state: view(row).state, thread: work.ref, risk: row.risk,
       request: JSON.parse(row.checkpoint)?.card ?? null, runs,
       writes: changes.map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
         ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
           status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed", ...(runId && { runId }) })) };
+  }
+
+  // Tet waits for a running matter within its turn: the home tells it when the matter settles instead.
+  function tell(s, id) {
+    const row = matterRow(s, id);
+    const data = JSON.parse(row.data);
+    if (!running(data)) return false;
+    if (!data.tell) note(id, "$.tell", true);
+    return true;
   }
 
   function settle(id, commandId, outcome) {
@@ -854,12 +873,13 @@ export function createMatters(db, {
       }
       // The matter's final result: its current run failed or completed without asking anything.
       const final = subject.runId === data.runId && (subject.status === "failed" || (subject.status === "completed" && !run.report?.question));
-      const reasons = wakeReasons(data, run, subject.status, stopping, final);
+      const seen = data.seen === subject.runId;
+      const reasons = seen ? [] : wakeReasons(data, run, subject.status, stopping, final);
       // A write or stop that arrived while the files were fetched is judged on the next check.
       if (!current(row)) return false;
       if (reasons.length) await wake(s, hash(["wake", row.id, subject.runId]), wakeText(row.id, data.title, reasons), signal, row.id);
       if (!current(row)) return false;
-      if (final && reasons.length) data.tell = false;
+      if (final && (reasons.length || seen)) data.tell = false;
       if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
       if (subject.runId === data.runId) data.cardAt = now();
       run.delivered = true;
@@ -1015,7 +1035,7 @@ export function createMatters(db, {
     return mutated;
   }
 
-  return { list, add, launch, write, stop, read, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  return { list, add, launch, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
     jobSettled(space, ref) {
       const row = jobRow(space, ref);

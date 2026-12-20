@@ -7,7 +7,7 @@ const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
 const files = z.array(z.strictObject({ name: z.string().trim().min(1).max(512), messageId: key.optional() })).max(8).optional()
   .describe("Attachments of this conversation to stage onto the matter, by file name. Add the messageId when a name occurs in several messages.");
-const tell = z.boolean().optional().describe("True only when the person asked you to tell them when the matter finishes.");
+const tell = z.boolean().optional().describe("True when you need the matter's result to finish your answer, or when the person asked you to tell them when it finishes. The home wakes you once when it settles.");
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("Only true if the person agreed to a quiet-hours exception for this schedule.");
 const reminder = z.strictObject({

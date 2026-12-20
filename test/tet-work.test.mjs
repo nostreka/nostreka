@@ -106,6 +106,45 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(posts, 0);
 });
 
+// Tet that read a matter's final report after its correction already has the result: a second wake made it post filler.
+test("a final report Tet read after its correction wakes Tet no more and spends its tell", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const space = "personal", wakes = [], sent = [];
+  const report = revision => ({ summary: "Raport gotowy.", verified: [], notVerified: [], files: [], revision });
+  const pdf = [{ fileId: "f", name: "raport.pdf", mime: "application/pdf", size: 1 }];
+  let now = 0, result = { runId: "one", status: "working" }, reading = false;
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), deliver() {},
+    // Tet reads the matter while the home stores the result's files, before the home decides on a wake.
+    storeFiles() { if (reading) matters.read(space, id, true); },
+    wake(s, eventId, text) { wakes.push(text); },
+    jobResult: () => result,
+    control: (_, action, params) => action === "write" ? (sent.push(params.commandId), { runId: "run-" + sent.length }) : null,
+  });
+  const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
+  const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Przegląd" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+  const check = async () => { now += 60_000; await matters.check(signal, true); await matters.check(signal, true); };
+  const tet = (text, more) => matters.write(space, { id, text, commandId: crypto.randomUUID(), ...more }, { ...origin, messageId: text }, signal);
+  result = { runId: "one", status: "completed", userMessageId: "brief", report: report(1) };
+  await check();
+  await tet("Dodaj ceny", { tell: true });
+  result = { runId: "run-1", status: "completed", userMessageId: sent[0], report: report(2), files: pdf };
+  reading = true;
+  await check();
+  assert.deepEqual(wakes, []);
+  // A later correction Tet did not read still wakes Tet once, and only for the correction: the read spent the tell.
+  reading = false;
+  await tet("Dodaj opinie");
+  result = { runId: "run-2", status: "completed", userMessageId: sent[1], report: report(3) };
+  await check();
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0], /after your correction/);
+  assert.doesNotMatch(wakes[0], /asked to be told/);
+});
+
 // A worker must get the actual inputs, and a contact must never answer a replaced request or fetch a different run's file.
 test("a tools grant carries the brief, exact requests and finished files back to Tet", async t => {
   using db = new DatabaseSync(":memory:");

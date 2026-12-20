@@ -16,7 +16,8 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes) {
+// Memory reads the person's own threads on each work host through `readers`.
+export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes, readers = new Map()) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -74,6 +75,32 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const pending = (target.routing ?? Promise.resolve()).then(push);
     target.routing = pending.catch(() => {});
     return pending;
+  }
+  // The history actions behave like the SDK reads memory and its index already make.
+  // A new connection gets a new config, which drops lineage and searches from the old one.
+  function connectReader(target) {
+    const existing = readers.get(target.environmentId);
+    if (existing && !existing.connect) return;
+    const call = (action, fields) => invoke(reader.target, action, fields);
+    const reader = existing?.target === target ? existing : { environmentId: target.environmentId, connect: true, client: { threads: {
+      list: () => call("historyThreads", {}),
+      search: ({ query, threadIds }) => call("historySearch", { query, threadIds }),
+      readMessageContext: ({ threadId, messageId, before, after }) => call("historyContext", { threadId, messageId, before, after }),
+      getSnapshot: threadId => call("historySnapshot", { threadId }),
+      getHistoryPage: (threadId, { cursor }) => call("historyPage", { threadId, cursor }),
+    } } };
+    const ready = target.history;
+    if (reader.ready !== ready || reader !== existing) {
+      reader.config = ready ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
+    }
+    Object.assign(reader, { target, name: target.name, ready, denied: false });
+    readers.set(target.environmentId, reader);
+  }
+  function dropReader(target, removed) {
+    const reader = readers.get(target.environmentId);
+    if (reader?.target !== target) return;
+    // A revoked host stays as denied, so its vectors are deleted.
+    Object.assign(reader, { ready: false, config: null, denied: removed });
   }
   function idleStorage(target) {
     clearTimeout(target.idle);
@@ -142,7 +169,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       return;
     }
     const request = workClient(channel);
-    const { environmentId, name, result, prepare, guidanceSync, gitSources, modelRouting } = await request("hello");
+    const { environmentId, name, result, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
@@ -153,8 +180,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
       target.modelRouting !== (modelRouting === true);
     Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 3, prepare,
-      modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true });
+      modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
+      history: history === 1 });
     targets.set(route.id, target);
+    connectReader(target);
     if (reconnect && target.modelRouting && home.ready) void pushRouting(target).catch(() => {});
     if (refresh) { routingHostVersion++; changed(); }
     idle(target);
@@ -181,6 +210,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     item.guided?.clear();
     item.ready = false;
     item.request = null;
+    dropReader(item, removed);
     if (removed) targets.delete(route.id);
     routingHostVersion++;
     changed();

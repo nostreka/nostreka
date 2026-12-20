@@ -163,6 +163,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       revision INTEGER UNIQUE REFERENCES lib_revisions(seq) ON DELETE CASCADE,
       PRIMARY KEY(thread,messageId));
     CREATE TABLE IF NOT EXISTS tet_delegations (thread TEXT PRIMARY KEY, parent TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_work_hosts (environmentId TEXT PRIMARY KEY, seen INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS tet_forget_vector AFTER INSERT ON lib_removed
     WHEN new.key->>'source'='seszat' AND new.key->>'fileId' IS NULL BEGIN
       DELETE FROM tet_vectors WHERE thread IN (
@@ -451,8 +452,12 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   }
 
   function purgeRevoked() {
+    // A work host joins over Connect after a restart and can sleep for days. A revoked one stays listed as denied.
+    const pending = id => !hosts.has(id) &&
+      sql.get`SELECT 1 FROM tet_work_hosts WHERE environmentId=${id} AND seen>${Date.now() - 30 * 86_400_000}`;
     for (const { thread } of sql.all`SELECT DISTINCT thread FROM tet_vectors WHERE thread->>'source'='seszat'`) {
-      if (granted(hosts.get(JSON.parse(thread).environmentId))) continue;
+      const { environmentId } = JSON.parse(thread);
+      if (granted(hosts.get(environmentId)) || pending(environmentId)) continue;
       sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
       stamps.delete(thread);
     }
@@ -475,8 +480,10 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       for (const host of hosts.values()) {
         engine.signal.throwIfAborted();
         if (!host.ready || !granted(host)) continue;
-        if (await live(engine, host, pass)) reached++;
-        else unreached++;
+        if (await live(engine, host, pass)) {
+          reached++;
+          if (host.connect) sql.run`INSERT OR REPLACE INTO tet_work_hosts VALUES (${host.environmentId},${Date.now()})`;
+        } else unreached++;
       }
       if (!engine.signal.aborted) {
         resident.evict();

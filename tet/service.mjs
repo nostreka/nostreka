@@ -74,6 +74,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
+  // History also comes from the person's own threads on work hosts reached through Connect.
+  const readers = new Map(hosts);
   let lib, embeddings, backup;
   const syncStorageQueue = new Map();
   const syncStorageDirty = new Set();
@@ -166,9 +168,11 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         scheduleStorageSync(event.hostId, { reconcile: false });
       }
     },
+    undefined,
+    readers,
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
-  lib = createLibrary(db, sourceThread.bind(null, hosts), storageDir ? {
+  lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {
     storage: {
       tetDir: storageDir,
       localHostId: homeEnvironmentId,
@@ -196,9 +200,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     }
   }
   const catalog = createCatalog(lib, hosts);
-  embeddings = createEmbeddings(db, { lib, hosts, home, config, directory: dirname(path),
+  embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
-  const memory = createMemory({ lib, hosts, home, embeddings });
+  const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,

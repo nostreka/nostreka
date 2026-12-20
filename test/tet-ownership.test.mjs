@@ -8,6 +8,8 @@ import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
+import { serveWork } from "../build/seszat/connect/work.mjs";
+import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 
 // Operator visibility, explicit sharing and a stale Personal binding must not put another person's job into a prompt.
 test("Tet lists, quotes and searches only the current person's threads", async () => {
@@ -367,4 +369,146 @@ test("a Tet thread is indexed from its bounded snapshot and older history pages"
   await embeddings.sync();
   assert.deepEqual(db.prepare("SELECT messageId, post FROM tet_vectors ORDER BY messageId").all().map(row => ({ ...row })),
     [{ messageId: "post", post: "post" }, { messageId: "reply", post: "post" }]);
+});
+
+// A --tet-only home lists only its own engine. Work hosts join through `readers` as the home's Connect grant pairs them.
+const tetOnlyHome = () => ({ environmentId: "home", name: "Athena", ready: true, tetOnly: true,
+  config: { environment: { capabilities: { scopedThreadSearch: true } } },
+  client: { threads: { list: async () => [], search: async () => ({ matches: [] }) } } });
+
+function mockEmbeddings(t) {
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
+    data: JSON.parse(body).input.map((text, index) => {
+      const embedding = Array(1024).fill(0);
+      embedding[/wiertar/i.test(text) ? 0 : 1] = 1;
+      return { index, embedding };
+    }),
+  }) }));
+}
+
+// A shared work host where "member" owns two threads (one assigned to a hidden Space later) and the owner one.
+// Each thread's first message is only on an older history page, and its window holds a tool output.
+function pairedWorkHost(t, readers, { sent = [], snapshots = [] } = {}) {
+  const createdAt = new Date().toISOString();
+  const threads = [["mine", "member", "Do ławki użyję wiertarki D-17", "Kupiłem akumulatory"],
+    ["hidden", "member", "Wiertarka jako dowód", "Pozew"], ["theirs", undefined, "Moja wiertarka", "Obiad"]]
+    .map(([id, ownerSubject, ...texts]) => ({ id, title: id, ownerSubject, updatedAt: createdAt, itemCount: 3,
+      messages: texts.map((text, i) => ({ messageId: id + (i + 1), text, role: "user", turnItemId: id + i, createdAt })) }));
+  const messages = threads.flatMap(row => row.messages.map(message => ({ row, message })));
+  const item = (threadId, { messageId, text }) => ({ sourceThreadId: threadId,
+    item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false } });
+  const thread = id => threads.find(row => row.id === id);
+  const client = {
+    getState: async () => ({ phase: "connected", environmentId: "work", generation: 1 }),
+    getDescriptor: async () => ({ environmentId: "work" }),
+    getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
+    threads: {
+      list: async () => threads,
+      // An engine without scoped search returns matches from every thread.
+      search: async ({ query }) => ({ matches: messages.filter(({ message }) => message.text.toLowerCase().includes(query))
+        .map(({ row, message }) => ({ threadId: row.id, messageId: message.messageId, createdAt })) }),
+      async readMessageContext({ threadId, messageId }) {
+        const { row, message } = messages.find(({ row, message }) => row.id === threadId && message.messageId === messageId);
+        return { thread: row, target: message, before: [], after: [] };
+      },
+      async getSnapshot(threadId, options) {
+        assert.deepEqual(options, { bounded: true });
+        snapshots.push(threadId);
+        const tool = { sourceThreadId: threadId, item: { type: "command_execution", output: "tool output", streaming: false } };
+        return { projection: { thread: thread(threadId), runs: [], messages: [],
+          visibleTurnItems: [item(threadId, thread(threadId).messages[1]), tool] }, historyCursor: "older", hasMoreHistory: true };
+      },
+      async getHistoryPage(threadId, { cursor }) {
+        assert.equal(cursor, "older");
+        return { items: [item(threadId, thread(threadId).messages[0])], nextCursor: null, hasMoreHistory: false };
+      },
+    },
+  };
+  const server = { onclose() {}, async send(data) { sent.push(JSON.stringify(data)); device.onmessage(data); } };
+  const device = { async send(data) { server.onmessage(data); } };
+  serveWork(server, ":memory:", "grant", { client, ready: true, environmentId: "work", name: "Hephaistos",
+    person: { subject: "member", expiresAt: new Date(Date.now() + 60_000).toISOString() }, environmentOwnerSubject: "owner" });
+  let connect, disconnect;
+  const work = workHosts(null, readers.get("home"), () => {}, null, null, null, null, (open, down) => {
+    connect = open;
+    disconnect = down;
+  }, readers);
+  t.after(() => { work.close(); server.onclose(); });
+  const route = { id: "hephaistos", side: "device", service: "tools" };
+  return {
+    connect: () => connect(route, device, () => true),
+    revoke: () => disconnect(route, true),
+    // A work host without this update answers hello without the history capability.
+    connectOld: () => connect({ ...route, id: "old" }, { send({ id, action }) {
+      this.onmessage(action === "hello" ? { id, value: { environmentId: "old", name: "Draugr", result: 3 } } : { id, status: 400 });
+    } }, () => true),
+  };
+}
+
+// A --tet-only home read history only from its configured SDK hosts, so Tet's memory missed every work-host thread.
+test("Tet searches and pages the person's own work-host threads through Connect, never another person's or a hidden Space's", async t => {
+  using db = new DatabaseSync(":memory:");
+  const contact = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const home = tetOnlyHome();
+  const readers = new Map([["home", home]]);
+  const lib = createLibrary(db, ref => sourceThread(readers, ref));
+  const { id } = lib.createSpace({ name: "Case", visibleToOthers: false });
+  lib.assign({ source: "seszat", environmentId: "work", threadId: "hidden" }, id);
+  const sent = [], snapshots = [];
+  await pairedWorkHost(t, readers, { sent, snapshots }).connect();
+  mockEmbeddings(t);
+  const embeddings = createEmbeddings(db, { lib, hosts: readers, home, contact: () => contact, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  assert.deepEqual(db.prepare("SELECT thread->>'environmentId' e, thread->>'threadId' t, messageId m FROM tet_vectors ORDER BY 2, 3")
+    .all().map(row => [row.e, row.t, row.m]), [["work", "hidden", "hidden1"], ["work", "hidden", "hidden2"],
+    ["work", "mine", "mine1"], ["work", "mine", "mine2"]]);
+  assert.deepEqual(snapshots.sort(), ["hidden", "mine"]);
+  assert.ok(sent.length && !sent.some(data => data.includes("tool output") || data.includes("theirs")));
+  const memory = createMemory({ lib, hosts: readers, home, embeddings });
+  const search = workHosts => memory.history("personal", ["wiertarka"], { question: "Gdzie jest wiertarka?",
+    visibleThreads: [contact], workHosts, contact, canReadPost: () => true });
+  const { passages, gaps } = await search(true);
+  assert.deepEqual(passages[0].ref, { source: "seszat", environmentId: "work", threadId: "mine", messageId: "mine1" });
+  assert.equal(passages[0].text, "Do ławki użyję wiertarki D-17");
+  assert.ok(passages.every(row => row.ref.threadId === "mine"));
+  assert.deepEqual(gaps, []);
+  // A device's own search still covers only the threads it can open.
+  assert.deepEqual((await search(false)).passages, []);
+});
+
+// A restart dropped a work host's vectors before it reconnected; an outdated or revoked host must not be read.
+test("work-host vectors outlast a restart, an outdated host is reported and revocation deletes them", async t => {
+  using db = new DatabaseSync(":memory:");
+  mockEmbeddings(t);
+  const home = tetOnlyHome();
+  const count = () => db.prepare("SELECT count(*) n FROM tet_vectors WHERE thread->>'environmentId'='work'").get().n;
+  function start(readers) {
+    const lib = createLibrary(db, ref => sourceThread(readers, ref));
+    const embeddings = createEmbeddings(db, { lib, hosts: readers, home, contact: () => null, config: {} });
+    t.after(() => embeddings.close());
+    return { lib, embeddings };
+  }
+  const first = new Map([["home", home]]);
+  await pairedWorkHost(t, first).connect();
+  let { embeddings } = start(first);
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  assert.equal(count(), 4);
+  await embeddings.close();
+  const readers = new Map([["home", home]]);
+  const restarted = start(readers);
+  embeddings = restarted.embeddings;
+  await embeddings.sync();
+  assert.equal(count(), 4);
+  const work = pairedWorkHost(t, readers);
+  await work.connectOld();
+  const memory = createMemory({ lib: restarted.lib, hosts: readers, home, embeddings });
+  const { gaps } = await memory.history("personal", ["wiertarka"], { visibleThreads: [], workHosts: true });
+  assert.deepEqual(gaps, ["Draugr could not be fully searched."]);
+  await work.connect();
+  work.revoke();
+  await embeddings.sync();
+  assert.equal(count(), 0);
 });

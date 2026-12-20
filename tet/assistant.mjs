@@ -1036,7 +1036,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       }
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {
-        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads,
+        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true,
           contact: ref, canReadPost: id => !!sql.get`SELECT 1 FROM tet_posts p
             JOIN lib_access a ON a.source=p.spaceId WHERE a.reader=${s}
             AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}` });
@@ -1044,7 +1044,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         return result;
       }
       case "ask_memory": {
-        const result = await memory.ask(s, args.question, { signal, visibleThreads,
+        const result = await memory.ask(s, args.question, { signal, visibleThreads, workHosts: true,
           thread: args.onlyThisConversation ? liveRef(home.environmentId, threadId) : undefined });
         recordReadThreads(result.citations?.map(c => c.ref));
         return memoryContext(result);

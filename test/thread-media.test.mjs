@@ -121,12 +121,31 @@ test("device chunks, input admission, touch encoding and cancellation", async t 
   }
 });
 
+// A paste targeting the composer's selection belongs to the canvas only while it has focus.
+test("preview captures document paste only while focused and bound", t => {
+  globalThis.window = new EventTarget();
+  t.after(() => delete globalThis.window);
+  const ownerDocument = new EventTarget();
+  const canvas = Object.assign(new EventTarget(), { ownerDocument });
+  const sent = [];
+  const unbind = bindInput(canvas, null, {}, event => sent.push(event));
+  const paste = () => ownerDocument.dispatchEvent(Object.assign(new Event("paste", { cancelable: true }), {
+    clipboardData: { getData: type => type === "text/plain" ? "sample" : "" },
+  }));
+  assert.equal(paste(), true);
+  ownerDocument.activeElement = canvas;
+  assert.equal(paste(), false);
+  unbind();
+  assert.equal(paste(), true);
+  assert.deepEqual(sent, [{ type: "text", text: "sample" }]);
+});
+
 // Rebinding must release held input once, but a late release after control loss must not disconnect the viewer.
 test("input cleanup releases a held mouse or device touch only while in control", async t => {
   globalThis.window = new EventTarget();
   t.after(() => delete globalThis.window);
   for (const device of [null, "android"]) {
-    const canvas = Object.assign(new EventTarget(), { focus() {}, setPointerCapture() {},
+    const canvas = Object.assign(new EventTarget(), { ownerDocument: new EventTarget(), focus() {}, setPointerCapture() {},
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
     const socket = channel();
     const tab = device ? { kind: "device", platform: device, hostId: "local", deviceId: "phone" } : { kind: "preview", tabId: "tab" };

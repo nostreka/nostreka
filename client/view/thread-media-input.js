@@ -89,11 +89,14 @@ export function bindInput(canvas, device, viewport, send) {
     send({ ...keys.get(id), action: "up", modifiers: modifiers(e) });
     keys.delete(id);
   }, options);
-  if (device !== "ios") canvas.addEventListener("paste", e => {
+  // Paste can target the selection left in the composer even when the canvas has focus.
+  if (device !== "ios") canvas.ownerDocument.addEventListener("paste", e => {
+    if (canvas.ownerDocument.activeElement !== canvas) return;
     e.preventDefault();
+    e.stopPropagation();
     const text = e.clipboardData.getData("text/plain");
     if (text) send({ type: "text", text: text.slice(0, device ? 4000 : 10000) });
-  }, options);
+  }, { ...options, capture: true });
   canvas.addEventListener("blur", cancel, options);
   window.addEventListener("blur", cancel, options);
   return () => { cancel(); life.abort(); };

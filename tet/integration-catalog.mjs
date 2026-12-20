@@ -27,6 +27,8 @@ export const builtinTests = {
   weather: { tool: "forecast", args: { days: 1 } },
   calendar: { tool: "list_calendars", args: {} },
   mail: { tool: "list_mail_senders", args: {} },
+  "home-assistant": { tool: "find_entities", args: { domain: "sun" } },
+  microsoft: { tool: "list_folders", args: {} },
 };
 
 export const plainText = (value, limit) => typeof value === "string"

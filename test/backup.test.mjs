@@ -63,6 +63,9 @@ test("a paired home exports and restores visible history even when an attachment
   db.exec("CREATE TABLE tet_matters(origin); CREATE TABLE tet_watches(ref, delivery, status)");
   db.prepare("INSERT INTO tet_matters VALUES (?)").run(origin);
   db.prepare("INSERT INTO tet_watches VALUES (?, ?, 'active')").run(origin, JSON.stringify({ destination: "old", feedKey: "feed" }));
+  // Catches an export keeping the server's continuation state of an integration question.
+  db.exec("CREATE TABLE tet_integration_actions(input)");
+  db.prepare("INSERT INTO tet_integration_actions VALUES (?)").run(JSON.stringify({ requests: {}, requestState: secret, round: 1 }));
   const createdAt = new Date().toISOString();
   const fileId = "old-" + randomUUID();
   const removedId = "pending-" + randomUUID();
@@ -144,6 +147,7 @@ test("a paired home exports and restores visible history even when an attachment
   const watch = restored.prepare("SELECT ref, delivery FROM tet_watches").get();
   assert.deepEqual(JSON.parse(watch.ref), reminder);
   assert.deepEqual(JSON.parse(watch.delivery), { feedKey: "feed" });
+  assert.deepEqual(JSON.parse(restored.prepare("SELECT input FROM tet_integration_actions").get().input), { requests: {}, round: 1 });
   const [{ ref }] = history.search(space.id, "Magnolia").filter(hit => hit.ref.threadId === "old");
   const page = history.page(space.id, ref);
   assert.equal(page.archived, true);

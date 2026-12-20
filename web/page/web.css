@@ -141,6 +141,8 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #recent .integration-details, #recent .integration-buttons { padding: 4px 10px 10px; white-space: pre-wrap; font-size: 13px }
 #recent .integration-details div { color: var(--muted); margin-block: 4px }
 #recent .integration-buttons { display: flex; gap: 8px }
+#recent .integration-buttons.choices { flex-wrap: wrap; }
+#recent .integration-buttons.choices button { width: auto; max-width: 100%; white-space: normal; }
 #recent .integration-buttons button { justify-content: center }
 #recent button.thread-task { padding-inline-start:24px; font-size:12px }
 #recent button.thread-task svg { width:14px; height:14px }

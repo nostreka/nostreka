@@ -627,6 +627,8 @@ nostreka-files {
 #nostreka-recent .integration-details, #nostreka-recent .integration-buttons { padding: 4px 11px 10px; white-space: pre-wrap; font-size: 13px; }
 #nostreka-recent .integration-details div { color: var(--dim); margin-block: 4px; }
 #nostreka-recent .integration-buttons { display: flex; gap: 8px; }
+#nostreka-recent .integration-buttons.choices { flex-wrap: wrap; }
+#nostreka-recent .integration-buttons.choices button { width: auto; max-width: 100%; white-space: normal; }
 #nostreka-recent .integration-buttons button { padding: 8px 18px; background: var(--pale); }
 #nostreka-recent .integration-buttons button.primary { color: var(--blue); background: var(--tint); }
 #nostreka-recent .private-thread { display: flex; align-items: center; }

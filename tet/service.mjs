@@ -964,8 +964,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "resolveIntegrationAction":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
-        if (typeof p.id !== "string" || typeof p.approve !== "boolean") fail(400, "Choose an action to approve or decline.");
-        return assistant.resolveIntegrationAction(s, p.id, p.approve, signal);
+        if (typeof p.id !== "string" || typeof p.approve !== "boolean" ||
+            !["undefined", "string", "boolean"].includes(typeof p.choice)) fail(400, "Choose an action to approve or decline.");
+        return assistant.resolveIntegrationAction(s, p.id, p.approve, signal, p.choice);
       case "contactMemory": {
         const ref = conversation.contact();
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");

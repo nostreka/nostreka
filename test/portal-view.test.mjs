@@ -19,7 +19,7 @@ import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
-import { describeAction } from "../client/view/integration.js";
+import { describeAction, waitingAction } from "../client/view/integration.js";
 import { transcript } from "../build/seszat/client/transcript.mjs";
 import { binaryExchange, waitingRows, guidanceSpace, jobPages, portalNavigation, searchResults } from "../build/seszat/web/page/exchange.js";
 
@@ -413,6 +413,28 @@ test("integration confirmations follow their origin and use the home grant", asy
   const expired = describeAction(action, en => en);
   assert.equal(expired.status, "expired");
   assert.match(expired.details, /cover\.gate/);
+});
+
+// A choice button sends its value and decline sends none.
+test("integration answers distinguish No from declining the action", async () => {
+  const calls = [];
+  const action = { id: "invite", summary: "Calendar · Invite", args: {}, status: "pending",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    input: { message: "Notify attendees?", choices: [{ value: true }, { value: false }] } };
+  function el(tag, name, ...children) {
+    return { children, setAttribute() {}, append(...items) { children.push(...items); },
+      replaceChildren(...items) { children.splice(0, children.length, ...items); } };
+  }
+  for (const answer of ["No", "Decline"]) {
+    const row = waitingAction(action, null, el, en => en, params => {
+      calls.push(params);
+      return { ...action, status: params.approve ? "continued" : "declined" };
+    }, new Set(), assert.fail);
+    const controls = row.children.at(-1);
+    await controls.children.find(button => button.children[0] === answer).onclick();
+    assert.deepEqual(controls.children, [answer === "No" ? "Continued" : "Declined"]);
+  }
+  assert.deepEqual(calls, [{ id: "invite", approve: true, choice: false }, { id: "invite", approve: false }]);
 });
 
 // A home-authored image notice must retain its event ID for attachment lookup without attributing it to Tet.

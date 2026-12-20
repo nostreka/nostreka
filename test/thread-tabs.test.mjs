@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { connectedServices } from "../build/seszat/client/routes.mjs";
+import { connectHome } from "../build/seszat/client/home.mjs";
 import { routes } from "../shared/routes.mjs";
 
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
@@ -302,6 +303,45 @@ test("Connect retries transient attachment failures without discarding the appro
   assert.deepEqual(changes, [false, true]);
   client.attach = async () => { throw { status: 403 }; };
   await assert.rejects(apply(list), { status: 403 });
+});
+
+// An idle Connect subscription used to hit the 35-second request deadline and mark a healthy Tet offline.
+test("a quiet Tet stays online and still wakes on the next Connect hint", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", ms => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), ms);
+    return timeout.signal;
+  });
+  const route = { id: "tet", service: "tet", side: "device", mode: "control" };
+  const states = [];
+  let opening, hint, home;
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    setTimeout, clearTimeout, identity: () => "tet", remote: async () => ({ tet: {} }),
+    routes(open) {
+      const update = ([target]) => { if (target) opening = open(target, {}, () => true); };
+      return Object.assign(update, { prune() {}, park() {} });
+    },
+    async attachControl(origin, info, { onhint }) {
+      const control = { active: true, subscribe() {} };
+      hint = () => onhint(route.id, control);
+      return control;
+    },
+  })({ hosts: new Map() }, {
+    setHome(spec) { home = connectHome(spec, status => states.push(status.ready)); },
+  }, () => false, () => {});
+  await connect([route], null, null, { info: {} });
+  await opening;
+  t.after(() => home.close());
+  await setImmediate();
+  for (let elapsed = 0; elapsed < 120_000; elapsed += 5000) {
+    t.mock.timers.tick(5000);
+    await setImmediate();
+  }
+  assert.deepEqual(states, [true]);
+  hint();
+  await setImmediate();
+  assert.deepEqual(states, [true, true]);
 });
 
 // Switching transports must never signal removal (which deletes drafts), even when a local probe fails.

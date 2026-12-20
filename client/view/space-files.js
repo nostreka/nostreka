@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, notice, report, request, t, tool } from "./ui.js";
-import { childPath } from "./space-path.js";
+import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { uploadFile } from "./space-upload.js";
 
@@ -97,10 +97,11 @@ function compare(conflict, entries) {
   void show(right, conflict);
 }
 
-export function spaceFiles(container, space, initial = "") {
+export function spaceFiles(container, space, initial, fileList, refreshStorage) {
   const writable = !space.archived;
   const filter = field(t("Filter files", "Filtruj pliki"));
   filter.type = "search";
+  filter.value = fileList?.filter ?? "";
   filter.className = "grow";
   const crumbs = el("nav", "row wrap file-path");
   const table = el("div", "file-list");
@@ -111,7 +112,8 @@ export function spaceFiles(container, space, initial = "") {
   const area = el("div", "stack file-area", crumbs, actions, status, conflicts, table);
   container.replaceChildren(area);
   let undoPath;
-  let folder = initial, listing, order = "name", direction = 1, generation = 0, uploading = false;
+  let folder = initial ?? "", listing, generation = 0, uploading = false;
+  let { order = "name", direction = 1 } = fileList ?? {};
 
   async function load(path = folder) {
     const current = ++generation;
@@ -157,9 +159,11 @@ export function spaceFiles(container, space, initial = "") {
       const { undoRevisionId } = await request("spaceFilesRemove", {
         path, expectedKind: directory ? "folder" : "file", baseRevisionId: entry.revisionId, recursive: directory,
       });
+      void refreshStorage();
       undoPath = undoRevisionId && path;
       const undo = undoRevisionId && button(t("Undo", "Cofnij"), async () => {
         await request("spaceFilesUndoRestore", { path, revisionId: undoRevisionId, baseRevisionId: null });
+        void refreshStorage();
         undoPath = undefined;
         notice();
         await load();
@@ -172,17 +176,15 @@ export function spaceFiles(container, space, initial = "") {
   function edit(entry, move = false, directory = false) {
     const title = entry ? move ? t("Move", "Przenieś") : t("Rename", "Zmień nazwę") :
       directory ? t("New folder", "Nowy folder") : t("New text file", "Nowy plik tekstowy");
-    const name = field(move ? t("Destination folder", "Folder docelowy") : t("Name", "Nazwa"),
-      false, move ? folder : entry?.name);
+    const name = move ? el("select") : field(t("Name", "Nazwa"), false, entry?.name);
     const text = !entry && !directory && field(t("File contents", "Treść pliku"), true);
     if (text) text.rows = 7;
-    confirm(title, [name, text, move && el("small", "", t("Path from Space, e.g. Plans/2026. Leave empty for the root.",
-      "Ścieżka od Space, np. Plany/2026. Zostaw puste, aby przenieść do głównego folderu."))],
+    const box = confirm(title, [move && el("small", "", entry.name), name, text],
     entry ? title : t("Create", "Utwórz"), async () => {
-      let value = name.value.trim();
+      let value = move ? name.value : name.value.trim();
       if (!move && (!value || /[/\\]/.test(value))) throw new Error(t("Enter a name.", "Podaj nazwę."));
       if (text && !value.includes(".")) value += ".txt";
-      const path = move ? childPath(value.replace(/\/$/, ""), entry.name) : childPath(folder, value);
+      const path = move ? childPath(value, entry.name) : childPath(folder, value);
       if (entry) await request("spaceFilesMove", {
         from: entry.path, to: path, baseRevisionId: entry.revisionId, expectedKind: entry.kind === "directory" ? "folder" : "file",
       });
@@ -195,13 +197,37 @@ export function spaceFiles(container, space, initial = "") {
       filter.value = "";
       await load();
     });
-    name.select();
+    if (!move) return name.select();
+    name.ariaLabel = t("Destination folder", "Folder docelowy");
+    const accept = box.querySelector(".primary");
+    async function browse(path) {
+      accept.disabled = name.disabled = true;
+      try {
+        const { entries } = path === folder ? listing : await request("spaceFilesList", { path });
+        name.replaceChildren(new Option(path || space.name, path));
+        if (path) name.append(new Option("↑ " + (parentPath(path) || space.name), parentPath(path)));
+        for (const child of entries) {
+          if (child.kind === "directory" && child.path !== entry.path)
+            name.append(new Option("↳ " + child.name, child.path));
+        }
+        accept.disabled = path === folder;
+      } catch (error) {
+        report(error);
+      } finally {
+        name.disabled = false;
+        name.focus();
+      }
+    }
+    name.onchange = () => browse(name.value);
+    void browse(folder);
   }
 
   function row(entry) {
     const directory = entry.kind === "directory";
     const open = button(el("span", "truncate", entry.name), () => directory ? load(entry.path) :
-      request("openSpace", { spaceId: space.id, document: { name: entry.path } }), "project-file", directory ? "folder" : "file");
+      request("openSpace", { spaceId: space.id, document: {
+        name: entry.path, fileList: { filter: filter.value, order, direction },
+      } }), "project-file", directory ? "folder" : "file");
     open.title = entry.name;
     if (entry.dataless) open.append(el("small", "cloud-only", cloud));
     const modified = el("small", "", shortDate.format(entry.mtimeMs));
@@ -285,6 +311,7 @@ export function spaceFiles(container, space, initial = "") {
     } catch (error) { report(error); } finally {
       uploading = false;
       status.textContent = "";
+      if (uploaded) void refreshStorage();
       if (area.isConnected) await load();
     }
   }

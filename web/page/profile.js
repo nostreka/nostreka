@@ -92,14 +92,22 @@ export function forgetSessionDrafts(session) {
   return access(store => store.delete(IDBKeyRange.bound(prefix, prefix + "\uffff")));
 }
 
-export async function fileDraft(key, scope, path, value, { resume, session, expires } = {}) {
+export async function fileDraft(key, scope, path, value, { resume, session, expires, tab } = {}) {
   const id = resume ?? "file." + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
-    utf8.encode(JSON.stringify([scope, path])))), byte => byte.toString(16).padStart(2, "0")).join("");
+    utf8.encode(JSON.stringify(tab ? [scope, path, tab] : [scope, path])))), byte => byte.toString(16).padStart(2, "0")).join("");
   if (typeof id !== "string" || !/^file\.[a-f0-9]{64}$/.test(id)) return;
   const record = session ? "session." + session + "." + id : id;
   const additionalData = utf8.encode(JSON.stringify([scope, id]));
   if (value === undefined) {
     const row = await access(store => store.get(record));
+    if (!row && tab && !resume) {
+      // Claim a pre-tab draft only after the new encrypted record is durable.
+      const legacy = await fileDraft(key, scope, path, undefined, { session });
+      if (!legacy) return null;
+      await fileDraft(key, scope, path, legacy, { session, expires, tab });
+      await fileDraft(key, scope, path, null, { session });
+      return { ...legacy, id };
+    }
     if (!row || row.expires <= Date.now()) return null;
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData }, key, row.box);
     return { ...JSON.parse(new TextDecoder().decode(plain)), id };

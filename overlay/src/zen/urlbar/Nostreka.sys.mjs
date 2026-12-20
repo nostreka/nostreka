@@ -103,6 +103,8 @@ function viewFor(tab) {
 
 function remember(tab, view) {
   if (!Object.hasOwn(view, "account")) view.account = hostFor(view.environmentId)?.account;
+  if (view.sealedDocument && (!view.fileTab || [...windows].some(win =>
+    tabs(win).some(other => other !== tab && viewFor(other)?.fileTab === view.fileTab)))) view.fileTab = uuid();
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
   if (tab.hasAttribute("zen-developer-mode")) {
@@ -147,6 +149,7 @@ function saveView(tab, view) {
       catalogBound: view.catalogBound,
       endedAgent: view.endedAgent,
       sealedDocument: view.sealedDocument,
+      fileTab: view.fileTab,
       sealedDraft: view.sealedDraft,
       sealedPending: view.sealedPending,
       mode: view.mode,
@@ -749,10 +752,20 @@ let fileDraftIO = Promise.resolve();
 async function fileDraft(view, value) {
   const { name, revisionId } = readLocal(view.sealedDocument);
   if (!name || revisionId) throw new Error("No current file");
-  const key = JSON.stringify([view.account, view.environmentId, view.spaceId, name]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-  const path = storedPath("space-" + ChromeUtils.base64URLEncode(digest, { pad: false }));
-  if (value === undefined) return await IOUtils.exists(path) ? readLocal(await IOUtils.readUTF8(path)) : null;
+  async function draftPath(...suffix) {
+    const key = JSON.stringify([view.account, view.environmentId, view.spaceId, name, ...suffix]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    return storedPath("space-" + ChromeUtils.base64URLEncode(digest, { pad: false }));
+  }
+  const path = await draftPath(view.fileTab);
+  if (value === undefined) {
+    if (!(await IOUtils.exists(path))) {
+      const legacy = await draftPath();
+      if (!(await IOUtils.exists(legacy))) return null;
+      await IOUtils.move(legacy, path, { noOverwrite: true });
+    }
+    return readLocal(await IOUtils.readUTF8(path));
+  }
   if (value === null) return IOUtils.remove(path, { ignoreAbsent: true });
   await IOUtils.makeDirectory(storage, { permissions: 0o700 });
   await IOUtils.writeUTF8(path, protectLocal(value), { tmpPath: path + ".tmp" });

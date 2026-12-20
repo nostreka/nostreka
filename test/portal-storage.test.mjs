@@ -12,6 +12,7 @@ import { serveStorage } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
+import { storageRoute } from "../build/seszat/shared/transport.mjs";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -202,13 +203,15 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     // Browser imports are served by Connect at runtime. Supply just the page and control endpoint here.
     const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
     const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-      "\nconnectPortal", { ...exchanges, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
+      "\nconnectPortal", { ...exchanges, storageRoute, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
       crypto, isSecureContext: true, location: {}, window, document: Object.assign(new EventTarget(), { documentElement: {} }),
       setTimeout, clearTimeout, t: en => en, button() {}, device: async () => ({ client, names: new Map() }),
       attachControl(origin, info, options) { changes = () => options.onchange(control); return control; } });
     const ready = Promise.withResolvers();
     const portal = connectPortal({ gate() {}, resetView() {}, renderNav: nav => nav.home && ready.resolve(), active: () => ({}),
       guidanceChanged() {}, forget() {}, restore: () => ({}) });
+    // A missing grant must explain access even before the first Tet connection.
+    assert.throws(() => portal.target({ mode: "space" }), { status: 403, message: /Unlock Fleet/ });
     await portal.start();
     await ready.promise;
     assert.deepEqual(subscriptions, ["tet"]);
@@ -254,6 +257,9 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     routes.push({ ...routes[1], id: "duplicate", host: "other" });
     await sync();
     const status = await call("spaceStorageStatus", {});
+    // This browser has a direct storage grant even though its home has no live storage channel.
+    assert.equal(status.spaces.find(row => row.spaceId === shots.id).online, true);
+    assert.equal(status.spaces.find(row => row.spaceId === shots.id).error, undefined);
     assert.equal(status.remoteHosts[0].online, true);
     assert.equal(status.remoteHosts[0].transport.mode, "relay");
     await call("spaceStorageStatus", {});

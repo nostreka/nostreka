@@ -4,13 +4,15 @@ import { History, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { sizeLabel } from "./space-files.js";
 import { readDraft, saveShortcut, writeDraft } from "./space-edit-session.js";
-import { date, report, request, t } from "./ui.js";
+import { report, request, t } from "./ui.js";
 
 const CodeEditor = lazy(() => import("./code-editor.jsx"));
 const loading = <p className="empty">{t("Loading…", "Wczytywanie…")}</p>;
 const limit = 10 * 1024 * 1024;
 const latestLabel = t("Latest on disk", "Na dysku");
 const yours = t("Your edits", "Twoje zmiany");
+const versionTime = new Intl.DateTimeFormat(t("en", "pl"), { dateStyle: "medium", timeStyle: "medium" });
+const versionDate = iso => versionTime.format(new Date(iso));
 const versionsLabel = t("Versions", "Wersje");
 
 export function editable(file) {
@@ -61,17 +63,17 @@ function Versions({ file, dirty, close, restore, saving }) {
         <div className="version-list scroll">
           {rows.map(row => <button key={row.revisionId} aria-pressed={selected === row.revisionId} disabled={saving}
             onClick={() => select(row.revisionId)}>
-            {date(row.createdAt)}
+            {versionDate(row.createdAt)}
             <small>{sizeLabel(row.size)}{row.revisionId === file.revisionId && t(" · Current", " · Aktualna")}</small>
           </button>)}
         </div>
         {!ready ? loading : version.binary ? <p className="empty">
           {t("No preview available for this binary version.", "Podgląd tej wersji binarnej jest niedostępny.")}
         </p> : <div className="version-diff">
-          <div className="diff-labels"><span>{date(version.createdAt)}</span><span>{t("Current file", "Bieżący plik")}</span></div>
+          <div className="diff-labels"><span>{versionDate(version.createdAt)}</span><span>{t("Current file", "Bieżący plik")}</span></div>
           <Suspense fallback={loading}>
             <CodeEditor key={selected} path={path} text={version.text} other={file.text}
-              left={date(version.createdAt)} right={t("Current file", "Bieżący plik")} />
+              left={versionDate(version.createdAt)} right={t("Current file", "Bieżący plik")} />
           </Suspense>
         </div>}
       </div>}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device } from "./device.js";
 import { browserSlot, forgetDevice } from "./profile.js";
-import { connectRoute, readHosts } from "./transport.mjs";
+import { connectRoute, readHosts, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
@@ -108,9 +108,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return matches[0];
   }
 
+  const noTetAccess = t("This browser has no access to Tet. Unlock Fleet with your password to add access.",
+    "Ta przeglądarka nie ma dostępu do Teta. Odblokuj Fleet hasłem, żeby go dodać.");
+
   function target(route) {
     const nav = navigation();
     if (serviceFor(route) === "tet") {
+      if (!grants("tet").length) throw failure(403, noTetAccess);
       if (!nav.homeId || (route.environmentId && route.environmentId !== nav.homeId) ||
           (route.contact && route.contact !== nav.split)) throw failure(503, "Tet’s home is offline.");
       route.environmentId = nav.homeId;
@@ -252,11 +256,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     await Promise.all(grants("storage").map(async host => {
       if (host.invalid) return;
       try {
-        const transport = await host.request?.(exchange => exchange.transport(), signal);
-        if (transport) {
-          const { hostId, name, roots } = host.storageMeta;
-          remotes.set(hostId, { ...remotes.get(hostId), hostId, name, roots, transport,
-            online: true, revoked: false, error: undefined });
+        const row = await host.request?.(exchange => {
+          const { hostId, name } = host.storageMeta;
+          return storageRoute(snapshot, hostId, name, exchange, signal);
+        }, signal);
+        if (row) {
+          remotes.set(row.hostId, row);
           return;
         }
       } catch { /* Missing storage must not block other Spaces. */ }
@@ -482,6 +487,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
         t("Your conversation will open when it connects. Your draft stays in this tab.",
           "Rozmowa otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
+    }
+    if (saved.mode === "space" && !grants("tet").length) {
+      return gate(t("No access to Tet", "Brak dostępu do Teta"), noTetAccess, available(), exit());
     }
     if (ready) {
       if (!nav.home && !saved.operator && waitForHome !== null && grants("tet").length) {

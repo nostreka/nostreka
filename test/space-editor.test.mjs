@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { forgetFileDrafts, readDraft, saveShortcut, warnBeforeLeaving, writeDraft } from "../client/view/space-edit-session.js";
 
 // Holding Save through a 409 or pressing it again in Compare must never authorize an overwrite.
@@ -40,4 +42,27 @@ test("temporary file drafts survive remounts and stay scoped to the open grant",
   warnBeforeLeaving({ preventDefault() { assert.fail("Discarded draft still prompts"); } });
   await writeDraft("b", "two", null, async () => {});
   assert.deepEqual(await readDraft("b", () => null), { value: null, temporary: false });
+});
+
+// Saving in one tab must not discard the other tab's text or its original conflict base on reload.
+test("file drafts migrate once and remain independent across tabs", async () => {
+  const source = readFileSync(new URL("../web/page/profile.js", import.meta.url), "utf8");
+  const records = new Map();
+  const fileDraft = runInNewContext(source.replaceAll("export ", "") + "\naccess = transaction; fileDraft",
+    { crypto, TextEncoder, TextDecoder, transaction: action => action({
+      get: key => records.get(key), put: (row, key) => records.set(key, row), delete: key => records.delete(key),
+    }) });
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const draft = (tab, value) => fileDraft(key, "scope", "same.txt", value, { tab });
+  await draft(undefined, { text: "legacy" });
+  assert.equal((await draft("A")).text, "legacy");
+  assert.equal(await draft("B"), null);
+  const resume = await draft("A", { text: "mine", baseRevisionId: "v1" });
+  await draft("B", { text: "theirs", baseRevisionId: "v1" });
+  await draft("B", null);
+  assert.equal(await draft("B"), null);
+  assert.equal((await fileDraft(key, "scope", null, undefined, { resume })).path, "same.txt");
+  const restored = await draft("A");
+  assert.equal(restored.text, "mine");
+  assert.equal(restored.baseRevisionId, "v1");
 });

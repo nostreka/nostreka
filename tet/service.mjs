@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
+import { storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { createBackup } from "./backup.mjs";
@@ -596,52 +597,20 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
       case "spaceStorageStatus": {
         const snapshot = lib.storageStatus(s, { all: ownerRequest });
+        snapshot.hostName = home.name;
         if (ownerRequest && backup) snapshot.backup = backup.status();
         const remotes = work.storage.list();
         if (!remotes.length) return snapshot;
-        const remoteSpacesByHost = new Map();
-        for (const sp of snapshot.spaces) {
-          if (!sp.remote) continue;
-          const list = remoteSpacesByHost.get(sp.storageHostId) ?? [];
-          list.push({ id: sp.spaceId, name: sp.name, folderName: sp.folderName, storageRootId: sp.storageRootId });
-          remoteSpacesByHost.set(sp.storageHostId, list);
-        }
-        const hostEntries = [];
-        const spaceOverrides = new Map();
-        await Promise.all(remotes.map(async remote => {
-          const targetSpaces = remoteSpacesByHost.get(remote.hostId) ?? [];
+        snapshot.remoteHosts = await Promise.all(remotes.map(async ({ hostId, name, roots, transport }) => {
           try {
-            const remoteSnap = await work.storage.call(remote.hostId, client => client.status(targetSpaces, signal));
-            hostEntries.push({
-              hostId: remote.hostId,
-              name: remote.name,
-              online: true,
-              roots: remoteSnap.roots ?? remote.roots,
-              transport: remote.transport,
-            });
-            for (const sp of remoteSnap.spaces ?? []) {
-              spaceOverrides.set(sp.spaceId, { ...sp, remote: true });
-            }
+            return await work.storage.call(hostId, client => storageRoute(snapshot, hostId, name, client, signal));
           } catch {
-            hostEntries.push({
-              hostId: remote.hostId,
-              name: remote.name,
-              online: false,
-              error: `${remote.name} is offline`,
-              roots: (remote.roots ?? []).map(r => ({ ...r, online: false, error: `${remote.name} is offline` })),
-              transport: remote.transport,
-            });
+            const error = `${name} is offline`;
+            return { hostId, name, online: false, error, transport,
+              roots: (roots ?? []).map(root => ({ ...root, online: false, error })) };
           }
         }));
-        return {
-          ...snapshot,
-          remoteHosts: hostEntries,
-          spaces: snapshot.spaces.map(sp => {
-            const live = spaceOverrides.get(sp.spaceId);
-            if (!live) return sp;
-            return { ...sp, ...live, isOverride: sp.isOverride };
-          }),
-        };
+        return snapshot;
       }
       case "setSpaceStorage": {
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");

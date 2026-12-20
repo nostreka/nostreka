@@ -106,7 +106,7 @@ grep -q '</svg>' "$horizon"
 cp client/view/integration.js "$zen/src/zen/urlbar/NostrekaIntegration.sys.mjs"
 cp client/view/integrations.css "$zen/src/zen/migration/"
 cp client/view/{ui,integrations,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
-cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
+cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt,Inter-Latin.woff2,Inter-LICENSE.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then
   exit 0

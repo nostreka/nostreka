@@ -1,63 +1,58 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
-
-export function installTet(win, { created, removed, opened }) {
-  if (PrivateBrowsingUtils.isWindowPrivate(win)) return null;
-
+export function installTet(win, button, { locale, created, removed, opened, focusVisible }) {
   const doc = win.document;
-  const toolbar = doc.getElementById("zen-sidebar-top-buttons-customization-target");
   const area = doc.getElementById("zen-tabbox-wrapper");
   const mac = win.AppConstants.platform === "macosx";
-
-  const button = doc.createElement("button");
-  button.id = "nostreka-tet-button";
-  button.setAttribute("skipintoolbarset", "true");
-  button.setAttribute("overflows", "false");
+  const pl = /^pl\b|-PL$/i.test(locale);
+  const badge = button.querySelector(".badge");
+  badge.setAttribute("aria-hidden", "true");
   button.setAttribute("aria-expanded", "false");
   button.setAttribute("aria-controls", "nostreka-tet-browser");
-  // Zen moves the navigation controls after this spacer when rebuilding its toolbar.
-  toolbar.insertBefore(button, toolbar.querySelector("#zen-sidebar-top-buttons-separator"));
 
   const prompt = doc.createElement("div");
   prompt.id = "nostreka-tet-prompt";
   prompt.hidden = true;
   const review = doc.createElement("button");
-  review.textContent = "Tet needs your attention";
+  review.textContent = pl ? "Tet potrzebuje Twojej uwagi" : "Tet needs your attention";
   const close = doc.createElement("button");
   close.textContent = "×";
-  close.setAttribute("aria-label", "Dismiss notification");
+  close.setAttribute("aria-label", pl ? "Zamknij powiadomienie" : "Dismiss notification");
   prompt.append(review, close);
   area.append(prompt);
 
   let browser = null;
   let previousFocus = null;
   let waiting = false;
-  let unread = false;
   const listeners = new win.AbortController();
   const { signal } = listeners;
 
+  function position() {
+    const popup = prompt.hidden ? browser : prompt;
+    if (!popup || popup.hidden) return;
+    const top = button.getBoundingClientRect().top - area.getBoundingClientRect().top;
+    popup.style.top = Math.max(8, Math.min(top, area.clientHeight - popup.offsetHeight - 8)) + "px";
+  }
+
   function status(state) {
+    button.hidden = !state.enabled;
+    if (button.hidden) dismiss();
     const labels = ["Tet"];
     if (state.offline) labels.push("Offline");
-    else if (state.running) labels.push("Working");
-    if (state.unread) labels.push("Unread notifications: " + state.unread);
-    if (state.waiting) labels.push("Needs attention");
+    else if (state.running) labels.push(pl ? "Pracuję" : "Working");
+    if (state.unread) labels.push((pl ? "Nieprzeczytane powiadomienia: " : "Unread notifications: ") + state.unread);
+    if (state.waiting) labels.push(pl ? "Potrzebuje uwagi" : "Needs attention");
     button.setAttribute("aria-label", labels.join(", "));
     button.setAttribute("tooltiptext", labels.join(" · ") + (mac ? " (⌘.)" : " (Ctrl+.)"));
-    button.toggleAttribute("data-offline", !!state.offline);
-    button.toggleAttribute(
-      "data-running",
-      !!state.running && !state.offline && !state.unread && !state.waiting
-    );
-    if (state.unread) button.setAttribute("data-unread", state.unread);
-    else button.removeAttribute("data-unread");
-    button.toggleAttribute("data-waiting", !!state.waiting);
-    const newAttention = (state.waiting && !waiting) || (state.unread && !unread);
-    if (!state.waiting && !state.unread) prompt.hidden = true;
-    else if (newAttention && (!browser || browser.hidden)) prompt.hidden = false;
+    button.dataset.status = state.waiting ? "waiting" : state.unread ? "unread" :
+      state.offline ? "offline" : state.running ? "working" : "idle";
+    badge.dataset.count = state.unread > 9 ? "9+" : state.unread || 0;
+    if (button.hidden || !state.waiting) prompt.hidden = true;
+    else if (!waiting && (!browser || browser.hidden)) {
+      prompt.hidden = false;
+      position();
+    }
     waiting = !!state.waiting;
-    unread = !!state.unread;
   }
 
   function prepare() {
@@ -91,6 +86,7 @@ export function installTet(win, { created, removed, opened }) {
     button.setAttribute("aria-expanded", "true");
     prepare();
     browser.hidden = false;
+    position();
     browser.docShellIsActive = true;
     browser.focus();
     opened(browser);
@@ -111,7 +107,10 @@ export function installTet(win, { created, removed, opened }) {
 
   function toggle() {
     if (browser && !browser.hidden) dismiss();
-    else open();
+    else if (!button.hidden) {
+      prompt.hidden = true;
+      if (!focusVisible()) open();
+    }
   }
 
   function onKey(event) {
@@ -120,10 +119,10 @@ export function installTet(win, { created, removed, opened }) {
     if (doc.documentElement.matches("[inDOMFullscreen], [customizing]")) return;
     // Handle keydown before macOS Firefox's Cmd+. Stop command on keypress.
     const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-    if (event.key === "." && accel) {
+    if (event.key === "." && accel && !button.hidden) {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) toggle();
+      if (!event.repeat) button.click();
     } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
       // The remote client handles its own dialogs before requesting dismissal.
       if (event.target === browser) return;
@@ -140,6 +139,7 @@ export function installTet(win, { created, removed, opened }) {
   function destroy() {
     if (signal.aborted) return;
     listeners.abort();
+    resize.disconnect();
     button.remove();
     prompt.remove();
     if (browser) {
@@ -155,15 +155,19 @@ export function installTet(win, { created, removed, opened }) {
     element.addEventListener("mousedown", (event) => event.preventDefault());
   }
   button.addEventListener("click", toggle);
-  review.addEventListener("click", open);
+  review.addEventListener("click", () => button.click());
   close.addEventListener("click", () => {
     prompt.hidden = true;
   });
+  const resize = new win.ResizeObserver(position);
+  resize.observe(area);
+  resize.observe(button);
+  win.addEventListener("scroll", position, { capture: true, signal });
   win.addEventListener("keydown", onKey, { capture: true, signal });
   win.addEventListener(
     "mousedown",
     (event) => {
-      if (event.target !== browser && event.target !== button) dismiss();
+      if (event.target !== browser && !button.contains(event.target)) dismiss();
     },
     { capture: true, signal }
   );
@@ -176,7 +180,6 @@ export function installTet(win, { created, removed, opened }) {
     { signal }
   );
   win.addEventListener("unload", destroy, { once: true, signal });
-  status({});
 
   return {
     get browser() {

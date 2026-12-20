@@ -661,6 +661,7 @@ function decorateState(entry, state) {
   if (view.mode === "tet") {
     view.jobPages = state.threadTabs;
     state.tetPopover = !entry.tab;
+    if (!entry.tab) state.tetSplitBlocked = tetSplitBlocked(entry.win);
   }
   if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
@@ -1254,7 +1255,13 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "chooseProject": if (tab && !view.threadTab && !view.originRef) return chooseProject(owner, context, tab, view); break;
     case "openTetTab":
-      if (!tab) await focusTab(win, tetTab(win, view));
+      if (!tab) {
+        const page = win.gBrowser.selectedTab;
+        if (params.beside && tetSplitBlocked(win)) return;
+        const target = tetTab(win, view);
+        await focusTab(win, target);
+        if (params.beside && !page.splitView) splitBeside(win, page, target);
+      }
       return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
@@ -1407,7 +1414,8 @@ function catalogChanged() {
     const tet = panels.get(win);
     const panel = panelViews.get(tet?.browser);
     if (tet?.browser && owner && (!panel?.id || ownerOf(panel) !== owner)) mountTet(win, tet.browser);
-    tet?.status({ offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
+    tet?.status({ enabled: !!owner && !owner.denied,
+      offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
       waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
@@ -1419,11 +1427,24 @@ function tetView(owner, spaceId = "personal", originRef, focusId) {
   return view;
 }
 
+function existingTetTab(win) {
+  return tabs(win).find(tab => viewFor(tab)?.mode === "tet");
+}
+
+function tetSplitBlocked(win) {
+  const page = win.gBrowser.selectedTab;
+  const tet = existingTetTab(win);
+  if (page.pinned || tet?.pinned) return "pinned";
+  if (page.splitView || tet?.splitView || tet === page) return "split";
+  if (tet && (tet.hidden || page.getAttribute("zen-workspace-id") !== tet.getAttribute("zen-workspace-id"))) return "workspace";
+  return null;
+}
+
 function tetTab(win, { spaceId, originRef, focusId }) {
   const owner = homeHost();
   if (!owner || owner.denied) throw new Error("Tet unavailable");
   panels.get(win)?.dismiss();
-  const tab = tabs(win).find(tab => viewFor(tab)?.mode === "tet");
+  const tab = existingTetTab(win);
   if (!tab) return openView(win, tetView(owner, spaceId, originRef, focusId), true);
   const view = viewFor(tab);
   if (ownerOf(view) !== owner || view.spaceId !== spaceId || view.originRef || originRef) {
@@ -1481,8 +1502,19 @@ export async function reviewModels(win) {
   push(entry, { type: "focus" });
 }
 
-function installPanel(win) {
-  const controller = installTet(win, {
+function installPanel(win, button, locale) {
+  const controller = installTet(win, button, {
+    locale,
+    focusVisible() {
+      if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
+      const tab = existingTetTab(win);
+      const selected = win.gBrowser.selectedTab;
+      if (!tab || (tab !== selected && !(tab.splitView && tab.group === selected.group))) return false;
+      win.gBrowser.selectedTab = tab;
+      tab.linkedBrowser.focus();
+      push(sessions.get(viewFor(tab).id), { type: "focus" });
+      return true;
+    },
     created: browser => mountTet(win, browser),
     removed(browser) {
       release(panelViews.get(browser));
@@ -1492,7 +1524,7 @@ function installPanel(win) {
       ensureClient();
       const view = panelViews.get(browser);
       if (!view?.id || ownerOf(view) !== homeHost()) return mountTet(win, browser);
-      push(sessions.get(view.id), { type: "focus" });
+      push(sessions.get(view.id), { type: "focus", tetSplitBlocked: tetSplitBlocked(win) });
     },
   });
   panels.set(win, controller);
@@ -2209,7 +2241,10 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
-      if (home === homeHost() && !home.denied) openTet(win, spaceId, ref);
+      if (home !== homeHost() || home.denied) return;
+      if (!ref) return openTet(win, spaceId);
+      const tab = tetTab(win, { spaceId, originRef: ref.source === "tet" ? ref : undefined, focusId: ref.messageId });
+      await focusTab(win, tab, ref.messageId);
     } });
   return rows;
 }
@@ -3507,7 +3542,7 @@ export function initWindow(win) {
     for (const tab of tabs(win)) {
       restore(tab);
     }
-    const pick = installConversations(win, {
+    const conversations = installConversations(win, {
       locale,
       parentOf(tab) {
         const view = viewFor(tab);
@@ -3536,7 +3571,7 @@ export function initWindow(win) {
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,
     });
-    installPanel(win);
+    if (conversations) installPanel(win, conversations.tetButton, locale);
     initBrowser(win, installBrowserAccess(win, locale));
     installThreadMenu(win, locale);
     keepSectionOrder(win);
@@ -3559,7 +3594,7 @@ export function initWindow(win) {
         restore(tab);
       }
     });
-    addSelectionAction(win, pick);
+    addSelectionAction(win, conversations?.pickSelection);
     addDraftShortcuts(win);
   });
 }

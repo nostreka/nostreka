@@ -141,6 +141,16 @@ pub struct LocalHost {
     pub scoped_guidance: bool,
 }
 
+/// The Tasks and integrations bridge descriptor a paired host's Connect listener writes. The listener
+/// runs in the operator's home, which differs from the engine's when the service adopted an existing
+/// Seszat data directory.
+fn host_tasks_bridge(home: &Path, managed: Option<&ManagedConfig>) -> PathBuf {
+    managed
+        .map(|config| Path::new(&config.operator))
+        .unwrap_or(home)
+        .join("userdata/secrets/tasks-bridge.json")
+}
+
 fn is_engine_setting(key: &str) -> bool {
     key.starts_with("T3CODE_") || key.starts_with("SESZAT_") || key == "VITE_DEV_SERVER_URL"
 }
@@ -337,7 +347,7 @@ impl LocalHost {
                 if self.scoped_guidance {
                     self.tet_folder.join("tasks-local.json")
                 } else {
-                    self.home.join("userdata/secrets/tasks-bridge.json")
+                    host_tasks_bridge(&self.home, self.managed.as_ref())
                 },
             );
             // The engine gives owner turns the `nostreka` MCP server (`nostreka-ai mcp`) over that bridge.
@@ -1908,4 +1918,34 @@ pub fn resolve_path(path: &Path) -> io::Result<PathBuf> {
         resolved.push(part);
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches a paired host with an adopted Seszat home pointing its engine at a bridge descriptor
+    /// the Connect listener never writes, which leaves owner turns without Tasks or integrations.
+    #[test]
+    fn host_bridge_follows_the_operator_home() {
+        let config = ManagedConfig {
+            home: "/data/seszat".into(),
+            project: "/data".into(),
+            role: "agent".into(),
+            port: 3773,
+            environment_id: "e".into(),
+            initializing: false,
+            operator: "/data/nostreka/host".into(),
+            external: true,
+            env: BTreeMap::new(),
+        };
+        assert_eq!(
+            host_tasks_bridge(Path::new("/data/seszat"), Some(&config)),
+            Path::new("/data/nostreka/host/userdata/secrets/tasks-bridge.json")
+        );
+        assert_eq!(
+            host_tasks_bridge(Path::new("/data/host"), None),
+            Path::new("/data/host/userdata/secrets/tasks-bridge.json")
+        );
+    }
 }

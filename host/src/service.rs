@@ -932,6 +932,106 @@ fn stop_service_hint() -> String {
     }
 }
 
+/// `systemctl --user`, also from non-interactive SSH, which may not set the
+/// user's runtime directory where the user manager listens.
+#[cfg(not(target_os = "macos"))]
+fn systemctl(args: &[&str]) -> AppResult<bool> {
+    let mut cmd = Command::new("systemctl");
+    cmd.arg("--user").args(args);
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        cmd.env("XDG_RUNTIME_DIR", format!("/run/user/{}", sys::getuid()));
+    }
+    Ok(cmd.status()?.success())
+}
+
+#[cfg(target_os = "macos")]
+fn agent_loaded() -> AppResult<bool> {
+    Ok(Command::new("launchctl")
+        .args(["print", &format!("gui/{}/{LABEL}", sys::getuid())])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?
+        .success())
+}
+
+/// Stop the registered service. A launch agent that is not loaded is not running.
+fn stop_service() -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    let stopped = !agent_loaded()?
+        || Command::new("launchctl")
+            .args(["bootout", &format!("gui/{}/{LABEL}", sys::getuid())])
+            .status()?
+            .success();
+    #[cfg(not(target_os = "macos"))]
+    let stopped = systemctl(&["stop", UNIT])?;
+    require(
+        stopped,
+        "Could not stop the user service. Check that its service manager runs, then retry. Nothing was changed.",
+    )
+}
+
+/// Start the registered service again, loading the launch agent if needed.
+fn start_service(base: &Path) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    let started = {
+        let domain = format!("gui/{}", sys::getuid());
+        if agent_loaded()? {
+            Command::new("launchctl")
+                .args(["kickstart", "-k", &format!("{domain}/{LABEL}")])
+                .status()?
+                .success()
+        } else {
+            Command::new("launchctl")
+                .args(["bootstrap", &domain])
+                .arg(unit(base)?.0)
+                .status()?
+                .success()
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let started = {
+        let _ = base;
+        let _ = systemctl(&["reset-failed", UNIT])?;
+        systemctl(&["start", UNIT])?
+    };
+    require(
+        started,
+        "Could not start the user service. It starts with the next login, or start it with the service manager.",
+    )
+}
+
+/// `nostreka-ai rollback`: return the registered service to its known-good
+/// release. Works from known-good code over non-interactive SSH, without the
+/// engine or Connect.
+pub fn run_rollback(root: &Path) -> AppResult<()> {
+    sys::umask_private();
+    let base = root
+        .parent()
+        .ok_or_else(|| AppError::internal("Missing installation directory"))?;
+    let config = read_managed_config(&base.join("hosting.json"))?
+        .ok_or_else(|| AppError::msg("No service registered by setup in this installation."))?;
+    stop_service()?;
+    let supervisor = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(base.join("supervisor.lock"))?;
+    let deadline = Instant::now() + Duration::from_secs(100);
+    while sys::flock_ex_nb(supervisor.as_raw_fd()).is_err() {
+        require(
+            Instant::now() < deadline,
+            "The service did not stop. Nothing was changed.",
+        )?;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let report = update::roll_back(base, &config)?;
+    println!("{report}");
+    drop(supervisor);
+    start_service(base)?;
+    println!("The service is starting.");
+    Ok(())
+}
+
 fn check_unit_for_setup(base: &Path) -> AppResult<()> {
     match inspect_unit(base)? {
         UnitState::Missing | UnitState::Current => Ok(()),

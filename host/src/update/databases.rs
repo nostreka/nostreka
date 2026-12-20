@@ -104,6 +104,13 @@ impl Databases {
         self.all().try_for_each(|path| restore_one(path))
     }
 
+    /// Fails while an engine or Tet still holds its ownership lock.
+    pub(super) fn idle(&self) -> AppResult<()> {
+        hold_existing(&self.owner)?;
+        hold_existing(&self.tet)?;
+        Ok(())
+    }
+
     /// Delete every copy, after a confirmation or when no release is armed.
     pub(super) fn discard(&self) -> AppResult<()> {
         for path in self.all() {
@@ -193,7 +200,7 @@ fn hold(lock: &Path) -> AppResult<Option<Connection>> {
     db.busy_timeout(Duration::from_secs(10))?;
     db.execute_batch("BEGIN EXCLUSIVE").map_err(|_| {
         AppError::msg(format!(
-            "{} is still running. Retrying at the next start.",
+            "{} is held by a running process.",
             lock.file_name()
                 .and_then(OsStr::to_str)
                 .unwrap_or("A database owner")

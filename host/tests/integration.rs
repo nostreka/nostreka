@@ -849,3 +849,74 @@ fn failed_migrating_release_restores_its_database_copies() {
     let record = nostreka_host::update::read(&base).unwrap();
     assert!(record.armed.is_none() && record.failed == [97]);
 }
+
+/// Catches a rollback that leaves the broken release armed or installed, skips restoring the
+/// engine database copy, keeps the failed release's WAL, or forgets to record the failure.
+#[test]
+fn rollback_disarms_or_switches_back_and_records_the_failure() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-rollback-").unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
+    let home = base.join("host");
+    let userdata = home.join("userdata");
+    fs::create_dir_all(&userdata).unwrap();
+    let key = "-----BEGIN PUBLIC KEY-----\nK1\n-----END PUBLIC KEY-----\n";
+    let place = |build: u64, head: u64| {
+        let meta = serde_json::json!({ "build": build, "key": key, "migrationHead": head });
+        let s = sys::create_temp_dir(&base, ".s-").unwrap();
+        let d = s.path().join("p");
+        stage_pkg(&d, &meta.to_string(), &format!("i{build}\n"), None, false);
+        let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
+        fs::rename(&d, base.join(&name)).unwrap();
+        name
+    };
+    let point = |link: &str, release: &str| {
+        let _ = fs::remove_file(base.join(link));
+        std::os::unix::fs::symlink(release, base.join(link)).unwrap();
+    };
+    let config: nostreka_host::session::ManagedConfig = serde_json::from_value(serde_json::json!({
+        "home": home, "project": home, "role": "agent", "port": 0,
+        "environmentId": "env", "operator": home,
+    }))
+    .unwrap();
+    let record = || nostreka_host::update::read(&base).unwrap();
+    let good = place(95, 5);
+    let broken = place(96, 6);
+    let engine = userdata.join("state.sqlite");
+    let wal = userdata.join("state.sqlite-wal");
+
+    // An armed release in its attempts: disarm it and restore the engine database copy.
+    point("ai", &good);
+    point("ai-next", &broken);
+    fs::write(&engine, "migrated").unwrap();
+    fs::write(&wal, "new").unwrap();
+    fs::write(userdata.join("state.sqlite.update-copy"), "known-good").unwrap();
+    fs::write(
+        base.join("update.json"),
+        serde_json::json!({ "armed": broken, "attempts": 2 }).to_string(),
+    )
+    .unwrap();
+    let report = nostreka_host::update::roll_back(&base, &config).unwrap();
+    assert!(report.contains("Disarmed build 96"), "{report}");
+    assert_eq!(fs::read_to_string(&engine).unwrap(), "known-good");
+    assert!(!wal.exists());
+    assert!(record().armed.is_none() && record().failed == [96]);
+    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&good));
+
+    // A confirmed migrating release: switch back to `ai-prev` and warn about the schema.
+    let _ = fs::remove_file(base.join("ai-next"));
+    let confirmed = place(97, 7);
+    point("ai", &confirmed);
+    point("ai-prev", &good);
+    let report = nostreka_host::update::roll_back(&base, &config).unwrap();
+    assert!(
+        report.contains("from build 97 to build 95") && report.contains("Warning"),
+        "{report}"
+    );
+    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&good));
+    assert!(fs::symlink_metadata(base.join("ai-prev")).is_err());
+    assert_eq!(record().failed, [96, 97]);
+
+    // Nothing armed and no previous release: nothing changes.
+    assert!(nostreka_host::update::roll_back(&base, &config).is_err());
+    assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&good));
+}

@@ -237,6 +237,61 @@ pub fn confirm(
     Ok(true)
 }
 
+/// Return a stopped service to its known-good release, for `nostreka-ai rollback`.
+/// An armed release is disarmed and its database copies are restored. Otherwise
+/// `ai` switches back to `ai-prev`. Either way the abandoned build is recorded as
+/// failed. Returns what happened, including a warning about a newer schema.
+pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
+    let _lock = lock(base)?;
+    let databases = Databases::of(config);
+    databases.idle()?;
+    let mut record = read(base)?;
+    let report = if let Some(armed) = record.armed.clone() {
+        let build = install::metadata(&base.join(&armed))?.map_or(0, |m| m.build);
+        disarm(&databases, &mut record)?;
+        record_failure(&mut record, build);
+        format!("Disarmed build {build} and restored the databases it changed.")
+    } else {
+        let previous = fs::read_link(base.join("ai-prev"))
+            .ok()
+            .and_then(|target| target.file_name().map(OsStr::to_owned))
+            .ok_or_else(|| {
+                AppError::msg("Nothing to roll back: no armed release and no previous release.")
+            })?;
+        let current = install::metadata(&base.join("ai"))?
+            .ok_or_else(|| AppError::msg("The installed release has no build number."))?;
+        let target = base.join(&previous);
+        install::validate(&target)?;
+        let earlier = install::metadata(&target)?
+            .ok_or_else(|| AppError::msg("The previous release has no build number."))?;
+        point(base, "ai", &previous)?;
+        fs::remove_file(base.join("ai-prev"))?;
+        record_failure(&mut record, current.build);
+        let mut report = format!(
+            "Switched back from build {} to build {}.",
+            current.build, earlier.build
+        );
+        if !matches!((current.migration_head, earlier.migration_head), (Some(a), Some(b)) if a <= b)
+        {
+            report.push_str(&format!(
+                " Warning: build {} may have migrated the engine database, and its copy is gone \
+                 after confirmation. Build {} now runs on that newer schema. Check the host \
+                 before relying on it.",
+                current.build, earlier.build
+            ));
+        }
+        report
+    };
+    write(base, &record)?;
+    Ok(report)
+}
+
+fn record_failure(record: &mut UpdateRecord, build: u64) {
+    if !record.failed.contains(&build) {
+        record.failed.push(build);
+    }
+}
+
 /// Give back the attempt of the armed release running from `root` after a
 /// clean stop, such as a reboot or a manual restart, before its confirmation.
 pub fn clean_stop(base: &Path, root: &Path) -> AppResult<()> {

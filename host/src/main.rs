@@ -11,6 +11,7 @@ Usage: nostreka-ai install
        nostreka-ai setup [--role agent|tet|storage|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
        nostreka-ai pair --origin HTTPS_URL
        nostreka-ai update [TAG]
+       nostreka-ai rollback
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --config TET_CONFIG
@@ -98,6 +99,12 @@ fn main() -> ExitCode {
         return finish(
             session::run_session(rest, None, None, false),
             "Nostreka local service unavailable",
+        );
+    }
+    if cmd == "rollback" && rest.is_empty() {
+        return finish(
+            service::run_rollback(&root),
+            "Rollback failed. Check the user service and the installation, then retry.",
         );
     }
     if cmd == "setup" || cmd == "pair" {

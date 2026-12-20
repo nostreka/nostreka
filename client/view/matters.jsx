@@ -7,6 +7,34 @@ import { CopyText } from "./controls.jsx";
 import { Pending } from "./requests.jsx";
 import { report as showError, request, run, t } from "./ui.js";
 
+const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
+const cardErrors = new Map([
+  ["This matter changed.", changed],
+  ["Work changed.", changed],
+  ["This conversation changed.", "Rozmowa się zmieniła. Spróbuj jeszcze raz."],
+  ["Matter unavailable.", "Ta sprawa jest niedostępna."],
+  ["Open the matter’s Space first.", "Najpierw otwórz przestrzeń tej sprawy."],
+  ["Nothing is running in this matter.", "Pomocnik już nie pracuje nad tą sprawą."],
+  ["Stop already requested.", "Prośba o zatrzymanie już została wysłana."],
+  ["This approval changed.", "Prośba o zgodę się zmieniła. Sprawdź ją ponownie."],
+  ["This job request changed.", "Prośba pomocnika się zmieniła. Sprawdź ją ponownie."],
+  ["This matter was stopped. Start a new matter.", "Praca została przerwana. Zacznij nową sprawę."],
+  ["The helper is not waiting for an answer.", "Pomocnik już nie czeka na odpowiedź."],
+  ["Write a message.", "Napisz wiadomość."],
+  ["Update the work host to run matters.", "Zaktualizuj aplikację na komputerze pomocnika."],
+  ["A waiting question takes a text answer. Send the files in your next write.",
+    "Odpowiedz tekstem. Pliki wyślij w następnej wiadomości."],
+]);
+
+async function cardAction(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error(t(error.message, cardErrors.get(error.message) ?? "Nie udało się. Spróbuj jeszcze raz."), { cause: error });
+  }
+}
+
 const labels = {
   working: t("Working", "Pracuje"), done: t("Done", "Gotowe"),
   failed: t("Failed", "Nie udało się"), cancelled: t("Interrupted", "Przerwane"),
@@ -58,15 +86,15 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
     if (disabled) throw new DOMException("Unavailable", "AbortError");
     setSending(true);
     try {
-      return await request("respond", { matterId: id, threadId: state.threadId, runId,
-        requestId: pending?.id, commandId: crypto.randomUUID(), ...params });
+      return await cardAction(() => request("respond", { matterId: id, threadId: state.threadId, runId,
+        requestId: pending?.id, commandId: crypto.randomUUID(), ...params }));
     } finally { setSending(false); }
   }
   const stop = canStop && <button disabled={disabled} onClick={e => run(e.currentTarget, () => send({ stop: true }))}>
     <Square aria-hidden />Stop</button>;
   if (!thread) return <article className="matter row wrap">
     <strong className="grow">{label}</strong>{stop}
-    <button className="accent" onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId }))}>
+    <button className="accent" onClick={e => run(e.currentTarget, () => cardAction(() => request("openSpace", { spaceId })))}>
       {t("Open", "Otwórz")}</button>
   </article>;
   const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
@@ -125,7 +153,7 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
         }} />}
       <div className="matter-actions row">
         <button className="accent" disabled={state.offline}
-          onClick={e => run(e.currentTarget, () => links.openThread(thread))}>{t("Details", "Szczegóły")}</button>
+          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Details", "Szczegóły")}</button>
         {stop}
       </div>
     </div>

@@ -39,7 +39,9 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const input = useRef(null);
   const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
   const files = questions.flatMap(question => fields[question.id].files);
-  const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : q?.header || item.prompt);
+  const header = q?.header || item.prompt;
+  const question = state.mode === "tet" && !item.job && header === "Question" ? t("Question", "Pytanie") : header;
+  const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : question);
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
   const selected = !!field?.selectedOptionValues?.length;

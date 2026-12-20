@@ -1569,10 +1569,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
 
   // The global inbox and Tet both use the Personal catalog. Never forward caller-supplied arguments.
-  function resolveIntegrationAction({ id, approve }, signal = access.signal) {
+  function resolveIntegrationAction({ id, approve, choice }, signal = access.signal) {
     const action = catalog?.integrationActions?.find(a => a.id === id);
     if (homeOffline || !action?.origin || typeof approve !== "boolean") fail(403, "Action unavailable.");
-    return library("resolveIntegrationAction", "personal", { id, approve }, signal);
+    return library("resolveIntegrationAction", "personal", { id, approve, ...(choice !== undefined && { choice }) }, signal);
   }
 
   async function call(id, method, params = {}, transfer) {

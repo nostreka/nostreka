@@ -1267,8 +1267,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return memoryContext(result);
       }
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
-      case "read_integration": return integrations.read(s, args.integration, args.tool, args.args, signal,
-        post.kind === "event" ? undefined : images => showImages(s, ref, args.integration, args.tool, images, signal));
+      // An event turn reads in the background: no images for the person and no card for a question from the server.
+      case "read_integration": {
+        const asked = post.kind !== "event";
+        const result = await integrations.read(s, args.integration, args.tool, args.args, signal,
+          asked ? images => showImages(s, ref, args.integration, args.tool, images, signal) : undefined,
+          asked ? { environmentId: home.environmentId, threadId: ref.threadId, runId, messageId: ref.messageId } : undefined);
+        if (result.status === "pending") changed?.();
+        return result;
+      }
       case "read_skill": return guidance.lookup(args.name, args.path);
       case "run_skill": return skills.run(guidance.lookup(args.name), args, signal);
       case "find_helper": return watches.helpers.search(s, args.query);
@@ -1313,8 +1320,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     },
     // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
     // be open and the action's Space visible from s, checked again just before anything changes. The integration
-    // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing.
-    async resolveIntegrationAction(s, id, approve, signal) {
+    // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing. choice answers the
+    // integration's own question on the card.
+    async resolveIntegrationAction(s, id, approve, signal, choice) {
       const action = integrations.action(id);
       const allowed = () => {
         const spaces = lib.spaces();
@@ -1325,7 +1333,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       };
       if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {
-        return await integrations.resolve(id, approve, signal, allowed);
+        return await integrations.resolve(id, approve, signal, allowed, choice);
       } finally {
         changed?.();
       }

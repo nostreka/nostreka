@@ -120,9 +120,10 @@ fn wait(record: &mut UpdateRecord, reason: String) {
     record.waiting = Some(reason);
 }
 
-/// Run at every start of the service from `root`. The known-good release hands
-/// over to an armed release and never returns, or disarms it after its last
-/// attempt. Returns whether `root` runs an attempt of the armed release.
+/// Run at every start of the service from `root`, before anything that the
+/// armed release's data could make fail. The known-good release hands over to
+/// an armed release and never returns, or disarms it after its last attempt.
+/// Returns whether `root` runs an attempt of the armed release.
 pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool> {
     let lock = lock(base)?;
     let mut record = read(base)?;
@@ -136,46 +137,51 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
         record.armed = None;
         record.attempts = 0;
     }
-    arm_staged(base, &databases, &mut record);
+    // Settle the armed release before a newer staged release can replace it.
     if let Some(armed) = record.armed.clone() {
-        let release = base.join(&armed);
-        match install::candidate_build(base, &release) {
-            Some(_) if record.attempts < MAX_ATTEMPTS => {
-                let copied = if record.attempts == 0 {
-                    databases
-                        .migrates(&release)
-                        .and_then(|engine| databases.copy(engine))
-                } else {
-                    Ok(())
-                };
-                match copied {
-                    Ok(()) => {
-                        record.attempts += 1;
-                        write(base, &record)?;
-                        drop(lock);
-                        let err = Command::new(release.join("nostreka-ai"))
-                            .arg("service-run")
-                            .exec();
-                        return Err(err.into());
-                    }
-                    Err(err) => wait(
-                        &mut record,
-                        format!("{armed} is not armed: could not copy its databases: {err}"),
-                    ),
-                }
-            }
+        match install::candidate_build(base, &base.join(&armed)) {
+            Some(_) if record.attempts < MAX_ATTEMPTS => {}
             Some(build) => {
                 eprintln!(
                     "Build {build} failed {MAX_ATTEMPTS} attempts. Starting the known-good release."
                 );
                 record.failed.push(build);
+                disarm(&databases, &mut record)?;
             }
-            None => eprintln!("Invalid armed release. Starting the installed version."),
+            None => {
+                eprintln!("Invalid armed release. Starting the installed version.");
+                disarm(&databases, &mut record)?;
+            }
         }
-        // Give the known-good release back the databases it left.
-        databases.restore()?;
-        record.armed = None;
-        record.attempts = 0;
+    }
+    arm_staged(base, &databases, &mut record);
+    if let Some(armed) = record.armed.clone() {
+        let release = base.join(&armed);
+        let copied = if record.attempts == 0 {
+            databases
+                .migrates(&release)
+                .and_then(|engine| databases.copy(engine))
+        } else {
+            Ok(())
+        };
+        match copied {
+            Ok(()) => {
+                record.attempts += 1;
+                write(base, &record)?;
+                drop(lock);
+                let err = Command::new(release.join("nostreka-ai"))
+                    .arg("service-run")
+                    .exec();
+                return Err(err.into());
+            }
+            Err(err) => {
+                wait(
+                    &mut record,
+                    format!("{armed} is not armed: could not copy its databases: {err}"),
+                );
+                disarm(&databases, &mut record)?;
+            }
+        }
     } else {
         databases.discard()?;
     }
@@ -186,11 +192,30 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
     Ok(false)
 }
 
+/// Give the known-good release back the databases it left, then disarm.
+fn disarm(databases: &Databases, record: &mut UpdateRecord) -> AppResult<()> {
+    databases.restore()?;
+    record.armed = None;
+    record.attempts = 0;
+    Ok(())
+}
+
 /// Make the armed release running from `root` the known-good release once it
 /// passed its confirmation window. The previous release becomes `ai-prev`, and
-/// the database copies are deleted.
-pub fn confirm(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<()> {
+/// the database copies are deleted. Returns whether it did. Under the lock it
+/// checks again that the release is armed, the service is not stopping and
+/// `healthy` still holds, since waiting for the lock can take a while.
+pub fn confirm(
+    base: &Path,
+    root: &Path,
+    config: &ManagedConfig,
+    healthy: &dyn Fn() -> bool,
+) -> AppResult<bool> {
     let _lock = lock(base)?;
+    let mut record = read(base)?;
+    if !record.is_armed(root) || sys::is_stopping() || !healthy() {
+        return Ok(false);
+    }
     let name = root
         .file_name()
         .ok_or_else(|| AppError::internal("Invalid release name"))?;
@@ -204,15 +229,12 @@ pub fn confirm(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<()
     if fs::read_link(base.join("ai-next")).is_ok_and(|next| next == name) {
         fs::remove_file(base.join("ai-next"))?;
     }
-    let mut record = read(base)?;
-    if record.is_armed(root) {
-        record.armed = None;
-        record.attempts = 0;
-        write(base, &record)?;
-    }
+    record.armed = None;
+    record.attempts = 0;
+    write(base, &record)?;
     Databases::of(config).discard()?;
     install::prune(base, 1, None);
-    Ok(())
+    Ok(true)
 }
 
 /// Give back the attempt of the armed release running from `root` after a
@@ -263,7 +285,7 @@ mod tests {
         clean_stop(&base, &base.join("ai-aaaaaaaaaaaaaaaa")).unwrap();
         assert_eq!(read(&base).unwrap().attempts, 1);
 
-        confirm(&base, &armed, &config).unwrap();
+        assert!(confirm(&base, &armed, &config, &|| true).unwrap());
         assert!(!copy.exists());
         assert_eq!(
             fs::read_link(base.join("ai")).unwrap(),

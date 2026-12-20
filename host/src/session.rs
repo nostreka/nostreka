@@ -17,10 +17,13 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{AppError, AppResult};
 use crate::http::HttpConnection;
+use crate::service::ready as service_ready;
 use crate::sys::{self, FileKind, ProcessExit, SignalWakeup};
 use crate::update;
 
 pub const HOST: &str = "127.0.0.1";
+/// How long a Tet of a previous engine may keep the Tet lock while it stops.
+const PREVIOUS_TET_GRACE: Duration = Duration::from_secs(30);
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
@@ -949,7 +952,8 @@ impl<'a> LocalTet<'a> {
         Ok(Some(child))
     }
 
-    pub fn connect(&self) -> AppResult<(TetDevice, i32)> {
+    /// Wait for Tet while the engine watched by `host_fd` runs.
+    pub fn connect(&self, host_fd: RawFd) -> AppResult<(TetDevice, i32)> {
         let mut supervisor: Option<Child> = None;
         // Like the engine, a registered service's Tet has no startup limit.
         let deadline = self
@@ -957,7 +961,11 @@ impl<'a> LocalTet<'a> {
             .managed
             .is_none()
             .then(|| Instant::now() + Duration::from_secs(20));
+        let mut previous: Option<Instant> = None;
         while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
+            if sys::any_ready(&[host_fd])? {
+                break;
+            }
             if !self.attach_only {
                 if supervisor.is_none() {
                     supervisor = self.start_if_idle()?;
@@ -973,6 +981,16 @@ impl<'a> LocalTet<'a> {
                     let pid = config.get("pid").and_then(Value::as_i64).unwrap_or(0) as i32;
                     let host_pid =
                         config.get("hostPid").and_then(Value::as_i64).unwrap_or(0) as i32;
+                    // Another Tet holds the lock for a previous engine. Its supervisor stops it
+                    // once that engine is gone. One that outlived its supervisor never stops.
+                    if supervisor.is_none() && !self.attach_only && host_pid != self.service.pid {
+                        let since = *previous.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= PREVIOUS_TET_GRACE {
+                            return Err(AppError::msg(
+                                "A Tet started for a previous engine still holds the Tet lock. Stop that Tet process, then restart.",
+                            ));
+                        }
+                    }
                     let url_ok = config
                         .get("hosts")
                         .and_then(|h| h.get(0))
@@ -1244,7 +1262,7 @@ fn serve_headless(
     launch_lock: File,
     pidfd: RawFd,
     host_only: bool,
-    confirm: Option<&dyn Fn() -> bool>,
+    mut attempt: bool,
 ) -> AppResult<()> {
     let mut listener: Option<Child> = None;
     let mut standalone_library: Option<Child> = None;
@@ -1257,7 +1275,7 @@ fn serve_headless(
             false
         } else {
             let tet = LocalTet::new(service, host, false)?;
-            tet.connect()?;
+            tet.connect(pidfd)?;
             if service.host_only {
                 // Only an explicit personal launch can promote an execution host.
                 service.host_only = false;
@@ -1292,9 +1310,14 @@ fn serve_headless(
             .parent()
             .ok_or_else(|| AppError::internal("Missing binary directory"))?
             .to_path_buf();
+        let base = root
+            .parent()
+            .ok_or_else(|| AppError::internal("Missing installation directory"))?
+            .to_path_buf();
         let mut retry = Instant::now();
-        // An armed release keeps its required children through the window, then confirms.
-        let mut confirm_at = confirm.map(|_| Instant::now() + update::CONFIRM_AFTER);
+        // An attempt's window starts once its required children run and the host is
+        // ready. A failed readiness check starts it again.
+        let mut window: Option<Instant> = None;
 
         while !sys::is_stopping() {
             if let Some((operator, external, binding)) = managed_meta.as_ref()
@@ -1317,15 +1340,28 @@ fn serve_headless(
                     Some(proc) => proc.try_wait()?.is_some(),
                 };
                 lost |= listener.is_some() && listener_dead;
-                if lost && confirm_at.is_some() {
-                    return Err(AppError::msg(
-                        "A required process exited before the update was confirmed",
-                    ));
-                }
-                if confirm_at.is_some_and(|at| Instant::now() >= at)
-                    && confirm.is_some_and(|confirmed| confirmed())
-                {
-                    confirm_at = None;
+                if attempt && let Some(cfg) = service.managed.as_ref() {
+                    if lost {
+                        return Err(AppError::msg(
+                            "A required process exited before the update was confirmed",
+                        ));
+                    }
+                    // A listener for a new pairing starts below and joins the window next time.
+                    let waiting =
+                        listener.is_none() && (*external || service.host_only) && binding.is_file();
+                    let ready = || service_ready(&base, cfg);
+                    match window {
+                        _ if waiting || !ready() => window = None,
+                        None => window = Some(Instant::now()),
+                        Some(since) if since.elapsed() >= update::CONFIRM_AFTER => {
+                            match update::confirm(&base, &root, cfg, &ready) {
+                                Ok(true) => attempt = false,
+                                Ok(false) => window = None,
+                                Err(err) => eprintln!("Could not confirm the update: {err}"),
+                            }
+                        }
+                        Some(_) => {}
+                    }
                 }
                 if (*external || service.host_only) && listener_dead && binding.is_file() {
                     sys::terminate_child(&mut standalone_library);
@@ -1393,13 +1429,13 @@ fn serve_headless(
     result
 }
 
-/// `confirm` is set for an attempt of an armed release. It runs after the
-/// confirmation window and returns whether the release was confirmed.
+/// `attempt` is set when a registered service runs an attempt of an armed release,
+/// which `serve_headless` confirms after its window.
 pub fn run_session(
     raw_args: &[String],
     mut managed: Option<ManagedConfig>,
     config_path: Option<&Path>,
-    confirm: Option<&dyn Fn() -> bool>,
+    attempt: bool,
 ) -> AppResult<()> {
     let wakeup = SignalWakeup::install()?;
     let mut args: Vec<&str> = raw_args.iter().map(String::as_str).collect();
@@ -1704,7 +1740,7 @@ pub fn run_session(
             launch_lock,
             pidfd.raw_fd(),
             host_only,
-            confirm,
+            attempt,
         );
     }
 
@@ -1729,7 +1765,7 @@ pub fn run_session(
             manage,
         );
     }
-    let (device, tet_pid) = LocalTet::new(&service, &host, attach_only)?.connect()?;
+    let (device, tet_pid) = LocalTet::new(&service, &host, attach_only)?.connect(pidfd.raw_fd())?;
     let tet_fd = ProcessExit::open(tet_pid)?;
     service.attach(
         &host,

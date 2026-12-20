@@ -96,7 +96,7 @@ fn main() -> ExitCode {
     }
     if cmd == "session" {
         return finish(
-            session::run_session(rest, None, None, None),
+            session::run_session(rest, None, None, false),
             "Nostreka local service unavailable",
         );
     }
@@ -187,7 +187,7 @@ fn main() -> ExitCode {
                 options.push(root.join("seszat").to_string_lossy().into_owned());
                 options.push(slice[0].clone());
                 return finish(
-                    session::run_session(&options, None, None, None),
+                    session::run_session(&options, None, None, false),
                     "Nostreka local service unavailable",
                 );
             }

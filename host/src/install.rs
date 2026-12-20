@@ -370,14 +370,10 @@ pub fn install(
             "Move the existing ai directory aside before installing",
         ));
     }
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(base.join("install.lock"))?;
-    sys::flock_ex(lock.as_raw_fd())?;
     let tmp = sys::create_temp_dir(base, ".tmp-install-")?;
 
+    // Download and verify without install.lock, so a stopping or confirming
+    // service never waits for a download.
     let is_signed_upgrade = !matches!(source_mode, InstallSource::SelfDir);
     let mut source = match source_mode {
         InstallSource::SelfDir => exe_dir.to_path_buf(),
@@ -438,6 +434,12 @@ pub fn install(
         }
     };
 
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(base.join("install.lock"))?;
+    sys::flock_ex(lock.as_raw_fd())?;
     validate(&source)?;
     let packaged_platform = fs::read_to_string(source.join("platform"))?;
     if Some(packaged_platform.as_str()) != sys::current_platform() {
@@ -454,6 +456,13 @@ pub fn install(
         None
     };
     let source_meta = metadata(&source)?;
+    // Another update may have switched releases during this download.
+    if is_signed_upgrade
+        && let (Some(cur), Some(src)) = (&current_meta, &source_meta)
+        && src.build <= cur.build
+    {
+        return Ok(InstallOutcome::UpToDate);
+    }
     if let Some(ref cur_meta) = current_meta
         && !is_signed_upgrade
         && fs::canonicalize(&current).ok().as_deref() != Some(target.as_path())

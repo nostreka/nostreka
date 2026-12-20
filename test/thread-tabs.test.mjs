@@ -446,7 +446,8 @@ test("native preview tabs cannot send messages or keep a stream after the tab di
   const host = { environmentId: "host", ready: true, generation: 1, controller: new AbortController(),
     threads: new Map([[row.id, row]]), projects: [], config: { environment: { capabilities: {} }, providers: [], settings: {} } };
   let closed = false;
-  host.openMedia = () => Object.assign(new EventTarget(), { close() { closed = true; } });
+  const socket = Object.assign(new EventTarget(), { readyState: 1, send() {}, close() { closed = true; } });
+  host.openMedia = () => socket;
   const app = workspace({ hosts: new Map([[host.environmentId, host]]), native: true, emit() {},
     followThread(_, threadId) {
       return { threadId, stop() {}, promptSuggestion() {}, projection: () => ({ thread: row }) };
@@ -458,10 +459,21 @@ test("native preview tabs cannot send messages or keep a stream after the tab di
   await assert.rejects(app.call("view", "threadMediaOpen", { threadId, tab: { ...tab, tabId: "sibling" } }), { status: 404 });
   const viewer = await app.call("view", "threadMediaOpen", { threadId, tab });
   await assert.rejects(app.call("view", "separateThreadTab", { ...viewer, separate: true }), { status: 403 });
+  // Overlapping reads must preserve control before its pixels and keep the bytes outside JSON.
+  const control = app.call("view", "threadMediaRead", viewer);
+  let bytes;
+  const frame = app.call("view", "threadMediaRead", viewer, { write(chunk) { bytes = chunk; } });
+  socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "control", controller: "agent" }) }));
+  socket.dispatchEvent(new MessageEvent("message", { data: Uint8Array.of(1, 2, 3).buffer }));
+  assert.equal((await control).sequence, 0);
+  assert.deepEqual(await frame, { sequence: 1, message: { type: "frame", start: true, more: false, size: 3 } });
+  assert.deepEqual(bytes, Buffer.of(1, 2, 3));
   const reading = app.call("view", "threadMediaRead", viewer);
+  const queued = app.call("view", "threadMediaRead", viewer);
+  await assert.rejects(app.call("view", "threadMediaRead", viewer), { status: 409 });
   row.tabs = [];
   app.changed(host, [row]);
-  await assert.rejects(reading);
+  await Promise.all([assert.rejects(reading), assert.rejects(queued)]);
   assert.ok(closed);
 });
 

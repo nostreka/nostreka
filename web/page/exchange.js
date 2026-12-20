@@ -18,6 +18,7 @@ export function binaryExchange(channel) {
     const request = ++next;
     const method = action === "call" && data.method;
     const download = ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
+    const preview = method === "threadMediaRead" && data.params.pipelined;
     const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
     let size = 0;
@@ -27,7 +28,7 @@ export function binaryExchange(channel) {
       finish();
     }
     function write(bytes) {
-      if (!download || !bytes.length || bytes.length > piece || (size += bytes.length) > maxFile) return abort();
+      if (!(download || preview) || !bytes.length || bytes.length > piece || (size += bytes.length) > maxFile) return abort();
       parts.push(bytes);
     }
     function finish(reply) {
@@ -40,11 +41,12 @@ export function binaryExchange(channel) {
         failure(503, "This computer is offline. Try again when it reconnects."));
       if (reply.status !== 200) return reject(failure(reply.status, reply.error || "Couldn’t complete the request."));
       const { value } = reply;
-      if (!download) return resolve(value);
-      if (value?.size !== size) return reject(failure(502, "Incomplete attachment."));
+      if (!download && !(preview && value.message?.type === "frame")) return resolve(value);
+      if ((preview ? value.message.size : value?.size) !== size) return reject(failure(502, "Incomplete attachment."));
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+      if (preview) return resolve({ ...value, message: { ...value.message, bytes } });
       // Inline previews use the same local bridge as the native client.
       resolve(method === "previewFile" ? { ...value, base64: bytes.toBase64() } : { ...value, bytes });
     }

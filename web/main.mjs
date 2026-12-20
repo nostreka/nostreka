@@ -82,10 +82,19 @@ function listen(origin, clients, host, authorized) {
       if (!authorized(client)) fail(401, "Access ended.");
       const running = host();
       if (!running) fail(503, "This host is offline.");
+      let image;
+      const transfer = action === "call" && data.method === "threadMediaRead" && data.params?.pipelined
+        ? { signal: abort.signal, write(bytes) { image = bytes; } } : undefined;
       const value = action === "open" ? await running.open(client, data, abort.signal) :
-        await running.request(client, action, data, abort.signal);
+        await running.request(client, action, data, abort.signal, transfer);
       if (!authorized(client)) fail(401, "Access ended.");
       if (host() !== running) fail(503, "This host is offline.");
+      if (image) {
+        const metadata = Buffer.from(JSON.stringify({ value }));
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Nostreka-Metadata-Length": metadata.length });
+        res.write(metadata);
+        return res.end(image);
+      }
       if (action === "call" && data.method === "spaceFilesDownloadChunk") {
         res.writeHead(200, { "Content-Type": "application/octet-stream", ETag: value.etag });
         return res.end(value.bytes);

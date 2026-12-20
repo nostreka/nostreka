@@ -8,15 +8,23 @@ const denied = t("You don’t have access to this view.", "Nie masz dostępu do 
 // One mounted, visible surface owns one session. Even an open that resolves
 // after navigation has to yield its ID for cleanup, so use the bridge directly.
 export function stream(threadId, tab, canvas, handlers) {
-  let id, stopped = false, writing = false, parts = "", painted = false;
+  let id, pipelined, stopped = false, writing = false, parts = [], painted = false;
   let origin, interactive = false;
+  const { stage } = handlers;
+  const size = () => {
+    const scale = Math.min(window.devicePixelRatio, 2);
+    return { maxWidth: Math.round(stage.clientWidth * scale), maxHeight: Math.round(stage.clientHeight * scale) };
+  };
+  let stopWatchingSize;
   const queue = [];
   const drop = () => call("threadMediaClose", { id }).catch(() => {});
   function close() {
     if (stopped) return;
     stopped = true;
+    stopWatchingSize?.();
+    replies.clear();
     queue.length = 0;
-    parts = "";
+    parts = [];
     canvas.width = 0;
     if (id) void drop();
   }
@@ -32,12 +40,20 @@ export function stream(threadId, tab, canvas, handlers) {
   async function write() {
     writing = true;
     try {
-      while (!stopped && queue.length) await request("threadMediaSend", { id, data: queue.shift() });
+      while (!stopped && queue.length) {
+        // Flush the events accumulated during one round trip in a single request.
+        const data = pipelined && queue.length > 1 ? queue.splice(0) : queue.shift();
+        await request("threadMediaSend", { id, data });
+      }
     } catch (error) { fail(error); }
     finally { writing = false; }
   }
   function send(data) {
     if (!id || stopped) return;
+    if (data.type === "takeControl" && tab.kind === "preview") {
+      stopWatchingSize?.();
+      data = { ...data, size: size() };
+    }
     const tail = queue.at(-1);
     if (tail?.type === data.type && (data.type === "resize" ||
         (tail.action === "move" && data.action === "move" && tail.buttons === data.buttons))) {
@@ -53,12 +69,14 @@ export function stream(threadId, tab, canvas, handlers) {
   }
 
   async function draw(message) {
-    parts = (message.start ? "" : parts) + message.base64;
+    if (message.start) parts = [];
+    parts.push(message.bytes ?? (Uint8Array.fromBase64 ? Uint8Array.fromBase64(message.base64) :
+      Uint8Array.from(atob(message.base64), c => c.charCodeAt(0))));
     if (message.more) return;
-    const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(parts) : Uint8Array.from(atob(parts), c => c.charCodeAt(0));
-    parts = "";
     const type = tab.kind === "device" ? "image/png" : "image/jpeg";
-    const frame = await createImageBitmap(new Blob([bytes], { type }));
+    const blob = new Blob(parts, { type });
+    parts = [];
+    const frame = await createImageBitmap(blob);
     try {
       if (stopped) return;
       if (!painted || canvas.width !== frame.width || canvas.height !== frame.height) {
@@ -78,12 +96,52 @@ export function stream(threadId, tab, canvas, handlers) {
     } finally { frame.close(); }
   }
 
-  async function read() {
-    ({ id } = await call("threadMediaOpen", { threadId, tab }));
+  async function open() {
+    const initial = tab.kind === "preview" ? size() : undefined;
+    ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: initial }));
     if (stopped) return drop();
-    while (!stopped) {
-      const message = await request("threadMediaRead", { id });
-      if (stopped) return;
+    // Capture limits are fixed at socket open. Reopen a watch after a substantial
+    // resize, but never interrupt control (especially private sign-in) to do so.
+    if (initial) {
+      let resizeTimer;
+      function resized() {
+        clearTimeout(resizeTimer);
+        const { maxWidth, maxHeight } = size();
+        if (maxWidth && maxHeight && (Math.abs(maxWidth - initial.maxWidth) > initial.maxWidth * 0.15 ||
+            Math.abs(maxHeight - initial.maxHeight) > initial.maxHeight * 0.15)) {
+          resizeTimer = setTimeout(handlers.retry, 300);
+        }
+      }
+      const observer = new ResizeObserver(resized);
+      observer.observe(stage);
+      window.addEventListener("resize", resized);
+      stopWatchingSize = () => {
+        observer.disconnect();
+        window.removeEventListener("resize", resized);
+        clearTimeout(resizeTimer);
+      };
+    }
+    poll();
+    if (pipelined) poll();
+  }
+
+  // Two outstanding reads overlap the round trip and image decode. Independent
+  // web requests can finish out of order, including across a control change.
+  const replies = new Map();
+  let next = 0, draining = false;
+  function poll() {
+    void request("threadMediaRead", { id, pipelined }).then(receive).catch(fail);
+  }
+  async function receive(reply) {
+    if (stopped) return;
+    if (pipelined) replies.set(reply.sequence, reply.message);
+    else replies.set(next, reply);
+    if (draining) return;
+    draining = true;
+    while (!stopped && replies.has(next)) {
+      const message = replies.get(next);
+      replies.delete(next++);
+      if (message?.type !== "closed") poll();
       if (!message) {
         if (!painted) handlers.waiting();
         continue;
@@ -104,7 +162,7 @@ export function stream(threadId, tab, canvas, handlers) {
             // document. Wait for its own pixels before accepting input.
             interactive = true;
             painted = false;
-            parts = "";
+            parts = [];
             origin = undefined;
             canvas.width = 0;
             handlers.viewport.current = null;
@@ -121,7 +179,8 @@ export function stream(threadId, tab, canvas, handlers) {
         case "pointer": handlers.pointer(message); break;
       }
     }
+    draining = false;
   }
-  void read().catch(fail);
+  void open().catch(fail);
   return { send, close, get id() { return id; } };
 }

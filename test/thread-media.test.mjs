@@ -24,9 +24,10 @@ test("preview watches first, acknowledges every frame and only accepts confirmed
   const watch = channel(), input = channel();
   const opens = [];
   const host = { openMedia(options) { opens.push(options); return options.interactive ? input : watch; } };
-  const session = await mediaSession(host, "thread", { kind: "preview", tabId: "tab" });
+  const size = { maxWidth: 2000, maxHeight: 1250 };
+  const session = await mediaSession(host, "thread", { kind: "preview", tabId: "tab" }, undefined, size);
   t.after(() => session.close());
-  assert.deepEqual(opens, [{ threadId: "thread", tabId: "tab", interactive: false }]);
+  assert.deepEqual(opens, [{ threadId: "thread", tabId: "tab", interactive: false, ...size }]);
   const control = { type: "control", controller: "agent", canOperate: false, private: false };
   watch.receive(control);
   watch.receive(new ArrayBuffer(0));
@@ -40,9 +41,11 @@ test("preview watches first, acknowledges every frame and only accepts confirmed
   assert.equal(image.origin, "https://current.example");
   assert.deepEqual(watch.sent, Array(3).fill({ type: "ack" }));
   await assert.rejects(session.send({ type: "mouse", action: "down" }));
-  await session.send({ type: "takeControl", private: true });
+  // An upgrade takes the new stage size, never a caller-selected tab or interactive flag.
+  await session.send({ type: "takeControl", private: true,
+    size: { maxWidth: 2200, maxHeight: 1400, tabId: "other", interactive: false } });
   assert.equal(watch.closed, true);
-  assert.equal(opens[1].interactive, true);
+  assert.deepEqual(opens[1], { threadId: "thread", tabId: "tab", interactive: true, maxWidth: 2200, maxHeight: 1400 });
   assert.deepEqual(input.sent, [{ type: "takeControl", private: true }]);
   input.receive({ ...control, canOperate: true, controller: "you", dialog: { type: "auth" } });
   assert.equal((await session.read()).private, false);

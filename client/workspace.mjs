@@ -1457,7 +1457,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
 
   // A view gets one socket. Validate both the current thread and the specific
   // live tab before sending input or returning pixels from an outstanding read.
-  async function media(v, method, params, requestSignal) {
+  async function media(v, method, params, transfer) {
+    const requestSignal = transfer?.signal;
     const host = online(hosts, v.environmentId);
     const threadId = v.ref?.threadId;
     const viewer = v.viewer;
@@ -1485,11 +1486,37 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab))
         fail(409, "Viewer unavailable.");
       viewer.signal.throwIfAborted();
-      const result = await (method === "threadMediaRead"
-        ? viewer.session.read(requestSignal) : viewer.session.send(params.data));
-      viewer.signal.throwIfAborted();
-      if (viewer !== v.viewer || !matchMediaTab(current(), viewer.tab)) fail(409, "Viewer changed.");
-      return result;
+      function checkViewer() {
+        viewer.signal.throwIfAborted();
+        if (viewer !== v.viewer || !matchMediaTab(current(), viewer.tab)) fail(409, "Viewer changed.");
+      }
+      if (method === "threadMediaRead") {
+        // Keep one reader on the socket and at most one queued behind it.
+        // Number replies here, in the order the broker receives the requests.
+        if (viewer.reads >= 2) fail(409, "Too many media reads.");
+        viewer.reads++;
+        const sequence = viewer.sequence++;
+        const read = viewer.tail.then(() => viewer.session.read(requestSignal, !!transfer?.write));
+        viewer.tail = read.then(() => {}, () => {});
+        try {
+          let message = await read;
+          checkViewer();
+          if (transfer?.write && message?.type === "frame") {
+            const { bytes, ...metadata } = message;
+            await transfer.write(bytes);
+            checkViewer();
+            message = { ...metadata, size: bytes.length };
+          }
+          return params.pipelined ? { sequence, message } : message;
+        } finally { viewer.reads--; }
+      }
+      const inputs = Array.isArray(params.data) ? params.data : [params.data];
+      if (!inputs.length || inputs.length > 128) fail(400, "Invalid media input.");
+      for (const data of inputs) {
+        await viewer.session.send(data);
+        checkViewer();
+      }
+      return;
     }
     if (!threadId || params.threadId !== threadId) fail(409, "Conversation changed.");
     const signals = [v.cancel.signal, host.controller.signal];
@@ -1513,13 +1540,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     stopViewer(v);
     const stop = new AbortController();
     const signal = AbortSignal.any([...signals, stop.signal]);
-    const next = v.viewer = { id: randomUUID(), tab, signal, stop };
+    const next = v.viewer = { id: randomUUID(), tab, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
-      next.session = await mediaSession(host, threadId, tab, signal);
+      next.session = await mediaSession(host, threadId, tab, signal, params.size);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
       if (tab.attention) host.threadTabs?.viewed(tab.tabId);
-      return { id: next.id };
+      // The portal and its work host can run different versions.
+      return { id: next.id, pipelined: tab.kind === "preview" };
     } catch (error) {
       if (v.viewer === next) stopViewer(v);
       throw error;
@@ -1599,7 +1627,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     switch (method) {
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
       case "threadDeviceOpen": case "threadSessionClose": case "separateThreadTab":
-        return media(v, method, params, transfer?.signal);
+        return media(v, method, params, transfer);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.
         const { threadId, at } = params;

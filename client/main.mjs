@@ -38,12 +38,14 @@ let blocked = false;
 
 function flush() {
   blocked = false;
-  for (const [key, frame] of queued) {
+  for (const [key, { frame, body }] of queued) {
     queued.delete(key);
     const json = JSON.stringify(frame);
-    const bytes = Buffer.allocUnsafe(4 + Buffer.byteLength(json));
-    bytes.writeUInt32LE(bytes.length - 4);
+    const length = Buffer.byteLength(json);
+    const bytes = Buffer.allocUnsafe(4 + length + (body?.length ?? 0));
+    bytes.writeUInt32LE(length);
     bytes.write(json, 4);
+    if (body) bytes.set(body, 4 + length);
     if (!process.stdout.write(bytes)) {
       blocked = true;
       process.stdout.once("drain", flush);
@@ -52,12 +54,12 @@ function flush() {
   }
 }
 
-function write(frame) {
+function write(frame, body) {
   if (closing) return;
   // Move replacement states to the tail so they never overtake a reply or access change.
   let key = frame;
   if (frame.event === "view") {
-    const prior = queued.get(frame.id)?.update.state;
+    const prior = queued.get(frame.id)?.frame.update.state;
     queued.delete(frame.id);
     if (frame.update.type === "state") {
       key = frame.id;
@@ -66,7 +68,7 @@ function write(frame) {
         state.focusId ??= prior.focusId;
     }
   }
-  queued.set(key, frame);
+  queued.set(key, { frame, body });
   if (!blocked) flush();
 }
 
@@ -161,7 +163,7 @@ async function openPanel({ panel, routeId }) {
   }
 }
 
-async function command(method, args) {
+async function command(method, args, transfer) {
   if ((method === "detach" || method === "suspend") && args.environmentId === localService?.host.environmentId) {
     for (const entry of panels.values()) if (!entry.routeId) entry.stop.abort();
   }
@@ -281,7 +283,7 @@ async function command(method, args) {
       if (["spaceFilesReadStream", "spaceFilesDownloadChunk", "spaceFilesUploadBuffer"].includes(args.method)) {
         fail(400, "Binary streaming requires a dedicated transfer command.");
       }
-      return app.call(args.id, args.method, args.params);
+      return app.call(args.id, args.method, args.params, transfer);
     case "downloadSpaceFile": {
       const { id, file, destination, replace } = args;
       const staging = join(dirname(destination), "." + randomUUID() + ".partial");
@@ -314,7 +316,13 @@ input.on("line", line => {
     return;
   }
   const { id, method, args } = frame;
-  updateRoutes.command(method, args ?? {}, () => command(method, args)).then(value => write({ id, value }), error => {
+  // Keep the JSON header and its encoded image together through pipe backpressure.
+  let body;
+  const transfer = method === "call" && args?.method === "threadMediaRead" && args.binaryMedia
+    ? { write(bytes) { body = bytes; } } : undefined;
+  updateRoutes.command(method, args ?? {}, () => command(method, args, transfer)).then(value => {
+    write({ id, value, mediaSize: body?.length }, body);
+  }, error => {
     const safe = [400, 401, 403, 404, 409, 413, 426, 429, 502, 503].includes(error.status);
     const message = error.name === "AbortError" ? "Stopped." :
       safe ? error.message : "The request could not be completed. Check your connection and try again.";

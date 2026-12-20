@@ -36,47 +36,57 @@ test("update monitor posts once per build and state across polls and restarts", 
   let monitor = h.open();
   t.after(() => monitor.close());
 
+  // Holder presence comes from updates.holder.online even when the home has no route to the holder.
   const onlineStatus = {
-    routes: [{ id: "r1", host: devA, mode: "control", pending: false }],
-    updates: { busy: true, failedBuilds: [], holder: { id: devA, build: 437 }, builds: { [devA]: 436 } },
+    routes: [],
+    updates: {
+      busy: true, failedBuilds: [], failures: [],
+      holder: { id: devA, build: 437, online: true }, builds: { [devA]: 436 },
+    },
   };
-  await monitor.observe(onlineStatus, "self-device-id");
+  await monitor.observe(onlineStatus);
   h.advance(20 * minute);
-  await monitor.observe(onlineStatus, "self-device-id");
+  await monitor.observe(onlineStatus);
   assert.equal(h.posted.length, 0);
 
   // Restart preserves onlineSince so 10 minutes later crosses the 30-minute threshold.
   await monitor.close();
   monitor = h.open();
   h.advance(10 * minute);
-  await monitor.observe(onlineStatus, "self-device-id");
-  await monitor.observe(onlineStatus, "self-device-id");
+  await monitor.observe(onlineStatus);
+  await monitor.observe(onlineStatus);
   assert.equal(h.posted.length, 1);
   assert.equal(h.posted[0].eventId, `update/437/stalled/${devA}`);
   assert.match(h.posted[0].text, /Hephaistos/);
   assert.match(h.posted[0].text, /437/);
 
-  // Build fails and releases the slot; failed event names the last known holder and does not duplicate on restart.
+  // Build fails and releases the slot; failure attribution uses Connect's reporter even if a different holder was seen earlier.
   const failedStatus = {
-    routes: [{ id: "r1", host: devA, mode: "control", pending: false }],
-    updates: { busy: false, failedBuilds: [437], holder: null, builds: { [devA]: 436 } },
+    routes: [],
+    updates: {
+      busy: false, failedBuilds: [437], failures: [{ build: 437, device: devB }],
+      holder: null, builds: { [devA]: 436, [devB]: 436 },
+    },
   };
-  await monitor.observe(failedStatus, "self-device-id");
+  await monitor.observe(failedStatus);
   await monitor.close();
   monitor = h.open();
-  await monitor.observe(failedStatus, "self-device-id");
+  await monitor.observe(failedStatus);
   assert.equal(h.posted.length, 2);
-  assert.equal(h.posted[1].eventId, `update/437/failed/${devA}`);
-  assert.match(h.posted[1].text, /Hephaistos/);
+  assert.equal(h.posted[1].eventId, `update/437/failed/${devB}`);
+  assert.match(h.posted[1].text, new RegExp(devB));
 
   // Unknown host falls back to opaque device ID; transcript marks update events as non-Tet system messages.
   const unknownStatus = {
-    routes: [{ id: "r2", host: devB, mode: "control", pending: false }],
-    updates: { busy: true, failedBuilds: [437], holder: { id: devB, build: 438 }, builds: { [devB]: 436 } },
+    routes: [],
+    updates: {
+      busy: true, failedBuilds: [437], failures: [{ build: 437, device: devB }],
+      holder: { id: devB, build: 438, online: true }, builds: { [devB]: 436 },
+    },
   };
-  await monitor.observe(unknownStatus, "self-device-id");
+  await monitor.observe(unknownStatus);
   h.advance(30 * minute);
-  await monitor.observe(unknownStatus, "self-device-id");
+  await monitor.observe(unknownStatus);
   assert.equal(h.posted.length, 3);
   assert.equal(h.posted[2].eventId, `update/438/stalled/${devB}`);
   assert.match(h.posted[2].text, new RegExp(devB));
@@ -107,21 +117,24 @@ test("an asleep holder under 24 hours posts nothing and posts once at 24 hours",
   t.after(() => monitor.close());
 
   const asleep = {
-    routes: [{ id: "r3", host: laptop, mode: "offline", pending: false }],
-    updates: { busy: true, failedBuilds: [], holder: { id: laptop, build: 440 }, builds: { [laptop]: 439 } },
+    routes: [{ id: "r3", host: laptop, mode: "control", pending: false }],
+    updates: {
+      busy: true, failedBuilds: [], failures: [],
+      holder: { id: laptop, build: 440, online: false }, builds: { [laptop]: 439 },
+    },
   };
-  await monitor.observe(asleep, "self-device-id");
+  await monitor.observe(asleep);
   h.advance(12 * hour);
-  await monitor.observe(asleep, "self-device-id");
+  await monitor.observe(asleep);
   await monitor.close();
   monitor = h.open();
   h.advance(11 * hour + 59 * minute);
-  await monitor.observe(asleep, "self-device-id");
+  await monitor.observe(asleep);
   assert.equal(h.posted.length, 0);
 
   h.advance(minute);
-  await monitor.observe(asleep, "self-device-id");
-  await monitor.observe(asleep, "self-device-id");
+  await monitor.observe(asleep);
+  await monitor.observe(asleep);
   assert.equal(h.posted.length, 1);
   assert.equal(h.posted[0].eventId, `update/440/offline/${laptop}`);
   assert.match(h.posted[0].text, /Hlidskjalf/);

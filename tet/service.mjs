@@ -174,7 +174,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
     },
     undefined,
-    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref), onStatus: (status, selfDeviceId) => updates?.observe(status, selfDeviceId) },
+    { readers, db, jobSettled: (space, ref) => assistant.background.jobSettled(space, ref), onStatus: status => updates?.observe(status) },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
   lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {

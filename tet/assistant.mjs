@@ -1121,9 +1121,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     onSpace(s);
     const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
-    let target, words;
+    let target, words, subject;
     if (event) {
-      matters.events.active(event, threadId);
+      subject = matters.events.active(event, threadId).subject;
       if (starting && input?.sessionState === "warm" && await shouldStartFresh(s, ref, { signal })) {
         fail(409, "This Space needs a fresh session.");
       }
@@ -1158,6 +1158,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined);
     }
     const { args, change } = parseCall(name, input);
+    // The run already identifies this matter. Resolve the reference before signing a write.
+    if (event?.kind === "matter" && args.id === "current" && (name === "read_matter" || name === "write_to_matter"))
+      args.id = subject;
     if (name === "say" || name === "defer") {
       if (!event) fail(403, "Only an event turn can say or defer.");
       const agent = await register();

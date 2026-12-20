@@ -102,9 +102,9 @@ function wakeReasons(data, run, status, stopping, final) {
   return reasons;
 }
 
-function wakeText(id, title, reasons) {
-  return "Matter check: " + JSON.stringify(title) + " (matter " + id + "): " +
-    reasons.join(" ") + " Check it with read_matter and fix what you can with write_to_matter. " +
+function wakeText(title, reasons) {
+  return "Matter check: " + JSON.stringify(title) + ". " + reasons.join(" ") +
+    ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ' +
     "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
     "in at most two sentences. Never repeat the card; point to it.";
 }
@@ -962,7 +962,7 @@ export function createMatters(db, {
       atomic(() => {
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
           { origin, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
-            text: wakeText(row.id, data.title, reasons) });
+            text: wakeText(data.title, reasons) });
         if (final && (reasons.length || seen)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         if (subject.runId === data.runId) data.cardAt = now();

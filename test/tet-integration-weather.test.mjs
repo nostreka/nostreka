@@ -344,3 +344,29 @@ test("unavailable IMGW feed reports unknown coverage and does not falsely clear 
   assert.equal(empty.structuredContent.coverage, "known");
   assert.deepEqual(empty.structuredContent.warnings, []);
 });
+
+// Catches the weather built-in missing from the home's registry, or its forecast not reaching Tet as a read.
+test("the home serves the weather built-in from its registry as a read", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createIntegrations } = await import("../build/seszat/tet/integrations.mjs");
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async input => {
+    const url = typeof input === "string" ? input : input.url;
+    assert.match(url, /^https:\/\/api\.open-meteo\.com\/v1\/forecast\?/);
+    return jsonResponse({ timezone: "Europe/Warsaw", current: { temperature_2m: 2.5, weather_code: 3 },
+      hourly: { time: ["2026-12-20T11:00"], temperature_2m: [2.5], weather_code: [3] } });
+  };
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const integrations = createIntegrations([{ id: "weather", name: "Pogoda", builtin: { kind: "weather", ...CONFIG } }],
+    { db, now: () => Date.parse("2026-12-20T10:15:00Z"), timeZone: "Europe/Warsaw" });
+  assert.deepEqual(integrations.list("personal").map(row => row.id), ["weather"]);
+  const inspected = await integrations.inspect("personal", "weather");
+  assert.equal(inspected.status, "available");
+  assert.deepEqual(inspected.tools.map(tool => [tool.name, tool.class]).sort(),
+    [["forecast", "read"], ["warnings", "read"]]);
+  const result = await integrations.read("personal", "weather", "forecast", { hours: 1 });
+  assert.equal(result.structuredContent.current.temperatureC, 2.5);
+  assert.equal(result.structuredContent.hourly[0].time, "2026-12-20T11:00");
+});

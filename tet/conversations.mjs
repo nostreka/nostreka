@@ -239,7 +239,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       entries };
   }
 
-  async function post(s, kind, params, signal, assistant, ownerRequest, event) {
+  async function post(s, kind, params, signal, assistant, ownerRequest, { event, correction }) {
     online(hosts, home.environmentId);
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
@@ -324,7 +324,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
     }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
-    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId }, text);
+    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId }, text, correction);
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;
     }
@@ -344,9 +344,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return delivery;
   }
 
-  // A matter check from the home passes its matter ID as event. Client requests never set it.
-  function submit(s, kind, params, signal, assistant, ownerRequest = false, event = undefined) {
-    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest, event));
+  // Only the home can attach a matter ID or a validated memory claim ID.
+  function submit(s, kind, params, signal, assistant, ownerRequest = false, metadata = {}) {
+    return enqueue(s, kind, params.origin, () => post(s, kind, params, signal, assistant, ownerRequest, metadata));
   }
 
   // A message-mode choice is dispatched by Seszat, with a deterministic message ID.

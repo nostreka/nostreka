@@ -15,7 +15,8 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
   // Discard grants, installation secrets, provider configuration, engine state
   // and rebuildable caches. Never edit the original or publish its free pages.
   const tables = name === "tet.sqlite" ? [
-    "tet_memory", "tet_memory_seen", "tet_devices", "tet_installation", "tet_search", "tet_vectors", "tet_delegations",
+    "tet_memory", "tet_memory_seen", "tet_memory_visits", "tet_memory_corrections",
+    "tet_devices", "tet_installation", "tet_search", "tet_vectors", "tet_delegations",
     "tet_session", "tet_runs", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
     "lib_space_uploads", "lib_space_undo", "lib_storage_roots", "lib_storage_cursors", "lib_space_files",
   ] : ["api_tokens", "federation_enrollments"];

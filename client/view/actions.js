@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, dialog, el, field, request, t } from "./ui.js";
+import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { chooseSpace, showReminders } from "./spaces.js";
 
@@ -142,7 +143,10 @@ export function menu(state, focus) {
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }
-  if (tet && !state.readOnly && !state.offline && state.memoryRevision !== undefined) add(searchTitle, "search", searchSettings);
+  if (tet && !state.readOnly && !state.offline && state.memoryRevision !== undefined) {
+    add(memoryTitle, "bookmark", showMemory);
+    add(searchTitle, "search", searchSettings);
+  }
   const editor = guidanceAction(state);
   if (editor) add(editor.label, "file", editor.open);
   if (tet && !state.libraryAvailable && !state.offline) add(t("Watches", "Obserwowane"), "watch", showReminders);

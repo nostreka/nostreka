@@ -538,6 +538,32 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     }
     const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
     switch (method) {
+      case "memoryPages": {
+        if (!ownerRequest || space.archived) fail(403, "Use your own Tet home.");
+        await assistant.pages.prune();
+        signal.throwIfAborted();
+        if (!granted(home) || lib.space(s).archived) fail(403, "Access changed.");
+        const { claims, revision } = assistant.pages.view(s, { forOwner: true });
+        const canCorrect = assistant.pages.canCorrect(s);
+        if (p.id !== undefined) {
+          if (!canCorrect) fail(403, "Memory updates unavailable.");
+          const claim = claims.find(c => c.id === p.id);
+          if (!claim) fail(409, "Memory changed.");
+          const pl = p.language === "pl";
+          let text;
+          if (p.replacement === null) {
+            text = pl ? `Poprawka: wycofuję tę informację. Usuń ją z pamięci: „${claim.text}”` :
+              `Correction: I retract this information. Remove it from memory: “${claim.text}”`;
+          } else {
+            if (typeof p.replacement !== "string" || !p.replacement.trim()) fail(400, "Enter a correction.");
+            text = pl ? `Poprawka do „${claim.text}”: ${p.replacement.trim()}` :
+              `Correction to “${claim.text}”: ${p.replacement.trim()}`;
+          }
+          return conversation.submit(s, "tet", { text, commandId: p.commandId, visibleThreads: [] },
+            signal, assistant, true, { correction: claim.id });
+        }
+        return { claims, revision, canCorrect, previous: assistant.pages.visit(s, claims) };
+      }
       case "searchSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return embeddings.settings(p, signal);
@@ -782,6 +808,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();

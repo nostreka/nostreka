@@ -442,7 +442,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary }, authori
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
-      case "searchSettings": case "contactMemory": case "reminders": case "changeReminder":
+      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus":

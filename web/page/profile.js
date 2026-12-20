@@ -100,7 +100,8 @@ async function draftId(scope, path, tab) {
 export async function fileDraft(key, scope, path, value, { resume, session, expires, tab } = {}) {
   const id = resume ?? await draftId(scope, path, tab);
   if (typeof id !== "string" || !/^file\.[a-f0-9]{64}$/.test(id)) return;
-  const record = session ? "session." + session + "." + id : id;
+  const prefix = session ? "session." + session + "." : "";
+  const record = prefix + id;
   const additionalData = utf8.encode(JSON.stringify([scope, id]));
   if (value === undefined) {
     const row = await access(store => store.get(record));
@@ -110,8 +111,7 @@ export async function fileDraft(key, scope, path, value, { resume, session, expi
       return navigator.locks.request("nostreka.migrate." + legacyId, async () => {
         const legacy = await fileDraft(key, scope, path, undefined, { session, resume: legacyId });
         if (!legacy) return null;
-        await fileDraft(key, scope, path, legacy, { session, expires, tab });
-        await fileDraft(key, scope, path, null, { session, resume: legacyId });
+        await write(legacy, legacyId);
         return { ...legacy, id };
       });
     }
@@ -120,11 +120,18 @@ export async function fileDraft(key, scope, path, value, { resume, session, expi
     return { ...JSON.parse(new TextDecoder().decode(plain)), id };
   }
   if (value === null) return access(store => store.delete(record));
-  value = { ...value, path };
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
-    key, utf8.encode(JSON.stringify(value)));
-  if (tab) expires = Math.min(expires ?? Infinity, Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await access(store => store.put({ iv, box, expires }, record));
+  await write(value);
   return id;
+
+  async function write(draft, legacyId) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData },
+      key, utf8.encode(JSON.stringify({ ...draft, path })));
+    // Encrypt before opening the transaction so an interrupted claim leaves exactly one copy.
+    await access(store => {
+      const put = store.put({ iv, box, expires }, record);
+      if (legacyId) store.delete(prefix + legacyId);
+      return put;
+    });
+  }
 }

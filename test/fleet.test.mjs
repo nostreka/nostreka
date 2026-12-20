@@ -73,6 +73,14 @@ async function fleet(t, services = ["host"]) {
         routes.push(...grants);
         break;
       }
+      case "/v1/remove":
+        if (body.id === here.id) assert.equal(options.keepalive, true);
+        else assert.ok(!options.keepalive, "Gecko system modules reject keepalive");
+        devices.splice(devices.findIndex(d => d.id === body.id), 1);
+        break;
+      case "/v1/cancel":
+        assert.ok(!options.keepalive);
+        break;
       case "/v1/revoke":
         assert.ok(here.manager);
         routes.splice(routes.findIndex(r => r.id === body.id), 1);
@@ -93,6 +101,34 @@ async function fleet(t, services = ["host"]) {
   return { origin, owner, host, phrase, devices, grant, get route() { return route; },
     get box() { return box; }, setBox(next) { box = next; } };
 }
+
+// Gecko rejects keepalive before sending a non-sidebar removal or cancellation from a system module.
+test("only tab departure uses keepalive when removing a device", async t => {
+  const { owner, host, devices, origin } = await fleet(t);
+  await owner.remove(host.id);
+  assert.ok(!devices.some(d => d.id === host.id));
+  const tab = await Connect.begin(origin, "Tab");
+  await tab.cancel();
+  await tab.leaveTab();
+});
+
+// A missing directory row must hide access without erasing a pin, and normalization must not restore a deleted pin.
+test("an unlisted Fleet pin survives until explicitly removed from the vault", async t => {
+  const { owner, host, phrase, devices } = await fleet(t);
+  const operator = devices.pop();
+  const fleetView = await owner.unlockFleet(phrase);
+  assert.deepEqual(fleetView.hosts, []);
+  assert.equal(fleetView.unlistedHosts[0].id, host.id);
+  await owner.setFleetDevice(owner.id, { name: "Renamed", kind: "browser" });
+  devices.push(operator);
+  assert.equal((await owner.unlockFleet(phrase)).hosts[0].id, host.id);
+  await owner.remove(host.id);
+  assert.equal(await owner.removeFleetDevice(host.id), true);
+  const reopened = await owner.unlockFleet(phrase);
+  assert.deepEqual(reopened.hosts, []);
+  assert.deepEqual(reopened.unlistedHosts, []);
+  assert.ok(!Object.hasOwn(reopened.devices, host.id));
+});
 
 // Offline start must restore only this browser's host selection, without unlocking the manager vault.
 test("native host access reopens without Connect by key or passphrase", async t => {

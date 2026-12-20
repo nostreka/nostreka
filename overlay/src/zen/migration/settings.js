@@ -944,7 +944,7 @@ window.addEventListener("DOMContentLoaded", () => {
       row.append(element("code", id), element("small", state));
       return row;
     }
-    const host = fleetHost(id);
+    const host = fleetHost(id) ?? pairFleet.unlistedHosts.find(h => h.id === id);
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator || host ? "host" : "browser");
     const roles = [
       here && t("This computer", "Ten komputer"),
@@ -983,6 +983,12 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!device.unlisted) {
       if (signedIn() && !blocked) body.append(editors.get(id) ?? deviceEditor(id, name, kind));
       manage(device, body);
+    } else if (sync.canApprove && pairFleet.unlistedHosts.some(h => h.id === id)) {
+      body.append(element("p", t("This host is missing from Connect. Remove its saved ID from Fleet?",
+        "Tego hosta nie ma w Connect. Usunąć jego zapisany identyfikator z Floty?")));
+      const remove = button(t("Remove", "Usuń"), () => run(() => sync.removeUnlistedHost(id)));
+      remove.className = "danger";
+      body.append(remove);
     }
     details.append(summary, body);
     row.append(details);
@@ -991,12 +997,12 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let devicesKey, editorScope;
   function renderDevices() {
-    // The roster defines order. Unlock only enriches existing rows.
+    // Keep roster order, then show pins missing from this device’s directory.
     const devices = signedIn() ? [...sync.devices] : [];
-    for (const host of pairFleet?.hosts ?? []) {
+    for (const host of pairFleet ? [...pairFleet.hosts, ...pairFleet.unlistedHosts] : []) {
       if (!devices.some(d => d.id === host.id)) devices.push({ id: host.id, unlisted: true });
     }
-    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.devices, pairFleet?.recipient, offline(), sync.routeError,
+    const key = JSON.stringify([devices, pairFleet?.hosts, pairFleet?.unlistedHosts, pairFleet?.devices, pairFleet?.recipient, offline(), sync.routeError,
       pairFleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
         devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]]);
     if (key === devicesKey) return;

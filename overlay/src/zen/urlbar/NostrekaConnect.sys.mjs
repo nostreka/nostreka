@@ -214,6 +214,15 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
   return devices;
 }
 
+// Directory omissions affect offers, never the pins written back to the vault.
+export function fleetHosts(pins, roster) {
+  const listed = new Set(roster.map(d => d.id));
+  return {
+    hosts: pins.filter(h => listed.has(h.id)),
+    unlistedHosts: pins.filter(h => !listed.has(h.id)),
+  };
+}
+
 function serves(services, service) {
   return service === "manage" ? services.some(s => s === "host" || s === "tet")
     : services.includes(service === "guidance" ? "tet" : service);
@@ -304,7 +313,7 @@ export class Connect {
     return { ...this.#credentials };
   }
 
-  async #request(action, body, signal, revision) {
+  async #request(action, body, signal, { revision, keepalive = false } = {}) {
     signal?.throwIfAborted();
     // Protection can change between blocks or during encryption. Check each
     // data transfer, including approvals made with the unlocked manager key.
@@ -325,7 +334,7 @@ export class Connect {
       const path = action.startsWith("/") ? action : "/v1/" + action;
       const response = await fetch(this.origin + path, {
         method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-        keepalive: action === "remove" && !body.keys || action === "cancel",
+        keepalive,
         headers, body: binary ? body : JSON.stringify(body), signal: controller.signal,
       });
       requireValid(response.ok, response.status);
@@ -581,7 +590,7 @@ export class Connect {
     }
     this.#fleet = { manager, owner: manager.id, hosts, devices, key, salt, previous };
     return { owner: manager.id, recipient: this.id,
-      hosts: hosts.map(h => ({ ...h, services: [...h.services] })),
+      ...fleetHosts(structuredClone(hosts), status.devices),
       devices: structuredClone(devices),
       syncAvailable: status.sidebar && !!status.devices.find(d => d.id === this.id && d.pending) };
   }
@@ -678,13 +687,14 @@ export class Connect {
     const fleet = this.#fleet;
     if (!fleet?.manager || !validId(id) || !Object.hasOwn(fleet.devices ?? {}, id)) return false;
     const check = () => requireValid(this.#fleet === fleet, 403);
-    const { manager, previous, key, salt, hosts } = fleet;
+    const { manager, previous, key, salt } = fleet;
+    const hosts = fleet.hosts.filter(h => h.id !== id);
     const devices = { ...fleet.devices };
     delete devices[id];
     check();
     const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
     check();
-    this.#fleet = { ...fleet, devices, previous: next };
+    this.#fleet = { ...fleet, hosts, devices, previous: next };
     return true;
   }
 
@@ -922,7 +932,7 @@ export class Connect {
   // Page teardown cannot depend on another status round trip.
   leaveTab() {
     this.lock();
-    return this.#request("remove", { id: this.id });
+    return this.#request("remove", { id: this.id }, undefined, { keepalive: true });
   }
 
   async start(items) {
@@ -1227,7 +1237,7 @@ export class Connect {
       check?.();
       if (op === "write") {
         try {
-          await this.#request(op, raw, undefined, body.revision);
+          await this.#request(op, raw, undefined, { revision: body.revision });
         } catch (error) {
           if (error.status !== 415) throw error;
           await this.#request(op, { ...body, box: encode(raw) });

@@ -4,7 +4,7 @@ import {
   allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, localOperator, managed,
   protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
-import { Connect } from "./NostrekaConnect.sys.mjs";
+import { Connect, fleetHosts } from "./NostrekaConnect.sys.mjs";
 import {
   apply, checkedItems, checkSidebar, collect, hasProtectedSidebar, isEmpty, merge, preferences,
 } from "./NostrekaSidebar.sys.mjs";
@@ -373,6 +373,15 @@ class SidebarSync {
     if (modified) await this.#save();
   }
 
+  #setRoster(devices) {
+    this.#roster = devices;
+    const fleet = this.fleet;
+    if (fleet && fleet.owner === this.#client.id) {
+      const pins = [...fleet.hosts, ...fleet.unlistedHosts];
+      Object.assign(fleet, fleetHosts(pins, devices));
+    }
+  }
+
   async #members(result) {
     if (result.status !== "connected") throw new Error("Expected an approved device");
     if (this.#stopping) return;
@@ -386,7 +395,7 @@ class SidebarSync {
     }
     if (this.#remembered && !this.fleet) await this.#resumeFleet();
     if (this.#stopping) return;
-    this.#roster = result.devices;
+    this.#setRoster(result.devices);
     // Direct invitations from the previous release are no longer authority.
     const issued = Object.values(this.#local.issued);
     const retiring = issued.some(entry => !entry.pending);
@@ -608,7 +617,7 @@ class SidebarSync {
       const hosts = await this.#client.addFleetHost(host);
       if (this.localPair?.id === host.id) delete this.#local.pair;
       const devices = this.#client.fleetDevices ?? fleet.devices;
-      this.#fleet = { ...fleet, hosts, devices };
+      this.#fleet = { ...fleet, hosts: hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id)), devices };
       const row = this.#roster.find(d => d.id === host.id);
       if (row && devices?.[host.id]) {
         row.name = devices[host.id].name;
@@ -625,7 +634,7 @@ class SidebarSync {
       const fleet = this.fleet;
       if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
       const { hosts, devices } = await this.#client.setFleetDevice(id, meta);
-      this.#fleet = { ...fleet, hosts, devices };
+      this.#fleet = { ...fleet, hosts: hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id)), devices };
       const row = this.#roster.find(d => d.id === id);
       if (row && devices[id]) {
         row.name = devices[id].name;
@@ -751,10 +760,7 @@ class SidebarSync {
         const updated = await this.#client.setFleetDevice(this.#client.id, {
           name: this.name.trim().slice(0, 60), kind: "browser",
         }).catch(() => null);
-        if (updated) {
-          fleet.hosts = updated.hosts;
-          fleet.devices = updated.devices;
-        }
+        if (updated) fleet.devices = updated.devices;
       }
       this.#fleet = fleet;
       this.#remembered = null;
@@ -815,10 +821,7 @@ class SidebarSync {
       const updated = await this.#client.setFleetDevice(this.#client.id, {
         name: this.name.trim().slice(0, 60), kind: "browser",
       }).catch(() => null);
-      if (updated) {
-        fleet.hosts = updated.hosts;
-        fleet.devices = updated.devices;
-      }
+      if (updated) fleet.devices = updated.devices;
     }
     if (!remember) await this.#forgetUnlock();
     await this.#save();
@@ -1010,27 +1013,39 @@ class SidebarSync {
     });
   }
 
+  async #removePin(id) {
+    if (await this.#client.removeFleetDevice(id) && this.fleet) {
+      const { hosts, unlistedHosts } = this.fleet;
+      this.#fleet = { ...this.fleet, devices: this.#client.fleetDevices,
+        hosts: hosts.filter(h => h.id !== id), unlistedHosts: unlistedHosts.filter(h => h.id !== id) };
+    }
+  }
+
+  removeUnlistedHost(id) {
+    return this.#run(async () => {
+      if (!this.canApprove || !this.fleet?.unlistedHosts.some(h => h.id === id) ||
+          this.#roster.some(d => d.id === id)) throw Object.assign(new Error("Check this host."), { status: 409 });
+      await this.#removePin(id);
+      this.changed();
+    });
+  }
+
   remove(id) {
     return this.#run(async () => {
       if (!this.devices.some(d => !d.here && d.id === id && d.canRemove)) throw new Error("Choose another device.");
       await this.#remove(id);
-      if (this.fleet) {
-        const pruned = await this.#client.removeFleetDevice(id).catch(() => false);
-        if (pruned && this.#fleet) {
-          this.#fleet = { ...this.#fleet, devices: this.#client.fleetDevices ?? this.#fleet.devices };
-        }
-      }
       if (this.#local.operators?.[id]) {
         delete this.#local.operators[id];
         await this.#save();
       }
-      this.#roster = this.#roster.filter(d => d.id !== id);
+      this.#setRoster(this.#roster.filter(d => d.id !== id));
       if (this.#local.issued[id]) {
         this.#local.issued[id].pending = true;
         await this.#save();
         await this.#revoke();
       }
       this.changed();
+      if (this.fleet) await this.#removePin(id);
     });
   }
 

@@ -5,6 +5,17 @@ import { waitingAction, waitingCount } from "./integration.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
+const query = new URLSearchParams(location.search);
+const callback = query.has("state") && (query.has("code") || query.has("error"));
+if (callback) {
+  history.replaceState(null, "", location.pathname);
+  const channel = new BroadcastChannel("nostreka-sign-in");
+  channel.postMessage({ state: query.get("state"), code: query.get("code") ?? undefined,
+    iss: query.get("iss") ?? undefined, error: query.get("error") ?? undefined });
+  channel.close();
+  window.close();
+}
+
 const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
@@ -1184,6 +1195,7 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;
       const scope = portal ? active.draft : JSON.stringify([login, active.draft]);
@@ -1365,7 +1377,16 @@ get("filter").oninput = recent;
 get("filter").onfocus = recent;
 get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
+async function openIntegrations(id) {
+  if (current?.mode !== "tet" || current.readOnly || current.spaceId !== "personal") {
+    if (!await open({ mode: "tet", spaceId: "personal" })) return;
+  }
+  browse(false);
+  publish({ type: "integrationSettings", id });
+}
+
 const profile = button("", () => dialog(account,
+  nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
     if (nav.home && (!current?.guidanceTargets && !current?.guidanceHome || current?.readOnly))
       await open({ mode: "tet" });
@@ -1432,7 +1453,9 @@ window.addEventListener("pagehide", () => {
   get("desk").hidden = true;
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-if (isPortal) {
+if (callback) {
+  get("heading").textContent = t("Return to Nostreka", "Wróć do Nostreki");
+} else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
     pause() { sessionStorage.removeItem(slot + ".route"); },

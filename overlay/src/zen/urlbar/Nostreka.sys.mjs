@@ -1147,6 +1147,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
           !(owner && (homeHost() === host && host.ready || method === "resolveGuidanceProposal" || guidanceAccess(view)?.grant))) break;
       if (params.sharing) break;
       return call(method, params);
+    case "openIntegrationSettings":
+      return openSettings(win, "integrations", { integrationId: params.id });
     case "openGuidanceSettings":
       return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
     case "openProviderSettings":
@@ -2829,7 +2831,7 @@ async function openSettings(win, section = "fleet", context) {
   const browser = win.gBrowser;
   const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
   const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
-  if (section === "guidance" || section === "providers") {
+  if (section === "guidance" || section === "providers" || section === "integrations") {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);
@@ -2837,7 +2839,7 @@ async function openSettings(win, section = "fleet", context) {
     if (tab.linkedBrowser.currentURI.spec !== url) tab.linkedBrowser.loadURI(Services.io.newURI(url), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
-    else if (section === "guidance" || section === "providers") {
+    else if (section === "guidance" || section === "providers" || section === "integrations") {
       const page = tab.linkedBrowser.contentWindow;
       page?.dispatchEvent(new page.Event("nostreka-settings-context"));
     }
@@ -2854,6 +2856,7 @@ export async function openProviderSignIn(win, address) {
   });
   setBrowserHistory(tab, false);
   await focusTab(win, tab);
+  return tab;
 }
 
 export async function openSettingsLink(win, kind) {

@@ -80,6 +80,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const row = sql.get`SELECT threadId FROM tet_contact WHERE id=1`;
     return row && liveRef(home.environmentId, row.threadId);
   }
+  function personPost(ref) {
+    if (!isContact(ref)) return;
+    return sql.get`SELECT p.spaceId, r.digest, r.length FROM tet_posts p JOIN tet_requests r USING(messageId)
+      JOIN tet_runs t USING(messageId) WHERE p.threadId=${ref.threadId} AND p.messageId=${ref.messageId}
+      AND p.kind='tet' AND t.kind='person' AND p.delivered=1`;
+  }
+
   // Application notifications carry text only. Keep the actual bytes at home
   // so a contact can reopen the result after the worker goes offline.
   // A copy is kept only while its sources exist: the Tet conversation and, for a matter, its thread.
@@ -302,7 +309,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     check();
     let freshContext = false;
     if (kind === "tet" && !create) {
-      freshContext = await assistant.shouldStartFresh(s, ref, { signal });
+      freshContext = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
       check();
     }
     try {
@@ -317,7 +324,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fail(503, "Tet could not confirm a reply on this host. Check the connection and model access. Your draft is still here.");
     }
     sql.run`UPDATE tet_posts SET delivered=1 WHERE commandId=${commandId}`;
-    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId });
+    if (kind === "tet" && !event) assistant.afterMessage(s, { ...ref, messageId }, text);
     if (kind === "work") {
       sql.run`INSERT OR IGNORE INTO tet_work VALUES (${ref.environmentId},${threadId},NULL)`;
     }
@@ -448,5 +455,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, storeFile, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, personPost, storeFile, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
 }

@@ -60,7 +60,9 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const { name, seesOthers, visibleToOthers } = lib.space(spaceId);
     const space = { id: spaceId, name, seesOthers, visibleToOthers };
     const id = key(environmentId, threadId);
-    const stamp = digest(JSON.stringify([row, space]));
+    // Re-export unchanged contacts once with per-message provenance.
+    const stamp = digest(JSON.stringify(conversation?.isContact({ environmentId, threadId })
+      ? [row, space, "signed-posts"] : [row, space]));
     const last = state.threads[id];
     if (row.updatedAt && last?.stamp === stamp) return;
     const messages = await read("backupMessages", { threadId });

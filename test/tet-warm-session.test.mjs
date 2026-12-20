@@ -24,7 +24,7 @@ function makeHarness(db, {
   const messages = new Map();
   const home = {
     environmentId: "home", ready: true, generation: 1,
-    config: { environment: { capabilities: { threadModelRouting: true } } },
+    config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
     client: {
       applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {} }; } },
       threads: {
@@ -73,7 +73,7 @@ function makeHarness(db, {
     return agent;
   };
   return {
-    lib, conversation, makeAgent, sends, listCalls,
+    home, lib, conversation, makeAgent, sends, listCalls,
     invoke: event => invoke(event),
     registeredOptions: () => registeredOptions,
   };
@@ -237,4 +237,109 @@ test("Tet invalidations survive a queued warm turn and check only read Seszat th
   peerHost.denied = true;
   await submit("Po odebraniu dostępu");
   assert.equal(h.sends.at(-1).freshContext, true);
+});
+
+// A full current page must not swallow a suggestion or a matter update during warm delivery.
+test("memory pages follow the prefix, warm tail and Space access", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const threadMessages = [];
+  const h = makeHarness(db, { threadMessages, config: { allowBackgroundInference: true } });
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+  const space = h.lib.createSpace({ name: "Warsztat" });
+  let last;
+  const turn = async sessionState => {
+    const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Hej" }, signal, assistant);
+    if (h.sends.length) assert.equal(h.sends.at(-1).freshContext, sessionState === "fresh");
+    last = { threadId: ref.threadId, runId: messageId, userMessageId: messageId, signal };
+    const { context, messageTail } = await h.invoke({ ...last, name: "seszat_turn_context", arguments: { sessionState } });
+    if (sessionState === "warm") assert.ok(Buffer.byteLength(context + messageTail) <= 2048);
+    return JSON.parse(context || "{}");
+  };
+  const publish = async (page, ...texts) => {
+    h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: randomUUID(), title: page,
+      messages: [{ role: "user", author: "You", id: page, text: texts.join(" "), createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
+    h.home.client.rpc = async (_, { prompt }) => {
+      const { records } = JSON.parse(prompt.split("\n").at(-1));
+      return { output: { remove: [], add: texts.map(text => ({ page, text, tentative: page === "current", evidence: [records[0].number] })) } };
+    };
+    await assistant.pages.sync();
+  };
+  await turn("fresh");
+  await publish("about", "Robię meble.");
+  assert.deepEqual((await turn("fresh"))["O tobie"], ["Robię meble."]);
+  await publish("current", "Rozważam ławkę.");
+  assert.deepEqual(await turn("warm"), { "Co u ciebie": ["? Rozważam ławkę."] });
+  assert.deepEqual(await turn("warm"), {});
+  await publish("current", ...Array.from({ length: 5 }, (_, i) => i + "a".repeat(334)));
+  const reminder = await h.invoke({ ...last, name: "remind",
+    arguments: { title: "Kupić kawę", at: new Date(Date.now() + 3_600_000).toISOString() } });
+  for (let i = 0; i < 7; i++) {
+    threadMessages.push({ id: "n" + i, threadId: last.threadId, role: "system", text: "Sugestia " + i + "ą".repeat(250),
+      applicationEvent: { agentId: "tet", eventId: "idea/" + i }, createdAt: "2026-12-18T14:26:30Z" });
+  }
+  const first = await turn("warm");
+  assert.equal(first.newEvents[0].eventId, "idea/0");
+  assert.match(first.newEvents[0].text, /^Sugestia 0/);
+  const pending = [first, await turn("warm"), await turn("warm"), await turn("warm")];
+  assert.deepEqual(pending.flatMap(d => d.newEvents ?? []).map(e => e.eventId), threadMessages.map(m => m.applicationEvent.eventId));
+  assert.deepEqual(pending.flatMap(d => d["Co u ciebie"] ?? []), assistant.pages.view("personal").pages["Co u ciebie"]);
+  assert.deepEqual(pending.flatMap(d => d.matters?.added ?? []).map(m => m.id), [reminder.id]);
+  assert.deepEqual(await turn("warm"), {});
+  h.lib.updateSpace(space.id, { visibleToOthers: false });
+  const fresh = await turn("fresh");
+  assert.deepEqual([fresh["O tobie"], fresh["Co u ciebie"]], [[], []]);
+  assert.deepEqual(assistant.pages.view("personal").claims, []);
+});
+
+// Failed batches must retry only uncommitted evidence and discard a reply after thread deletion.
+test("memory rechecks the owner and sources before committing a pass", async t => {
+  using db = new DatabaseSync(":memory:");
+  const threads = new Map([["offline", { id: "offline" }], ["notes", { id: "notes" }]]);
+  const message = { threadId: "notes", createdAt: "2026-04-04T11:00:00Z", createdBy: "user", role: "user", ownerGuidance: true };
+  const threadMessages = [
+    { ...message, id: "a", text: "Mieszkam w Gdańsku." },
+    { ...message, id: "b", text: "suggestion", role: "assistant" },
+    { ...message, id: "c", text: "helper", senderThreadId: "other" },
+    { ...message, id: "d", text: "guest", context: { guest: {} } },
+  ];
+  let now = Date.parse("2026-04-04T12:00:00Z");
+  const h = makeHarness(db, { threads, threadMessages, clock: () => now, config: { allowBackgroundInference: true } });
+  const snapshot = h.home.client.threads.getSnapshot;
+  h.home.client.threads.getSnapshot = id => id === "offline" ? Promise.reject(Error("timeout")) : snapshot(id);
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+  const calls = [];
+  h.home.client.rpc = async (_, { prompt, complexity }) => {
+    const { records } = JSON.parse(prompt.split("\n").at(-1));
+    calls.push([complexity, ...records.map(r => r.data)]);
+    if (calls.length === 1) throw Error("offline");
+    threads.delete("notes");
+    return { output: { remove: [], add: [{ page: "about", text: "Gdańsk", tentative: false, evidence: [1] }] } };
+  };
+  await assistant.pages.sync();
+  now += 60_000;
+  await assistant.pages.sync();
+  assert.equal(calls.length, 1);
+  now += 4 * 60_000;
+  await assistant.pages.sync();
+  assert.deepEqual(calls, Array(2).fill(["complex", "Mieszkam w Gdańsku."]));
+  assert.deepEqual(assistant.pages.view("personal").claims, []);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n, 0);
+
+  h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "long", title: "Notatki",
+    messages: [{ role: "user", author: "You", createdAt: message.createdAt, id: "long", text: "a".repeat(36_000) + "b".repeat(12_000) }] });
+  const batches = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    const { records } = JSON.parse(prompt.split("\n").at(-1));
+    batches.push(records.map(r => r.data[0]));
+    if (batches.length === 2) throw Error("offline");
+    return { output: { remove: [], add: [] } };
+  };
+  now += 10 * 60_000;
+  await assistant.pages.sync();
+  now += 20 * 60_000;
+  await assistant.pages.sync();
+  assert.deepEqual(batches, [["a", "a", "a"], ["b"], ["b"]]);
 });

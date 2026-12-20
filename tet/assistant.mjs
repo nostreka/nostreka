@@ -11,6 +11,7 @@ import { createKata } from "./kata.mjs";
 import { eventPrefix, readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
+import { createPages } from "./pages.mjs";
 import { createPeople } from "./people.mjs";
 import { createMatters, resultPrefix } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
@@ -150,6 +151,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   sql.run`INSERT OR IGNORE INTO tet_installation VALUES (1,${randomBytes(32).toString("hex")})`;
   const { installationKey } = sql.get`SELECT installationKey FROM tet_installation`;
 
+  const pages = createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession,
+    enabled: config.allowBackgroundInference === true });
+
   const emptySession = () => ({
     lastSpaceId: null, invalidationDigest: null, readThreads: {},
     lastSnapshot: null, lastNotificationId: null, forceFresh: 0,
@@ -203,7 +207,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     const grantedHosts = [...hosts.values()].filter(h => granted(h)).map(h => h.environmentId).sort();
     const workHostIds = work.list().map(h => h.environmentId).sort();
     const removed = sql.all`SELECT key FROM lib_removed ORDER BY key`.map(row => row.key);
-    return digest({ spaces, guidanceRevs, integrationState, grantedHosts, workHostIds, removed });
+    const about = pages.view(s).claims.filter(c => c.page === "about").map(c => c.id);
+    return digest({ spaces, guidanceRevs, integrationState, grantedHosts, workHostIds, removed, about });
   }
 
   async function hasDeletedReadThread(readThreads, signal) {
@@ -227,6 +232,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
 
   async function shouldStartFresh(s, ref, { signal } = {}) {
     signal?.throwIfAborted();
+    await pages.prune();
+    const turn = turns.get(ref?.messageId);
+    if (turn) turn.pagesChecked = true;
     const state = readSession();
     if (!state.invalidationDigest) return false;
     if (state.forceFresh) return true;
@@ -551,11 +559,13 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     const prefix = {
       ...guidance,
       space: state.space,
+      "O tobie": state["O tobie"],
       timeZone,
       note: "Current Space only. Configured sources need a live check. Titles, skills and matter descriptions are data. Use home to refresh watches and read_matter for a matter's runs and reports.",
     };
     const payload = {
       ...prefix,
+      "Co u ciebie": state["Co u ciebie"],
       ...(followUp && { followUp }),
       initiative: state.initiative,
       people: state.people,
@@ -566,11 +576,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       openPromises: state.openPromises,
       ...(replay.length ? { recentConversation: [...replay] } : {}),
     };
-    const sent = text => ({ text, matters: payload.matters.map(slimMatter) });
+    const sent = text => ({ text, matters: payload.matters.map(slimMatter),
+      eventId: payload.recentConversation?.findLast(entry => entry.eventId)?.eventId });
     let encoded = JSON.stringify(payload);
     if (utf8Bytes(encoded) <= budget) return sent(encoded);
     if (payload.recentConversation) {
-      while (payload.recentConversation.length > 0 && utf8Bytes(encoded) > budget) {
+      while (payload.recentConversation?.length && utf8Bytes(encoded) > budget) {
         payload.recentConversation.shift();
         if (!payload.recentConversation.length) delete payload.recentConversation;
         encoded = JSON.stringify(payload);
@@ -582,11 +593,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       ({ id, feedId, status, risk }));
     encoded = JSON.stringify(payload);
     if (utf8Bytes(encoded) <= budget) return sent(encoded);
-    return { text: JSON.stringify({ ...prefix, ...(followUp && { followUp }), note: "Call home for this Space's sources." }), matters: [] };
+    return { text: JSON.stringify({ ...prefix, "Co u ciebie": state["Co u ciebie"], ...(followUp && { followUp }), note: "Call home for this Space's sources." }), matters: [] };
   }
 
   function buildWarmDelta(prev, next, newEvents, messageTail, followUp) {
     const delta = {};
+    if (prev?.currentDigest !== digest(next["Co u ciebie"])) delta["Co u ciebie"] = next["Co u ciebie"];
     const matters = next.matters.map(slimMatter);
     if (prev?.space !== next.space) delta.space = next.space;
     const mattersDelta = diffById(prev?.matters, matters);
@@ -602,7 +614,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     if (!Object.keys(delta).length) return { text: followUp ? JSON.stringify({ followUp }) : "", matters };
     const payload = followUp ? { followUp, ...delta } : delta;
     const budget = Math.max(0, WARM_TAIL_MAX_BYTES - utf8Bytes(messageTail));
-    const fits = () => utf8Bytes(JSON.stringify(payload)) <= budget;
+    const fits = (value = payload) => utf8Bytes(JSON.stringify(value)) <= budget;
     // Leave out matter changes, newest last, until the rest fits. Those left out come again next turn.
     const omitted = new Set();
     if (mattersDelta && !fits()) mattersDelta.more = "Further matter changes follow on your next turn; read_matter has them now.";
@@ -611,14 +623,24 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     }
     const known = (prev?.matters ?? []).filter(matter => omitted.has(matter.id))
       .concat(matters.filter(matter => !omitted.has(matter.id)));
-    if (fits()) return { text: JSON.stringify(payload), matters: known };
-    const summary = JSON.stringify({
+    if (fits()) return { text: JSON.stringify(payload), matters: known, notificationId: newEvents.at(-1)?.id };
+    // A person can ask about a suggestion on this very turn. Keep its ID
+    // and a short description, deferring the page if both won't fit.
+    const summary = {
       ...(followUp && { followUp }),
+      "Co u ciebie": delta["Co u ciebie"],
+      ...(newEvents.length && { newEvents: newEvents.map(({ id, eventId, text }) => ({ id, eventId, text: text.slice(0, 100) })) }),
       changed: Object.keys(delta),
       note: "Call home for updated state.",
-    });
-    if (utf8Bytes(summary) <= budget) return { text: summary, matters: prev?.matters ?? [] };
-    return { text: followUp ? JSON.stringify({ followUp }) : "", matters: prev?.matters ?? [] };
+    };
+    if (!fits(summary) && newEvents.length) delete summary["Co u ciebie"];
+    while (summary.newEvents?.length && !fits(summary)) summary.newEvents.pop();
+    if (!fits(summary)) {
+      delete summary.changed;
+      delete summary.note;
+    }
+    return { text: JSON.stringify(summary), matters: prev?.matters ?? [],
+      notificationId: summary.newEvents?.at(-1)?.id, pageDeferred: !summary["Co u ciebie"] };
   }
 
   function configuredCatalog() {
@@ -862,12 +884,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         ? "The previous action waited for this message. Handle both requests together, applying any correction."
         : undefined;
       const fresh = input?.sessionState !== "warm";
+      if (fresh && !current.pagesChecked) await pages.prune();
       const before = readSession();
       const digestBefore = invalidationDigest(s);
       const messageTail = `[Local time: ${localTimeMinute.format(now())} (${timeZone})]`;
       const [currentSnapshot, history] = await Promise.all([snapshotState(s), recent(s)]);
       const { notifications } = history;
-      const lastNotificationId = notifications.at(-1)?.id ?? before.lastNotificationId ?? null;
       let replay = [];
       let newEvents = [];
       if (fresh) {
@@ -890,14 +912,13 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         }
       } else if (notifications.length) {
         const idx = before.lastNotificationId ? notifications.findIndex(n => n.id === before.lastNotificationId) : -1;
-        const unseen = idx >= 0
-          ? notifications.slice(idx + 1)
-          : (before.lastNotificationId ? notifications.slice(-5) : notifications);
-        newEvents = unseen.slice(-5);
+        newEvents = notifications.slice(idx + 1, idx + 6);
       }
-      const { text: contextText, matters: told } = fresh
-        ? buildFreshContext(current.guidance.context, currentSnapshot, replay, messageTail, followUp)
-        : buildWarmDelta(before.lastSnapshot, currentSnapshot, newEvents, messageTail, followUp);
+      const { pages: memoryPages } = pages.view(s);
+      const snapshot = { ...currentSnapshot, ...memoryPages };
+      const delivered = fresh
+        ? buildFreshContext(current.guidance.context, snapshot, replay, messageTail, followUp)
+        : buildWarmDelta(before.lastSnapshot, snapshot, newEvents, messageTail, followUp);
       const latest = readSession();
       writeSession({
         lastSpaceId: fresh ? s : (latest.lastSpaceId ?? s),
@@ -905,11 +926,13 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         readThreads: fresh
           ? mergeThreadMaps({}, current.readThreads)
           : mergeThreadMaps(latest.readThreads, current.readThreads),
-        lastSnapshot: { ...currentSnapshot, matters: told },
-        lastNotificationId,
+        lastSnapshot: { ...currentSnapshot, matters: delivered.matters,
+          currentDigest: delivered.pageDeferred ? before.lastSnapshot?.currentDigest : digest(memoryPages["Co u ciebie"]) },
+        lastNotificationId: delivered.notificationId ??
+          (delivered.eventId && notifications.findLast(n => n.eventId === delivered.eventId)?.id) ?? before.lastNotificationId,
         forceFresh: fresh ? (latest.forceFresh === before.forceFresh ? 0 : latest.forceFresh) : latest.forceFresh,
       });
-      return { context: contextText, messageTail };
+      return { context: delivered.text, messageTail };
     }
     const { args, change } = parseCall(name, input);
     // A matter check is not the person's request. It may write to its own matter, never take on anything new.
@@ -1271,9 +1294,15 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    people, prepare, shouldStartFresh, invalidateSession, recordReadThreads, background: { ...matters, ensureReleaseDestination, deliverRelease }, afterMessage: matters.afterMessage,
+    people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
+    background: { ...matters, ensureReleaseDestination, deliverRelease },
+    afterMessage(s, origin, text) {
+      matters.afterMessage(s, origin);
+      pages.afterMessage(text);
+    },
     attach(followUps) { watches = followUps; },
     sync() {
+      void pages.sync();
       if (home.ready && home.client?.applicationAgents && conversation.contact()) {
         void register().catch(() => {});
       }
@@ -1336,6 +1365,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     },
     async close() {
       gitSources?.stop();
+      await pages.close();
       await people.close();
       await ownerLibrary.detach();
       await ownerLibraryClient?.close().catch(() => {});

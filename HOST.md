@@ -392,7 +392,9 @@ Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the
 
 Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. The home delivers the agreed text on a reminder card without using a model. Agree on any quiet-hours exception before saving. To move the card, tell Tet when to remind you again. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, the home delivers one card for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
 
-Set `allowBackgroundInference` to `true` to let Tet use temporary models for the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
+Set `allowBackgroundInference` to `true` to let Tet use temporary models for memory pages, the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
+
+With background inference enabled, the home sends your own messages and matter statuses from Spaces readable by Personal to its configured ephemeral model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction in Polish or English. Other phrasings wait for the nightly pass. Hiding a Space or forgetting a conversation removes its claims before the next session.
 
 Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.
 

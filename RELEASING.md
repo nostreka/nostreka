@@ -71,12 +71,13 @@ changing the host archive.
 
 ## 2. Releasing `nostreka-ai` (`.github/workflows/release-ai.yml`)
 
-1. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag (if the
-   `CI` `push` run for current `main` is still running, the workflow waits for
-   it automatically).
+1. Dispatch **Release Nostreka AI** from `main` with an `ai-v...` tag. The run
+   releases the commit `main` pointed to at dispatch (if its `CI` `push` run is
+   still running, the workflow waits for it automatically). Merges that land on
+   `main` during the run do not stop it.
 2. In the `sign-darwin` job (`macos-15`, `environment: release`), the workflow
-   checks remote `main` HEAD and that the latest `push` CI run for that exact
-   SHA completed with `success`, downloads `nostreka-ai-darwin` via
+   checks that the commit is on remote `main` and that the latest `push` CI run
+   for that exact SHA completed with `success`, downloads `nostreka-ai-darwin` via
    `gh run download`, runs [`updates/sign-ai-macos.py`](updates/sign-ai-macos.py)
    in a throwaway keychain to sign every Mach-O binary (`nostreka-ai`, `node`,
    `spawn-helper`, `.node`, `.dylib`) with Developer ID Application, hardened

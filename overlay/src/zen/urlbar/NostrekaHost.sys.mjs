@@ -447,8 +447,25 @@ async function native(frame) {
   return callbacks.native(frame);
 }
 
+// Only silence presentation. Drop readiness, browser access and grants immediately.
+function deferOffline(target) {
+  target.offlineTimer = setTimeout(() => {
+    delete target.offlineTimer;
+    callbacks.refreshAvailability();
+    notify();
+  }, 20_000);
+}
+
+function cancelOffline(target) {
+  if (target?.offlineTimer === undefined) return;
+  clearTimeout(target.offlineTimer);
+  delete target.offlineTimer;
+}
+
 function disconnected(owner, denied = false) {
   if (!owner) return;
+  if (denied) cancelOffline(owner);
+  else if (owner.ready && owner.routeId) deferOffline(owner);
   owner.ready = false;
   delete owner.browserRouteId;
   delete owner.staleBrowserRoute;
@@ -553,6 +570,7 @@ function receive(frame) {
       if (!owner) return;
       owner.projects = new Map(frame.projects.map(row => [row.id, row]));
       owner.threads = new Map(frame.threads.map(row => [row.id, row]));
+      cancelOffline(owner);
       owner.ready = true;
       owner.denied = false;
       callbacks.connected(owner);
@@ -625,12 +643,14 @@ function receive(frame) {
     case "catalog": {
       catalogPending = false;
       const previous = catalog;
+      cancelOffline(previous);
       catalog = frame.catalog;
       if (!catalog) callbacks.homeRemoved(previous);
       catalogChanged();
       break;
     }
     case "homeOffline":
+      if (catalog?.available) deferOffline(catalog);
       if (catalog) catalog.available = false;
       catalogChanged();
       break;

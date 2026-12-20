@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useState, useSyncExternalStore } from "react";
-import { Record } from "./controls.jsx";
+import { Record, useOfflineGrace } from "./controls.jsx";
 import { run, t } from "./ui.js";
 import { changeText, guidanceAction } from "./guidance.js";
 import { cachedLabel, canUndo, changedLabel, pendingLabel } from "./guidance-session.js";
@@ -58,9 +58,11 @@ export function GuidanceRequests({ state }) {
   const session = state.guidance;
   const { data, at, offline, conflict, drafts } = useSyncExternalStore(session.subscribe, session.snapshot);
   const proposals = data?.proposals?.filter(row => row.threadId === state.threadId) ?? [];
-  if (!proposals.length && !drafts.length && !(offline && at)) return null;
+  const quiet = useOfflineGrace(offline);
+  const showCache = offline && at && !quiet;
+  if (!proposals.length && !drafts.length && !showCache) return null;
   return <div className="guidance-requests">
-    {offline && at && <small>{cachedLabel(at)}</small>}
+    {showCache && <small>{cachedLabel(at)}</small>}
     {drafts.length > 0 && <button className="accent" onClick={e => run(e.currentTarget, guidanceAction(state).open)}>
       {conflict ? changedLabel : pendingLabel}</button>}
     {proposals.map(row => <Proposal key={row.id} row={row} session={session} offline={offline} />)}

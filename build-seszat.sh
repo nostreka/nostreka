@@ -234,7 +234,7 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
-  cp shared/{seszat,providers,answer,remote,media,routes,transport,control,channel,storage-protocol,notify}.mjs "$stage/shared/"
+  cp shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
@@ -302,7 +302,7 @@ echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
 for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
-    client/NOTICES shared/{seszat,providers,answer,remote,media,routes,transport,control,channel,notify}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
+    client/NOTICES shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
 if [[ $mode == --client ]]; then

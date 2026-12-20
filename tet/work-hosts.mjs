@@ -16,8 +16,10 @@ import { serveContact } from "../web/channel.mjs";
 
 // These endpoints are not general SDK hosts. Only this home can direct the
 // jobs it created with the current tools grant, in their original Space.
-// Memory reads the person's own threads on each work host through `readers`.
-export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes, readers = new Map()) {
+// Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
+// remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
+export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
+  { readers = new Map(), db } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -76,31 +78,64 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     target.routing = pending.catch(() => {});
     return pending;
   }
-  // The history actions behave like the SDK reads memory and its index already make.
+  // A reader makes the history actions look like the SDK reads memory and its index already make.
   // A new connection gets a new config, which drops lineage and searches from the old one.
-  function connectReader(target) {
+  function reader({ environmentId, routeId, name }) {
+    const call = (action, fields) => current.target ? invoke(current.target, action, fields) : fail(503, name + " is offline.");
+    const current = { environmentId, routeId, name, connect: true, ready: false, config: null, target: null,
+      client: { threads: {
+        list: () => call("historyThreads", {}),
+        search: ({ query, threadIds }) => call("historySearch", { query, threadIds }),
+        readMessageContext: ({ threadId, messageId, before, after }) => call("historyContext", { threadId, messageId, before, after }),
+        getSnapshot: threadId => call("historySnapshot", { threadId }),
+        getHistoryPage: (threadId, { cursor }) => call("historyPage", { threadId, cursor }),
+      } },
+      // The index keeps one channel for a whole host, so it is not parked between pages.
+      async hold(run) {
+        const { target } = current;
+        if (!target) return run();
+        target.users++;
+        clearTimeout(target.idle);
+        try { return await run(); } finally { target.users--; idle(target); }
+      },
+    };
+    return current;
+  }
+  const remembered = db ? db.createTagStore() : null;
+  if (remembered) {
+    db.exec(`CREATE TABLE IF NOT EXISTS tet_work_hosts (environmentId TEXT PRIMARY KEY, routeId TEXT NOT NULL,
+      name TEXT NOT NULL, seen INTEGER NOT NULL)`);
+    // A grant unseen for 30 days is dropped with its vectors, as a revocation would be.
+    remembered.run`DELETE FROM tet_work_hosts WHERE seen<${Date.now() - 30 * 86_400_000}`;
+    for (const row of remembered.all`SELECT environmentId, routeId, name FROM tet_work_hosts`) {
+      if (!readers.has(row.environmentId)) readers.set(row.environmentId, reader(row));
+    }
+  }
+  function connectReader(target, routeId) {
     const existing = readers.get(target.environmentId);
     if (existing && !existing.connect) return;
-    const call = (action, fields) => invoke(reader.target, action, fields);
-    const reader = existing?.target === target ? existing : { environmentId: target.environmentId, connect: true, client: { threads: {
-      list: () => call("historyThreads", {}),
-      search: ({ query, threadIds }) => call("historySearch", { query, threadIds }),
-      readMessageContext: ({ threadId, messageId, before, after }) => call("historyContext", { threadId, messageId, before, after }),
-      getSnapshot: threadId => call("historySnapshot", { threadId }),
-      getHistoryPage: (threadId, { cursor }) => call("historyPage", { threadId, cursor }),
-    } } };
-    const ready = target.history;
-    if (reader.ready !== ready || reader !== existing) {
-      reader.config = ready ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
+    const current = existing?.target === target ? existing : reader({ ...target, routeId });
+    if (current.ready !== target.history || current !== existing) {
+      current.config = target.history ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
     }
-    Object.assign(reader, { target, name: target.name, ready, denied: false });
-    readers.set(target.environmentId, reader);
+    Object.assign(current, { target, name: target.name, ready: target.history });
+    readers.set(target.environmentId, current);
+    if (remembered) remembered.run`INSERT OR REPLACE INTO tet_work_hosts
+      VALUES (${target.environmentId},${routeId},${target.name},${Date.now()})`;
   }
-  function dropReader(target, removed) {
-    const reader = readers.get(target.environmentId);
-    if (reader?.target !== target) return;
-    // A revoked host stays as denied, so its vectors are deleted.
-    Object.assign(reader, { ready: false, config: null, denied: removed });
+  // A dropped control connection empties the route list as a revocation does, so a lost
+  // channel only takes its reader offline. Only a confirmed directory snapshot ends a grant.
+  function dropReader(target) {
+    const current = readers.get(target.environmentId);
+    if (current?.target === target) Object.assign(current, { ready: false, config: null });
+  }
+  function reconcile(wanted) {
+    const live = wanted.map(route => route.id);
+    for (const [environmentId, current] of readers) {
+      if (current.connect && !live.includes(current.routeId)) readers.delete(environmentId);
+    }
+    if (remembered) remembered.run`DELETE FROM tet_work_hosts
+      WHERE routeId NOT IN (SELECT value FROM json_each(${JSON.stringify(live)}))`;
   }
   function idleStorage(target) {
     clearTimeout(target.idle);
@@ -178,12 +213,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const reconnect = !target.ready;
     const refresh = reconnect || target.name !== name || target.result !== (result === 3) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
-      target.modelRouting !== (modelRouting === true);
+      target.modelRouting !== (modelRouting === true) || target.history !== (history === 1);
     Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 3, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
       history: history === 1 });
     targets.set(route.id, target);
-    connectReader(target);
+    connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) void pushRouting(target).catch(() => {});
     if (refresh) { routingHostVersion++; changed(); }
     idle(target);
@@ -210,7 +245,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     item.guided?.clear();
     item.ready = false;
     item.request = null;
-    dropReader(item, removed);
+    dropReader(item);
     if (removed) targets.delete(route.id);
     routingHostVersion++;
     changed();
@@ -270,7 +305,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         if (stop.signal.aborted) return;
         key = current;
         directory = operator(saved, client, update, {
-          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;
@@ -309,6 +344,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   }
   return {
     close() { stop.abort(); clearTimeout(timer); watcher?.close(); directory?.close(); },
+    // The directory calls this with each confirmed snapshot of the grants.
+    reconcile,
     get routingHostVersion() { return routingHostVersion; },
     async routingHosts(signal) {
       return Promise.all([...targets.values()].map(async target => {

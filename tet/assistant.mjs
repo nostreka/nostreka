@@ -66,7 +66,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -211,10 +211,11 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     return digest({ spaces, guidanceRevs, integrationState, grantedHosts, workHostIds, removed, about });
   }
 
+  // Tet also reads work hosts through Connect, so check those threads too.
   async function hasDeletedReadThread(readThreads, signal) {
     for (const [envId, ids] of Object.entries(readThreads ?? {})) {
       if (!ids.length) continue;
-      const host = hosts.get(envId);
+      const host = readers.get(envId);
       if (!host?.ready || !granted(host)) continue;
       try {
         const rows = await host.client.threads.list({

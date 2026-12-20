@@ -169,7 +169,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
       }
     },
     undefined,
-    readers,
+    { readers, db },
   );
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
   lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {
@@ -204,7 +204,7 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  assistant = createAssistant(db, { home, hosts, readers, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;

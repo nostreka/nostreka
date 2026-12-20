@@ -262,7 +262,8 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       try {
         const shells = await listThreads(host);
         signal?.throwIfAborted();
-        await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+        // A delegated thread whose parent host is unreachable stays unreadable. The rest of this host is searched.
+        await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
         signal?.throwIfAborted();
         const visible = shells.filter(row => !row.deletedAt && (!thread || row.id === thread.threadId) &&
           (!permitted || permitted.has(row.id)) &&

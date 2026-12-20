@@ -387,8 +387,8 @@ function mockEmbeddings(t) {
 }
 
 // A shared work host where "member" owns two threads (one assigned to a hidden Space later) and the owner one.
-// Each thread's first message is only on an older history page, and its window holds a tool output.
-function pairedWorkHost(t, readers, { sent = [], snapshots = [] } = {}) {
+// Each thread's first message is only on an older history page, and its window holds a tool output and a system message.
+function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
   const createdAt = new Date().toISOString();
   const threads = [["mine", "member", "Do ławki użyję wiertarki D-17", "Kupiłem akumulatory"],
     ["hidden", "member", "Wiertarka jako dowód", "Pozew"], ["theirs", undefined, "Moja wiertarka", "Obiad"]]
@@ -415,7 +415,8 @@ function pairedWorkHost(t, readers, { sent = [], snapshots = [] } = {}) {
         assert.deepEqual(options, { bounded: true });
         snapshots.push(threadId);
         const tool = { sourceThreadId: threadId, item: { type: "command_execution", output: "tool output", streaming: false } };
-        return { projection: { thread: thread(threadId), runs: [], messages: [],
+        const system = { id: threadId + "-system", threadId, role: "system", text: "system prompt", streaming: false };
+        return { projection: { thread: thread(threadId), runs: [], messages: [system],
           visibleTurnItems: [item(threadId, thread(threadId).messages[1]), tool] }, historyCursor: "older", hasMoreHistory: true };
       },
       async getHistoryPage(threadId, { cursor }) {
@@ -432,12 +433,14 @@ function pairedWorkHost(t, readers, { sent = [], snapshots = [] } = {}) {
   const work = workHosts(null, readers.get("home"), () => {}, null, null, null, null, (open, down) => {
     connect = open;
     disconnect = down;
-  }, readers);
+  }, { readers, db });
   t.after(() => { work.close(); server.onclose(); });
   const route = { id: "hephaistos", side: "device", service: "tools" };
   return {
     connect: () => connect(route, device, () => true),
-    revoke: () => disconnect(route, true),
+    // Losing the Connect control connection removes every route without revoking any of them.
+    drop: () => disconnect(route, true),
+    reconcile: work.reconcile,
     // A work host without this update answers hello without the history capability.
     connectOld: () => connect({ ...route, id: "old" }, { send({ id, action }) {
       this.onmessage(action === "hello" ? { id, value: { environmentId: "old", name: "Draugr", result: 3 } } : { id, status: 400 });
@@ -455,7 +458,7 @@ test("Tet searches and pages the person's own work-host threads through Connect,
   const { id } = lib.createSpace({ name: "Case", visibleToOthers: false });
   lib.assign({ source: "seszat", environmentId: "work", threadId: "hidden" }, id);
   const sent = [], snapshots = [];
-  await pairedWorkHost(t, readers, { sent, snapshots }).connect();
+  await pairedWorkHost(t, readers, db, { sent, snapshots }).connect();
   mockEmbeddings(t);
   const embeddings = createEmbeddings(db, { lib, hosts: readers, home, contact: () => contact, config: {} });
   t.after(() => embeddings.close());
@@ -465,7 +468,7 @@ test("Tet searches and pages the person's own work-host threads through Connect,
     .all().map(row => [row.e, row.t, row.m]), [["work", "hidden", "hidden1"], ["work", "hidden", "hidden2"],
     ["work", "mine", "mine1"], ["work", "mine", "mine2"]]);
   assert.deepEqual(snapshots.sort(), ["hidden", "mine"]);
-  assert.ok(sent.length && !sent.some(data => data.includes("tool output") || data.includes("theirs")));
+  assert.ok(sent.length && !sent.some(data => /tool output|system prompt|theirs/.test(data)));
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const search = workHosts => memory.history("personal", ["wiertarka"], { question: "Gdzie jest wiertarka?",
     visibleThreads: [contact], workHosts, contact, canReadPost: () => true });
@@ -478,37 +481,41 @@ test("Tet searches and pages the person's own work-host threads through Connect,
   assert.deepEqual((await search(false)).passages, []);
 });
 
-// A restart dropped a work host's vectors before it reconnected; an outdated or revoked host must not be read.
-test("work-host vectors outlast a restart, an outdated host is reported and revocation deletes them", async t => {
+// A dropped Connect connection deleted a healthy work host's vectors, and a grant revoked while the home was down kept them.
+test("work-host vectors survive a dropped connection and a restart, and go with a grant the directory no longer lists", async t => {
   using db = new DatabaseSync(":memory:");
   mockEmbeddings(t);
   const home = tetOnlyHome();
   const count = () => db.prepare("SELECT count(*) n FROM tet_vectors WHERE thread->>'environmentId'='work'").get().n;
-  function start(readers) {
+  function start() {
+    const readers = new Map([["home", home]]);
+    const work = pairedWorkHost(t, readers, db);
     const lib = createLibrary(db, ref => sourceThread(readers, ref));
     const embeddings = createEmbeddings(db, { lib, hosts: readers, home, contact: () => null, config: {} });
     t.after(() => embeddings.close());
-    return { lib, embeddings };
+    const memory = createMemory({ lib, hosts: readers, home, embeddings });
+    const gaps = async () => (await memory.history("personal", ["wiertarka"], { visibleThreads: [], workHosts: true })).gaps.sort();
+    return { work, embeddings, gaps };
   }
-  const first = new Map([["home", home]]);
-  await pairedWorkHost(t, first).connect();
-  let { embeddings } = start(first);
-  await embeddings.settings({ provider: "openai", apiKey: "test" });
-  await embeddings.sync();
+  const first = start();
+  await first.work.connect();
+  await first.embeddings.settings({ provider: "openai", apiKey: "test" });
+  await first.embeddings.sync();
   assert.equal(count(), 4);
-  await embeddings.close();
-  const readers = new Map([["home", home]]);
-  const restarted = start(readers);
-  embeddings = restarted.embeddings;
-  await embeddings.sync();
+  first.work.drop();
+  await first.embeddings.sync();
   assert.equal(count(), 4);
-  const work = pairedWorkHost(t, readers);
-  await work.connectOld();
-  const memory = createMemory({ lib: restarted.lib, hosts: readers, home, embeddings });
-  const { gaps } = await memory.history("personal", ["wiertarka"], { visibleThreads: [], workHosts: true });
-  assert.deepEqual(gaps, ["Draugr could not be fully searched."]);
-  await work.connect();
-  work.revoke();
-  await embeddings.sync();
+  assert.deepEqual(await first.gaps(), ["Hephaistos could not be fully searched."]);
+  await first.embeddings.close();
+  // The home restarts while Hephaistos sleeps, and Draugr has not been updated.
+  const restarted = start();
+  await restarted.embeddings.sync();
+  assert.equal(count(), 4);
+  await restarted.work.connectOld();
+  assert.deepEqual(await restarted.gaps(), ["Draugr could not be fully searched.", "Hephaistos could not be fully searched."]);
+  // Hephaistos's grant ended while the home was down, so the next confirmed snapshot omits it.
+  restarted.work.reconcile([{ id: "old" }]);
+  await restarted.embeddings.sync();
   assert.equal(count(), 0);
+  assert.deepEqual(await restarted.gaps(), ["Draugr could not be fully searched."]);
 });

@@ -76,14 +76,16 @@ function normalizeResult(value, threadId) {
 
 // Tet's memory reads the person's own threads here as it reads an SDK host: a list, a search,
 // a message with its neighbours, and a bounded snapshot with older pages for the index.
-// Only the fields memory reads cross the channel. Other items keep only their streaming state.
+// Only the fields memory reads cross the channel: text only for user and assistant messages.
+// Other items and messages keep only their kind and streaming state.
 const HISTORY_ACTIONS = new Set(["historyThreads", "historySearch", "historyContext", "historySnapshot", "historyPage"]);
 const MESSAGE_ITEMS = new Set(["user_message", "assistant_message"]);
+const MESSAGE_ROLES = new Set(["user", "assistant"]);
 const historyItems = (rows, threadId) => rows.filter(row => row.sourceThreadId === threadId).map(({ sourceThreadId, item }) =>
   ({ sourceThreadId, item: MESSAGE_ITEMS.has(item.type) ? { type: item.type, messageId: item.messageId, runId: item.runId,
     inputIntent: item.inputIntent, text: item.text, streaming: item.streaming } : { type: item.type, streaming: item.streaming } }));
 const historyMessages = (rows, threadId) => (rows ?? []).filter(row => row.threadId === threadId)
-  .map(({ id, role, text, streaming }) => ({ id, threadId, role, text, streaming }));
+  .map(({ id, role, text, streaming }) => ({ id, threadId, role, streaming, ...(MESSAGE_ROLES.has(role) && { text }) }));
 const contextRow = ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming, attachments }) =>
   ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming,
     attachments: (attachments ?? []).map(({ id, name, mimeType }) => ({ id, name, mimeType })) });
@@ -113,17 +115,18 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
       delegatedFrom: delegatedFrom && { environmentId: delegatedFrom.environmentId, threadId: delegatedFrom.threadId },
     }));
   } else if (action === "historySearch") {
-    if (typeof query !== "string" || query.length < 2 || query.length > 200 || !Array.isArray(threadIds)) fail(400, "Invalid search.");
+    if (typeof query !== "string" || query.length < 2 || query.length > 200 || query.includes("\0") ||
+        !Array.isArray(threadIds) || threadIds.length > 10_000) fail(400, "Invalid search.");
     const ids = new Set(await owned(threadIds));
     // An engine without scoped search ignores threadIds, so keep only the person's threads.
     const { matches } = ids.size ? await client.threads.search({ query, threadIds: [...ids], limit: 50 }) : { matches: [] };
     result = { matches: matches.filter(row => ids.has(row.threadId)).map(({ threadId, messageId, quality, createdAt, snippet, source }) =>
       ({ threadId, messageId, quality, createdAt, snippet, source })) };
   } else if (action === "historyContext") {
-    const span = value => Number.isSafeInteger(value) && value >= 0 && value <= 10 ? value : fail(400, "Invalid context.");
-    if (!validId(messageId, 1024)) fail(400, "Invalid message.");
+    const span = value => Number.isSafeInteger(value) && value >= 0 && value <= 10;
+    if (!validId(messageId, 1024) || !span(before) || !span(after)) fail(400, "Invalid message context.");
     await own(threadId);
-    const context = await client.threads.readMessageContext({ threadId, messageId, before: span(before), after: span(after) });
+    const context = await client.threads.readMessageContext({ threadId, messageId, before, after });
     checkThread(context.thread);
     result = { thread: historyThread(context.thread), target: contextRow(context.target),
       before: context.before.map(contextRow), after: context.after.map(contextRow) };

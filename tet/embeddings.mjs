@@ -163,7 +163,6 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       revision INTEGER UNIQUE REFERENCES lib_revisions(seq) ON DELETE CASCADE,
       PRIMARY KEY(thread,messageId));
     CREATE TABLE IF NOT EXISTS tet_delegations (thread TEXT PRIMARY KEY, parent TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS tet_work_hosts (environmentId TEXT PRIMARY KEY, seen INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS tet_forget_vector AFTER INSERT ON lib_removed
     WHEN new.key->>'source'='seszat' AND new.key->>'fileId' IS NULL BEGIN
       DELETE FROM tet_vectors WHERE thread IN (
@@ -193,6 +192,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   const stamps = new Map();
   // A thread's history read can time out on every try. Retrying it each pass loads its host.
   const snapshotRetries = new Map();
+  const visits = new WeakMap();
   const schedule = delay => { timer = setTimeout(sync, delay).unref(); };
   const sameModel = saved?.model === current.model && saved.provider === provider;
   // A configuration change also needs a successful probe before discarding a working index.
@@ -354,7 +354,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     let shells;
     try {
       shells = await listThreads(host);
-      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? []));
+      // A delegated thread whose parent host is unreachable stays unlisted. The rest of this host is indexed.
+      await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
     } catch (error) {
       skip(engine, pass, "list", error);
       return false;
@@ -396,6 +397,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       let page = { items: projection.visibleTurnItems, messages: projection.messages,
         nextCursor: snapshot.historyCursor, hasMoreHistory: snapshot.hasMoreHistory };
       let indexed = true, streaming = false, waiting = [];
+      const cursors = new Set();
       while (page) {
         const records = page.messages ?? [];
         const messages = new Map(records.filter(row => row.threadId === shell.id).map(row => [row.id, row]));
@@ -428,6 +430,13 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass) && indexed;
         engine.signal.throwIfAborted();
         if (!page.hasMoreHistory || !page.nextCursor) break;
+        // A repeated cursor would loop forever. Treat the thread as unread and back off.
+        if (cursors.has(page.nextCursor)) {
+          skip(engine, pass, "history", { reason: "cursor" });
+          page = null;
+          break;
+        }
+        cursors.add(page.nextCursor);
         page = await read(client.threads.getHistoryPage(shell.id, { cursor: page.nextCursor, view: "conversation" }));
         engine.signal.throwIfAborted();
       }
@@ -452,12 +461,8 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
   }
 
   function purgeRevoked() {
-    // A work host joins over Connect after a restart and can sleep for days. A revoked one stays listed as denied.
-    const pending = id => !hosts.has(id) &&
-      sql.get`SELECT 1 FROM tet_work_hosts WHERE environmentId=${id} AND seen>${Date.now() - 30 * 86_400_000}`;
     for (const { thread } of sql.all`SELECT DISTINCT thread FROM tet_vectors WHERE thread->>'source'='seszat'`) {
-      const { environmentId } = JSON.parse(thread);
-      if (granted(hosts.get(environmentId)) || pending(environmentId)) continue;
+      if (granted(hosts.get(JSON.parse(thread).environmentId))) continue;
       sql.run`DELETE FROM tet_vectors WHERE thread=${thread}`;
       stamps.delete(thread);
     }
@@ -480,10 +485,13 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       for (const host of hosts.values()) {
         engine.signal.throwIfAborted();
         if (!host.ready || !granted(host)) continue;
-        if (await live(engine, host, pass)) {
-          reached++;
-          if (host.connect) sql.run`INSERT OR REPLACE INTO tet_work_hosts VALUES (${host.environmentId},${Date.now()})`;
-        } else unreached++;
+        // Reading a work host dials it through Connect. Visit it when it connects, then every ten minutes.
+        const { config } = host;
+        if (host.connect && visits.get(config) > Date.now()) continue;
+        const done = await (host.hold ? host.hold(() => live(engine, host, pass)) : live(engine, host, pass));
+        if (host.connect) visits.set(config, Date.now() + 600_000);
+        if (done) reached++;
+        else unreached++;
       }
       if (!engine.signal.aborted) {
         resident.evict();

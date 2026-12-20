@@ -28,7 +28,10 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
     },
   });
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
-  const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Wypowiedzenie" }, signal,
+  // The matter carries out a suggestion: its result must reach the idea without Tet, which may only write to the matter.
+  const suggested = matters.ideas.open(space, "idea", undefined, { message: "Wypowiedz umowę?", hypothesis: "", conversation: "tet", reason: "conversation", sources: [] });
+  matters.ideas.told(suggested.id, suggested.delivery);
+  const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Wypowiedzenie", idea: "idea" }, signal,
     () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
   const check = async () => { now += 60_000; await matters.check(signal, true); await matters.check(signal, true); };
   const tet = (text, more) => matters.write(space, { id, text, commandId: crypto.randomUUID(), ...more }, { ...origin, messageId: text }, signal);
@@ -37,6 +40,9 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   await check();
   assert.equal(wakes.length, 0);
   assert.deepEqual(matters.list(space)[0].report, { summary: "Pismo gotowe.", revision: 1 });
+  const done = matters.ideas.read(space, suggested.delivery);
+  assert.equal(done.status, "resolved");
+  assert.deepEqual(done.outcomes.map(({ action, status, note }) => [action, status, note]), [["report", "completed", "Pismo gotowe."]]);
   // A report read while a write may still concern it waits for that write: revision 2 started run-1, which reports revision 1.
   let release;
   hold = new Promise(resolve => release = resolve);

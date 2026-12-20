@@ -152,7 +152,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   const { installationKey } = sql.get`SELECT installationKey FROM tet_installation`;
 
   const pages = createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession,
-    enabled: config.allowBackgroundInference === true });
+    enabled: config.allowBackgroundInference === true, ideas: () => matters.ideas, ideaReadable });
 
   const emptySession = () => ({
     lastSpaceId: null, invalidationDigest: null, readThreads: {},
@@ -369,6 +369,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         text = text.slice(0, request.length);
         if (digest(text) !== request.digest) continue;
       } else if (ownerOnly || (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId)) continue;
+      // A suggestion keeps only its event ID unless it resolves to an idea whose sources this Space can read.
+      const event = row.applicationEvent?.agentId === agentId ? row.applicationEvent.eventId : undefined;
+      if (event?.startsWith("idea/")) {
+        const idea = matters.ideas.byEvent(event);
+        if (!idea || !ideaReadable(s, idea.evidence)) text = "[A suggestion whose sources are no longer available here.]";
+      }
       if (row.applicationEvent?.agentId === agentId) {
         notifications.push({
           id: row.id,
@@ -384,7 +390,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
       // The message ID tells apart two attachments with the same name.
-      messages.push({ id: row.id, role, text: text.slice(-2000), ...(files?.length && { files }) });
+      messages.push({ id: row.id, role, text: text.slice(-2000), ...(files?.length && { files }),
+        ...(row.role === "user" && { version: requests.get(row.id).digest }) });
     }
     const running = projection.runs.some(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
@@ -432,6 +439,40 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       if (found.length === 5) break;
     }
     return found;
+  }
+
+  // Whether Space s may read an idea's sources now: Tet conversation messages by the Space each was
+  // posted in, with the same switches as search, and integrations by their current grant.
+  function ideaReadable(s, evidence) {
+    const thread = conversation.contact()?.threadId;
+    return evidence.every(({ source, id }) => source === "conversation"
+      ? !!thread && !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
+          WHERE a.reader=${s} AND p.threadId=${thread} AND p.kind='tet' AND p.messageId=${id}`
+      : integrations.list(s).some(row => row.id === source));
+  }
+
+  // An idea keeps only source references. Each passage is read now and access is checked again
+  // after the read. If any source is no longer readable, everything derived from the sources (the
+  // suggestion, Tet's guess and the notes on it) is withheld, so a hidden Space never shows through.
+  async function readIdea(s, ref, { evidence, message, hypothesis, outcomes, ...idea }, signal) {
+    const sources = [];
+    for (const item of evidence) {
+      let text;
+      if (item.source === "conversation" && ideaReadable(s, [item])) {
+        const post = sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${item.id}`;
+        try {
+          const found = await catalog.message("personal", { ...ref, messageId: item.id });
+          const words = found.text.slice(0, post?.length);
+          if (post && found.role === "user" && digest(words) === post.digest) text = words.slice(0, 2000);
+        } catch { signal.throwIfAborted(); }
+      }
+      sources.push({ source: item.source, id: item.id, ...(item.source !== "conversation" || text ? text && { text } : { available: false }) });
+    }
+    // Decide on access as it is now, just before returning.
+    const current = sources.map((item, i) => ideaReadable(s, [evidence[i]]) ? item : { source: item.source, id: item.id, available: false });
+    if (current.every(item => item.available !== false)) return { ...idea, message, hypothesis, outcomes, evidence: current };
+    return { ...idea, outcomes: outcomes.map(({ at, action }) => ({ at, action })), evidence: current,
+      note: "Some sources of this suggestion are no longer available here, so the suggestion and its reasoning are withheld." };
   }
 
   // Stage the requested attachments of the Tet conversation, or by default those of the
@@ -510,7 +551,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, wake, allowed, jobResult, recent, quietHours: config.quietHours,
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
-    lookup, initiativeSpaces: config.initiativeSpaces, taskReviews,
+    lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };
       return ref.environmentId === home.environmentId
@@ -782,7 +823,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     if (name === "ask_person" || name === "answer_person") {
       subject = people.target(s, args);
     } else if (name === "change_matter") {
-      subject = matters.list(s).find(row => row.id === args.id) ??
+      subject = matters.list(s).find(row => row.id === args.id) ?? matters.ideas.read(s, args.id) ??
         (await watches.list(s)).find(row => row.id === args.id && visible(s, ref, row.ref));
     } else if (name === "start_matter") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
@@ -821,6 +862,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: feed.id, agreement: words, confirmed: true });
       case "change_matter":
+        if (subject.kind === "idea") return matters.ideas.change(s, subject.id, args);
+        if (!["pause", "resume", "cancel", "edit"].includes(args.action)) fail(400, "Pause, resume, cancel or edit a reminder or watch.");
         if (args.action === "edit" && subject.kind !== "reminder") fail(400, "Choose a reminder to edit.");
         return subject.feedId ? watches[args.action](args.id, s) : matters.manage(s, args.id, args.action, args.reminder, subject.revision);
       case "postpone_reminder": return matters.postpone(s, args);
@@ -828,10 +871,13 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
       case "monitor": return matters.add(s, ref, "monitor", args, signal);
       case "start_matter": {
         const { environmentId, title, brief, language, tell } = args;
+        const idea = args.idea && matters.ideas.read(s, args.idea);
+        if (args.idea && !idea) fail(404, "Suggestion unavailable here.");
         // The home records the brief, the asking message, its Space and Tet's run before dispatch.
         const text = "Tet delegated this matter. This brief is revision 1 and the full scope." +
           (language ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
-        const started = await matters.launch(s, ref, { commandId, environmentId, title, brief, language, tell, tetRunId: turns.get(ref.messageId)?.runId },
+        const started = await matters.launch(s, ref, { commandId, environmentId, title, brief, language, tell, ...(idea && { idea: idea.id }),
+          tetRunId: turns.get(ref.messageId)?.runId },
           signal, () => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, requireResult: true }, signal));
         return matters.explainHelper() ? { ...started, explain: "Say in one sentence that your helper took this over and that " +
           "they can reply to it directly on its card or ask you to arrange something with it." } : started;
@@ -982,6 +1028,8 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         return { ...data, helpers: panel.helpers, watches: watchesVisible, jobs };
       }
       case "read_matter": {
+        const idea = matters.ideas.read(s, args.id);
+        if (idea) return readIdea(s, ref, idea, signal);
         const matter = matters.read(s, args.id);
         recordReadThreads([matter.thread]);
         return matter;

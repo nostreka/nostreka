@@ -966,9 +966,12 @@ export class Connect {
     const purpose = `fleet/1/route/${id}/${host}/${target.id}/${service}`;
     const grant = { secret, expires, guidance, tetRouteId, web: web || undefined };
     const receiver = { ...grant, token: deviceToken };
+    // A storage host cannot see its peers in the directory, so the manager
+    // seals which storage peer is a Tet home that may write backups.
+    const backupWriter = service === "storage" && peerServices && target.services.includes("tet") || undefined;
     return { id, host, device: target.id, service,
       hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
-      hostBox: await this.#wrap(operator, purpose + "/host", { ...grant, token: hostToken }),
+      hostBox: await this.#wrap(operator, purpose + "/host", { ...grant, token: hostToken, backupWriter }),
       deviceBox: editKey ? await seal(editKey, purpose + "/device", receiver) :
         await this.#wrap(target, purpose + "/device", receiver),
     };
@@ -1004,7 +1007,7 @@ export class Connect {
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;
       const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;
-      const { secret, token, expires, guidance, tetRouteId, web } = tabEdit
+      const { secret, token, expires, guidance, tetRouteId, web, backupWriter } = tabEdit
         ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
       requireValid((web === undefined || web === true && service !== "tools") &&
@@ -1020,7 +1023,8 @@ export class Connect {
         if (expires !== undefined) requireValid(access === "edit" && validId(tetRouteId), 403);
       }
       result.push({ id, host, device, service, side, web, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
-        stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin });
+        stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin,
+        ...(backupWriter === true && operatorPin && service === "storage" && side === "host" && { backupWriter: true }) });
     }
     requireValid(operatorPin || fleet === this.#fleet, 403);
     // Both endpoints must also see the matching authenticated contact, in either order.

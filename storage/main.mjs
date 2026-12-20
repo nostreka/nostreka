@@ -112,12 +112,8 @@ export function startStorageHost({
               unsubscribe();
             }
           },
-          select(route, status) {
-            if (route.side !== "host" || route.service !== "storage") return false;
-            route.backupWriter = status.devices.some(d => d.id === route.device && d.operator &&
-              d.approvedBy === saved.managerId && !d.pending && !d.blocked && d.services?.includes("tet"));
-            return true;
-          },
+          // The manager seals backupWriter into the grant for a Tet home peer.
+          select: route => route.side === "host" && route.service === "storage",
         });
       }
       await directory?.tick();

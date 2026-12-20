@@ -477,6 +477,8 @@ Add one setting to the home's private configuration and restart the home. Use th
 { "backup": { "storageHostId": "<environment-id>", "rootId": "backup" } }
 ```
 
+A paired storage host accepts backups only over a storage grant that marks its peer as a Tet home. The Nostreka app adds that mark when it grants storage to a Tet home. A grant made by an earlier version has no mark, so remove the home's storage grant in Fleet and grant it again after updating the app and the storage host.
+
 Update paired work hosts too. The home-only Connect `tools` route now allows three read-only backup operations. The work host verifies ownership before returning thread metadata, visible messages or their attachments and published files. This adds no agent tool, general SDK access or write permission. Only the home can upload to the backup root. Space file operations cannot list, bind or read it.
 
 The home checks for changes every 15 minutes. It writes one JSON file per changed active or archived conversation under `threads/` and stores attachments by content hash under `files/`. If the source host reports a removed attachment, the conversation retains its name and file type with `missing: true`. Other read failures are retried. An offline host keeps its previous export. See **Last successful backup** in storage settings for each host and the home databases. Changed databases are copied with SQLite online backup at most once per 24 hours. Every file is closed in staging before atomic replacement.

@@ -284,6 +284,28 @@ test("importGuidance mints a source-scoped operator-to-operator route decrypted 
   assert.equal(workRoute.guidance.sourceId, "repo-src-1");
 });
 
+// Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.
+test("a storage grant seals backup writing for a Tet home peer only", async t => {
+  const { origin, owner, host: homeOp, phrase, grant } = await fleet(t, ["host", "tet"]);
+  const workOp = await Connect.begin(origin, "Worker", undefined, { operator: true, services: ["host", "tools"] });
+  const storage = await Connect.begin(origin, "NAS", undefined, { operator: true, services: ["storage"] });
+  await owner.unlockFleet(phrase);
+  await owner.addFleetHost({ id: workOp.id, name: "Worker", services: ["host", "tools"] });
+  await owner.addFleetHost({ id: storage.id, name: "NAS", services: ["storage"] });
+  // Connect shows an operator only itself and the manager that approved it.
+  const served = async () => {
+    const status = await storage.status();
+    const devices = status.devices.filter(d => d.id === storage.id || d.id === owner.id);
+    return (await storage.routes({ ...status, devices, routes: [grant("host")] }, owner.id))[0];
+  };
+  await owner.allowStorage({ host: storage.id, recipient: homeOp.id });
+  assert.equal((await served()).backupWriter, true);
+  const [homeSide] = await homeOp.routes({ ...await homeOp.status(), routes: [grant("device")] }, owner.id);
+  assert.equal(homeSide.backupWriter, undefined);
+  await owner.allowStorage({ host: storage.id, recipient: workOp.id });
+  assert.equal((await served()).backupWriter, undefined);
+});
+
 // Catches regressions in encrypted Fleet device name/kind round-trip, legacy blob compatibility without devices, or metadata leaking after lock().
 test("Fleet vault encrypts device names and kinds, decodes legacy blobs without devices, and wipes metadata on lock", async t => {
   const setup = await fleet(t, ["host", "tet"]);

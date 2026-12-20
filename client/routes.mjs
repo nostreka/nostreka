@@ -450,7 +450,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (!authorized || !local.online() || denied || (local.browserOnly && personalHome !== local.personalHome) ||
           local.expires <= Date.now() + 60000 ||
           (local.offlineSince && Date.now() - local.offlineSince >= 10000)) {
-        detachLocal(authorized === false || !!denied);
+        // A registry read failure suspends the shell, but must never enable the direct launcher channel.
+        detachLocal(!!denied || (local.browserOnly ? !authorized : authorized === false));
         updateNetwork();
       } else if (!local.browserOnly && local.preferred && !local.host && Date.now() - local.started >= 15000) {
         local.preferred = false;

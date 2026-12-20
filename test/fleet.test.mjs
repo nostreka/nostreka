@@ -250,18 +250,20 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
   db.prepare("INSERT INTO routes VALUES (?, ?, 0)").run(profile.id, host);
   for (const localFirst of [true, false]) {
     const events = [];
+    let direct = 0;
     const pool = connections({ emit(type, frame) { if (type === "localBrowser") events.push(frame); }, changed() {},
       openHost(spec, ready) {
-        const client = { threads: { listArchived: async () => ({ threads: [] }) },
+        const client = { threads: { listArchived: async () => ({ threads: [] }) }, async *stream() { direct++; },
           async *subscribeConfig() {}, async *subscribe() { yield { kind: "snapshot", snapshot: {
             snapshotSequence: 1, projects: [], threads: [{ id: "work", activeRunId: "run" }], archivedThreads: [] } }; } };
-        const shell = { ...spec, client, ready: true, close() {}, config: { environment: { capabilities: {} } } };
+        const shell = { ...spec, client, ready: true, close() {}, config: { environment: { capabilities: { browserTabs: true } } } };
         queueMicrotask(() => ready(shell));
         return shell;
       },
     });
     const connect = connectedServices(pool, {}, () => false, () => {});
     const refresh = () => connect([], null, null, null, profile, root, home);
+    t.after(() => pool.detach(environmentId));
     if (!localFirst) await refresh();
     pool.register({ environmentId, url, personalHome: home, browserProof: "launcher", personal: true });
     const shell = pool.hosts.get(environmentId);
@@ -271,6 +273,15 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     assert.equal(pool.hosts.get(environmentId), shell);
     const input = { threadId: "work", runId: "run", access: "control", routeId: profile.id };
     assert.throws(() => shell.tabs.prepare({ ...input, runId: "old" }));
+    // An unreadable registry must suspend the opening immediately without starting a launcher stream.
+    const before = direct;
+    db.exec("BEGIN EXCLUSIVE");
+    await refresh();
+    db.exec("ROLLBACK");
+    assert.equal(direct, before);
+    assert.equal(events.at(-1).stale, true);
+    assert.equal(shell.tabs, undefined);
+    await refresh();
     const tabs = shell.tabs;
     assert.equal(tabs.prepare(input).routeId, profile.id);
     db.exec("UPDATE routes SET retired=1");
@@ -282,7 +293,6 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     await refresh();
     assert.equal(shell.tabs, undefined);
     await connect([]);
-    pool.detach(environmentId);
     db.exec("UPDATE routes SET retired=0");
   }
 });

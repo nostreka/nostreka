@@ -3242,6 +3242,8 @@ function installBrowserAccess(win, locale) {
       if (access.paused) destination += pl ? " · Dostęp wstrzymany" : " · Access paused";
       else if (access.held) destination += pl ? " · Sterujesz kartą" : " · You control the tab";
       else if (access.access === "watch") destination += pl ? " · Tylko podgląd" : " · View only";
+      else if (access.personal && access.isolated) destination += pl
+        ? " · Profil agenta i udostępnione karty" : " · Agent profile and shared tabs";
       else if (access.personal) destination += pl ? " · Udostępniona karta" : " · Shared tab";
       else destination += pl ? " · Profil agenta do końca tury" : " · Agent profile for this turn";
       actions.push([pl ? "Zakończ dostęp" : "End access", access.end]);

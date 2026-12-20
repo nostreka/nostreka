@@ -803,12 +803,21 @@ export function browserStarted({ environmentId, browserId, scope, watchUrl, pers
 }
 
 export function browserAccess(environmentId, threadId) {
-  const group = groupFor(hostFor(environmentId), threadId);
-  if (!group || !current(group)) return null;
-  const children = members(group);
-  return { access: group.access, personal: group.personalTab, end: () => endGroup(group),
+  const owner = hostFor(environmentId);
+  const runId = owner?.threads.get(threadId)?.activeRunId;
+  if (!runId) return null;
+  const group = groupFor(owner, threadId);
+  // Launcher shares belong to the run, outside its isolated tab group.
+  const children = Array.from(pages.values()).filter(item =>
+    item.owner === owner && item.threadId === threadId && attached(item));
+  if (!children.length && (!group || !current(group))) return null;
+  return { access: group?.access ?? (children.some(item => item.control) ? "control" : "watch"),
+    personal: children.some(item => item.personal), isolated: !!group && !group.personalTab,
+    end: () => {
+      if (owner.threads.get(threadId)?.activeRunId === runId) endBrowserAccess(threadId, false, owner);
+    },
     held: children.length === 1 && children[0].held,
-    paused: !!group.login || !!(group.personalTab && children[0]?.held) };
+    paused: !!group?.login || (children.length > 0 && children.every(item => item.personal && item.held)) };
 }
 
 function stopChannel({ owner, threadId, browserId }) {

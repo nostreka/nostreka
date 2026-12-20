@@ -526,6 +526,8 @@ function receive(frame) {
       break;
     case "localBrowser":
       if (owner === host) {
+        // A group held for private sign-in no longer has a channel to report its stop.
+        if (host.browserRouteId !== frame.browserRouteId || frame.stale) callbacks.browserStopped({ environmentId });
         host.browserRouteId = frame.browserRouteId;
         host.staleBrowserRoute = frame.stale;
         notify();

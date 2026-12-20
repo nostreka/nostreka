@@ -5,13 +5,14 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
-// Run the chrome handlers with one reusable tab in a mocked Gecko window.
+// Run the chrome handlers with a personal tab and optional agent tabs in a mocked Gecko window.
 function windowWithTab(remote) {
   function node() {
     const attrs = new Map(), children = [];
     return {
       children, append: child => children.push(child), remove() {}, removeEventListener() {},
       addEventListener(type, handler) { this[type] = handler; },
+      getAttribute: key => attrs.get(key),
       setAttribute: (key, value) => attrs.set(key, value), removeAttribute: key => attrs.delete(key),
       toggleAttribute: (key, on) => on ? attrs.set(key, true) : attrs.delete(key), hasAttribute: key => attrs.has(key),
       querySelector: () => children[0], querySelectorAll: () => children.slice(1), get lastChild() { return children.at(-1); },
@@ -40,6 +41,12 @@ function windowWithTab(remote) {
   const tab = { ...node(), ownerDocument, isConnected: true, linkedPanel: true, linkedBrowser: browser, userContextId: 0,
     classList: parent.classList };
   const gb = win.gBrowser = { tabContainer: node(), getTabForBrowser: () => tab,
+    addTab(_, { userContextId }) {
+      const child = { ...tab, ...node(), userContextId, linkedBrowser: { ...browser, ...node() } };
+      win.gZenWorkspaces.allStoredTabs.push(child);
+      return child;
+    },
+    moveTabAfter() {},
     addTabsProgressListener(value) { this.progress = value; } };
   win.gZenWorkspaces = { allStoredTabs: [parent, tab] };
   const frame = { environmentId, ...(remote && { browserId: "browser" }) };
@@ -47,7 +54,9 @@ function windowWithTab(remote) {
     host, hostFor: id => id === environmentId ? owner : undefined, allHosts: () => [owner],
     activeBrowserRun: () => true, sharedReference: row => row === parent ? { threadId, environmentId } : null,
     PrivateBrowsingUtils: { isWindowPrivate: () => false }, BrowserWindowTracker: { orderedWindows: [win] },
-    Services: { locale: { regionalPrefsLocales: ["en-US"] }, prefs: { getStringPref: () => "" },
+    ContextualIdentityService: { create: () => ({ userContextId: 1 }), getPublicIdentityFromId: () => true },
+    Services: { locale: { regionalPrefsLocales: ["en-US"] }, prefs: { getStringPref: () => "", setStringPref() {} },
+      scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
     ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, setTimeout, clearTimeout,
     isDevServerURI: () => false, releaseDevServer() {}, broker: async () => true,
@@ -62,7 +71,9 @@ function windowWithTab(remote) {
   const source = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const api = runInNewContext(source("Diagnostics") + source("Browser") +
-    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, endBrowserAccess, browserParent })", sandbox);
+    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, endBrowserAccess, browserParent })", sandbox);
+  const receive = runInNewContext(source("Host").match(/^function receive\([\s\S]*?^}/m)[0] + "\nreceive",
+    { ...sandbox, callbacks: api, notify() {} });
   api.initBrowser(win);
   function drop() {
     gb.tabContainer.drop({ isTrusted: true, clientY: 10, composedPath: () => [parent],
@@ -78,8 +89,51 @@ function windowWithTab(remote) {
   const request = (operation, input = {}, options) => api.browserRequest({
     threadId, agentSessionId: "caller", operation, input, timeoutMs: 2000, ...options,
   }, frame);
-  return { api, drop, choose, request, parent, frame, tab, actor, thread, win, browser, owner };
+  return { api, drop, choose, request, receive, parent, frame, tab, actor, thread, win, browser, owner };
 }
+
+// End access must revoke launcher shares even when they are outside the agent's isolated group.
+for (const isolated of [false, true]) {
+  test("end access revokes a personal tab " + (isolated ? "alongside agent tabs" : "shared on its own"), async () => {
+    const { api, request, drop, choose, tab, actor } = windowWithTab(false);
+    if (isolated) await request("open");
+    drop();
+    await choose("Give control");
+    const tabId = actor.grant.id;
+    assert.equal((await request("status")).tabs.length, isolated ? 2 : 1);
+    await request("snapshot", { pixelsRequired: false }, { tabId });
+    const access = api.browserAccess("local", "thread");
+    assert.ok(access);
+    access.end();
+    assert.equal((await request("status")).tabs.length, 0);
+    await assert.rejects(request("snapshot", { pixelsRequired: false }, { tabId }));
+    assert.equal(tab.hasAttribute("nostreka-access"), false);
+    assert.equal(api.browserAccess("local", "thread"), null);
+    assert.equal(access.personal, true);
+    assert.equal(access.isolated, isolated);
+  });
+}
+
+// The stopped channel cannot report a later route change while the owner signs in.
+test("replacing the local route during sign-in keeps the page and allows a fresh grant", async () => {
+  const { api, receive, request, frame, choose, win } = windowWithTab(false);
+  const route = browserRouteId => receive({ event: "localBrowser", environmentId: "local", browserRouteId });
+  const start = browserId => {
+    frame.browserId = browserId;
+    return api.browserStarted({ ...frame, scope: { threadId: "thread", runId: "run", access: "control" } });
+  };
+  route("first");
+  assert.ok(start("old"));
+  await request("open");
+  const child = win.gZenWorkspaces.allStoredTabs.at(-1);
+  await choose("Sign in");
+  assert.ok(api.browserAccess("local", "thread").paused);
+  route("second");
+  assert.ok(start("new"));
+  assert.equal(child.hasAttribute("nostreka-access"), false);
+  assert.ok(child.isConnected);
+  assert.equal((await request("status")).tabs.length, 0);
+});
 
 // A remote approval must not create an isolated cookie jar, survive take-over or gain wider browser privileges.
 test("remote control binds only the approved live tab and requires manual release after sign-in", async () => {

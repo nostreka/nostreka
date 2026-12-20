@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 use crate::sys;
+use crate::update;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseMetadata {
@@ -28,8 +29,15 @@ pub struct ReleaseMetadata {
 
 pub enum InstallSource<'a> {
     SelfDir,
-    SignedLatest { update_only: bool },
-    Update(Option<&'a str>),
+    SignedLatest {
+        update_only: bool,
+    },
+    /// A given tag, or the latest release unless it is not newer than the
+    /// installed and staged releases or its build is in `skip`.
+    Update {
+        tag: Option<&'a str>,
+        skip: &'a [u64],
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -324,12 +332,13 @@ fn fetch_signed(
 }
 
 fn update(
-    current: &Path,
+    base: &Path,
     tag: Option<&str>,
+    skip: &[u64],
     tmp: &Path,
     exe_dir: &Path,
 ) -> AppResult<FetchResult> {
-    let root = fs::canonicalize(current)?;
+    let root = fs::canonicalize(base.join("ai"))?;
     let current_meta = metadata(&root)?;
     if exe_dir != root || current_meta.is_none() {
         return Err(AppError::msg(
@@ -337,12 +346,23 @@ fn update(
         ));
     }
     let current_meta = current_meta.unwrap();
-    let output = Command::new(root.join("node"))
-        .arg(root.join("ai-release.mjs"))
+    let mut cmd = Command::new(root.join("node"));
+    cmd.arg(root.join("ai-release.mjs"))
         .arg("download")
         .arg(tag.unwrap_or("--latest"))
-        .arg(tmp)
-        .output()?;
+        .arg(tmp);
+    if tag.is_none() {
+        // Compare before downloading the archive.
+        let staged = metadata(&base.join("ai-next"))
+            .ok()
+            .flatten()
+            .filter(|next| next.key == current_meta.key)
+            .map_or(0, |next| next.build);
+        let skip: Vec<String> = skip.iter().map(u64::to_string).collect();
+        cmd.arg(current_meta.build.max(staged).to_string())
+            .arg(skip.join(","));
+    }
+    let output = cmd.output()?;
     if !output.status.success() {
         return Err(AppError::internal("Release download failed"));
     }
@@ -381,10 +401,12 @@ pub fn install(
     let is_signed_upgrade = !matches!(source_mode, InstallSource::SelfDir);
     let mut source = match source_mode {
         InstallSource::SelfDir => exe_dir.to_path_buf(),
-        InstallSource::Update(tag) => match update(&current, tag, tmp.path(), exe_dir)? {
-            FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
-            FetchResult::Ready(dir) => dir,
-        },
+        InstallSource::Update { tag, skip } => {
+            match update(base, tag, skip, tmp.path(), exe_dir)? {
+                FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
+                FetchResult::Ready(dir) => dir,
+            }
+        }
         InstallSource::SignedLatest { update_only } => {
             let key = fs::read_to_string(exe_dir.join("nostreka-ai.pub.pem"))?;
             if !key.starts_with("-----BEGIN PUBLIC KEY-----") {
@@ -620,7 +642,14 @@ pub fn run_install_command(exe_dir: &Path) -> AppResult<()> {
 
 pub fn run_update_command(exe_dir: &Path, tag: Option<&str>) -> AppResult<()> {
     let base = installation()?;
-    match install(&base, InstallSource::Update(tag), exe_dir) {
+    let skip = update::read(&base)?.failed;
+    let outcome = install(&base, InstallSource::Update { tag, skip: &skip }, exe_dir);
+    // A registered service installs a staged release as soon as it holds the update slot.
+    if outcome.is_ok() && base.join("hosting.json").exists() && update::request_now(&base)? {
+        println!("Update verified. The service installs it as soon as it holds the update slot.");
+        return Ok(());
+    }
+    match outcome {
         Ok(InstallOutcome::UpToDate) => {
             println!("Already up to date.");
             Ok(())

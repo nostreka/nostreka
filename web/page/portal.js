@@ -350,10 +350,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, background, ...body } = data;
     const view = views.get(data.id);
-    if (action === "call" && body.method === "resolveTask" && view?.host.route.service === "host") {
+    if (action === "call" && ["resolveTask", "resolveIntegrationAction"].includes(body.method) && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();
-      const value = await callHome(home, view, "personal", body.method, { uid: body.params.uid }, signal);
+      const { id, approve, uid } = body.params;
+      const params = body.method === "resolveTask" ? { uid } : { id, approve };
+      const value = await callHome(home, view, "personal", body.method, params, signal);
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }

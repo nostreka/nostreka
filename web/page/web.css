@@ -137,6 +137,11 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #recent button { width:100%; min-height:36px; padding:7px 10px; gap:7px; font-size:13px; font-weight:460 }
 #recent button small { font-size:11px; color:var(--muted); margin-top:2px }
 #recent button:has(svg) { color:var(--muted) }
+#recent .integration-row { margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere }
+#recent .integration-details, #recent .integration-buttons { padding: 4px 10px 10px; white-space: pre-wrap; font-size: 13px }
+#recent .integration-details div { color: var(--muted); margin-block: 4px }
+#recent .integration-buttons { display: flex; gap: 8px }
+#recent .integration-buttons button { justify-content: center }
 #recent button.thread-task { padding-inline-start:24px; font-size:12px }
 #recent button.thread-task svg { width:14px; height:14px }
 #recent time { font-size:11px; color:var(--muted); white-space:nowrap; flex:none }

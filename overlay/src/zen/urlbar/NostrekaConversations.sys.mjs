@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+
 const icons = {
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
@@ -135,7 +137,7 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, waitingRows, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -173,6 +175,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
   const toggle = button("", "chats", title, () => shade.hidden ? show() : hide(), true);
   toggle.append(icon("offline"));
   const selected = new Set();
+  const selectedActions = new Set();
   let waiting = false;
   const waitingLabel = pl ? "Czeka na Ciebie · Wszystkie Spaces" : "Waiting for you · All Spaces";
   function toggleWaiting() {
@@ -339,6 +342,7 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     win.clearTimeout(update);
     update = null;
     shade.hidden = true;
+    selectedActions.clear();
     showChoices(false);
     picking = undefined;
     selection.hidden = true;
@@ -400,9 +404,14 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
     input.focus({ preventScroll: true });
   }
 
+  let expiryTimer;
   function updateCount() {
-    const { rows, partial } = waitingRows();
-    const count = rows.length + (partial ? "+" : "");
+    if (!waiting) selectedActions.clear();
+    const { rows, partial } = waitingRows(selectedActions);
+    win.clearTimeout(expiryTimer);
+    const pending = waitingCount(rows, win, () => shade.hidden ? updateCount() : refresh(select.value, true));
+    expiryTimer = pending.timer;
+    const count = pending.count + (partial ? "+" : "");
     for (const b of [waitingButton, waitingToggle]) {
       b.replaceChildren(icon("waiting"), count);
       b.setAttribute("aria-label", waitingLabel + " · " + count);
@@ -561,6 +570,18 @@ export function installConversations(win, { locale, parentOf, expand, space, sho
           line.append(cancel);
         }
         items.append(line);
+        continue;
+      }
+      if (row.action) {
+        const link = element("button", "sheet-row", row.open ? row.title || (pl ? "Otwórz wątek" : "Open thread") :
+          pl ? "Wątek niedostępny" : "Thread unavailable");
+        link.dataset.key = row.action.id;
+        link.disabled = !row.open;
+        link.onclick = async () => {
+          hide(false);
+          try { await row.open(); } catch { onError(); }
+        };
+        items.append(waitingAction(row.action, link, element, (en, polish) => pl ? polish : en, decide, selectedActions, onError));
         continue;
       }
       const name = row.tet ? "Tet" : hit?.title || row.title || compose;

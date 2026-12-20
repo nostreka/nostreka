@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
@@ -1254,6 +1254,7 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
         unsafe { std::env::set_var(k, v) };
     }
     unsafe { std::env::set_var("NOSTREKA_HOME", &config.home) };
+    update::spawn_check(base.to_path_buf(), root.to_path_buf(), config.clone());
 
     let result = if config.role == "storage" {
         let home = PathBuf::from(&config.home);
@@ -1284,7 +1285,8 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
 }
 
 /// Run the storage host until it exits or the service stops. An armed release
-/// is confirmed once its storage process has stayed up through the window.
+/// is confirmed once its storage process has stayed up through the window and,
+/// on a paired host, has reached Connect during it.
 fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) -> AppResult<()> {
     let wakeup = SignalWakeup::install()?;
     let mut storage = Command::new(root.join("node"))
@@ -1297,10 +1299,11 @@ fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) 
         Err(_) if storage.try_wait()?.is_some() => None,
         Err(err) => return Err(err.into()),
     };
-    let mut confirm_at = attempt.then(|| Instant::now() + update::CONFIRM_AFTER);
+    let mut window = attempt.then(|| (Instant::now(), SystemTime::now()));
     while let Some(exit) = &exit {
-        let timeout = confirm_at.map(|at| {
-            at.saturating_duration_since(Instant::now())
+        let timeout = window.map(|(since, _)| {
+            (since + update::CONFIRM_AFTER)
+                .saturating_duration_since(Instant::now())
                 .as_millis()
                 .min(i32::MAX as u128) as i32
         });
@@ -1311,11 +1314,16 @@ fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) 
             sys::terminate_child(&mut Some(storage));
             return Ok(());
         }
-        if confirm_at.is_some_and(|at| Instant::now() >= at) {
-            // Unless confirmed, the process exited, the service is stopping or it is no longer armed.
-            let running = || !sys::any_ready(&[exit.raw_fd()]).unwrap_or(true);
-            update::confirm(base, root, config, &running)?;
-            confirm_at = None;
+        if let Some((since, at)) = window
+            && since.elapsed() >= update::CONFIRM_AFTER
+        {
+            let healthy = || {
+                !sys::any_ready(&[exit.raw_fd()]).unwrap_or(true)
+                    && update::connected_since(config, at)
+            };
+            // An unconfirmed release starts a new window.
+            window = (!update::confirm(base, root, config, &healthy)?)
+                .then(|| (Instant::now(), SystemTime::now()));
         }
     }
     if storage.wait()?.success() {

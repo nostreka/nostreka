@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { attachControl } from "../shared/control.mjs";
@@ -69,7 +70,7 @@ export function operator(saved, client, update, { file, services, select, reconc
   const stopped = AbortSignal.any([lifetime.signal, signal]);
   let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500;
   const watchers = new Map();
-  let generation = 0, requested = [], allowed = [], checked = 0, mono = 0, lastSubscribed = "";
+  let generation = 0, requested = [], allowed = [], checked = 0, mono = 0, lastSubscribed = "", marked = -Infinity;
   let attemptController = new AbortController();
   // Bound directory freshness by the same 15s as a control lease. Check on
   // every frame, since JavaScript timers can run after queued I/O on wake.
@@ -260,6 +261,11 @@ export function operator(saved, client, update, { file, services, select, reconc
       checked = start;
       mono = started;
       if (!authorized()) throw new Error("Stale directory.");
+      // The supervisor confirms an update only after such a refresh.
+      if (file && started - marked >= 60000) {
+        marked = started;
+        try { writeFileSync(file + ".connected", "", { mode: 0o600 }); } catch {}
+      }
       allowed = wanted;
       retryAt = 0;
       const storageSubs = wanted.filter(r => r.side === "device" && r.service === "storage").map(r => r.id).sort();

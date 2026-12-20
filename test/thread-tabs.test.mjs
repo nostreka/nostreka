@@ -12,7 +12,7 @@ import { routes } from "../shared/routes.mjs";
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
   .replace(/^import [\s\S]*?;$/gm, "").replace(/^export \{.*$/gm, "").replace(/^export /gm, "");
 
-function sidebar() {
+function sidebar(restored = new Promise(() => {})) {
   const ref = { environmentId: "host", threadId: "parent" };
   const key = JSON.stringify([ref.environmentId, ref.threadId]);
   const agent = { kind: "agent", childId: "child", live: false };
@@ -25,10 +25,10 @@ function sidebar() {
   const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: {}, browserStopped() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
-    catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: new Promise(() => {}),
+    catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork })", context);
   const host = { ...context, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -40,6 +40,7 @@ function sidebar() {
     selectedBrowser: { ownerDocument: {} }, removeTab(tab) { tab.closing = true; } }, CustomEvent: class {}, dispatchEvent() {},
     gURLBar: { inputField: { parentElement: node() } } };
   api.windows.add(win);
+  win.document = { getElementById: id => tabs.find(tab => !tab.closing && tab.id === id) };
   const strip = { querySelectorAll: selector => tabs.filter(tab => !tab.closing &&
     (!selector.includes("[nostreka-offline-host]") || tab.hasAttribute("nostreka-offline-host"))) };
   function node() {
@@ -77,6 +78,51 @@ function sidebar() {
   const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route" });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
 }
+
+// Sync may replace the tab ID before the host confirms the person, then a live update can arrive before reconnect.
+test("sync adopts a pending thread reference without granting access or opening another tab", () => {
+  const { api, ref, owner, parent, add } = sidebar();
+  api.viewFor(parent).account = "another";
+  owner.ready = false;
+  const pending = add({ ...ref, shared: true, account: undefined });
+  pending.id = "old";
+  api.adoptThread("incoming", ref);
+  assert.equal(pending.id, "incoming");
+  assert.equal(api.viewFor(pending).shared, true);
+  assert.equal(api.viewFor(pending).account, undefined);
+  owner.ready = true;
+  api.showWork(owner, owner.threads.get(ref.threadId));
+  assert.equal(api.viewFor(pending).account, owner.account);
+  assert.equal(api.viewFor(parent).account, "another");
+});
+
+// Old sessions can hold several tabs for one conversation. Removing a spare must never settle work or lose edits.
+test("restoring duplicate thread tabs keeps drafts, pending sends, children and other accounts", async () => {
+  const { api, ref, parent, child, owner, add, parentOf } = sidebar(Promise.resolve());
+  const win = parent.ownerDocument.defaultView;
+  const removed = [];
+  win.gBrowser.removeTab = (tab, options) => {
+    removed.push([tab, api.keepVisible(tab), options.skipSessionStore]);
+    tab.closing = true;
+    api.closeThreadTabs(tab, api.viewFor(tab));
+  };
+  const saved = values => ({ saved: JSON.stringify({ ...ref, account: owner.account, ...values }) });
+  const spare = add(null, saved({ shared: true, account: undefined }));
+  const draft = add(null, saved({ sealedDraft: "draft" }));
+  const pending = add(null, saved({ sealedPending: "pending" }));
+  const other = add(null, saved({ account: "another" }));
+  owner.threads.set("active", { id: "active", title: "Active", activeRunId: "run" });
+  const first = add(null, saved({ threadId: "active" }));
+  const selected = add(null, saved({ threadId: "active" }));
+  selected.selected = true;
+  await setImmediate();
+  assert.deepEqual(removed.map(([tab]) => tab), [parent, spare, first]);
+  assert.ok(removed.every(([, visible, skip]) => !visible && skip));
+  assert.equal(parentOf(child), draft);
+  assert.equal(api.viewFor(draft).sealedDraft, "draft");
+  assert.equal(api.viewFor(pending).sealedPending, "pending");
+  assert.ok(!other.closing && !child.closing && !selected.closing);
+});
 
 // Restoring the child first must not expose titles before verification or lose implicitly Personal threads and ended agents.
 test("offline SessionStore restore waits for the matching host grant and home", () => {

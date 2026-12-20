@@ -244,11 +244,12 @@ export function adoptThread(id, ref) {
   for (const win of windows) {
     const current = win.document.getElementById(id);
     if (current) continue;
-    // The host can report a running thread on both computers before either
-    // has received the other's tab. Keep the existing document and draft.
+    // Two computers can open the same thread under different tab IDs.
+    // Reuse even a pending reference. Only restore() can bind it to a person.
     const existing = tabs(win).find((tab) => {
       const view = viewFor(tab);
-      return view?.environmentId === ref.environmentId && ownerOf(view) && view.threadId === ref.threadId;
+      return view?.environmentId === ref.environmentId && view.threadId === ref.threadId &&
+        !view.threadTab && !view.attachmentId && (view.shared || ownerOf(view));
     });
     if (existing) {
       const view = viewFor(existing);
@@ -1541,16 +1542,12 @@ function showWork(owner, thread) {
     return;
   }
   for (const win of windows) {
-    if (
-      tabs(win).some((tab) => {
-        const view = viewFor(tab);
-        return (
-          ownerOf(view) === owner &&
-          (view.threadId === thread.id || view.sending === thread.id)
-        );
-      })
-    ) {
-      return;
+    for (const tab of tabs(win)) {
+      const view = viewFor(tab);
+      if (view?.shared && view.environmentId === owner.environmentId && view.threadId === thread.id) {
+        restore(tab, owner);
+      }
+      if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) return;
     }
   }
   const win = Array.from(windows).find((w) => !w.closed);
@@ -1823,6 +1820,30 @@ function refreshThreadTab(win, child) {
   }
 }
 
+// Older sessions can have several sync IDs for the same verified thread.
+// Never discard an editor that may still have an unsaved change.
+function removeDuplicateThreadTabs(win, parent, owner, threadId) {
+  const copies = tabs(win).filter(tab => {
+    const view = viewFor(tab);
+    return view?.threadId === threadId && ownerOf(view) === owner && !view.threadTab &&
+      !view.mode && !view.attachmentId && !view.originRef &&
+      tab.getAttribute("zen-workspace-id") === parent.getAttribute("zen-workspace-id");
+  });
+  if (copies.length < 2) return;
+  const spare = copies.filter(tab => {
+    const view = viewFor(tab);
+    return !tab.splitView && !tab.pinned && !view.sealedDraft && !view.sealedPending &&
+      !view.sending && !view.resuming && !sessions.has(view.id);
+  });
+  const keep = spare.length === copies.length ? copies.find(tab => tab.selected) ?? copies[0] : null;
+  for (const tab of spare) {
+    if (tab === keep) continue;
+    // Closing a redundant view must not settle the conversation on the host.
+    allowClose.add(tab);
+    win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+  }
+}
+
 // Draft edits call mark() too. Reconcile only on a new host snapshot or
 // an explicit expansion, after SessionStore has bound restored children.
 const tabSnapshots = new WeakMap();
@@ -1844,6 +1865,8 @@ function scheduleThreadTabs(parent, revealEnded = false) {
     if (!windows.has(win) || !parent.isConnected || parent.closing || !view?.threadId || !owner?.ready) return;
     const thread = threadFor(view);
     if (thread?.nested) return;
+    if (thread) removeDuplicateThreadTabs(win, parent, owner, thread.id);
+    if (parent.closing || !parent.isConnected) return;
     const wanted = new Map();
     for (const item of thread?.tabs || []) {
       if (item.kind === "preview" && (thread.settledAt || thread.archivedAt)) continue;

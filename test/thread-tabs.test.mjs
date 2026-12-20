@@ -694,11 +694,11 @@ test("Space A cannot follow a link to the child of a private thread in Space B",
   assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
 });
 
-// A child must show live work and answer its own requests only while the host confirms its parent.
+// A child must show live work, open its own files and answer its own requests only while the host confirms its parent.
 test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
   const parentThreadId = "parent", threadId = "child", environmentId = "host";
   const spec = { id: "view", environmentId, threadId, parentThreadId };
-  const thread = { id: threadId, modelSelection: { model: "test" }, creationSource: "mcp",
+  const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" }, creationSource: "mcp",
     lineage: { relationshipToParent: "subagent", parentThreadId } };
   const item = { id: "tool", threadId, type: "command_execution", input: "pwd", status: "completed", updatedAt: "2026-01-01T00:00:00Z" };
   const projection = { thread, messages: [], runs: [], subagents: [],
@@ -713,7 +713,9 @@ test("agent conversations require matching lineage and keep provider children re
       yield { kind: "synchronized" };
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
     } };
-  const host = { environmentId, client, ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
+  const providers = [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, models: [] }];
+  const host = { environmentId, client, ready: true, projects: [], config: { providers, settings: {}, environment: { capabilities: {} } },
+    threadReadSignal: new AbortController().signal, readThreadResource: async input => ({ kind: "file", path: input.path }),
     threads: new Map([[parentThreadId, { id: parentThreadId }], [threadId, { id: threadId, parentId: parentThreadId, nested: true }]]) };
   const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
     if (type === "view") update.resolve(data.update);
@@ -730,6 +732,8 @@ test("agent conversations require matching lineage and keep provider children re
   assert.equal(state.workLog[0].entries[0].label, "pwd");
   assert.equal(state.modelLocked, true);
   assert.equal(state.readOnly, false);
+  const shot = { kind: "file", threadId, revision: state.readRevision, path: "shots/dark.png" };
+  assert.deepEqual(await app.call(spec.id, "readThreadResource", shot), { kind: "file", path: shot.path });
   await assert.rejects(app.call(spec.id, "chooseModel", { id: "" }), { status: 409 });
   // A sibling's attachment must be as inaccessible to send as it is to preview.
   host.threads.set("sibling", { id: "sibling", parentId: parentThreadId, nested: true });
@@ -742,6 +746,7 @@ test("agent conversations require matching lineage and keep provider children re
   thread.creationSource = "provider";
   const provider = await open();
   assert.equal(provider.state.readOnly, true);
+  assert.equal(provider.state.readRevision, undefined);
   assert.deepEqual(provider.state.workLog, state.workLog);
   await assert.rejects(app.call(spec.id, "send", { text: "Hello" }), { status: 409 });
   thread.lineage.parentThreadId = "another";

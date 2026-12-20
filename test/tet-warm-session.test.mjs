@@ -532,8 +532,8 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   agent.close();
 });
 
-// A silent event must retry only once across a restart, never gain person authority, and never speak twice after a lost say acknowledgement.
-test("a private event has one disposition and one retry, bound to its registered run", async () => {
+// A cross-Space event used to exhaust its silent retry on a stale session, and a lost acknowledgement must never repeat its say.
+test("a private event rotates Spaces and only a completed silent turn spends its retry", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = Date.parse("2026-12-18T21:40:00Z");
@@ -542,8 +542,8 @@ test("a private event has one disposition and one retry, bound to its registered
     config: { allowBackgroundInference: true, initiativeSpaces: [{ spaceId: "personal" }],
       quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" } },
     registration: {
-      startEventTurn(threadId, { eventId, kind }) {
-        runs.push({ threadId, id: randomUUID(), status: "running", applicationEvent: { agentId: "tet", eventId, kind } });
+      startEventTurn(threadId, { eventId, kind, freshContext }) {
+        runs.push({ threadId, id: randomUUID(), freshContext, status: "running", applicationEvent: { agentId: "tet", eventId, kind } });
       },
       say(threadId, { eventId, text }) {
         threadMessages.push({ id: randomUUID(), threadId, role: "assistant", text, createdAt: new Date(now).toISOString(),
@@ -560,6 +560,12 @@ test("a private event has one disposition and one retry, bound to its registered
   const person = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
   await person("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(person("say", { text }), /Only an event/);
+  const work = h.lib.createSpace({ name: "Praca" });
+  const question = { commandId: randomUUID(), text: "Kiedy raport?" };
+  const other = await h.conversation.submit(work.id, "tet", question, signal, agent);
+  threadMessages.push({ id: other.messageId, threadId, role: "user", text: question.text, createdAt: new Date(now).toISOString() });
+  await h.invoke({ threadId, runId: other.messageId, userMessageId: other.messageId, name: "seszat_turn_context",
+    arguments: { sessionState: "fresh" }, signal });
   let calls = 0;
   h.home.client.rpc = async () => ({ output: ++calls === 1 ? { question: "Deski?", historyQuery: "", checkSource: false }
     : { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" } });
@@ -567,10 +573,11 @@ test("a private event has one disposition and one retry, bound to its registered
   now += 11 * 60_000;
   await Promise.all([check(), check()]);
   assert.equal(runs.length, 1);
-  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 1);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 2);
   const use = (name, args, run = runs.at(-1)) => h.invoke({ threadId, runId: run.id, event: run.applicationEvent,
     name, arguments: args, signal });
-  await use("seszat_turn_context", { sessionState: "warm" });
+  assert.equal(runs[0].freshContext, true);
+  await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
     ["edit_guidance", { action: "save" }]]) await assert.rejects(use(name, args), /cannot authorize/);
@@ -580,6 +587,7 @@ test("a private event has one disposition and one retry, bound to its registered
   runs[0].status = "completed";
   now = Date.parse(nextCheck);
   await check();
+  assert.equal(agent.background.nextTimer(), Date.parse("2026-12-19T06:00:00Z"));
   assert.equal(runs.length, 1);
   assert.equal(calls, 2);
   now = Date.parse("2026-12-19T06:00:00Z");
@@ -589,17 +597,28 @@ test("a private event has one disposition and one retry, bound to its registered
   await agent.close();
   agent = h.makeAgent();
   await check();
+  assert.equal(runs.length, 2);
+  now += 60_000;
+  await check();
   assert.equal(runs.length, 3);
-  assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 3);
   await use("seszat_turn_context", { sessionState: "fresh" });
-  await assert.rejects(use("say", { text: "Zrób karmnik." }));
   runs[2].status = "completed";
   await check();
+  assert.equal(runs.length, 4);
+  assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 4);
+  await use("seszat_turn_context", { sessionState: "warm" });
+  await assert.rejects(use("say", { text: "Zrób karmnik." }));
+  runs[3].status = "completed";
   await check();
-  assert.equal(runs.length, 3);
-  assert.equal(threadMessages.length, 2);
+  await check();
+  assert.equal(runs.length, 4);
+  assert.equal(threadMessages.length, 3);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);
+  const why = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Dlaczego?" }, signal, agent);
+  const delta = await h.invoke({ threadId, runId: why.messageId, userMessageId: why.messageId, name: "seszat_turn_context",
+    arguments: { sessionState: "warm" }, signal });
+  assert.doesNotMatch(delta.context, /Zrób karmnik/);
   await agent.close();
 });

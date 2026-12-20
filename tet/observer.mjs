@@ -38,6 +38,7 @@ const suggestion = z.strictObject({
   hypothesis: z.string().max(800), repeats: z.int().min(0),
 });
 const earlier = `Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
+Seen means Tet considered the idea twice without speaking. Leave it alone.
 Never pursue a stopped, resolved or snoozed idea again, in any form. Learn from the outcomes what
 this person finds useful and whose interest a fact describes.`;
 

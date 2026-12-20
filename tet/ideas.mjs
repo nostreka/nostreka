@@ -54,7 +54,6 @@ export function createIdeas(db, now) {
     if ((repeatedId && !repeated) || !allows(same) || !allows(repeated)) return;
     const idea = same ?? repeated;
     const id = idea?.id ?? key;
-    if (idea?.pending && idea.status === "open") return;
     const evidence = new Map((idea?.evidence ?? []).map(item => [JSON.stringify([item.source, item.id, item.version]), item]));
     for (const { sourceId, id: source, version } of sources) {
       const item = { source: sourceId === conversation ? "conversation" : sourceId, id: source, version };

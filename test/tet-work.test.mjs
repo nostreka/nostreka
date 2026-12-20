@@ -112,15 +112,19 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(posts, 0);
 });
 
-// A deferred failure must not wake Tet about the old run again after its corrective write started a new one.
-test("a helper retry supersedes the deferred check of the failed run", async () => {
+// Another matter's open question must not hold a failure check, and its corrective write must retire the old check.
+test("an unrelated question lets the failed helper retry once and supersede its deferred check", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = 0, starts = 0, result = { runId: "first", userMessageId: "brief", status: "failed" };
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
-    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    jobResult: (_, work) => work.ref.threadId === "other" ? {
+      runId: "ask", userMessageId: "question", status: "waiting",
+      request: { kind: "question", dismissible: true, questions: [{ id: "q", question: "Adres?" }] },
+    } : result,
     control: () => ({ runId: "second" }),
     async startEvent(s, event, signal, claim) {
       assert.ok(claim("tet"));
@@ -129,10 +133,13 @@ test("a helper retry supersedes the deferred check of the failed run", async () 
       await matters.events.respond(event, "tet", "defer", { reason: "Retrying", nextCheck: new Date(now + 60000).toISOString() });
     },
   });
+  await matters.launch("personal", { ...origin, messageId: "another" }, { commandId: crypto.randomUUID(), title: "Other" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "other", environmentId: "worker" }, messageId: "question" }));
   const { id } = await matters.launch("personal", origin, { commandId: crypto.randomUUID(), title: "Report" }, signal,
     () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
   now += 60_000;
   await matters.check(signal, true);
+  assert.equal(matters.list("personal").find(row => row.title === "Other").state, "question");
   assert.equal(starts, 1);
   result = { runId: "second", status: "working", runs: ["first", "second"] };
   now += 60_000;

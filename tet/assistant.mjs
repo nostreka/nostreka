@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
-import { busy, fail, granted, liveRef } from "../shared/seszat.mjs";
+import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { mergeRoutingPools, modelRouting, publishRouting, routingCatalog, routingDocument, routingSnapshot, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
@@ -361,15 +361,19 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     return conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
+      const freshContext = await shouldStartFresh(s, ref, { signal });
       const history = await recent(s, event.kind === "idea");
       check(s, ref, signal);
-      if (history.busy || !claim(ref.threadId, history)) return;
+      if (!claim(ref.threadId, history)) return;
+      // Only a missing dispatch can reuse this ID. Order the new submission after any
+      // intervening person messages, without ever replacing a bound run.
+      sql.run`DELETE FROM tet_runs WHERE messageId=${event.eventId} AND kind='event' AND runId IS NULL`;
       sql.run`INSERT OR IGNORE INTO tet_runs(messageId,kind) VALUES (${event.eventId},'event')`;
-      await agent.startEventTurn(ref.threadId, event);
+      await agent.startEventTurn(ref.threadId, freshContext ? { ...event, freshContext } : event);
     });
   }
 
-  async function eventResult({ threadId, eventId, speech }) {
+  async function eventResult({ threadId, eventId, speech, legacy }) {
     const { projection } = await home.client.threads.getSnapshot(threadId, { bounded: true });
     const matches = item => item.applicationEvent?.agentId === agentId && item.applicationEvent.eventId === eventId;
     let snapshot = projection;
@@ -377,10 +381,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // A silent turn has no timeline item and may have fallen out of the bounded snapshot.
       snapshot = await home.client.threads.get(threadId);
     }
+    if (legacy) return snapshot.messages.some(matches) ? "said" : "missing";
     if (speech && snapshot.messages.some(item => matches(item) && item.role === "assistant" && item.text === speech)) return "said";
     const run = snapshot.runs.find(matches);
     if (!run) return "missing";
-    return ["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status) ? "ended" : "busy";
+    if (!["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status)) return { runId: run.id };
+    if (newerMessage({ threadId, messageId: eventId })) return "interrupted";
+    return run.status === "completed" ? "completed" : "failed";
   }
 
   async function ensureReleaseDestination(spaceId, signal) {
@@ -438,14 +445,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         const idea = matters.ideas.byEvent(event);
         if (!idea || !ideaReadable(s, idea.evidence)) text = "[A suggestion whose sources are no longer available here.]";
       }
-      if (row.applicationEvent?.agentId === agentId) {
+      if (event && row.role !== "assistant") {
         notifications.push({
           id: row.id,
           ...(row.applicationEvent.eventId && { eventId: row.applicationEvent.eventId }),
           createdAt: row.createdAt?.toJSON?.() ?? row.createdAt,
           text: text.slice(0, 300),
         });
-      } else {
+      } else if (!event) {
         observed.push([row.id, text]);
       }
       const role = event?.startsWith("reminder/") ? "reminder"
@@ -454,13 +461,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       // Attachment names let Tet stage an earlier file onto a matter.
       const files = row.attachments?.map(file => file.name).filter(Boolean);
       // The message ID tells apart two attachments with the same name.
-      messages.push({ id: row.id, role, text: text.slice(-2000), ...(files?.length && { files }),
+      messages.push({ id: row.id, role, text: text.slice(-2000), ...(event && { eventId: event }), ...(files?.length && { files }),
         ...(row.role === "user" && { version: requests.get(row.id).digest }) });
     }
-    const running = projection.runs.some(run =>
+    const running = projection.runs.find(run =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
-    const waiting = projection.runtimeRequests.some(request => request.status === "pending");
-    return { messages, notifications, lastAt, busy: busy(thread) || running || waiting, version: digest(observed.slice(-2)) };
+    // An asynchronous question may still be open long after the turn that asked it.
+    const busyRun = running?.id ?? thread.activeRunId;
+    return { messages, notifications, lastAt, threadId: ref.threadId, busyRun, busy: !!busyRun, version: digest(observed.slice(-2)) };
   }
 
   async function allowed(s, ref) {
@@ -621,6 +629,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
+    contact: () => conversation.contact(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
     async respondJob(s, { ref, messageId }, response, signal) {
@@ -692,7 +701,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ...(replay.length ? { recentConversation: [...replay] } : {}),
     };
     const sent = text => ({ text, matters: payload.matters.map(slimMatter),
-      eventId: payload.recentConversation?.findLast(entry => entry.eventId)?.eventId });
+      eventId: payload.recentConversation?.findLast(entry => entry.eventId && entry.role !== "assistant")?.eventId });
     // Drop the oldest replayed messages first, then shorten the matters and promises.
     let encoded = JSON.stringify(payload);
     while (payload.recentConversation && utf8Bytes(encoded) > budget) {
@@ -943,14 +952,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
   }
 
-  function checkLatest(ref) {
+  function newerMessage(ref) {
     // Order by dispatch, not by draft reservation. Withdrawn posts leave the registry.
     // Only the person's messages are newer requests; a matter check waits its turn.
-    const newer = sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
+    return sql.get`SELECT 1 FROM tet_runs r JOIN tet_posts p USING(messageId)
       WHERE p.threadId=${ref.threadId} AND p.delivered=1 AND r.kind!='event' AND r.rowid >
         (SELECT rowid FROM tet_runs WHERE messageId=${ref.messageId}) LIMIT 1`;
-    if (newer) {
-      sql.run`UPDATE tet_runs SET deferred=1 WHERE messageId=${ref.messageId}`;
+  }
+
+  function checkLatest(ref) {
+    if (newerMessage(ref)) {
+      const { kind } = sql.get`UPDATE tet_runs SET deferred=1 WHERE messageId=${ref.messageId} RETURNING kind`;
+      if (kind === "event") fail(409, "A newer message is waiting. Use defer until after the person's turn.");
       fail(409, "A newer message is waiting. Stop here and handle both messages together on the next turn.");
     }
   }
@@ -1058,7 +1071,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         const notif = notifById.get(item.id);
         const entry = {
           role: item.role === "reminder" || item.role === "update" ? item.role : notif ? "notification" : item.role,
-          ...(notif?.eventId && { eventId: notif.eventId }),
+          ...(item.eventId && { eventId: item.eventId }),
           text: item.text,
           ...(item.files && { files: item.files, messageId: item.id }),
         };
@@ -1147,10 +1160,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const { args, change } = parseCall(name, input);
     if (name === "say" || name === "defer") {
       if (!event) fail(403, "Only an event turn can say or defer.");
-      if (name === "say") checkLatest(ref);
       const agent = await register();
       check(s, ref, signal);
-      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message));
+      if (name === "say") checkLatest(ref);
+      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message),
+        name === "defer" && newerMessage(ref));
     }
     if (event && change && name !== "write_to_matter" && name !== "answer_person" &&
         !(name === "change_matter" && ["correct", "resolve"].includes(args.action) && matters.ideas.read(s, args.id))) {

@@ -27,7 +27,7 @@ import {
 
 import { installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder } from "./NostrekaConversations.sys.mjs";
-export { sortSidebarRows } from "./NostrekaConversations.sys.mjs";
+export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";

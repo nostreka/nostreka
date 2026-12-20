@@ -21,7 +21,7 @@ let cleared = false;
 let pendingState, pendingDraft, pendingComment;
 
 document.addEventListener("keydown", event => {
-  if (!event.defaultPrevented && previous?.mode === "tet" && previous.platform !== "web" && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
+  if (!event.defaultPrevented && previous?.tetPopover && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     request("dismiss").catch(report);
   }
@@ -59,7 +59,7 @@ function render(state) {
       previous.environmentId === state.environmentId && previous.threadId === state.threadId;
     const draft = sameThread ? view.currentDraft() : null;
     replace();
-    main.className = state.mode;
+    main.className = state.tetPopover ? "tet popover" : state.mode;
     view = state.mode === "space" ? (state.document ? documentView(main) : projectView(main)) :
       state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };

@@ -100,6 +100,42 @@ test("contact answers keep the original question and attachment binding across t
   assert.deepEqual(replies[1], { id: threadId, requestId });
 });
 
+// Opening Tet in a tab during an unconfirmed send must neither double-submit nor mint a new retry ID.
+test("native Tet views share an in-flight send and retry the same command", async t => {
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const sent = [], started = Promise.withResolvers(), response = Promise.withResolvers();
+  const app = workspace({ hosts: new Map(), native() {}, emit() {} });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "catalog") return ok({ owner: "owner", homeEnvironmentId: "home", available: true,
+      contact: ref, spaces: [{ id: "personal" }], assignments: [] });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ version: "one", ref, requests: [], messages: [] });
+    if (method === "sendTet") {
+      sent.push(params.commandId);
+      started.resolve();
+      return sent.length === 1 ? response.promise : ok({ ref });
+    }
+    return new Promise(() => {});
+  } });
+  const open = id => app.open({ id, mode: "tet", environmentId: "home" });
+  const send = id => app.call(id, "send", { text: "hello" });
+  await open("popover");
+  await new Promise(setImmediate);
+  const first = send("popover");
+  await started.promise;
+  await open("tab");
+  await new Promise(setImmediate);
+  await assert.rejects(send("tab"), /cannot send now/);
+  response.resolve({ status: 503, data: {} });
+  await assert.rejects(first);
+  await send("tab");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+});
+
 // A dropped work read must not leave the contact waiting forever for an unrelated chat update.
 test("an unchanged Tet conversation retries missing job metadata until the view closes", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

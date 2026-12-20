@@ -554,7 +554,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     return !!control?.active;
   }
 
-  // A parked work host misses preview events while the Tet panel is open.
+  // A parked work host misses preview events while a Tet view is open. Each view holds its own subscription.
   apply.watchJobs = (id, threads, signal) => {
     const previous = jobs.get(id);
     const next = new Set(threads.map(job => job.environmentId));

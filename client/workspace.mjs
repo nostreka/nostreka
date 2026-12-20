@@ -502,7 +502,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests,
-      mode: v.mode, pinned: v.pinned, section: v.section, query: v.query, accessRevision,
+      mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
       notifications: v.panel.notifications?.filter(visible),
@@ -756,7 +756,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if ((v.mode === "tet" && (!previous || !v.prefix)) || (v.originRef && !v.prefix)) {
         history(v).then(() => { subscribe(v); push(v); }).catch(() => {});
       }
-      if (reconnected && v.pending && v.pending.kind !== "thread") void recoverSend(v);
+      if (reconnected && v.outbox.pending && v.outbox.pending.kind !== "thread") void recoverSend(v);
       panel(v).catch(() => {});
       push(v);
     }
@@ -1011,7 +1011,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         host.routingPreviews = undefined;
       } else {
         subscribe(v);
-        if (v.pending?.kind === "thread" && (!updates || updates.some(row => row.lastMessageId === v.pending.messageId))) {
+        if (v.outbox.pending?.kind === "thread" && (!updates || updates.some(row => row.lastMessageId === v.outbox.pending.messageId))) {
           void recoverSend(v);
         }
       }
@@ -1033,12 +1033,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function open(spec) {
     const previous = views.get(spec.id);
     close(spec.id);
-    const { id, environmentId, threadId, parentThreadId, spaceId, projectId, pinned, originRef, focusId, pending } = spec;
+    const { id, environmentId, threadId, parentThreadId, spaceId, projectId, originRef, focusId, pending } = spec;
     const host = hosts.get(environmentId);
     // A settings editor shares the revision and access checks, without opening a conversation stream.
     if (spec.mode === "guidance") {
       if (!native) fail(403, "Use browser settings.");
-      const v = { id, environmentId, spaceId, mode: spec.mode, live: empty(), cancel: new AbortController() };
+      const v = { id, environmentId, spaceId, mode: spec.mode, outbox: {}, live: empty(), cancel: new AbortController() };
       const target = guidanceTargets(v, host)?.[0];
       if (!target || (home && catalog?.homeEnvironmentId !== environmentId)) fail(403, "Guidance access unavailable.");
       views.set(id, v);
@@ -1047,7 +1047,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Host access is unavailable.");
     if (spec.mode === "space" && (threadId || parentThreadId || originRef || projectId || pending || spec.threadTab))
       fail(400, "Invalid Space view.");
-    const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, pinned, originRef, pending,
+    // The desktop popover and tabs retry the same command and cannot send it concurrently.
+    const peer = native && spec.mode === "tet" && [...views.values()].find(other =>
+      other.mode === "tet" && other.environmentId === environmentId);
+    const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, originRef,
+      outbox: peer?.outbox ?? { pending },
       focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
       cancel: new AbortController(), live: empty(),
@@ -1087,14 +1091,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     ensure(v);
     subscribe(v);
-    if (pending) void recoverSend(v);
+    if (v.outbox.pending) void recoverSend(v);
     return state(v);
   }
 
-  function update({ id, pinned, projectId, focusId }) {
+  function update({ id, projectId, focusId }) {
     const v = views.get(id);
     if (!v) return;
-    if (pinned !== undefined) v.pinned = pinned;
     if (projectId !== undefined) v.projectId = projectId;
     if (focusId) {
       v.focusId = focusId;
@@ -1173,7 +1176,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
   async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId }) {
-    if (v.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
+    if (v.outbox.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
     const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
@@ -1228,29 +1231,29 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // cannot acknowledge a send. Chrome checks the sealed command again so a
   // late result cannot clear a newer draft or another operation's checkpoint.
   async function recoverSend(v) {
-    const pending = v.pending;
-    if (!native || !pending?.kind || v.sending || v.checking || pending.account !== account(v)) return;
-    v.checking = true;
+    const pending = v.outbox.pending;
+    if (!native || !pending?.kind || v.outbox.sending || v.outbox.checking || pending.account !== account(v)) return;
+    v.outbox.checking = true;
     try {
       const ref = await sendOutcome(v, pending);
-      if (!ref || v.pending !== pending || pending.account !== account(v)) return;
+      if (!ref || v.outbox.pending !== pending || pending.account !== account(v)) return;
       const work = pending.kind === "work";
       await native("ack", { id: v.id, recovered: pending.commandId, ref: work ? undefined : ref,
         clearDraft: pending.method === "send", work });
-      if (!active(v) || v.pending !== pending) return;
-      v.pending = null;
+      if (!active(v) || v.outbox.pending !== pending) return;
+      v.outbox.pending = null;
       if (!work) {
         v.ref = ref;
         subscribe(v);
       }
       push(v);
     } catch { /* The unconfirmed draft remains local. */ }
-    finally { v.checking = false; }
+    finally { v.outbox.checking = false; }
   }
 
   async function deliver(v, input, asking, cancel, prepared) {
     const view = state(v);
-    if (v.sending || v.checking || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
+    if (v.outbox.sending || v.outbox.checking || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
     const text = asking ? input.question : input.text ?? "";
     const { source, quote, files = [], targetRunId } = input;
     const reply = replySelection(input.reply);
@@ -1276,8 +1279,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
     const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue, excludePersonalGuidance: input.excludePersonalGuidance === true });
-    const pending = prepared ?? (v.pending?.fingerprint === fingerprint &&
-      (!v.pending.account || (v.pending.account === account(v) && v.pending.projectId === v.projectId)) ? v.pending :
+    const previous = v.outbox.pending;
+    const pending = prepared ?? (previous?.fingerprint === fingerprint &&
+      (!previous.account || (previous.account === account(v) && previous.projectId === v.projectId)) ? previous :
       { commandId: randomUUID(), messageId: randomUUID(), fingerprint, choice: v.choice, account: account(v) });
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...(cancel ? [cancel] : []),
@@ -1300,8 +1304,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         fail(409, "The conversation changed. Review your message.");
       }
     };
-    v.sending = true;
-    v.pending = pending;
+    v.outbox.sending = true;
+    v.outbox.pending = pending;
     if (asking || contact) {
       v.pendingRun = controller;
       v.activity = asking ? "ask_memory" : "sending";
@@ -1371,11 +1375,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.environmentId = ref.environmentId;
       if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       await native?.("ack", { id: v.id, ref, clearDraft: !asking });
-      v.pending = null;
+      v.outbox.pending = null;
       subscribe(v);
       scheduleRefresh();
     } finally {
-      v.sending = false;
+      v.outbox.sending = false;
       v.pendingRun = null;
       if (active(v)) {
         emit("finished", { id: v.id });
@@ -1919,7 +1923,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "chooseModel": {
         const host = online(hosts, v.environmentId);
-        if (v.sending || v.live.modelLocked || readOnly(v) || v.mode !== "thread" ||
+        if (v.outbox.sending || v.live.modelLocked || readOnly(v) || v.mode !== "thread" ||
             (needsHome(v) && (!catalog || homeOffline))) fail(409, "Cannot change the model here.");
         const { id, option, mode, setMode, effort, autoTier } = params;
         if (autoTier) {
@@ -2097,24 +2101,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           result = await action(method, { text, commandId: prepared?.commandId ?? randomUUID(), targetEnvironmentId });
           break;
         }
-        if (v.sending || v.checking || v.mode !== "tet" || readOnly(v)) fail(409, "Cannot start work now.");
+        if (v.outbox.sending || v.outbox.checking || v.mode !== "tet" || readOnly(v)) fail(409, "Cannot start work now.");
         const fingerprint = hash({ method, targetEnvironmentId, text, space });
-        v.sending = true;
+        v.outbox.sending = true;
         try {
           const owner = account(v);
-          const pending = v.pending?.fingerprint === fingerprint && v.pending.account === owner ? v.pending :
+          const pending = v.outbox.pending?.fingerprint === fingerprint && v.outbox.pending.account === owner ? v.outbox.pending :
             { ...await reserveSend(v, method, targetEnvironmentId), fingerprint, account: owner };
           if (owner !== account(v)) fail(409, "The conversation changed.");
           await native("checkpoint", { id, pending });
           ensure(v);
           if (owner !== account(v) || space !== currentSpace(v)) fail(409, "The conversation changed.");
-          v.pending = pending;
+          v.outbox.pending = pending;
           result = await action(method, { text, commandId: pending.commandId, targetEnvironmentId });
           ensure(v);
           await native("ack", { id, work: true });
-          v.pending = null;
+          v.outbox.pending = null;
         } finally {
-          v.sending = false;
+          v.outbox.sending = false;
           if (active(v)) emit("finished", { id });
         }
         break;
@@ -2131,7 +2135,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "previewMove": case "move": case "moveSaved": {
         const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
-        if (!saved && (!ref || v.parentThreadId || v.sending)) fail(409, "This conversation is not ready to move.");
+        if (!saved && (!ref || v.parentThreadId || v.outbox.sending)) fail(409, "This conversation is not ready to move.");
         const to = params.spaceId;
         const target = saved ? { id: params.id } : { ref };
         result = await action(method, { ...target, to, preview: v.movePreview });

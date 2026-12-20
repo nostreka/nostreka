@@ -29,7 +29,7 @@ function sidebar(restored = new Promise(() => {})) {
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork, tetView, persist, sessions })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -80,6 +80,37 @@ function sidebar(restored = new Promise(() => {})) {
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
 }
+
+// A restored or duplicated Tet tab must not revive an old draft or lose the popover’s pending send.
+test("Tet tabs restore the one home draft without storing a copy in SessionStore", () => {
+  const { api, context, owner, catalog, add } = sidebar();
+  catalog.homeEnvironmentId = owner.environmentId;
+  const prefs = new Map();
+  context.Services.prefs = { getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
+    setStringPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key) };
+  context.readLocal = JSON.parse;
+  const popover = api.tetView(owner);
+  popover.sealedDraft = JSON.stringify({ text: "first" });
+  api.persist({ view: popover });
+  const tab = add(api.tetView(owner));
+  const view = api.viewFor(tab);
+  assert.equal(view.sealedDraft, popover.sealedDraft);
+  assert.equal(tab.label, "Tet");
+  assert.ok(add(null, tab).closing);
+  api.sessions.set("popover", { view: popover });
+  view.sealedDraft = JSON.stringify({ text: "edited" });
+  view.sealedPending = "checkpoint";
+  api.persist({ tab, view });
+  api.remember(tab, view);
+  assert.equal(popover.sealedDraft, view.sealedDraft);
+  assert.equal(popover.sealedPending, "checkpoint");
+  assert.doesNotMatch(tab.saved, /sealedDraft|sealedPending/);
+  tab.closing = true;
+  const restored = api.viewFor(add(null, tab));
+  assert.equal(restored.sealedDraft, view.sealedDraft);
+  assert.equal(restored.sealedPending, "checkpoint");
+  assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+});
 
 // A running badge for delegated work cannot authorize the parent or hide the reason its tabs are unavailable.
 test("agent tab availability follows the parent run, current host and Fleet authorization", () => {

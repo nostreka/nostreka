@@ -20,7 +20,8 @@ fn bin_nostreka_install() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_nostreka-install"))
 }
 
-/// Catches regressions in CLI dispatch, signed browser install/update, ai-next staging, and tagless update.
+/// Catches regressions in CLI dispatch, signed browser install/update, ai-next staging, and tagless
+/// update asking a registered service to install a staged release now.
 #[test]
 fn cli_help_and_signed_browser_install_update() {
     let help = Command::new(bin_nostreka_ai())
@@ -54,7 +55,11 @@ fn cli_help_and_signed_browser_install_update() {
             &pkg_root,
             &meta,
             &format!("inputs-{label}\n"),
-            if real_ai { Some(bin_nostreka_ai()) } else { None },
+            if real_ai {
+                Some(bin_nostreka_ai())
+            } else {
+                None
+            },
             false,
         );
         // Stub node inside installed package so tagless `nostreka-ai update` returns up-to-date.
@@ -140,7 +145,10 @@ fn cli_help_and_signed_browser_install_update() {
         .output()
         .unwrap();
     assert!(up_to_date.status.success());
-    assert_eq!(String::from_utf8_lossy(&up_to_date.stdout).trim(), "up-to-date");
+    assert_eq!(
+        String::from_utf8_lossy(&up_to_date.stdout).trim(),
+        "up-to-date"
+    );
 
     // Background --update to build 101 flips ai symlink when unmanaged.
     let updated = Command::new(&installer)
@@ -208,7 +216,8 @@ fn cli_help_and_signed_browser_install_update() {
         "up-to-date"
     );
 
-    // Tagless `nostreka-ai update` works and prints "Already up to date." when current.
+    // With build 102 staged, a tagless `nostreka-ai update` on a registered service asks
+    // the service to install it now instead of after 30 minutes of uptime.
     let cli_upd = Command::new(&installed_path)
         .arg("update")
         .env("XDG_DATA_HOME", &xdg)
@@ -219,7 +228,14 @@ fn cli_help_and_signed_browser_install_update() {
         "cli update stderr: {}",
         String::from_utf8_lossy(&cli_upd.stderr)
     );
-    assert!(String::from_utf8_lossy(&cli_upd.stdout).contains("Already up to date."));
+    assert!(
+        String::from_utf8_lossy(&cli_upd.stdout).contains("as soon as it holds the update slot")
+    );
+    assert!(
+        nostreka_host::update::read(&xdg.join("nostreka"))
+            .unwrap()
+            .now
+    );
 }
 
 /// Catches regressions in readiness HMAC verification, native browser framing (with browserProof),
@@ -426,6 +442,18 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
     fs::write(dest.join("platform"), sys::current_platform().unwrap()).unwrap();
     fs::write(dest.join("inputs.sha256"), inputs).unwrap();
     fs::write(dest.join("release.json"), release_json).unwrap();
+}
+
+/// Arm `release` as the supervisor's update cycle does once it holds the update slot.
+fn arm(base: &Path, release: &str) {
+    let mut record = nostreka_host::update::read(base).unwrap();
+    record.armed = Some(release.to_string());
+    record.attempts = 0;
+    fs::write(
+        base.join("update.json"),
+        serde_json::to_string(&record).unwrap(),
+    )
+    .unwrap();
 }
 
 fn wait_exit(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
@@ -653,10 +681,11 @@ fn legacy_upgrade_and_armed_release_attempts() {
         .to_string(),
     )
     .unwrap();
-    // Updaters stage a release as `ai-next`. The known-good release arms it at its next start.
+    // Updaters stage a release as `ai-next`. The update cycle arms it.
     let stage = |release: &str| {
         let _ = fs::remove_file(base.join("ai-next"));
         std::os::unix::fs::symlink(release, base.join("ai-next")).unwrap();
+        arm(&base, release);
     };
     let record = || nostreka_host::update::read(&base).unwrap();
     let service = || {
@@ -686,8 +715,8 @@ fn legacy_upgrade_and_armed_release_attempts() {
     assert_eq!(record().attempts, 0);
 
     // 3. An armed build 96 that cannot start and leaves the host identity broken still
-    //    uses up its three attempts. A build 98 staged meanwhile replaces it only after
-    //    build 96 is recorded as failed, and build 96 is never armed again.
+    //    uses up its three attempts. A build 98 armed meanwhile replaces it only after
+    //    build 96 is recorded as failed.
     let marker = tmp.path().join("exec.txt");
     let nxt_stub = tmp.path().join("nxt-bin");
     fs::write(
@@ -708,7 +737,8 @@ fn legacy_upgrade_and_armed_release_attempts() {
     }
     fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
     let up98 = place(&m98, "i98\n", Some(bin_nostreka_ai()), false);
-    stage(&up98);
+    let _ = fs::remove_file(base.join("ai-next"));
+    std::os::unix::fs::symlink(&up98, base.join("ai-next")).unwrap();
     let next = service().stderr(Stdio::piped()).output().unwrap();
     assert!(
         next.status.success(),
@@ -716,12 +746,11 @@ fn legacy_upgrade_and_armed_release_attempts() {
         String::from_utf8_lossy(&next.stderr)
     );
     assert_eq!(record().failed, [96]);
-    assert_eq!(record().armed.as_deref(), Some(up98.as_str()));
-    stage(&nxt96);
-    assert!(service().status().unwrap().success());
-    assert_eq!(record().armed.as_deref(), Some(up98.as_str()));
-    assert_eq!(record().attempts, 2);
-    assert_eq!(fs::read_to_string(&marker).unwrap(), "service-run\n".repeat(3));
+    assert!(record().armed.is_none());
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "service-run\n".repeat(3)
+    );
     assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&cur95));
     assert!(decoy.exists());
 }
@@ -780,7 +809,13 @@ fn failed_migrating_release_restores_its_database_copies() {
         let meta = serde_json::json!({ "build": build, "key": key, "migrationHead": head });
         let s = sys::create_temp_dir(&base, ".s-").unwrap();
         let d = s.path().join("p");
-        stage_pkg(&d, &meta.to_string(), &format!("i{build}\n"), Some(ai), false);
+        stage_pkg(
+            &d,
+            &meta.to_string(),
+            &format!("i{build}\n"),
+            Some(ai),
+            false,
+        );
         let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
         fs::rename(&d, base.join(&name)).unwrap();
         name
@@ -799,6 +834,7 @@ fn failed_migrating_release_restores_its_database_copies() {
     let stage = |release: &str| {
         let _ = fs::remove_file(base.join("ai-next"));
         std::os::unix::fs::symlink(release, base.join("ai-next")).unwrap();
+        arm(&base, release);
     };
     let service = || {
         Command::new(base.join("ai/nostreka-ai"))
@@ -978,4 +1014,216 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
     let (observed, log) = run();
     assert_eq!(observed, "inherited\n\n\n");
     assert!(log.contains("agent.env") && log.contains("writable"));
+}
+
+/// A minimal Connect for the update slot: `POST /v1/status` and `POST /v1/updates`.
+#[derive(Default)]
+struct FakeConnect {
+    slot: bool,
+    other: bool,
+    holder: Option<u64>,
+    failed: Vec<u64>,
+    log: Vec<String>,
+}
+
+fn serve_connect(state: Arc<Mutex<FakeConnect>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let mut fake = state.lock().unwrap();
+            let (code, reply) = if path == "/v1/status" {
+                let updates = serde_json::json!({
+                    "busy": fake.other || fake.holder.is_some(),
+                    "failedBuilds": fake.failed,
+                });
+                (
+                    200,
+                    if fake.slot {
+                        serde_json::json!({ "updates": updates })
+                    } else {
+                        serde_json::json!({})
+                    },
+                )
+            } else {
+                let build = body["build"].as_u64().unwrap();
+                let op = body["op"].as_str().unwrap().to_string();
+                fake.log.push(format!("{op} {build}"));
+                let ok = match op.as_str() {
+                    "take" => {
+                        !fake.other && !fake.failed.contains(&build) && {
+                            fake.holder = Some(build);
+                            true
+                        }
+                    }
+                    _ if fake.holder == Some(build) => {
+                        if op == "fail" {
+                            fake.failed.push(build);
+                        }
+                        fake.holder = None;
+                        true
+                    }
+                    _ => false,
+                };
+                (if ok { 204 } else { 409 }, Value::Null)
+            };
+            let text = if reply.is_null() {
+                String::new()
+            } else {
+                reply.to_string()
+            };
+            let response = format!(
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    port
+}
+
+/// Catches a paired host that arms a release without holding the account's update slot
+/// (Connect without slot support, or another host holding it), one that does not take the
+/// free slot and restart into the release, and a failure report that is lost instead of
+/// being delivered once Connect can record it.
+#[test]
+fn update_cycle_waits_for_the_slot_and_reports_failures() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-slot-").unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
+    let home = base.join("host");
+    let secrets = home.join("userdata/secrets");
+    for d in [&base, &home, &home.join("userdata"), &secrets] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(home.join("userdata/environment-id"), "env-slot\n").unwrap();
+    let key = "-----BEGIN PUBLIC KEY-----\nK1\n-----END PUBLIC KEY-----\n";
+    let place = |build: u64| {
+        let meta = serde_json::json!({ "build": build, "key": key });
+        let s = sys::create_temp_dir(&base, ".s-").unwrap();
+        let d = s.path().join("p");
+        stage_pkg(
+            &d,
+            &meta.to_string(),
+            &format!("i{build}\n"),
+            Some(bin_nostreka_ai()),
+            false,
+        );
+        // The storage process keeps running until the supervisor stops it.
+        fs::write(d.join("node"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
+        fs::rename(&d, base.join(&name)).unwrap();
+        name
+    };
+    std::os::unix::fs::symlink(place(95), base.join("ai")).unwrap();
+    let staged = place(96);
+    std::os::unix::fs::symlink(&staged, base.join("ai-next")).unwrap();
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::json!({
+            "home": home, "project": home, "role": "storage", "port": 0,
+            "environmentId": "env-slot", "operator": home, "env": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = Arc::new(Mutex::new(FakeConnect::default()));
+    let port = serve_connect(state.clone());
+    let pairing = secrets.join("connect.json");
+    fs::write(
+        &pairing,
+        serde_json::json!({ "credentials": {
+            "origin": format!("http://127.0.0.1:{port}"),
+            "publicKey": "test-device",
+            "access": "a".repeat(43),
+            "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgw2tROg7PoyQzS_i3W5269_xd02tXfAxTzBkNHNROMc6hRANCAAS32SfZLycmyfYoqmXC1c_Z45EuCucbsc-9yPQ9IuH77X7ygOr49r_xKxdxDmq_X5aGVetkyva1MooX6jDJaG5a",
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&pairing, fs::Permissions::from_mode(0o600)).unwrap();
+    let record = || nostreka_host::update::read(&base).unwrap();
+    let edit = |change: &dyn Fn(&mut nostreka_host::update::UpdateRecord)| {
+        let mut current = record();
+        change(&mut current);
+        fs::write(
+            base.join("update.json"),
+            serde_json::to_string(&current).unwrap(),
+        )
+        .unwrap();
+    };
+    // Run the service until `done` holds, or until it stops on its own.
+    let run = |done: &dyn Fn() -> bool| {
+        let mut child = Command::new(base.join("ai/nostreka-ai"))
+            .arg("service-run")
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() && child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the update cycle did not act");
+            thread::sleep(Duration::from_millis(100));
+        }
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
+    };
+    let waits = |text: &'static str| move || record().waiting.is_some_and(|w| w.contains(text));
+
+    // `nostreka-ai update` skips the uptime wait. Without slot support the host does not arm.
+    edit(&|r| r.now = true);
+    run(&waits("offers no update slot"));
+    assert!(record().armed.is_none() && record().now);
+
+    // Another host holds the slot.
+    state.lock().unwrap().slot = true;
+    state.lock().unwrap().other = true;
+    run(&waits("another host holds"));
+    assert!(record().armed.is_none());
+
+    // A free slot: take it, arm the release and stop for the service manager's restart.
+    state.lock().unwrap().other = false;
+    run(&|| false);
+    let armed = record();
+    assert_eq!(armed.armed.as_deref(), Some(staged.as_str()));
+    assert!(armed.slot == Some(96) && !armed.now && armed.waiting.is_none());
+    assert_eq!(state.lock().unwrap().holder, Some(96));
+
+    // A failure this host no longer holds the slot for, as after `rollback` of a
+    // confirmed release, is recorded through the free slot and then dropped.
+    state.lock().unwrap().holder = None;
+    edit(&|r| {
+        r.armed = None;
+        r.slot = None;
+        r.reports = vec![nostreka_host::update::Report {
+            op: nostreka_host::update::Outcome::Fail,
+            build: 94,
+        }];
+    });
+    run(&|| record().reports.is_empty());
+    let fake = state.lock().unwrap();
+    assert_eq!(fake.failed, [94]);
+    assert!(
+        fake.log
+            .ends_with(&["fail 94".into(), "take 94".into(), "fail 94".into()])
+    );
 }

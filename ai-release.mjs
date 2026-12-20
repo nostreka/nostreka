@@ -80,7 +80,7 @@ async function downloadUrl(url, dest) {
   await pipeline(response.body, createWriteStream(dest, { flags: "wx", mode: 0o600 }));
 }
 
-export async function main(command, arg1, arg2) {
+export async function main(command, arg1, arg2, arg3, arg4) {
   if (command === "stage") {
     // Every package checks its engine's head. Signed releases record it.
     const head = migrationHead(join(arg1, "node_modules/@seszat/server/dist"));
@@ -123,9 +123,13 @@ export async function main(command, arg1, arg2) {
     check(platforms.includes(platform));
     let next;
     if (tag === "--latest") {
+      // Optional: the highest build already held and builds never to download again.
+      const held = arg3 === undefined ? 0 : Number(arg3);
+      const skip = (arg4 ?? "").split(",").filter(Boolean).map(Number);
+      check(Number.isSafeInteger(held) && held >= 0 && skip.every(Number.isSafeInteger));
       await downloadUrl(latestUrl, file);
       next = validate(read(file), null, current.key);
-      if (next.build <= current.build) {
+      if (next.build <= Math.max(current.build, held) || skip.includes(next.build)) {
         console.log("up-to-date");
         return;
       }

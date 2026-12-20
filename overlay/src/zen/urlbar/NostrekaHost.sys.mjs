@@ -673,6 +673,8 @@ function scheduleLocalUpdate(delay = updateIntervalMs) {
 export async function checkLocalHostUpdate() {
   if (stopped || updatingLocal || installingLocal || !canInstallLocalHost || localUpgradeRequired) return false;
   if (!(await refreshLocalHost())) return false;
+  // A service registered by setup checks for releases and updates itself.
+  if (await hasFile(PathUtils.join(data, "nostreka", "hosting.json"))) return false;
   updatingLocal = true;
   try {
     const proc = await Subprocess.call({

@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The update record of a registered service and the attempts of an armed release.
 //!
-//! `ai` keeps pointing at the known-good release, so every start of the service
-//! runs known-good code first. When a staged release is armed, the
-//! known-good supervisor counts an attempt and hands over to the armed
-//! release's supervisor, which confirms itself after ten healthy minutes. A
-//! clean stop gives its attempt back. After three unclean attempts the
-//! known-good supervisor disarms the release, records it as failed, restores the
-//! databases it copied before the first attempt and starts.
+//! The supervisor's update cycle (`check`) downloads a newer release and arms
+//! it once the host has been up for 30 minutes and holds the account's update
+//! slot, then stops so the service manager starts it again. `ai` keeps pointing
+//! at the known-good release, so every start of the service runs known-good
+//! code first. When a release is armed, the known-good supervisor counts an
+//! attempt and hands over to the armed release's supervisor, which confirms
+//! itself after ten healthy minutes. A clean stop gives its attempt back. After
+//! three unclean attempts the known-good supervisor disarms the release, records
+//! it as failed, restores the databases it copied before the first attempt and
+//! starts. Connect learns every confirmation and failure through `reports`.
 
+mod check;
 mod databases;
+mod slot;
+
+pub use check::spawn as spawn_check;
+pub use slot::connected_since;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -46,15 +54,60 @@ pub struct UpdateRecord {
     /// Builds that failed on this computer. They are never armed again automatically.
     #[serde(default)]
     pub failed: Vec<u64>,
-    /// Why the staged release was not armed at the last start, such as missing
-    /// space for its database copy. It is tried again at the next start.
+    /// Why the staged release is not armed yet, such as a busy update slot or
+    /// missing space for its database copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// The build this host holds the account's update slot for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u64>,
+    /// Set by `nostreka-ai update`: arm without waiting for 30 minutes of uptime.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
+    /// Confirmations and failures Connect has not acknowledged yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<Report>,
+}
+
+/// How an armed release ended, for Connect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// Confirmed, or given up for a reason that is not the release's fault.
+    Release,
+    /// The release failed here.
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub op: Outcome,
+    pub build: u64,
 }
 
 impl UpdateRecord {
     fn is_armed(&self, release: &Path) -> bool {
         self.armed.as_deref().map(OsStr::new) == release.file_name()
+    }
+
+    /// Queue the end of `build` for Connect. A failure is always reported, a
+    /// release only when this host holds the slot for that build.
+    fn settle(&mut self, build: u64, op: Outcome) {
+        let held = self.slot == Some(build);
+        if held {
+            self.slot = None;
+        }
+        let report = Report { op, build };
+        if (held || op == Outcome::Fail) && !self.reports.contains(&report) {
+            self.reports.push(report);
+        }
+    }
+
+    fn fail(&mut self, build: u64) {
+        if !self.failed.contains(&build) {
+            self.failed.push(build);
+        }
+        self.settle(build, Outcome::Fail);
     }
 }
 
@@ -88,36 +141,12 @@ fn point(base: &Path, link: &str, target: &OsStr) -> AppResult<()> {
     Ok(())
 }
 
-/// Until hosts take an update slot, the staged release (`ai-next`) is armed,
-/// whichever updater staged it. A build that failed here is never armed again.
-/// A release that migrates the engine database waits until there is room to copy it.
-fn arm_staged(base: &Path, databases: &Databases, record: &mut UpdateRecord) {
-    record.waiting = None;
-    let Some(name) = fs::read_link(base.join("ai-next"))
-        .ok()
-        .and_then(|target| target.file_name()?.to_str().map(String::from))
-    else {
-        return;
-    };
-    let release = base.join(&name);
-    if record.armed.as_deref() == Some(name.as_str())
-        || !install::candidate_build(base, &release)
-            .is_some_and(|build| !record.failed.contains(&build))
-    {
-        return;
-    }
-    match databases.check_room(&release) {
-        Ok(()) => {
-            record.armed = Some(name);
-            record.attempts = 0;
-        }
-        Err(err) => wait(record, format!("{name} is not armed: {err}")),
-    }
-}
-
+/// Record why the staged release waits, logging only a new reason.
 fn wait(record: &mut UpdateRecord, reason: String) {
-    eprintln!("{reason}");
-    record.waiting = Some(reason);
+    if record.waiting.as_ref() != Some(&reason) {
+        eprintln!("{reason}");
+        record.waiting = Some(reason);
+    }
 }
 
 /// Run at every start of the service from `root`, before anything that the
@@ -137,7 +166,6 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
         record.armed = None;
         record.attempts = 0;
     }
-    // Settle the armed release before a newer staged release can replace it.
     if let Some(armed) = record.armed.clone() {
         match install::candidate_build(base, &base.join(&armed)) {
             Some(_) if record.attempts < MAX_ATTEMPTS => {}
@@ -145,16 +173,18 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
                 eprintln!(
                     "Build {build} failed {MAX_ATTEMPTS} attempts. Starting the known-good release."
                 );
-                record.failed.push(build);
+                record.fail(build);
                 disarm(&databases, &mut record)?;
             }
             None => {
                 eprintln!("Invalid armed release. Starting the installed version.");
+                if let Some(build) = record.slot {
+                    record.settle(build, Outcome::Release);
+                }
                 disarm(&databases, &mut record)?;
             }
         }
     }
-    arm_staged(base, &databases, &mut record);
     if let Some(armed) = record.armed.clone() {
         let release = base.join(&armed);
         let copied = if record.attempts == 0 {
@@ -179,6 +209,9 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
                     &mut record,
                     format!("{armed} is not armed: could not copy its databases: {err}"),
                 );
+                if let Some(build) = record.slot {
+                    record.settle(build, Outcome::Release);
+                }
                 disarm(&databases, &mut record)?;
             }
         }
@@ -231,6 +264,10 @@ pub fn confirm(
     }
     record.armed = None;
     record.attempts = 0;
+    if let Some(build) = install::metadata(root)?.map(|m| m.build) {
+        eprintln!("Confirmed build {build}.");
+        record.settle(build, Outcome::Release);
+    }
     write(base, &record)?;
     Databases::of(config).discard()?;
     install::prune(base, 1, None);
@@ -249,7 +286,7 @@ pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
     let report = if let Some(armed) = record.armed.clone() {
         let build = install::metadata(&base.join(&armed))?.map_or(0, |m| m.build);
         disarm(&databases, &mut record)?;
-        record_failure(&mut record, build);
+        record.fail(build);
         format!("Disarmed build {build} and restored the databases it changed.")
     } else {
         let previous = fs::read_link(base.join("ai-prev"))
@@ -266,7 +303,7 @@ pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
             .ok_or_else(|| AppError::msg("The previous release has no build number."))?;
         point(base, "ai", &previous)?;
         fs::remove_file(base.join("ai-prev"))?;
-        record_failure(&mut record, current.build);
+        record.fail(current.build);
         let mut report = format!(
             "Switched back from build {} to build {}.",
             current.build, earlier.build
@@ -286,10 +323,20 @@ pub fn roll_back(base: &Path, config: &ManagedConfig) -> AppResult<String> {
     Ok(report)
 }
 
-fn record_failure(record: &mut UpdateRecord, build: u64) {
-    if !record.failed.contains(&build) {
-        record.failed.push(build);
+/// For `nostreka-ai update`: arm the staged release without waiting for 30
+/// minutes of uptime. Returns whether a release is staged for that.
+pub fn request_now(base: &Path) -> AppResult<bool> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    let staged = fs::read_link(base.join("ai-next"))
+        .ok()
+        .and_then(|target| install::candidate_build(base, &base.join(target.file_name()?)))
+        .is_some_and(|build| !record.failed.contains(&build));
+    if staged && !record.now && record.armed.is_none() {
+        record.now = true;
+        write(base, &record)?;
     }
+    Ok(staged)
 }
 
 /// Give back the attempt of the armed release running from `root` after a

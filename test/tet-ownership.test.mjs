@@ -151,6 +151,34 @@ test("direct history finds Polish stems, context and later corrections up to Spa
   }
 });
 
+// A typed phrase used to match only verbatim, and Search history never asked the meaning index.
+test("a person's search matches every word in any Polish form and, on request, by meaning", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const messages = ["Technik naprawił światłowód po awarii", "Światłowód działa", "Internet nie działał cały dzień"]
+    .map((text, i) => ({ id: String(i), text, author: "You", role: "user", createdAt: new Date(i).toISOString() }));
+  lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "net", title: "Dom", messages });
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
+    data: JSON.parse(body).input.map((text, index) => {
+      const embedding = Array(1024).fill(0);
+      embedding[/Internet|awaria/.test(text) ? 0 : 1] = 1;
+      return { index, embedding };
+    }),
+  }) }));
+  const embeddings = createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  const memory = createMemory({ lib, hosts: new Map(), embeddings });
+  const found = async options => {
+    const { hits, gaps } = await memory.search("personal", "awaria światłowodu", options);
+    assert.deepEqual(gaps, []);
+    return hits.map(hit => hit.ref.messageId);
+  };
+  assert.deepEqual(await found(), ["0"]);
+  assert.deepEqual((await found({ meaning: true })).slice(0, 2), ["0", "2"]);
+});
+
 // A shared Tet thread must not leak a hidden matter as a hit, a reply or a neighbour.
 test("search_history applies the request Space and turn allowlist without generation", async t => {
   const db = new DatabaseSync(":memory:");

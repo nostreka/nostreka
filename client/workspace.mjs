@@ -2052,7 +2052,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (await v.stream?.older()) return;
         if (v.prefix?.cursor) { await history(v, true); push(v); }
         return;
-      case "search": return library("search", space, { query: params.query }, AbortSignal.any([signal, access.signal]));
+      // Search history in Spaces runs on request, so it also ranks by meaning. Conversation search while typing does not.
+      case "search": return library("search", space, { query: params.query, meaning: true }, AbortSignal.any([signal, access.signal]));
       case "reference": {
         const { ref } = params;
         if (direct(v) && ref?.source === "seszat" && ref.fileId === undefined &&

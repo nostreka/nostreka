@@ -875,7 +875,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         catalog.requireAccess(s, ref);
         return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" };
       }
-      case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads, signal });
+      case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
+        meaning: p.meaning === true, signal });
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);

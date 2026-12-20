@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
-import { excerpt, searchQuery, searchThreads } from "../client/search.mjs";
+import { excerpt, searchQuery, searchTerms, searchThreads } from "../client/search.mjs";
 import { eventPrefix, expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
@@ -144,7 +144,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         if (entry.spaceId !== "personal" || entry.ref.source !== "tet" || entry.isDocument) continue;
         const live = entry.live;
         if (ref ? live?.environmentId !== environmentId || live.threadId !== ref.threadId : live) continue;
-        for (const { message } of lib.search("personal", query, { thread: entry.ref, before: 0, after: 0 })) {
+        for (const { message } of lib.search("personal", searchTerms(query).join(" "), { thread: entry.ref, before: 0, after: 0 })) {
           const text = excerpt(message.text, query);
           if (text) hits.push({ ref: message.ref, text });
         }

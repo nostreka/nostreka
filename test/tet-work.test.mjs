@@ -112,6 +112,34 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(posts, 0);
 });
 
+// A deferred failure must not wake Tet about the old run again after its corrective write started a new one.
+test("a helper retry supersedes the deferred check of the failed run", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  let now = 0, starts = 0, result = { runId: "first", userMessageId: "brief", status: "failed" };
+  const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    control: () => ({ runId: "second" }),
+    async startEvent(s, event, signal, claim) {
+      assert.ok(claim("tet"));
+      starts++;
+      await matters.write(s, { id, text: "Try again", tell: true }, { ...origin, messageId: event.eventId }, signal);
+      await matters.events.respond(event, "tet", "defer", { reason: "Retrying", nextCheck: new Date(now + 60000).toISOString() });
+    },
+  });
+  const { id } = await matters.launch("personal", origin, { commandId: crypto.randomUUID(), title: "Report" }, signal,
+    () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+  now += 60_000;
+  await matters.check(signal, true);
+  assert.equal(starts, 1);
+  result = { runId: "second", status: "working", runs: ["first", "second"] };
+  now += 60_000;
+  await matters.check(signal, true);
+  assert.equal(starts, 1);
+});
+
 // Tet that read a matter's final report after its correction already has the result: a second wake made it post filler.
 test("a final report Tet read after its correction wakes Tet no more and spends its tell", async () => {
   using db = new DatabaseSync(":memory:");

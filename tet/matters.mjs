@@ -649,11 +649,11 @@ export function createMatters(db, {
   const initiative = s => enabled(s) &&
     !sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
 
-  const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative,
+  const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed,
     // A helper's blocking request already has a card. Give the person the floor until it is answered.
     blocked: () => !!sql.get`SELECT 1 FROM tet_matters WHERE kind='job' AND status='active'
       AND data->>'state' IN ('approval','takeover','question') LIMIT 1`,
-    valid({ spaceId: s, kind, subject, eventId }, check) {
+    valid({ spaceId: s, kind, subject, eventId, status }, check) {
       if (kind === "idea") {
         const idea = ideas.read(s, subject);
         return idea?.status === "ready" && idea.pending === eventId && enabled(s) && check.scope === hash(spaces.get(s)) &&
@@ -665,11 +665,14 @@ export function createMatters(db, {
       const data = JSON.parse(row.data);
       if (row.kind === "monitor") return Date.parse(data.until) > now() && JSON.parse(row.checkpoint) === check.version &&
         sourceFor(s, data.integration)?.revision === data.revision;
+      // A retry or deferral is for the same result. Once someone continues the matter,
+      // its new run owns the next check. Let the turn that wrote the correction finish.
+      if (status === "ready" && (data.runId !== check.currentRun ||
+          data.changes?.slice(check.writes).some(change => !change.returned))) return false;
       return data.seen !== check.runId && jobInSpace(s, data.work.ref) && !stoppedRun(data, check.runId) &&
         data.runs.some(run => run.runId === check.runId && run.delivered);
     },
     async fresh({ spaceId: s, subject, kind }, check, history, signal) {
-      if (!await allowed(s, check.origin)) return false;
       if (kind === "matter") {
         if (!check.version) return true;
         const data = JSON.parse(get(subject).data);
@@ -922,7 +925,8 @@ export function createMatters(db, {
       if (!current(row)) return false;
       atomic(() => {
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
-          { origin, runId: subject.runId, text: wakeText(row.id, data.title, reasons) });
+          { origin, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
+            text: wakeText(row.id, data.title, reasons) });
         if (final && (reasons.length || seen)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         if (subject.runId === data.runId) data.cardAt = now();

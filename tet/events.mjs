@@ -9,7 +9,7 @@ const poll = 3000;
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
 export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
-  initiative, blocked, valid, fresh }) {
+  initiative, blocked, valid, allowed, fresh }) {
   const sql = db.createTagStore();
   db.exec(`CREATE TABLE IF NOT EXISTS tet_events (
     eventId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, subject TEXT, data TEXT, status TEXT,
@@ -18,8 +18,10 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   CREATE INDEX IF NOT EXISTS tet_events_due ON tet_events(status,due)`);
   const get = id => sql.get`SELECT * FROM tet_events WHERE eventId=${id}`;
   function drop(row, reason) {
-    if (sql.run`UPDATE tet_events SET status='dropped',reason=${reason} WHERE eventId=${row.eventId} AND status='ready'`.changes &&
-        row.kind === "idea") ideas.requeue(row.spaceId, row.subject, row.eventId);
+    atomic(() => {
+      if (sql.run`UPDATE tet_events SET status='dropped',reason=${reason} WHERE eventId=${row.eventId} AND status='ready'`.changes &&
+          row.kind === "idea") ideas.requeue(row.spaceId, row.subject, row.eventId);
+    });
   }
   function queue(space, kind, subject, eventId, data, due = now()) {
     if (get(eventId)) return;
@@ -102,10 +104,22 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (quiet() || blocked()) return;
     const row = first();
     if (!row) return;
+    try { await offer(row, signal); }
+    catch (error) {
+      // An inaccessible source must not starve other Spaces. Once the SDK may have accepted
+      // the turn it stays running until its actual disposition can be reconciled.
+      if (get(row.eventId)?.status !== "ready" || signal.aborted) return;
+      if ([403, 404].includes(error.status)) drop(row, "Source unavailable");
+      else sql.run`UPDATE tet_events SET due=${now() + 5 * minute} WHERE eventId=${row.eventId}`;
+    }
+  }
+
+  async function offer(row, signal) {
     const { eventId, spaceId: s, kind } = row;
     const data = JSON.parse(row.data);
     if (!valid(row, data)) return drop(row, "No longer current");
     if (!available(row)) return;
+    if (!await allowed(s, data.origin)) return drop(row, "Source unavailable");
     const history = await recent(s, kind === "idea");
     if (history.busy) return;
     if (kind === "idea" && !data.seen && !row.started) {

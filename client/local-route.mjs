@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { browserOpening } from "./browser-channel.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
+
+function operatorId(saved) {
+  return createHash("sha256").update(saved.credentials.publicKey).digest("base64url");
+}
 
 // All paths, the engine identity and the person come from this installation.
 async function installationAt(root) {
@@ -19,7 +23,7 @@ async function installationAt(root) {
   if (!saved || saved.owner || saved.storageOnly || saved.environmentId !== environmentId ||
       (external ? saved.home !== home : saved.home || saved.person || operator !== home)) return;
   requireBinding(saved);
-  const host = createHash("sha256").update(saved.credentials.publicKey).digest("base64url");
+  const host = operatorId(saved);
   return { host, config, installation, file, binding, saved };
 }
 
@@ -27,6 +31,36 @@ export async function localOperator(root, personalHome) {
   const local = await installationAt(root);
   if (!local || (!local.installation.external && personalHome === local.installation.home)) return;
   return local.host;
+}
+
+// Presentation only. The personal service can be paired alongside the
+// configured operator, even when it isn't eligible for an offline route.
+export async function localOperators(root, personalHome) {
+  const { binding, bindingPath, requireBinding } = await import(pathToFileURL(join(root, "connect/pair.mjs")));
+  const installation = binding(join(dirname(root), "hosting.json"));
+  const hosts = new Set();
+  for (const operator of new Set([installation?.operator, personalHome])) {
+    if (!operator) continue;
+    for (const external of [false, true]) {
+      try {
+        const saved = binding(bindingPath(operator, external));
+        if (!saved || saved.owner || !saved.environmentId || !saved.credentials?.publicKey ||
+            (external ? !saved.home : saved.home || saved.person)) continue;
+        requireBinding(saved);
+        const home = external ? saved.home : operator;
+        if (operator === installation?.operator && external === !!installation.external &&
+            (installation.initializing || installation.home !== home ||
+             installation.environmentId !== saved.environmentId)) continue;
+        const marker = join(home, "userdata/environment-id");
+        const stat = lstatSync(marker);
+        if (stat.isFile() && stat.uid === process.getuid() &&
+            readFileSync(marker, "utf8").trim() === saved.environmentId) hosts.add(operatorId(saved));
+      } catch {
+        // An unreadable or unsafe binding doesn't identify a local host.
+      }
+    }
+  }
+  return [...hosts];
 }
 
 export async function localRoute(root, profile) {

@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { connectedServices } from "../build/seszat/client/routes.mjs";
+import { connectHome } from "../build/seszat/client/home.mjs";
 import { routes } from "../shared/routes.mjs";
 
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
@@ -29,8 +30,8 @@ function sidebar(restored = new Promise(() => {})) {
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork })", context);
-  const host = { ...context, remotes, managed: false, documents: () => ({}), notify() {},
-    callbacks: { ...api, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
+  const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
+    callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
@@ -75,7 +76,8 @@ function sidebar(restored = new Promise(() => {})) {
     context.catalog = undefined;
     delete catalog.threadSpaces[key];
   }
-  const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route" });
+  const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route",
+    projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
 }
 
@@ -224,7 +226,8 @@ test("a confirmed empty directory masks the retained host and clears its saved p
 });
 
 // A public parent must not keep an offline Tasks row once Tet stops sharing the linked Space or its titles.
-test("offline cross-Space Tasks rows count open tasks and follow the current catalog", () => {
+test("offline cross-Space Tasks rows count open tasks and follow the current catalog", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { catalog, parent, add, event, layout, api } = sidebar();
   catalog.spaces[0].seesOthers = true;
   const work = { id: "work", name: "Team", visibleToOthers: true };
@@ -278,7 +281,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
 test("Connect retries transient attachment failures without discarding the approved routes", async () => {
   const method = chrome("Sync").match(/^  async #endpoint\([\s\S]*?^  }/m)[0];
   const client = { id: "device", origin: "https://example.com", attach: async () => ({ instance: "test" }) };
-  const sync = runInNewContext("new class { #client = client; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
+  const sync = runInNewContext("new class { #client = client; #lostAt; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
   let lost;
   const changes = [];
   const connect = runInNewContext("(" + connectedServices + ")", {
@@ -302,6 +305,45 @@ test("Connect retries transient attachment failures without discarding the appro
   assert.deepEqual(changes, [false, true]);
   client.attach = async () => { throw { status: 403 }; };
   await assert.rejects(apply(list), { status: 403 });
+});
+
+// An idle Connect subscription used to hit the 35-second request deadline and mark a healthy Tet offline.
+test("a quiet Tet stays online and still wakes on the next Connect hint", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", ms => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), ms);
+    return timeout.signal;
+  });
+  const route = { id: "tet", service: "tet", side: "device", mode: "control" };
+  const states = [];
+  let opening, hint, home;
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    setTimeout, clearTimeout, identity: () => "tet", remote: async () => ({ tet: {} }),
+    routes(open) {
+      const update = ([target]) => { if (target) opening = open(target, {}, () => true); };
+      return Object.assign(update, { prune() {}, park() {} });
+    },
+    async attachControl(origin, info, { onhint }) {
+      const control = { active: true, subscribe() {} };
+      hint = () => onhint(route.id, control);
+      return control;
+    },
+  })({ hosts: new Map() }, {
+    setHome(spec) { home = connectHome(spec, status => states.push(status.ready)); },
+  }, () => false, () => {});
+  await connect([route], null, null, { info: {} });
+  await opening;
+  t.after(() => home.close());
+  await setImmediate();
+  for (let elapsed = 0; elapsed < 120_000; elapsed += 5000) {
+    t.mock.timers.tick(5000);
+    await setImmediate();
+  }
+  assert.deepEqual(states, [true]);
+  hint();
+  await setImmediate();
+  assert.deepEqual(states, [true, true]);
 });
 
 // Switching transports must never signal removal (which deletes drafts), even when a local probe fails.
@@ -347,8 +389,25 @@ test("a local host takes over from Connect only when ready and hands back on fai
   assert.equal(events.at(-1), "remove");
 });
 
+// A brief outage must not flash an offline badge or let an old timer shorten the next grace period.
+test("a fresh snapshot cancels the previous offline notice", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { event, parent, owner } = sidebar();
+  event("disconnected");
+  assert.equal(owner.ready, false);
+  t.mock.timers.tick(14_000);
+  event("snapshot");
+  assert.equal(owner.ready, true);
+  event("disconnected");
+  t.mock.timers.tick(19_999);
+  assert.equal(parent.hasAttribute("nostreka-status"), false);
+  t.mock.timers.tick(1);
+  assert.equal(parent.getAttribute("nostreka-status"), "offline");
+});
+
 // A suspended route retains public labels and drafts, but a removed or denied grant must stay masked after catalog refresh.
-test("disconnect and revocation have distinct sidebar lifetimes", () => {
+test("disconnect and revocation have distinct sidebar lifetimes", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const revoke of ["removed", "disconnected"]) {
     const { parent, child, layout, event, api, catalog, key, toggle } = sidebar();
     api.viewFor(child).sealedDraft = "saved";
@@ -356,7 +415,15 @@ test("disconnect and revocation have distinct sidebar lifetimes", () => {
     delete catalog.threadSpaces[key];
     layout();
     assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
-    assert.match(child.getAttribute("aria-description"), /Hephaistos.*Offline/);
+    assert.equal(child.getAttribute("aria-description"), undefined);
+    assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
+    if (revoke === "removed") {
+      t.mock.timers.tick(15_000);
+      event("disconnected", false);
+      t.mock.timers.tick(5_000);
+      assert.match(child.getAttribute("aria-description"), /Hephaistos.*Offline/);
+      assert.equal(parent.getAttribute("nostreka-offline-host"), "Hephaistos");
+    }
     assert.equal(parent.getAttribute("nostreka-finished-count"), "1");
     assert.ok(parent.hasAttribute("nostreka-has-tabs") && child.hasAttribute("nostreka-ended"));
     assert.equal(api.viewFor(child).sealedDraft, "saved");
@@ -370,7 +437,8 @@ test("disconnect and revocation have distinct sidebar lifetimes", () => {
 });
 
 // Closing a folded parent must leave the saved child reachable without attaching it to a different account or host.
-test("offline orphan drafts stay in Threads and separate previews stay in Tabs", () => {
+test("offline orphan drafts stay in Threads and separate previews stay in Tabs", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { parent, child, api, event, add, layout, parentOf } = sidebar();
   api.viewFor(child).sealedDraft = "saved";
   event("disconnected", false);

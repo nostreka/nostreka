@@ -133,8 +133,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         if (call.params.after === revision) {
           const wait = Promise.withResolvers();
           wake = wait.resolve;
+          // Match Tet's long poll so a quiet subscription returns its unchanged
+          // revision before connectHome's 35-second request deadline.
+          const timer = setTimeout(wake, 25_000);
           signal.addEventListener("abort", wake, { once: true });
           try { await wait.promise; } finally {
+            clearTimeout(timer);
             signal.removeEventListener("abort", wait.resolve);
             if (wake === wait.resolve) wake = null;
           }

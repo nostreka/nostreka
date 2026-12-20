@@ -42,6 +42,7 @@ class SidebarSync {
   #queued = 0;
   #dirty = false;
   #attached = false;
+  #lostAt;
   #instance;
   #changesPending = false;
   #collecting = false;
@@ -473,11 +474,13 @@ class SidebarSync {
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
           .map(({ host, id, guidance }) => ({ host, id, guidance }));
         this.#attached = await connectRoutes(snapshot) === true;
-        if (directory && !this.#attached) this.#schedule(3000);
+        if (this.#attached) this.#lostAt = undefined;
+        else if (directory) this.#schedule(3000);
         this.routeError = !!directory && !this.#attached;
       } catch (error) {
         this.#attached = false;
         this.routeError = true;
+        this.#lostAt = undefined;
         if (error.code !== "unauthorized" && [401, 403].includes(error.status)) {
           this.#localGrant = null;
           delete local.localGrant;
@@ -497,6 +500,7 @@ class SidebarSync {
     // A ticket outage leaves the authenticated directory valid. Still send
     // its grant changes to the broker while we wait for a new control socket.
     const info = attached ? undefined : await client.attach().catch(error => {
+      if (error.status === 429) this.#lostAt = undefined;
       if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 ||
           error.status === 408 || error.status === 429) return;
       throw error;
@@ -506,7 +510,10 @@ class SidebarSync {
   }
 
   directoryChanged(lost) {
-    if (lost) this.#attached = false;
+    if (lost) {
+      if (this.#attached) this.#lostAt = Date.now();
+      this.#attached = false;
+    }
     if (!this.connected || this.#stopping || this.status === "denied") return;
     this.#changesPending = true;
     this.#watch?.abort();
@@ -1132,6 +1139,14 @@ class SidebarSync {
     }
   }
 
+  // A replacement process may need a few seconds to start accepting connections.
+  #retryAttachment() {
+    if (this.#lostAt === undefined) return;
+    const elapsed = Date.now() - this.#lostAt;
+    if (elapsed < 0 || elapsed >= 20_000) return;
+    return Math.min(2000, 250 + elapsed) * (0.8 + Math.random() * 0.4);
+  }
+
   async #sync() {
     if (!this.connected || this.#stopping) return;
     let delay = 0;
@@ -1155,7 +1170,8 @@ class SidebarSync {
       this.#failures = 0;
       if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations) return;
       if (this.#changesPending) delay = 60;
-      else if (this.pendingRevocations || this.routeError) delay = 5000;
+      else if (this.pendingRevocations) delay = 5000;
+      else if (this.routeError) delay = this.#retryAttachment() ?? 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
       if (this.protectedSidebar && error.status === 423) {
@@ -1175,8 +1191,14 @@ class SidebarSync {
           this.#status(unlock ? "unlock" : ({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
         }
         this.#dirty = true;
-        const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
-        delay = backoff * (0.8 + Math.random() * 0.4);
+        if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 || error.status === 408) {
+          delay = this.#retryAttachment();
+        }
+        if (!delay) {
+          this.#lostAt = undefined;
+          const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
+          delay = backoff * (0.8 + Math.random() * 0.4);
+        }
       }
     } finally {
       this.#watch = null;

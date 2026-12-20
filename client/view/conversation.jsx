@@ -15,7 +15,7 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { foldWork, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
-import { openReference, Record, Tool } from "./controls.jsx";
+import { openReference, Record, Tool, useOfflineGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
 import { buildTimelineRows } from "../t3/timelineRows.js";
@@ -36,7 +36,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const subtitle = tet ? offline ? "Offline" : state.loading ? t("Connecting…", "Łączenie…") :
+  const showOffline = offline && !state.quiet;
+  const subtitle = tet ? showOffline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
@@ -54,7 +55,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <span className="truncate">{name}</span><ChevronDown />
         </button> : name}</h1>
       <div className="subtitle row">
-        {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
+        {tet || showOffline ? <span className={showOffline ? "connection offline" : "connection"} /> : <Server />}
         {chooseHost ? <label className="draft-host row" title={t("Choose computer", "Wybierz komputer")}>
           <span className="truncate">{host}</span><ChevronDown />
           <select aria-label={t("Computer for this thread", "Komputer dla tego wątku")}
@@ -65,7 +66,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
               run(e.currentTarget, () => composer.current?.switchComputer(id));
             }}>
             {state.draftHosts.map(h => <option key={h.environmentId} value={h.environmentId} disabled={!h.ready}>
-              {h.name}{!h.ready && " · Offline"}
+              {h.name}{!h.ready && !h.quiet && " · Offline"}
             </option>)}
           </select>
         </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
@@ -117,7 +118,7 @@ function Status({ state, isDocument, focus, live }) {
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
-    {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
+    {offline ? !state.quiet && <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
@@ -187,7 +188,7 @@ function NativeThreadTab({ state }) {
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
       close={close} comment={comment} pin={() => openThreadTab(tab, { pinned: true })} /> :
-      <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
+      <p className="empty" role="status">{state.error || (state.offline ? !state.quiet && "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
 }
@@ -572,6 +573,13 @@ function Conversation({ ref, state }) {
   </div>;
 }
 
+function ConversationView({ state, ref }) {
+  const quiet = useOfflineGrace(!!(state.offline || state.loading));
+  if (quiet) state = { ...state, quiet };
+  return state.nativeTabs === true && state.threadTab ?
+    <NativeThreadTab state={state} /> : <Conversation state={state} ref={ref} />;
+}
+
 export function conversation(main) {
   const root = createRoot(main);
   const ref = createRef();
@@ -580,8 +588,7 @@ export function conversation(main) {
     const state = pending;
     pending = frame = undefined;
     previous = state;
-    root.render(state.nativeTabs === true && state.threadTab ?
-      <NativeThreadTab state={state} /> : <Conversation state={state} ref={ref} />);
+    root.render(<ConversationView state={state} ref={ref} />);
   }
   function flush() {
     if (!pending) return;

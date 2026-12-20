@@ -11,20 +11,21 @@ export function createIntegrationStore(db, now = Date.now) {
     integration TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(integration, field)
   );
   CREATE TABLE IF NOT EXISTS tet_integration_clients (
-    issuer TEXT NOT NULL, redirectUri TEXT NOT NULL, source TEXT NOT NULL, clientId TEXT NOT NULL, clientSecret TEXT,
-    PRIMARY KEY(issuer, redirectUri)
+    issuer TEXT NOT NULL, redirectUri TEXT NOT NULL, scope TEXT NOT NULL, source TEXT NOT NULL,
+    clientId TEXT NOT NULL, clientSecret TEXT, PRIMARY KEY(issuer, redirectUri, scope)
   );
   CREATE TABLE IF NOT EXISTS tet_integration_signins (
     state TEXT PRIMARY KEY, row TEXT NOT NULL, expiresAt INTEGER NOT NULL
   )`);
   const sql = db.createTagStore();
   const clients = {
-    get(issuer, redirectUri) {
-      return sql.get`SELECT * FROM tet_integration_clients WHERE issuer=${issuer} AND redirectUri=${redirectUri}`;
+    get(issuer, redirectUri, scope) {
+      return sql.get`SELECT * FROM tet_integration_clients
+        WHERE issuer=${issuer} AND redirectUri=${redirectUri} AND scope=${scope}`;
     },
-    put({ issuer, redirectUri, source, clientId, clientSecret }) {
+    put({ issuer, redirectUri, scope, source, clientId, clientSecret }) {
       sql.run`INSERT OR REPLACE INTO tet_integration_clients VALUES
-        (${issuer},${source === "own" ? "*" : redirectUri},${source},${clientId},${clientSecret ?? null})`;
+        (${issuer},${redirectUri},${scope},${source},${clientId},${clientSecret ?? null})`;
     },
   };
   const signins = {
@@ -55,6 +56,7 @@ export function createIntegrationStore(db, now = Date.now) {
         }
       } else {
         sql.run`DELETE FROM tet_integrations WHERE id=${id}`;
+        sql.run`DELETE FROM tet_integration_clients WHERE scope=${"integration:" + id}`;
       }
       db.exec("RELEASE integration");
     } catch (error) {

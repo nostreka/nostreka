@@ -5,6 +5,7 @@ function google(service, name, scopes, tool, args = {}) {
   return {
     id: "google-" + service, name, provider: "Google", url: "https://" + service + "mcp.googleapis.com/mcp/v1self",
     auth: { client: "own", issuer: "https://accounts.google.com", tokenEndpoint: "https://oauth2.googleapis.com/token",
+      revocationEndpoint: "https://oauth2.googleapis.com/revoke",
       scopes: ["openid", "email", ...scopes.map(scope => "https://www.googleapis.com/auth/" + scope)],
       params: { access_type: "offline", prompt: "consent" }, guide: "https://nostreka.com/guides/google" },
     test: { tool, args },

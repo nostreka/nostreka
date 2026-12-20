@@ -50,7 +50,8 @@ test("a paired home exports and restores visible history even when an attachment
   // Catches an export retaining any person settings, access credentials, OAuth client or pending sign-in.
   const integrations = createIntegrationStore(db);
   integrations.write("private", { entry: { id: "private", name: secret }, setup: false, generation: 1, secrets: { token: secret } });
-  integrations.clients.put({ issuer: "example", source: "own", clientId: "test", clientSecret: secret });
+  integrations.clients.put({ issuer: "example", redirectUri: "*", scope: "integration:private",
+    source: "own", clientId: "test", clientSecret: secret });
   integrations.signins.put({ state: "pending", integration: "private", verifier: secret, expiresAt: Date.now() + 60_000 });
   using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
   ledger.exec("PRAGMA journal_mode=WAL; CREATE TABLE issues(title); INSERT INTO issues VALUES ('Research')");

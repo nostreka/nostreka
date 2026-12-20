@@ -70,6 +70,8 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
   assert.equal(result.content[0].text, "Bearer [redacted]");
   const next = await home.rpc({ op: "update", id, revision, spaces: ["work"], name: "Studio", tools: { send: "off" } });
   assert.notEqual(next.revision, revision);
+  assert.deepEqual(next.toolDescriptions, listed.toolDescriptions);
+  assert.equal(next.tools.send, "off");
   await assert.rejects(home.rpc({ op: "update", id, revision, name: "Stale" }), { status: 409 });
   assert.deepEqual(home.list("personal"), []);
   const second = createIntegrations([], options);
@@ -181,7 +183,8 @@ test("OAuth callbacks, refresh and approval all follow the current connection", 
   function createOAuth({ signins, clients }) {
     return {
       async begin({ id }, redirectUri) {
-        if (!clients.get(issuer, "*")) return { needsClient: { issuer } };
+        const scope = "integration:" + id;
+        if (!clients.get(issuer, "*", scope)) return { needsClient: { issuer, scope } };
         const state = "login-" + ++attempt;
         signins.put({ state, integration: id, issuer, redirectUri, expiresAt: Date.now() + 60_000 });
         return { authorizationUrl: issuer + "?state=" + state };
@@ -203,11 +206,14 @@ test("OAuth callbacks, refresh and approval all follow the current connection", 
   const home = createIntegrations([], { db, createOAuth, fetch: server(value => value === "Bearer private-new") });
   const { id } = await home.rpc({ op: "add", source: "url", url });
   const start = () => home.rpc({ op: "signIn", id, redirectUri });
+  assert.equal((await home.rpc({ op: "test", id })).status.state, "needs_sign_in");
   const { entry } = await start();
   assert.equal(entry.status.state, "needs_client");
   await home.rpc({ op: "update", id, revision: entry.revision, client: { clientId: "test", clientSecret: "private-secret" } });
   async function signIn(code) {
-    const state = new URL((await start()).authorizationUrl).searchParams.get("state");
+    const { authorizationUrl, issuerHost } = await start();
+    assert.equal(issuerHost, new URL(issuer).host);
+    const state = new URL(authorizationUrl).searchParams.get("state");
     const result = await home.rpc({ op: "completeSignIn", state, code });
     assert.equal(result.account, code);
     await assert.rejects(home.rpc({ op: "completeSignIn", state, code }), { status: 400 });
@@ -215,12 +221,18 @@ test("OAuth callbacks, refresh and approval all follow the current connection", 
     return result;
   }
   const first = await signIn("anna");
+  const other = await home.rpc({ op: "add", source: "url", url });
+  const otherStart = await home.rpc({ op: "signIn", id: other.id, redirectUri });
+  assert.equal(otherStart.entry.status.state, "needs_client");
+  assert.equal(otherStart.entry.secrets.clientSecret, "missing");
   const pending = await home.act("personal", id, "send", {});
   assert.equal(refreshed, 1);
   assert.notEqual(first.revision, (await signIn("bob")).revision);
   await assert.rejects(home.resolve(pending.actionId, true), { status: 409 });
   await home.rpc({ op: "disconnect", id });
   assert.equal(revoked, 1);
+  await home.rpc({ op: "remove", id });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM tet_integration_clients").get().n, 0);
 });
 
 // Catches unverified Registry metadata authorizing a template, an unsupported header or a non-HTTPS endpoint.

@@ -2,8 +2,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
 import { builtinTests, catalog, searchRegistry } from "./integration-catalog.mjs";
+import { REDIRECT_URIS as redirects } from "./integration-oauth.mjs";
 
-const redirects = { desktop: "https://nostreka.com/oauth/callback", web: "https://ai.nos.re/app/" };
 const plain = value => value && typeof value === "object" && !Array.isArray(value);
 const short = (value, limit) => typeof value === "string" && value.trim() && value.length <= limit;
 const stateOf = value => value ? "set" : "missing";
@@ -74,9 +74,10 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
   let people;
 
   function prepare(row) {
-    const { source, catalogId, registryName, issuer, disconnected, ...config } = row.entry;
+    const { source, catalogId, registryName, issuer, clientScope, disconnected, ...config } = row.entry;
     const bank = declare(config, row.setup);
-    return { ...bank, person: row, source, catalogId, registryName, issuer, disconnected,
+    const scope = clientScope ?? (catalogItem(row.entry)?.auth.issuer ? "catalog" : "integration:" + bank.id);
+    return { ...bank, person: row, source, catalogId, registryName, issuer, clientScope: scope, disconnected,
       grant: row.secrets.grant && JSON.parse(row.secrets.grant) };
   }
 
@@ -94,18 +95,18 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     return latest;
   }
 
-  function publish(id, row, client) {
+  function publish(id, row, { client, keepListing } = {}) {
     if (row) prepare(row);
     store.write(id, row, client);
-    results.delete(id);
+    if (!keepListing) results.delete(id);
     load();
     changed();
     return people.get(id);
   }
 
-  function save(bank, changes, client) {
+  function save(bank, changes, options) {
     const { entry, secrets, generation } = current(bank).person;
-    return publish(bank.id, { entry, secrets, generation: generation + 1, setup: false, ...changes }, client);
+    return publish(bank.id, { entry, secrets, generation: generation + 1, setup: false, ...changes }, options);
   }
 
   function report(bank, state, details) {
@@ -132,7 +133,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     const result = collision ? undefined : results.get(id);
     const info = catalogItem(bank);
     const issuer = bank.issuer ?? info?.auth.issuer ?? grant?.issuer;
-    const own = issuer && store.clients.get(issuer, "*");
+    const own = issuer && store.clients.get(issuer, "*", bank.clientScope);
     const keys = new Set(Object.keys(settings ?? {}).filter(key => key.endsWith("Env")));
     if (person) for (const field of bank.module?.fields ?? []) if (field.type === "secret") keys.add(field.name);
     const token = secret(bank, "token");
@@ -200,11 +201,14 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       const issuer = bank.issuer ?? catalogItem(bank)?.auth.issuer;
       const { clientId, clientSecret } = p.client ?? {};
       if (!issuer || !short(clientId, 2048) || (clientSecret != null && !short(clientSecret, 16_384))) invalid();
-      client = { source: "own", issuer, redirectUri: "*", clientId: clientId.trim(), clientSecret: clientSecret?.trim() };
+      client = { source: "own", issuer, redirectUri: "*", scope: bank.clientScope,
+        clientId: clientId.trim(), clientSecret: clientSecret?.trim() };
     }
     if (secrets.token || bank.kind && (p.settings || p.secrets)) delete entry.disconnected;
     if (p.token === null) entry.disconnected = true;
-    return view(save(bank, { entry, secrets }, client));
+    // Keep the last listing when only the name, Spaces or tool policy changed.
+    const keepListing = !client && p.token === undefined && p.settings === undefined && !Object.keys(p.secrets ?? {}).length;
+    return view(save(bank, { entry, secrets }, { client, keepListing }));
   }
 
   async function rpc(p, signal) {
@@ -239,9 +243,11 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     if (!bank.person) fail(403, "Managed integrations are read-only.");
     if (op === "update") return update(bank, p);
     if (op === "remove" || op === "disconnect") {
+      // Revoke reads the client row before removal. Cut off local access without waiting for the network.
+      const revocation = bank.grant && oauth.revoke(bank.grant).catch(() => {});
       const next = op === "remove" ? publish(id, null)
         : save(bank, { entry: { ...bank.person.entry, disconnected: true }, setup: bank.person.setup, secrets: {} });
-      if (bank.grant) await oauth.revoke(bank.grant).catch(() => {});
+      await revocation;
       return next ? view(next) : { id, removed: true };
     }
     if (bank.kind) invalid();
@@ -255,11 +261,12 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       signal?.throwIfAborted();
       current(start);
       if (result.needsClient) {
-        const next = save(start, { entry: { ...start.person.entry, issuer: result.needsClient.issuer } });
+        const { issuer, scope } = result.needsClient;
+        const next = save(start, { entry: { ...start.person.entry, issuer, clientScope: scope } });
         if (next.disconnected || next.grant || next.person.secrets.token) report(next, "needs_client");
         return { entry: view(next) };
       }
-      return { entry: view(start), authorizationUrl: result.authorizationUrl };
+      return { entry: view(start), authorizationUrl: result.authorizationUrl, issuerHost: new URL(result.authorizationUrl).host };
     }
     if (op === "completeSignIn") {
       const { state, code, iss, error } = p;

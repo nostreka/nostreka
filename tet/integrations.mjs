@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { builtins as registry } from "./integration-builtins.mjs";
 import { createIntegrationStore } from "./integration-store.mjs";
+import { createOAuth as defaultOAuth } from "./integration-oauth.mjs";
 import { integrationSettings } from "./integration-settings.mjs";
 import { plainText } from "./integration-catalog.mjs";
 
@@ -278,7 +279,7 @@ async function session(bank, signal, deps, work) {
           if (!(cursor = result.nextCursor)) {
             // Redact the complete untrusted description before clipping it, even when a secret crosses the limit.
             const rows = hide(tools.slice(0, 200).filter(tool => offered(tools, tool.name))
-              .map(tool => [tool.name, classOf(bank, tool), tool.description]));
+              .map(tool => [tool.name, defaultClass(bank, tool), tool.description]));
             deps.settings.report(bank, "listed", {
               tools: Object.fromEntries(rows),
               toolDescriptions: Object.fromEntries(rows.map(([name, , description]) => [name, plainText(description, 300)])),
@@ -328,7 +329,10 @@ function offered(tools, name) {
 // every other tool is off. Otherwise a read-only tool is a read, only a built-in may declare act, and every other
 // tool needs the person's confirmation.
 function classOf(bank, tool) {
-  if (bank.classes.has(tool.name)) return bank.classes.get(tool.name);
+  return bank.classes.get(tool.name) ?? defaultClass(bank, tool);
+}
+
+function defaultClass(bank, tool) {
   const readOnly = tool.annotations?.readOnlyHint === true;
   if (bank.readTools) return readOnly && bank.readTools.includes(tool.name) ? "read" : "off";
   if (readOnly) return "read";
@@ -453,7 +457,7 @@ function matches(query, ...texts) {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => haystack.includes(word));
 }
 
-export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, createOAuth,
+export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, createOAuth = defaultOAuth,
   changed = () => {}, fetch: request = (...args) => fetch(...args),
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
@@ -533,7 +537,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   };
 
   store ??= createIntegrationStore(db, now);
-  const oauth = createOAuth?.({ fetch: request, now, clients: store.clients, signins: store.signins });
+  const oauth = createOAuth({ now, clients: store.clients, signins: store.signins });
   deps.settings = integrationSettings({ store, managed: banks, builtins, revisionOf, secret, now, request, changed, oauth,
     declare: (entry, setup) => declare(entry, 0, builtins, setup),
     reload: next => { banks = next; },

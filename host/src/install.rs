@@ -39,13 +39,17 @@ pub enum InstallOutcome {
     Staged(PathBuf),
 }
 
-pub fn installation() -> AppResult<PathBuf> {
-    sys::umask_private();
+pub(crate) fn data_dir() -> AppResult<PathBuf> {
     let data = match std::env::var_os("XDG_DATA_HOME") {
         Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
         _ => sys::home_dir()?.join(".local/share"),
     };
-    let base = data.join("nostreka");
+    Ok(data.join("nostreka"))
+}
+
+pub fn installation() -> AppResult<PathBuf> {
+    sys::umask_private();
+    let base = data_dir()?;
     sys::mkdir_p_private(&base)?;
     let info = fs::metadata(&base)?;
     if info.uid() != sys::getuid() || (info.mode() & 0o022) != 0 {

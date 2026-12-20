@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Connect Google Workspace — Nostreka</title>
+  <meta name="description" content="Use one OAuth client for Gmail, Google Calendar and Google Drive. Sign in separately for each service you want Tet to use.">
+  <link rel="canonical" href="https://nostreka.com/guides/google">
+  <link rel="alternate" hreflang="pl" href="https://nostreka.com/guides/google-pl">
+  <link rel="icon" href="/assets/nostreka-small.svg" type="image/svg+xml">
+  <link rel="preload" href="/assets/fonts/SchibstedGrotesk-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/Inter-Latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    try {
+      if (localStorage.getItem("theme") === "light") document.documentElement.classList.add("light");
+    } catch { /* Storage is optional. */ }
+  </script>
+  <link rel="stylesheet" href="/style.css">
+  <style>main { overflow-wrap: anywhere; }</style>
+  <script defer src="/site.js"></script>
+</head>
+<body id="top">
+  <header>
+    <a class="brand" href="/" aria-label="Nostreka home">
+      <img class="on-dark" src="/assets/nostreka-dark-small.svg" alt="Nostreka">
+      <img class="on-light" src="/assets/nostreka-light-small.svg" alt="Nostreka">
+    </a>
+    <nav aria-label="Main">
+      <a href="/guides/google-pl" lang="pl">Polski</a>
+      <a href="https://github.com/nostreka/nostreka/blob/main/HOST.md">Host guide</a>
+    </nav>
+    <button id="theme" aria-label="Light mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <section class="hero page" aria-labelledby="headline">
+      <h1 id="headline">Connect Google Workspace<span>.</span></h1>
+      <p class="lead">Use one OAuth client for Gmail, Google Calendar and Google Drive. Sign in separately for each service you want Tet to use.</p>
+    </section>
+    <section class="details day">
+      <h2>1. Create a project</h2>
+      <ul>
+        <li>Open <a href="https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true">Personal mode in Google Cloud</a> with the Google account you want to connect. Under <strong>Select Project</strong>, choose <strong>Create a new project</strong> and complete the form.</li>
+        <li><a href="https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup">Personal mode</a> limits access to your account. Skip the separate consent screen, test users and app verification.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>2. Create the client</h2>
+      <ul>
+        <li>Name the client. Choose <strong>Web application</strong> even on desktop. Check that <strong>Use this client for an AI-powered agent</strong> is selected.</li>
+        <li>Under <strong>Authorized redirect URIs</strong>, use <strong>+ Add URI</strong> twice. Enter each address exactly as shown, including the final slash on the web address.<br>Desktop <code>https://nostreka.com/oauth/callback</code>
+            <br>Web <code>https://ai.nos.re/app/</code></li>
+        <li>Review and accept Google’s data policy, then click <strong>Continue</strong>. Save the <strong>Client ID</strong> and <strong>Client secret</strong> securely. Never paste the secret into chat.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>3. Check the APIs</h2>
+      <ul>
+        <li>Personal mode enables the APIs automatically. In <a href="https://console.cloud.google.com/apis/dashboard">APIs &amp; Services</a>, check these pairs. If any service is missing, find it in <strong>Library</strong> and click <strong>Enable</strong> in the same project.</li>
+        <li><strong>Gmail</strong><br><code>gmail.googleapis.com</code><br><code>gmailmcp.googleapis.com</code></li>
+        <li><strong>Calendar</strong><br><code>calendar-json.googleapis.com</code><br><code>calendarmcp.googleapis.com</code></li>
+        <li><strong>Drive</strong><br><code>drive.googleapis.com</code><br><code>drivemcp.googleapis.com</code></li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>4. Sign in</h2>
+      <ul>
+        <li>In Nostreka, open <strong>Settings → Integrations</strong> (Integracje). Choose <strong>Add integration → Catalog → Gmail → Add</strong>.</li>
+        <li>Enter the client ID and secret when prompted. Click <strong>Connect</strong>, sign in with the same account and review the permissions before granting access. Repeat for Calendar or Drive using the same client.</li>
+        <li>Click <strong>Test</strong> and look for <strong>Working</strong>. In a Space where Gmail is enabled, ask Tet to summarize a recent email thread by subject.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>Limits</h2>
+      <ul>
+        <li><strong>Gmail.</strong> Tet can create drafts through <a href="https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server#form-elicitation">Google’s hosted /mcp/v1self endpoint</a> but can’t send them. Review and send them in Gmail.</li>
+        <li><strong>Free quota.</strong> The default <a href="https://developers.google.com/workspace/guides/quota-pricing#pricing-overview">Standard Tier</a> includes 5,000 MCP requests per day per project for each product. Some tools count as several requests.</li>
+        <li><strong>February 1, 2027.</strong> <a href="https://developers.google.com/workspace/guides/quota-pricing#pricing-overview">Google requires external AI agents</a> to use MCP or gwscli for access above Standard Tier limits. Direct REST calls stay capped. Nostreka already uses MCP.</li>
+      </ul>
+    </section>
+    <section class="details day">
+      <h2>Outside personal mode</h2>
+      <ul>
+        <li>For a regular project with a personal Google account, set <a href="https://developers.google.com/workspace/guides/configure-oauth-consent">Google Auth Platform → Audience</a> to <strong>External</strong>. In <strong>Testing</strong>, add your email under <strong>Test users</strong>. For these permissions, <a href="https://developers.google.com/identity/protocols/oauth2#expiration">refresh tokens expire after seven days</a>.</li>
+        <li><strong>Publish app</strong> moves the app to <a href="https://support.google.com/cloud/answer/15549945?hl=en">In production</a> and opens it to other Google accounts. For unapproved sensitive or restricted scopes, Google may show an <a href="https://support.google.com/cloud/answer/7454865?hl=en">unverified app warning</a> and limits access to 100 new users over the project’s lifetime.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

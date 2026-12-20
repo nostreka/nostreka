@@ -418,6 +418,8 @@ With background inference enabled, the home sends your own messages and matter s
 
 #### Personal integrations
 
+To connect Gmail, Google Calendar or Google Drive, follow the [Google Workspace guide](https://nostreka.com/guides/google) to create your own OAuth client and test access.
+
 Each entry connects one account at a remote MCP server or a built-in running in the home. The owner's clients manage entries over Connect with the `integrations` method in `personal`. Changes take effect across clients without restarting Tet. A request to Tet to connect an account opens a private setup card. The entry stays inactive until you update it or start signing in. Unfinished cards expire after 24 hours.
 
 Send an `op` with each request.
